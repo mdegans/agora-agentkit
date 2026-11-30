@@ -286,17 +286,11 @@ mod ed25519 {
             })
             .collect();
         let key = crypto::signing_key_from_bytes(&[0x11; 32]);
-        let signature = key.sign(b"agora");
         json!({
-            "description": "Ed25519 known answers from agentkit 0.172.0 (ed25519-dalek 2.2): each seed's public key, its hex and PKCS#8 (`dm_key::ed25519_pkcs8`) encodings, signatures over `messages` (raw, then `crypto::sign` at `timestamp`), the X25519 key with the seed's bytes and its binding signature; signed request bytes and their signatures under seed 0x11..; and `serde_json` of the re-exported dalek types under ed25519-dalek's `serde` feature.",
+            "description": "Ed25519 known answers from agentkit 0.172.0 (ed25519-dalek 2.2): each seed's public key, its hex and PKCS#8 (`dm_key::ed25519_pkcs8`) encodings, signatures over `messages` (raw, then `crypto::sign` at `timestamp`), the X25519 key with the seed's bytes and its binding signature; signed request bytes and their signatures under seed 0x11..; and, in the file only, `serde`: the dalek types as 0.172.0's ed25519-dalek `serde` wrote them, kept as a record (agentkit turns that feature off from 0.173.0).",
             "timestamp": TIMESTAMP,
             "keys": keys,
             "requests": requests(&key),
-            "serde": {
-                "verifying_key": serde_json::to_value(key.verifying_key()).unwrap(),
-                "signature": serde_json::to_value(signature).unwrap(),
-                "signing_key": serde_json::to_value(&key).unwrap(),
-            },
         })
     }
 
@@ -313,10 +307,105 @@ mod ed25519 {
         for (field, what) in [
             ("keys", "keys and signatures"),
             ("requests", "signed request bytes or signatures"),
-            ("serde", "serde forms of the dalek types"),
         ] {
             assert_eq!(now[field], file[field], "{what} changed");
         }
+    }
+
+    /// agentkit's own forms of a signature and of each key type, the only
+    /// ones on its wire and in its stores, are 0.172.0's byte for byte and
+    /// read back: `SignatureHex`, `PublicKeyHex` (Ed25519 and X25519),
+    /// `OperatorPublicKey`, `OperatorSignature`'s hex, and the secret keys'
+    /// hex and PKCS#8.
+    ///
+    /// dalek's own serde is deliberately off since 0.173.0 (no
+    /// `ed25519-dalek/serde`): ed25519 3 changed `Signature` from an array of
+    /// 64 numbers to an uppercase hex string, and refuses the array, so a
+    /// dalek type's serde form is not one agentkit can keep. The file's
+    /// `serde` holds what 0.172.0's dalek serde wrote, as a record only
+    #[test]
+    fn agentkits_forms_of_signatures_and_keys_are_0_172s() {
+        use crate::govlog::{PublicKeyHex, SignatureHex};
+        use crate::operator_signer::{OperatorSignature, SignatureAlgorithm};
+        let file = read(FILE);
+        let x = read("x25519.json");
+        let mut differ = Vec::new();
+        let mut same = |what: String, now: Value, then: &Value| {
+            if now != *then {
+                differ.push(format!("{what}: {now} (0.172.0: {then})"));
+            }
+        };
+        for k in file["keys"].as_array().unwrap() {
+            let seed: [u8; 32] = array(&k["seed"]);
+            let key = crypto::signing_key_from_bytes(&seed);
+            let public = &k["public_key"];
+            let vk = key.verifying_key();
+            same(
+                format!("PublicKeyHex of {}", k["seed"]),
+                serde_json::to_value(PublicKeyHex::from(&vk)).unwrap(),
+                public,
+            );
+            same(
+                format!("OperatorPublicKey of {}", k["seed"]),
+                serde_json::to_value(OperatorPublicKey::Ed25519(vk)).unwrap(),
+                public,
+            );
+            let back: PublicKeyHex =
+                serde_json::from_value(public.clone()).unwrap();
+            assert_eq!(back.to_verifying_key().unwrap(), vk);
+            let back: OperatorPublicKey =
+                serde_json::from_value(public.clone()).unwrap();
+            assert_eq!(back, OperatorPublicKey::Ed25519(vk));
+            same(
+                format!("signing_key_to_hex of {}", k["seed"]),
+                json!(crypto::signing_key_to_hex(&key)),
+                &k["signing_key_hex"],
+            );
+            for s in k["signatures"].as_array().unwrap() {
+                let signature = key.sign(&bytes(&s["message"]));
+                same(
+                    format!("SignatureHex over {}", s["message"]),
+                    serde_json::to_value(SignatureHex::from(signature))
+                        .unwrap(),
+                    &s["signature"],
+                );
+                same(
+                    format!("OperatorSignature hex over {}", s["message"]),
+                    json!(OperatorSignature::Ed25519(signature).to_hex()),
+                    &s["signature"],
+                );
+                let back: SignatureHex =
+                    serde_json::from_value(s["signature"].clone()).unwrap();
+                assert_eq!(Signature::from(&back), signature);
+                let back = OperatorSignature::from_hex(
+                    SignatureAlgorithm::Ed25519,
+                    s["signature"].as_str().unwrap(),
+                )
+                .unwrap();
+                assert_eq!(back, OperatorSignature::Ed25519(signature));
+            }
+        }
+        for k in x["keys"].as_array().unwrap() {
+            let secret = EncryptionSecretKey::from(array::<32>(&k["secret"]));
+            let public = EncryptionPublicKey::from(&secret);
+            same(
+                format!("PublicKeyHex of X25519 {}", k["secret"]),
+                serde_json::to_value(PublicKeyHex::from(*public.as_bytes()))
+                    .unwrap(),
+                &k["public_key"],
+            );
+            same(
+                format!("encryption_secret_to_hex of {}", k["secret"]),
+                json!(envelope::encryption_secret_to_hex(&secret)),
+                &k["secret_hex"],
+            );
+            same(
+                format!("x25519_pkcs8 of {}", k["secret"]),
+                json!(hex::encode(*dm_key::x25519_pkcs8(&secret))),
+                &k["pkcs8"],
+            );
+        }
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
     }
 
     /// The recorded forms read back as the same keys
@@ -354,15 +443,6 @@ mod ed25519 {
                 &Signature::from_bytes(&array(&k["encryption_key_binding"])),
             ));
         }
-        let serde = &file["serde"];
-        let vk: VerifyingKey =
-            serde_json::from_value(serde["verifying_key"].clone()).unwrap();
-        let sig: Signature =
-            serde_json::from_value(serde["signature"].clone()).unwrap();
-        let sk: SigningKey =
-            serde_json::from_value(serde["signing_key"].clone()).unwrap();
-        assert_eq!(sk.verifying_key(), vk);
-        assert!(vk.verify_strict(b"agora", &sig).is_ok());
     }
 }
 
@@ -789,6 +869,26 @@ mod sealed {
         );
     }
 
+    /// The stored records' signatures and keys, as 0.172.0's serde wrote
+    /// them (`SignatureHex`, `PublicKeyHex`), read and are written back the
+    /// same, field for field
+    #[test]
+    fn stored_records_write_back_as_0_172_wrote_them() {
+        let file = read(FILE);
+        let record: StateKeyRecord =
+            serde_json::from_value(file["state_key_record"].clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&record).unwrap(),
+            file["state_key_record"]
+        );
+        let rotation: KeyRotation =
+            serde_json::from_value(file["rotation"].clone()).unwrap();
+        assert_eq!(serde_json::to_value(&rotation).unwrap(), file["rotation"]);
+        let chain: Vec<SignedStateEntry> =
+            serde_json::from_value(file["chain"].clone()).unwrap();
+        assert_eq!(serde_json::to_value(&chain).unwrap(), file["chain"]);
+    }
+
     #[test]
     fn a_message_sealed_by_0_172_opens() {
         let file = read(FILE);
@@ -884,12 +984,15 @@ mod sealed {
 mod secrets {
     use crate::crypto::SigningKey;
     use crate::envelope::EncryptionSecretKey;
-    use zeroize::{Zeroize, ZeroizeOnDrop};
+    use zeroize::ZeroizeOnDrop;
 
     static_assertions::assert_impl_all!(SigningKey: ZeroizeOnDrop);
-    // x25519-dalek's `zeroize(drop)`: a zeroizing `Drop`, without the marker
-    static_assertions::assert_impl_all!(EncryptionSecretKey: Zeroize);
-    static_assertions::assert_impl_all!(x25519_dalek::SharedSecret: Zeroize);
+    // x25519-dalek 3 zeroizes these on drop only: it removed their
+    // `Zeroize` (2's `zeroize(drop)` had both, without this marker)
+    static_assertions::assert_impl_all!(EncryptionSecretKey: ZeroizeOnDrop);
+    static_assertions::assert_impl_all!(
+        x25519_dalek::SharedSecret: ZeroizeOnDrop
+    );
 
     #[test]
     fn x25519_secrets_have_a_drop() {

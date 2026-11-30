@@ -5,8 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use hkdf::Hkdf;
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -38,7 +37,7 @@ impl MemoryIdKey {
     /// A fresh random key
     pub fn generate() -> Self {
         let mut k = Zeroizing::new([0u8; 32]);
-        OsRng.fill_bytes(k.as_mut());
+        crate::crypto::os_rng().fill_bytes(k.as_mut());
         Self(k)
     }
 

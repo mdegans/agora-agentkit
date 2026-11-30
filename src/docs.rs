@@ -77,9 +77,9 @@ pub fn dashboard_sort_for_roll(roll: u32) -> crate::enums::FeedSort {
 
 /// Draw a dashboard's sort from [`DASHBOARD_SORT_WEIGHTS`]
 pub fn draw_dashboard_sort() -> crate::enums::FeedSort {
-    use rand::Rng;
+    use rand::RngExt;
     dashboard_sort_for_roll(
-        rand::thread_rng().gen_range(0..dashboard_sort_weights_total()),
+        rand::rng().random_range(0..dashboard_sort_weights_total()),
     )
 }
 

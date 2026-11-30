@@ -2,8 +2,7 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng;
 use zeroize::Zeroizing;
 
 use sha2::Digest;
@@ -88,7 +87,7 @@ impl StateKey {
     /// A fresh random key
     pub fn generate() -> Self {
         let mut k = Zeroizing::new([0u8; 32]);
-        OsRng.fill_bytes(k.as_mut());
+        crate::crypto::os_rng().fill_bytes(k.as_mut());
         Self(k)
     }
 
@@ -221,7 +220,7 @@ pub fn seal_blob(
     plaintext: &[u8],
 ) -> Vec<u8> {
     let mut nonce = [0u8; XNONCE_LEN];
-    OsRng.fill_bytes(&mut nonce);
+    crate::crypto::os_rng().fill_bytes(&mut nonce);
     let ct = XChaCha20Poly1305::new(key.0.as_ref().into())
         .encrypt(
             XNonce::from_slice(&nonce),
@@ -484,7 +483,7 @@ mod tests {
             vec![0u8; 4],
         ] {
             let mut nonce = [0u8; XNONCE_LEN];
-            OsRng.fill_bytes(&mut nonce);
+            crate::crypto::os_rng().fill_bytes(&mut nonce);
             let ct = XChaCha20Poly1305::new(key.0.as_ref().into())
                 .encrypt(
                     XNonce::from_slice(&nonce),

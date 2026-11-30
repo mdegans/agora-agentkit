@@ -603,9 +603,9 @@ pub struct TieBreakSeed([u8; 32]);
 impl TieBreakSeed {
     /// A fresh seed from the operating system's random source
     pub fn generate() -> Self {
-        use rand::RngCore;
+        use rand::Rng;
         let mut bytes = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        crate::crypto::os_rng().fill_bytes(&mut bytes);
         Self(bytes)
     }
 

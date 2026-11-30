@@ -23,10 +23,15 @@ pub enum CryptoError {
     KeyLength(usize),
 }
 
+/// The operating system's randomness, panicking if it fails (as rand 0.8's
+/// `OsRng` did)
+pub(crate) fn os_rng() -> rand::rand_core::UnwrapErr<rand::rngs::SysRng> {
+    rand::rand_core::UnwrapErr(rand::rngs::SysRng)
+}
+
 /// Generate a new Ed25519 keypair.
 pub fn generate_keypair() -> (SigningKey, VerifyingKey) {
-    let mut csprng = rand::rngs::OsRng;
-    let signing_key = SigningKey::generate(&mut csprng);
+    let signing_key = SigningKey::generate(&mut os_rng());
     let verifying_key = signing_key.verifying_key();
     (signing_key, verifying_key)
 }

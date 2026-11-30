@@ -343,9 +343,9 @@ hex_bytes!(
 impl Blind {
     /// A fresh value from the operating system's random source
     pub fn random() -> Self {
-        use rand::RngCore;
+        use rand::Rng;
         let mut bytes = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        crate::crypto::os_rng().fill_bytes(&mut bytes);
         Self(bytes)
     }
 }

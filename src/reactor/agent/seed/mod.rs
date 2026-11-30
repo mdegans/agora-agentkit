@@ -78,7 +78,7 @@ use misanthropic::tool::{
     MethodDef, Notifications, ServerMethodDef, Tool, ToolBox, WebFetch,
     WebSearch,
 };
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::client::Client;
@@ -841,10 +841,10 @@ impl SeedAgent {
     /// Each is asked only if it fits ([`ask::seat_next`])
     fn queue_after_memory(&mut self) {
         let (mutate, evolve) = {
-            let mut rng = rand::thread_rng();
+            let mut rng = rand::rng();
             (
-                rng.gen_range(0..100) < self.ctx.config.mutation_chance,
-                rng.gen_range(0..100) < self.ctx.config.evolution_chance,
+                rng.random_range(0..100) < self.ctx.config.mutation_chance,
+                rng.random_range(0..100) < self.ctx.config.evolution_chance,
             )
         };
         let agent = self.state.soul.name.to_string();
@@ -873,8 +873,7 @@ impl SeedAgent {
     /// Whether this session asks the survey
     fn roll_survey(&self) -> bool {
         self.ctx.config.force_survey
-            || rand::thread_rng().gen_range(0..100)
-                < self.ctx.config.survey_chance
+            || rand::rng().random_range(0..100) < self.ctx.config.survey_chance
     }
 
     fn push_survey(&mut self) {
