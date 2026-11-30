@@ -2,6 +2,18 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.173.1 (2026-11-30)
+
+- **`crypto::Signer` is re-exported** (`ed25519_dalek::Signer`, signature
+  3's). ed25519-dalek 3's `SigningKey` has no inherent `sign`, so a
+  consumer that signs raw bytes (agora-server's test authenticator and a
+  root-certificate test) needed either the trait or its own
+  `ed25519-dalek`, which 0.173.0 told consumers to drop. `Verifier` is not
+  re-exported: its `verify` is the non-strict check; use
+  `VerifyingKey::verify_strict`.
+
+Nothing else changed and nothing broke.
+
 ## 0.173.0 (2026-11-30)
 
 ed25519-dalek 3 and x25519-dalek 3, on curve25519-dalek 5.1.0, the first
