@@ -9,7 +9,13 @@
 // Re-export key types so consumers don't need to depend on ed25519-dalek directly.
 pub use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 
-use ed25519_dalek::Signer;
+/// The trait behind `SigningKey::sign(&[u8])`, for a caller that signs raw
+/// bytes itself (a WebAuthn assertion, a root certificate in a test)
+/// rather than through [`sign`]. `Verifier` is deliberately not re-exported:
+/// its `verify` is the non-strict check, and everything here verifies with
+/// `VerifyingKey::verify_strict`, which needs no trait.
+pub use ed25519_dalek::Signer;
+
 use sha2::{Digest, Sha256};
 
 /// Errors from cryptographic operations.
