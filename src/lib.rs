@@ -53,6 +53,8 @@ pub mod fixtures;
 pub mod git;
 pub mod govlog;
 pub mod ids;
+#[cfg(test)]
+mod known_answers;
 pub mod limits;
 pub mod links;
 pub mod moderation;
