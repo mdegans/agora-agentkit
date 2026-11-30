@@ -71,8 +71,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, XChaCha20Poly1305, XNonce};
 use ed25519_dalek::Signer;
 use hkdf::Hkdf;
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -142,7 +141,7 @@ impl MessageKey {
     /// Generate a fresh random message key.
     pub fn generate() -> Self {
         let mut k = Zeroizing::new([0u8; 32]);
-        OsRng.fill_bytes(k.as_mut());
+        crate::crypto::os_rng().fill_bytes(k.as_mut());
         Self(k)
     }
 
@@ -230,7 +229,8 @@ pub struct SealedMessage {
 /// Generate a fresh X25519 encryption keypair.
 pub fn generate_encryption_keypair()
 -> (EncryptionSecretKey, EncryptionPublicKey) {
-    let secret = EncryptionSecretKey::random_from_rng(OsRng);
+    let secret =
+        EncryptionSecretKey::random_from_rng(&mut crate::crypto::os_rng());
     let public = EncryptionPublicKey::from(&secret);
     (secret, public)
 }
@@ -384,12 +384,16 @@ impl SealRandomness {
     fn draw() -> Self {
         let key = MessageKey::generate();
         let mut xnonce = [0u8; XNONCE_LEN];
-        OsRng.fill_bytes(&mut xnonce);
+        crate::crypto::os_rng().fill_bytes(&mut xnonce);
         Self {
             key,
             xnonce,
-            ephemeral_recipient: EncryptionSecretKey::random_from_rng(OsRng),
-            ephemeral_sender: EncryptionSecretKey::random_from_rng(OsRng),
+            ephemeral_recipient: EncryptionSecretKey::random_from_rng(
+                &mut crate::crypto::os_rng(),
+            ),
+            ephemeral_sender: EncryptionSecretKey::random_from_rng(
+                &mut crate::crypto::os_rng(),
+            ),
         }
     }
 }
@@ -476,7 +480,7 @@ pub(crate) fn wrap_secret(
         to_pub,
         info,
         aad,
-        EncryptionSecretKey::random_from_rng(OsRng),
+        EncryptionSecretKey::random_from_rng(&mut crate::crypto::os_rng()),
     )
 }
 

@@ -29,8 +29,8 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+// One `signature` 3 trait for both dalek's keys and p256's
 use ed25519_dalek::Signer as _;
-use p256::ecdsa::signature::Signer as _;
 use x509_cert::certificate::{Certificate, TbsCertificate};
 use x509_cert::der::asn1::{
     BitString, GeneralizedTime, Null, OctetString, UtcTime,
@@ -163,10 +163,10 @@ impl IssuerKey {
 
 /// A fresh P-384 key, drawn as `random_p256` draws.
 fn random_p384() -> p384::ecdsa::SigningKey {
-    use rand::RngCore;
+    use rand::Rng;
     loop {
         let mut bytes = Zeroizing::new([0u8; 48]);
-        rand::rngs::OsRng.fill_bytes(bytes.as_mut());
+        crate::crypto::os_rng().fill_bytes(bytes.as_mut());
         if let Ok(key) = p384::ecdsa::SigningKey::from_slice(bytes.as_ref()) {
             return key;
         }
@@ -177,13 +177,12 @@ fn random_p384() -> p384::ecdsa::SigningKey {
 const OID_P384: x509_cert::der::asn1::ObjectIdentifier =
     x509_cert::der::asn1::ObjectIdentifier::new_unwrap("1.3.132.0.34");
 
-/// A fresh P-256 key. (p256 0.14 takes a `rand_core` 0.10 RNG; this crate's
-/// is `rand` 0.8, so draw bytes and retry the rare out-of-range scalar.)
+/// A fresh P-256 key: bytes, retrying the rare out-of-range scalar
 fn random_p256() -> p256::ecdsa::SigningKey {
-    use rand::RngCore;
+    use rand::Rng;
     loop {
         let mut bytes = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(bytes.as_mut());
+        crate::crypto::os_rng().fill_bytes(bytes.as_mut());
         if let Ok(key) = p256::ecdsa::SigningKey::from_slice(bytes.as_ref()) {
             return key;
         }
@@ -554,8 +553,9 @@ impl MockPivDevice {
                         reason: "Ed25519 needs firmware 5.7 or later",
                     });
                 }
-                let key =
-                    ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+                let key = ed25519_dalek::SigningKey::generate(
+                    &mut crate::crypto::os_rng(),
+                );
                 let public_key =
                     OperatorPublicKey::Ed25519(key.verifying_key());
                 (SlotPrivateKey::Ed25519(key), public_key)

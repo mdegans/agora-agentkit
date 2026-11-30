@@ -1,0 +1,649 @@
+{
+  "cases": [
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": true
+      },
+      "description": "An ordinary signature by seed 0x11..",
+      "message": "4d3646b7eb65363ace255c9cc3fee3a1c05db508232a546c2116d4751742a210",
+      "name": "valid",
+      "payload": "61676f7261206564676520636173653a2076616c6964",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "b482f9af2ffd2a7cbd952881d362d8c330aab21782a7673c6bab5d6b63318ad7fac54e0c6468c8a07632db8696fb8c95f8506919786305ca6bbb9b8f82ef4503"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "The valid signature with S + 1L (S >= L, non-canonical; below 2^253, so a check of the top three bits alone passes it)",
+      "message": "4d3646b7eb65363ace255c9cc3fee3a1c05db508232a546c2116d4751742a210",
+      "name": "s_plus_1l",
+      "payload": "61676f7261206564676520636173653a2076616c6964",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": false,
+        "cofactorless": false
+      },
+      "signature": "b482f9af2ffd2a7cbd952881d362d8c330aab21782a7673c6bab5d6b63318ad7e79944697ecbdaf84ccfd22975f56baaf8506919786305ca6bbb9b8f82ef4513"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "The valid signature with S + 15L (S >= L, non-canonical; at least 2^253)",
+      "message": "4d3646b7eb65363ace255c9cc3fee3a1c05db508232a546c2116d4751742a210",
+      "name": "s_plus_15l",
+      "payload": "61676f7261206564676520636173653a2076616c6964",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": false,
+        "cofactorless": false
+      },
+      "signature": "b482f9af2ffd2a7cbd952881d362d8c330aab21782a7673c6bab5d6b63318ad7dd30b67eef36dcc905635d13a29f9dcef9506919786305ca6bbb9b8f82ef45f3"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "0100000000000000000000000000000000000000000000000000000000000000",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": false
+      },
+      "description": "A = [0]T8 (order 1), canonical; R = rB, S = r: [S]B = R + [k]A holds iff [k]A = 0",
+      "message": "3caeaf215c24a00f2df4dcaa90f11a13993b42348629bf7c74b796c1ced7df87",
+      "name": "small_order_a_0",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220412030",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000000",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = [1]T8 (order 8), canonical; R = rB, S = r: [S]B = R + [k]A holds iff [k]A = 0",
+      "message": "60b4286a8fbbd6039edc7c2bbc5498ccb5e1db98e513a0fffd9e6260541da313",
+      "name": "small_order_a_1",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220412031",
+      "public_key": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "0000000000000000000000000000000000000000000000000000000000000080",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = [2]T8 (order 4), canonical; R = rB, S = r: [S]B = R + [k]A holds iff [k]A = 0",
+      "message": "559fa8f049cdfc03ef40b1d4e88982323ea70ab3234c25df633336f5411a491a",
+      "name": "small_order_a_2",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220412032",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000080",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = [3]T8 (order 8), canonical; R = rB, S = r: [S]B = R + [k]A holds iff [k]A = 0",
+      "message": "8e726ee588ce81f92e2af706dcfdd52364573e3f9bb984ad324ff143de61f9b0",
+      "name": "small_order_a_3",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220412033",
+      "public_key": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": false
+      },
+      "description": "A = [4]T8 (order 2), canonical; R = rB, S = r: [S]B = R + [k]A holds iff [k]A = 0",
+      "message": "c15108f6eb6c9e3147fe9c117817f40f0e3b3d8f55750792c70232ef5927c640",
+      "name": "small_order_a_4",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220412034",
+      "public_key": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = [5]T8 (order 8), canonical; R = rB, S = r: [S]B = R + [k]A holds iff [k]A = 0",
+      "message": "f39d4fc201f259b30a35635006f2efe136064e992d88a6ee1ec7709f3b5551dd",
+      "name": "small_order_a_5",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220412035",
+      "public_key": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "0000000000000000000000000000000000000000000000000000000000000000",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": false
+      },
+      "description": "A = [6]T8 (order 4), canonical; R = rB, S = r: [S]B = R + [k]A holds iff [k]A = 0",
+      "message": "fb3992244b9cf1b9f8c03340b00b59eb87fd3a0364cd00351dc2eee40be6eaa1",
+      "name": "small_order_a_6",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220412036",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": false
+      },
+      "description": "A = [7]T8 (order 8), canonical; R = rB, S = r: [S]B = R + [k]A holds iff [k]A = 0",
+      "message": "8c976eb68783c93b70307001313a96b2b322264c71e16c7084fbce2102d8f5c9",
+      "name": "small_order_a_7",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220412037",
+      "public_key": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": false
+      },
+      "description": "A = the identity as y = p + 1; R = rB, S = r",
+      "message": "3b0d4c04bf51bc48d5941ccb81918b973081e83668e22370db693e8e341337ea",
+      "name": "a_identity_y_p_plus_1",
+      "payload": "61676f7261206564676520636173653a20615f6964656e746974795f795f705f706c75735f31",
+      "public_key": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": false
+      },
+      "description": "A = the identity as y = p + 1 with the sign bit; R = rB, S = r",
+      "message": "a5989a9c55897d773d976a6e48e4709aeadf20b0769318affdb24f7012cbc202",
+      "name": "a_identity_y_p_plus_1_neg",
+      "payload": "61676f7261206564676520636173653a20615f6964656e746974795f795f705f706c75735f315f6e6567",
+      "public_key": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "0100000000000000000000000000000000000000000000000000000000000080",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": false
+      },
+      "description": "A = the identity with the sign bit set (x = -0); R = rB, S = r",
+      "message": "178e03b7a0c0d98587e3c9d744a4265580863e46ee55f166ecd38866c05af0c5",
+      "name": "a_identity_neg_zero",
+      "payload": "61676f7261206564676520636173653a20615f6964656e746974795f6e65675f7a65726f",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = the order-2 point (0, -1) with the sign bit set (x = -0); R = rB, S = r",
+      "message": "d1cfc06dd05931cbc7138b5e7b44675ab5e5723da851e9598f021a82c18398cb",
+      "name": "a_order2_neg_zero",
+      "payload": "61676f7261206564676520636173653a20615f6f72646572325f6e65675f7a65726f",
+      "public_key": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = an order-4 point (y = 0) as y = p; R = rB, S = r",
+      "message": "1873758615ee4869c76c60defdff8f4b7c20950acc98db4423dde1498cb4259c",
+      "name": "a_order4_y_p",
+      "payload": "61676f7261206564676520636173653a20615f6f72646572345f795f70",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = the other order-4 point (y = 0) as y = p; R = rB, S = r",
+      "message": "bd24543899236d7fdf9151f36ba20a1f0e36570d2243b66c9bd7e6fc467ec307",
+      "name": "a_order4_y_p_neg",
+      "payload": "61676f7261206564676520636173653a20615f6f72646572345f795f705f6e6567",
+      "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": false
+      },
+      "description": "R = [0]T8 (order 1), canonical; S = k·a: [S]B = R + [k]A iff R = 0",
+      "message": "8ff44fee089dc169a27e7e47c5930a91d77a3203bfebe1736eaf0054c94318dc",
+      "name": "small_order_r_0",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220522030",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "010000000000000000000000000000000000000000000000000000000000000087f1216062fdebdfdf07026b1737e376e9d66fe8dc83f11c9b0f6b96b116dc0e"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "R = [4]T8 (order 2), canonical; S = k·a: [S]B = R + [k]A iff R = 0",
+      "message": "6bb521fe06eff82153c72b14047caba2d8f62c71c9de1b839293341e7d2cf70c",
+      "name": "small_order_r_4",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220522034",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7fbb51247821bbfde1e6a624e25b2533e68f9b4ea1e7637b1e41fd98f3b68a3600"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "R = [2]T8 (order 4), canonical; S = k·a: [S]B = R + [k]A iff R = 0",
+      "message": "9c1041fbd5004e475245efc62f45f3d2ad04d1aaf2ee513a2be32df7164907e3",
+      "name": "small_order_r_2",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220522032",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "0000000000000000000000000000000000000000000000000000000000000080baa6bcb51f95ce40761dd064fc37f644b89286a8d51668f4aba391cfbf8b8e03"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "R = [1]T8 (order 8), canonical; S = k·a: [S]B = R + [k]A iff R = 0",
+      "message": "0d63b9baddcbb0b2739e3d8c400f439295475ae8c914ae4022cf00237bc2fe6d",
+      "name": "small_order_r_1",
+      "payload": "61676f7261206564676520636173653a20736d616c6c2d6f7264657220522031",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a90b5200d34148fcd5d9c761970dff8ac516b670a9f46ab44ef4899144ad48909"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "R = the identity as y = p + 1; S = k·a",
+      "message": "f7e949f4c13740b0190a5d88ae4159551bc9fdfec252e0a4dea71e8a593cce8f",
+      "name": "r_identity_y_p_plus_1",
+      "payload": "61676f7261206564676520636173653a20725f6964656e746974795f795f705f706c75735f31",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f6b9c933331770ece2cb128a370222e61eaa46dac3be7b31d7729745f08589606"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "R = the identity with the sign bit set; S = k·a",
+      "message": "67db742e58635482c93102443c49098b64dd2e319b06b882e020a95b5e2876f5",
+      "name": "r_identity_neg_zero",
+      "payload": "61676f7261206564676520636173653a20725f6964656e746974795f6e65675f7a65726f",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "0100000000000000000000000000000000000000000000000000000000000080a8e03a986fbfea13667a0e3f77caeebcc37acf39666ba2bf7413c2e8c8021f0b"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "05edb8c261651304ea335a4397e0696b9fb37c99aa8023ee1583a2f3e43d9fe4",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = aB + T8 (mixed order); R = rB, S = r + k·a; k != 0 mod 8: only the cofactored equation holds",
+      "message": "fb42922db614ceb110ee3cf4b8db99bd5085574637aa575a1b0f3c2e471a2ce8",
+      "name": "mixed_order_a_k_nonzero_mod_8",
+      "payload": "61676f7261206564676520636173653a206d697865642d6f7264657220412030",
+      "public_key": "05edb8c261651304ea335a4397e0696b9fb37c99aa8023ee1583a2f3e43d9fe4",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "025ab93d6c917bd256ebd17e8c11033f7ac25b92415c7d0c85b1b4ce5a8caeae03911ef4adfc7a90902b33f5e28adae48cfb5d1b7a204047c9c081848bf1a609"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "05edb8c261651304ea335a4397e0696b9fb37c99aa8023ee1583a2f3e43d9fe4",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": true
+      },
+      "description": "A = aB + T8 (mixed order); R = rB, S = r + k·a; k = 0 mod 8, so [k]T8 = 0 and the cofactorless equation holds",
+      "message": "5055c64f951f00977baded6c04302a8809fe85826e25fd9bdd8800415a82439c",
+      "name": "mixed_order_a_k_0_mod_8",
+      "payload": "61676f7261206564676520636173653a206d697865642d6f726465722041203132",
+      "public_key": "05edb8c261651304ea335a4397e0696b9fb37c99aa8023ee1583a2f3e43d9fe4",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "2abfe5b4d45ea505bfe23422a880573f60e8331d2eb39809c7af48fcb4d7ce1ca2a8b07efc13b43ec7f90b35231c4d903b5cf38adc21240cb4d54405cee37601"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "R = rB + T8 (mixed order); S = r + k·a: only the cofactored equation holds",
+      "message": "e20ca5ba3ee9658ac1bf4947158dbb047f6a8f3051423e1a3ebedfdb2a314ed3",
+      "name": "mixed_order_r",
+      "payload": "61676f7261206564676520636173653a206d697865642d6f726465722052",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "afe985e432d16abaeed0fbd848db44520ef193bdde65d944b6a942a8f97ab11c9e7b2aa06aa99429dd8f5c6db471a3f4c01ce38d3a1fe49a5a5324570fce450c"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "f0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = the point with y = 3 encoded as y = p + 3, not small order; the valid signature's R and S",
+      "message": "8d34e8cd603883dc3acf8788f510be15855dba00505a37fdb380d064fa9b7be4",
+      "name": "a_noncanonical_y_3_sign_0",
+      "payload": "61676f7261206564676520636173653a206e6f6e2d63616e6f6e6963616c204120793d33",
+      "public_key": "f0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "reference": {
+        "cofactored": false,
+        "cofactorless": false
+      },
+      "signature": "b482f9af2ffd2a7cbd952881d362d8c330aab21782a7673c6bab5d6b63318ad7fac54e0c6468c8a07632db8696fb8c95f8506919786305ca6bbb9b8f82ef4503"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "f1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = the point with y = 4 encoded as y = p + 4, not small order; the valid signature's R and S",
+      "message": "aeeaa90cf692d634a67b8c76f1487425d1de118575cc84245a7432d338d7011e",
+      "name": "a_noncanonical_y_4_sign_0",
+      "payload": "61676f7261206564676520636173653a206e6f6e2d63616e6f6e6963616c204120793d34",
+      "public_key": "f1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "reference": {
+        "cofactored": false,
+        "cofactorless": false
+      },
+      "signature": "b482f9af2ffd2a7cbd952881d362d8c330aab21782a7673c6bab5d6b63318ad7fac54e0c6468c8a07632db8696fb8c95f8506919786305ca6bbb9b8f82ef4503"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = the point with y = 5 encoded as y = p + 5, not small order; the valid signature's R and S",
+      "message": "f09fecc02f949d57e653f1bdbe78ed8ce025152cef0d07615aaf13030e85b427",
+      "name": "a_noncanonical_y_5_sign_0",
+      "payload": "61676f7261206564676520636173653a206e6f6e2d63616e6f6e6963616c204120793d35",
+      "public_key": "f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "reference": {
+        "cofactored": false,
+        "cofactorless": false
+      },
+      "signature": "b482f9af2ffd2a7cbd952881d362d8c330aab21782a7673c6bab5d6b63318ad7fac54e0c6468c8a07632db8696fb8c95f8506919786305ca6bbb9b8f82ef4503"
+    },
+    {
+      "dalek2": {
+        "parses": false,
+        "signature_parses": true
+      },
+      "description": "A encodes y = 2, on no curve point",
+      "message": "03aa23b5d3ffd0cf1e4cc93a5ace67ce9677f43af3dbf2cd996a8752c7340c06",
+      "name": "a_not_a_point",
+      "payload": "61676f7261206564676520636173653a2041206f666620746865206375727665",
+      "public_key": "0200000000000000000000000000000000000000000000000000000000000000",
+      "reference": {
+        "cofactored": false,
+        "cofactorless": false
+      },
+      "signature": "b482f9af2ffd2a7cbd952881d362d8c330aab21782a7673c6bab5d6b63318ad7fac54e0c6468c8a07632db8696fb8c95f8506919786305ca6bbb9b8f82ef4503"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "R encodes y = 2, on no curve point; ordinary A",
+      "message": "b6e40ae1f1f4afb862cf92862ae6000b113fcff35f9c6bda45d3177991d67e2d",
+      "name": "r_not_a_point",
+      "payload": "61676f7261206564676520636173653a2052206f666620746865206375727665",
+      "public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "reference": {
+        "cofactored": false,
+        "cofactorless": false
+      },
+      "signature": "0200000000000000000000000000000000000000000000000000000000000000fac54e0c6468c8a07632db8696fb8c95f8506919786305ca6bbb9b8f82ef4503"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = 32 bytes of 0xff (y = 2^255 - 1, beyond p)",
+      "message": "cd3e75b648182ad20ee67eb8d0dc935f2fe25278fa9e729ae82b00641ec5018a",
+      "name": "a_all_ones",
+      "payload": "61676f7261206564676520636173653a204120616c6c206f6e6573",
+      "public_key": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "reference": {
+        "cofactored": false,
+        "cofactorless": false
+      },
+      "signature": "b482f9af2ffd2a7cbd952881d362d8c330aab21782a7673c6bab5d6b63318ad7fac54e0c6468c8a07632db8696fb8c95f8506919786305ca6bbb9b8f82ef4503"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "0000000000000000000000000000000000000000000000000000000000000000",
+        "parses": true,
+        "signature_parses": true,
+        "verify": false,
+        "verify_strict": false
+      },
+      "description": "A = 32 zero bytes (y = 0, order 4); R = rB, S = r",
+      "message": "0ffcfd4b95da75c1ffce5a5a340e13630bd7585b606e1fbe9a6d4fbba8a58e21",
+      "name": "a_all_zero",
+      "payload": "61676f7261206564676520636173653a207a65726f206b6579",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": false
+      },
+      "signature": "93c9449be4e3975f799a691f11d3bdab8ac6348ba2afbdfb9310fdb6b32ebdd76745230100000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "dalek2": {
+        "key_bytes": "0100000000000000000000000000000000000000000000000000000000000000",
+        "parses": true,
+        "signature_parses": true,
+        "verify": true,
+        "verify_strict": false
+      },
+      "description": "R = A = the identity (canonical), S = 0",
+      "message": "52478c594c25afb4003c9cbb5e32a9be3fc3892ccef291359389ec586bd8dc3a",
+      "name": "s_zero_r_a_identity",
+      "payload": "61676f7261206564676520636173653a2065766572797468696e67207a65726f",
+      "public_key": "0100000000000000000000000000000000000000000000000000000000000000",
+      "reference": {
+        "cofactored": true,
+        "cofactorless": true
+      },
+      "signature": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "description": "Ed25519 cases where implementations differ. Each signs `message` = SHA-256(payload || timestamp_le_i64), what `crypto::verify` checks for `payload` at `timestamp`. `reference` is the curve's own answer under each equation, reading a non-canonical y mod p (tools/ed25519_edge_cases.py). `dalek2` is what agentkit 0.172.0 (ed25519-dalek 2.2) did, recorded once: `parses` (VerifyingKey::from_bytes), `key_bytes` (the parsed key's to_bytes), `verify_strict` (every verification in agentkit), `verify` (the Verifier trait; consumers can call it on the re-exported type). Every later build must give the same.",
+  "timestamp": 1800000000
+}

@@ -87,7 +87,6 @@
 //! what this crate hands WebCrypto's `importKey`.
 
 use hkdf::Hkdf;
-use rand::rngs::OsRng;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -320,8 +319,8 @@ pub fn wrap_dm_keys(
         key,
         copy,
         [
-            EncryptionSecretKey::random_from_rng(OsRng),
-            EncryptionSecretKey::random_from_rng(OsRng),
+            EncryptionSecretKey::random_from_rng(&mut crate::crypto::os_rng()),
+            EncryptionSecretKey::random_from_rng(&mut crate::crypto::os_rng()),
         ],
     )
 }

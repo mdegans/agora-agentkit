@@ -1,6 +1,6 @@
 [package]
 name = "agora-agentkit"
-version = "0.172.0"
+version = "0.173.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mdegans/agora-agentkit"
@@ -102,9 +102,17 @@ yubikey = ["x509", "dep:yubikey", "dep:pcsc", "dep:tokio", "tokio/rt"]
 [dependencies]
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
-ed25519-dalek = { version = "2", features = ["serde", "rand_core"] }
+# A floor, not a use: ed25519-dalek 3.0 and x25519-dalek 3.0 ask only for
+# curve25519-dalek "5.0.0", which RUSTSEC-2026-0620 covers (a wrong scalar
+# multiplication in the AVX-512 backend, selectable on stable in 5.0.0;
+# fixed in 5.1.0). A consumer whose lockfile already holds 5.0.0 (agora and
+# agora-agents did, through webauthn_rp and yubikey) would keep it. Naming
+# 5.1 here means nothing that builds agentkit resolves below the fix. Drop
+# it when both dalek crates require >= 5.1 themselves.
+curve25519-dalek = { version = "5.1", default-features = false }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 hex = "0.4"
-rand = "0.8"
+rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -141,7 +149,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # always on since 0.117.2, for the server too. Already in every build, as
 # a dependency of misanthropic
 serde_path_to_error = "0.1"
-x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
 # RFC 6902 patches: the `patch` of a governance `revision` amendment
 json-patch = { version = "4", default-features = false }
 hkdf = "0.12"
@@ -255,8 +263,11 @@ html5ever = "=0.40.1"
 # 2026-11-16)
 toml = "0.8"
 
-# In a browser, randomness comes from `crypto.getRandomValues`. rand 0.8
-# (via the dalek and chacha crates) and uuid each need telling so.
+# In a browser, randomness comes from `crypto.getRandomValues`. Each
+# getrandom in the graph needs telling so, and uuid too: 0.4 (rand 0.10 and
+# the dalek crates, which agentkit draws from) and 0.2 (chacha20poly1305's
+# `aead`, through rand_core 0.6)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.2", features = ["js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom-0-2 = { package = "getrandom", version = "0.2", features = ["js"] }
 uuid = { version = "1", features = ["js"] }

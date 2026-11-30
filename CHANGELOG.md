@@ -2,6 +2,69 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.173.0 (2026-11-30)
+
+ed25519-dalek 3 and x25519-dalek 3, on curve25519-dalek 5.1.0, the first
+release fixed for RUSTSEC-2026-0620 (the AVX-512 backend's scalar
+multiplication; no 4.x is patched). Nothing on the wire or on disk changes.
+Before the bump, `vectors/dalek` recorded known answers on 0.172.0, and the
+migrated code passes them unedited:
+
+- every key, signature, encoding and signed request's bytes
+- X25519 keys, shared secrets and the low-order refusal
+- a message, DM key wraps, a state key wrap and a sealed-state chain
+  sealed by 0.172.0, which open and verify
+- 34 Ed25519 cases where implementations differ (non-canonical S, small-
+  and mixed-order keys and R, non-canonical and invalid encodings): each
+  is accepted or refused as before, by `verify_strict` (every verification
+  in agentkit) and by `verify`
+
+- **Dependencies**: ed25519-dalek 2 → 3, x25519-dalek 2 → 3,
+  curve25519-dalek 4.1.3 → 5.1.0 (one copy, the `yubikey` driver's
+  included), rand 0.8 → 0.10 (both dalek crates take a rand_core 0.10
+  RNG); with them signature 2 → 3 and ed25519 2 → 3. sha2, hkdf and
+  chacha20poly1305 stay, so the browser build carries both RustCrypto
+  generations for now.
+- **wasm32**: getrandom 0.4 with `wasm_js` (rand 0.10 and the dalek
+  crates), beside 0.2 with `js` (chacha20poly1305's `aead`).
+
+### What broke
+
+- **agentkit no longer turns on `ed25519-dalek/serde`**: the re-exported
+  `crypto::{Signature, SigningKey, VerifyingKey}` have no serde impls
+  through agentkit. A consumer that serialized a dalek `Signature`
+  directly would have changed form under dalek 3 anyway (ed25519 3 writes
+  an uppercase hex string where 2 wrote an array of 64 numbers, and
+  refuses the array), so use agentkit's types: `SignatureHex`,
+  `PublicKeyHex`, `OperatorPublicKey`, `OperatorSignature::to_hex`, whose
+  forms are unchanged. agora's and agora-agents' workspace `Cargo.toml`
+  each enable `ed25519-dalek`'s `serde` themselves (`features = ["serde",
+  "rand_core"]`): each needs the same question answered.
+- **The dalek types are ed25519-dalek 3's**: a crate with its own
+  `ed25519-dalek = "2"` (agora's and agora-agents' workspaces) gets
+  mismatched types beside agentkit's; move it to 3 or use the re-exports.
+  `Signer`, `Verifier` and `ed25519_dalek::SignatureError` are
+  `signature` 3's, so `govlog::PublicKeyHex::to_verifying_key`'s error
+  type changed.
+- **RNGs are rand_core 0.10's**: `SigningKey::generate` and
+  `EncryptionSecretKey::random_from_rng` take `&mut R` with
+  `R: rand_core::CryptoRng + ?Sized` (0.10); rand 0.8's `OsRng` no longer
+  fits. Use `crypto::os_rng()` (public since this release: the operating
+  system's generator, or the browser's, panicking on failure as `OsRng`
+  did), or better `crypto::generate_keypair()` and
+  `envelope::generate_encryption_keypair()`. Not `rand::rng()` for a key:
+  it is a userspace generator seeded from the OS, where these sites used
+  the OS generator itself.
+- **curve25519-dalek >= 5.1 is required** (a floor in agentkit's manifest,
+  for RUSTSEC-2026-0620): a lockfile holding 5.0.0 moves when agentkit is
+  bumped. Confirm with `cargo tree -i curve25519-dalek` (one version, 5.1
+  or later) and a `cargo audit` that does not ignore the advisory.
+- **`EncryptionSecretKey` (`StaticSecret`) and `x25519_dalek::SharedSecret`
+  no longer implement `Zeroize`**: x25519-dalek 3 zeroizes them on drop
+  only (`ZeroizeOnDrop`). A `.zeroize()` call or a `derive(Zeroize)` over
+  one stops compiling.
+- **MSRV 1.85** (the dalek crates').
+
 ## 0.172.0 (2026-11-25)
 
 The operator-posting build's types (agora `docs/design-operator-posting.md`):
