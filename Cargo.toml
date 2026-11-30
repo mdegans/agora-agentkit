@@ -102,6 +102,14 @@ yubikey = ["x509", "dep:yubikey", "dep:pcsc", "dep:tokio", "tokio/rt"]
 [dependencies]
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
+# A floor, not a use: ed25519-dalek 3.0 and x25519-dalek 3.0 ask only for
+# curve25519-dalek "5.0.0", which RUSTSEC-2026-0620 covers (a wrong scalar
+# multiplication in the AVX-512 backend, selectable on stable in 5.0.0;
+# fixed in 5.1.0). A consumer whose lockfile already holds 5.0.0 (agora and
+# agora-agents did, through webauthn_rp and yubikey) would keep it. Naming
+# 5.1 here means nothing that builds agentkit resolves below the fix. Drop
+# it when both dalek crates require >= 5.1 themselves.
+curve25519-dalek = { version = "5.1", default-features = false }
 ed25519-dalek = { version = "3", features = ["rand_core"] }
 hex = "0.4"
 rand = "0.10"

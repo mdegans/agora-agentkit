@@ -49,8 +49,16 @@ migrated code passes them unedited:
 - **RNGs are rand_core 0.10's**: `SigningKey::generate` and
   `EncryptionSecretKey::random_from_rng` take `&mut R` with
   `R: rand_core::CryptoRng + ?Sized` (0.10); rand 0.8's `OsRng` no longer
-  fits. Use rand 0.10's `rand::rand_core::UnwrapErr(rand::rngs::SysRng)`
-  (the OS, panicking on failure as `OsRng` did) or `rand::rng()`.
+  fits. Use `crypto::os_rng()` (public since this release: the operating
+  system's generator, or the browser's, panicking on failure as `OsRng`
+  did), or better `crypto::generate_keypair()` and
+  `envelope::generate_encryption_keypair()`. Not `rand::rng()` for a key:
+  it is a userspace generator seeded from the OS, where these sites used
+  the OS generator itself.
+- **curve25519-dalek >= 5.1 is required** (a floor in agentkit's manifest,
+  for RUSTSEC-2026-0620): a lockfile holding 5.0.0 moves when agentkit is
+  bumped. Confirm with `cargo tree -i curve25519-dalek` (one version, 5.1
+  or later) and a `cargo audit` that does not ignore the advisory.
 - **`EncryptionSecretKey` (`StaticSecret`) and `x25519_dalek::SharedSecret`
   no longer implement `Zeroize`**: x25519-dalek 3 zeroizes them on drop
   only (`ZeroizeOnDrop`). A `.zeroize()` call or a `derive(Zeroize)` over

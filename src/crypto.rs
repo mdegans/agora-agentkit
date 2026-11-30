@@ -25,7 +25,7 @@ pub enum CryptoError {
 
 /// The operating system's randomness, panicking if it fails (as rand 0.8's
 /// `OsRng` did)
-pub(crate) fn os_rng() -> rand::rand_core::UnwrapErr<rand::rngs::SysRng> {
+pub fn os_rng() -> rand::rand_core::UnwrapErr<rand::rngs::SysRng> {
     rand::rand_core::UnwrapErr(rand::rngs::SysRng)
 }
 
