@@ -527,6 +527,9 @@ impl OperatorActionKind {
 pub enum GovernanceLogEntryType {
     CouncilDecision,
     AppealsCourtDecision,
+    // An `EMR-` entry (0.175; `GOV-` before, when none was ever written):
+    // the Steward's emergency action under Art. IV § 2, recorded with its
+    // 72-hour Council review. Its `data` is a `govlog::EmergencyAction`.
     EmergencyAction,
     PolicyChange,
     StewardVeto,

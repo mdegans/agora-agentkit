@@ -312,8 +312,8 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
         | RefusalCode::AssertionSpent
         | RefusalCode::OwnOperatorAgent
         | RefusalCode::NoPasskey
-        | RefusalCode::IdenticalComment
-        | RefusalCode::TooSimilarComment
+        | RefusalCode::PasskeyNotInEffect
+        | RefusalCode::AddressUnusable
         | RefusalCode::Unknown => None,
     }
 }

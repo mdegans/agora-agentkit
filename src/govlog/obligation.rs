@@ -23,7 +23,9 @@ use crate::enums::{
     AmendmentKind, GovernanceLogEntryType, ObligationKind, ObligationStatus,
     OwedBy,
 };
-use crate::ids::{CalendarEventId, GovernanceLogId, PostId};
+use crate::ids::{
+    CalendarEventId, GovernanceLogId, GovernanceLogPrefix, PostId,
+};
 
 /// The only `agora_obligation` version there is
 pub const OBLIGATION_VERSION: u32 = 1;
@@ -242,6 +244,18 @@ impl ObligationData {
             thread: None,
         }
     }
+
+    /// The Council's review of an emergency action (Art. IV § 2): kind
+    /// `review`, its source in the `EMR-` series, which only an
+    /// `emergency_action` entry may hold. Never rescheduled, and open until
+    /// discharged or withdrawn ([`Obligation::is_open_emergency_review`])
+    pub fn reviews_emergency(&self) -> bool {
+        self.kind == ObligationKind::Review
+            && self
+                .source
+                .as_ref()
+                .is_some_and(|s| s.prefix() == GovernanceLogPrefix::Emr)
+    }
 }
 
 /// What an amendment of an [obligation kind](AmendmentKind::OBLIGATION)
@@ -429,6 +443,14 @@ impl Obligation {
         })
     }
 
+    /// An emergency action's review ([`ObligationData::reviews_emergency`])
+    /// that is still owed: not discharged and not withdrawn. A recorded
+    /// lapse leaves it open, so a sitting still seats it first (agora
+    /// `docs/plan-obl-0050-emergency-review.md`, D4)
+    pub fn is_open_emergency_review(&self) -> bool {
+        self.data.reviews_emergency() && !self.state.status.is_closed()
+    }
+
     /// The `after_decision` decision its current deadline waits on: what
     /// a server looks up before [`crate::calendar::ResolvedObligation::new`]
     pub fn awaited_decision(&self) -> Option<&GovernanceLogId> {
@@ -475,6 +497,11 @@ pub enum ObligationRuleError {
         authority: GovernanceLogId,
         earlier: GovernanceLogId,
     },
+    #[error(
+        "an emergency action's review is never rescheduled: it stays due \
+         72 hours after the act, and is overdue until the Council hears it"
+    )]
+    EmergencyReviewRescheduled,
     #[error("evidence: {0:?} is not a commit sha (7 to 40 hex digits)")]
     BadSha(String),
     #[error("evidence: {0:?} is not a repository as `owner/name`")]
@@ -491,6 +518,8 @@ impl Obligation {
     /// - `discharged`: the Steward's for Steward- and staff-owed obligations;
     ///   a Council-owed one needs a Council decision as `authority`;
     /// - `lapsed`: only a dated, open obligation lapses;
+    /// - `rescheduled`: never on an emergency action's review
+    ///   ([`ObligationData::reviews_emergency`]);
     /// - `rescheduled`, `withdrawn`: by whoever set the deadline. If a Council
     ///   decision did (the source, or the authority of the last reschedule),
     ///   `authority` must be a Council decision. A Council-owed obligation is
@@ -596,6 +625,11 @@ impl Obligation {
                     OwedBy::Council => needs_council(),
                     OwedBy::Steward | OwedBy::Staff => Ok(()),
                 }
+            }
+            ObligationUpdate::Rescheduled { .. }
+                if obligation.reviews_emergency() =>
+            {
+                Err(ObligationRuleError::EmergencyReviewRescheduled)
             }
             ObligationUpdate::Rescheduled { .. } => match setter {
                 Some(_) => needs_council(),

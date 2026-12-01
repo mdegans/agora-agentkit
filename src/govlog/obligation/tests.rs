@@ -644,6 +644,8 @@ fn known(id: &GovernanceLogId) -> Option<KnownEntry> {
         "GOV-2026-0003" => (PolicyChange, 6),
         "GOV-2026-0004" => (CouncilDecision, 4),
         "REC-2026-0001" => (StewardRecord, 2),
+        // Sharing REC-1's seq is harmless: no rule here orders by it
+        "EMR-2026-0001" => (EmergencyAction, 2),
         _ => return None,
     };
     Some(KnownEntry {
@@ -1087,4 +1089,93 @@ fn a_revision_of_a_fixed_field_or_a_precedential_kind_fails_verification() {
                 .unwrap();
         assert_eq!(verdict(&draft), (true, 1, None), "{kind}");
     }
+}
+
+/// An emergency action's review (0.175): never rescheduled, by anyone; a
+/// lapse is still recorded and leaves it open; only a Council discharge or
+/// withdrawal closes it. No other obligation's rules change
+#[test]
+fn an_emergency_review_is_never_rescheduled_and_a_lapse_leaves_it_open() {
+    use ObligationRuleError::*;
+    let emr: GovernanceLogId = "EMR-2026-0001".parse().unwrap();
+    let o = ObligationData {
+        source: Some(emr.clone()),
+        until: Some(Until::Date {
+            date: date("2026-12-08"),
+        }),
+        ..review()
+    };
+    assert!(o.reviews_emergency());
+    let resched = || ObligationUpdate::Rescheduled {
+        until: Some(Until::Date {
+            date: date("2026-12-10"),
+        }),
+    };
+    assert_eq!(
+        check(&o, &open(&o), resched(), Some(gov(2))),
+        Err(EmergencyReviewRescheduled),
+        "not even by a later Council decision"
+    );
+    assert_eq!(
+        check(&o, &open(&o), resched(), None),
+        Err(EmergencyReviewRescheduled)
+    );
+    assert_eq!(check(&o, &open(&o), ObligationUpdate::Lapsed, None), Ok(()));
+    let entry = |state: ObligationState| Obligation {
+        id: obl(1),
+        created_at: at(0),
+        chain_seq: OBL_SEQ,
+        data: o.clone(),
+        state,
+    };
+    assert!(entry(open(&o)).is_open_emergency_review());
+    let lapsed = state_after(&o, &[(1, ObligationUpdate::Lapsed)]);
+    assert_eq!(lapsed.status, ObligationStatus::Lapsed);
+    assert!(entry(lapsed.clone()).is_open_emergency_review());
+    assert_eq!(
+        check(&o, &lapsed, resched(), Some(gov(2))),
+        Err(EmergencyReviewRescheduled),
+        "a lapse is no way round it"
+    );
+    // Closed only by the Council
+    let done = || ObligationUpdate::Discharged {
+        evidence: Evidence::Governance { id: gov(2) },
+    };
+    assert_eq!(
+        check(&o, &lapsed, done(), None),
+        Err(NeedsCouncil(AmendmentKind::Discharged))
+    );
+    assert_eq!(check(&o, &lapsed, done(), Some(gov(2))), Ok(()));
+    assert_eq!(
+        check(&o, &open(&o), ObligationUpdate::Withdrawn, None),
+        Err(NeedsCouncil(AmendmentKind::Withdrawn))
+    );
+    for closing in [done(), ObligationUpdate::Withdrawn] {
+        let closed =
+            state_after(&o, &[(1, ObligationUpdate::Lapsed), (2, closing)]);
+        assert!(!entry(closed).is_open_emergency_review());
+    }
+
+    // Not an emergency review: another kind, or another source
+    let task = ObligationData {
+        kind: ObligationKind::Task,
+        ..o.clone()
+    };
+    assert!(!task.reviews_emergency());
+    let from_a_decision = ObligationData {
+        source: Some(gov(1)),
+        ..o.clone()
+    };
+    assert!(!from_a_decision.reviews_emergency());
+    assert_eq!(
+        check(
+            &from_a_decision,
+            &open(&from_a_decision),
+            resched(),
+            Some(gov(2))
+        ),
+        Ok(())
+    );
+    let top_level = ObligationData { source: None, ..o };
+    assert!(!top_level.reviews_emergency());
 }

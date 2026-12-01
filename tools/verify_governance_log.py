@@ -122,6 +122,7 @@ RESERVED_PREFIXES = {
     "data_set": "DATA",
     "test": "TEST",
     "anchor": "ANC",
+    "emergency_action": "EMR",
 }
 AMENDMENT_KINDS = {
     "non_precedential",
@@ -805,7 +806,7 @@ _UUID = re.compile(
     r"|[0-9a-f]{32}",
     re.IGNORECASE,
 )
-_PREFIXES = ("GOV", "APP", "AMD", "KEY", "REC", "OBL", "DATA", "TEST", "ANC")
+_PREFIXES = ("GOV", "APP", "AMD", "KEY", "REC", "OBL", "DATA", "TEST", "ANC", "EMR")
 
 
 def _string(obj, name, where):

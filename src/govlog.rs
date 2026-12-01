@@ -139,6 +139,14 @@ pub use test_entry::{
     TestEntry, TestEntryError, decision_data, decision_type,
 };
 
+mod emergency;
+pub use emergency::{
+    EMERGENCY_FIXED, EMERGENCY_UNTITLED, EMERGENCY_VERSION, EmergencyAction,
+    EmergencyActionError, EmergencyActionRequest, EmergencyGround,
+    EmergencyReview, REVIEW_QUOTE, REVIEW_QUOTE_LOCATION, REVIEW_WITHIN,
+    latest_sitting,
+};
+
 mod record;
 pub use record::{
     RecordAttachment, RecordParticipant, STEWARD_RECORD_VERSION, StewardRecord,
@@ -3397,9 +3405,11 @@ fn reserved_prefix(
         GovernanceLogEntryType::DataSet => Some(GovernanceLogPrefix::Data),
         GovernanceLogEntryType::Test => Some(GovernanceLogPrefix::Test),
         GovernanceLogEntryType::Anchor => Some(GovernanceLogPrefix::Anc),
+        GovernanceLogEntryType::EmergencyAction => {
+            Some(GovernanceLogPrefix::Emr)
+        }
         GovernanceLogEntryType::CouncilDecision
         | GovernanceLogEntryType::AppealsCourtDecision
-        | GovernanceLogEntryType::EmergencyAction
         | GovernanceLogEntryType::PolicyChange
         | GovernanceLogEntryType::StewardVeto
         | GovernanceLogEntryType::Unknown => None,
@@ -3416,6 +3426,9 @@ fn reserved_for(prefix: GovernanceLogPrefix) -> Option<GovernanceLogEntryType> {
         GovernanceLogPrefix::Data => Some(GovernanceLogEntryType::DataSet),
         GovernanceLogPrefix::Test => Some(GovernanceLogEntryType::Test),
         GovernanceLogPrefix::Anc => Some(GovernanceLogEntryType::Anchor),
+        GovernanceLogPrefix::Emr => {
+            Some(GovernanceLogEntryType::EmergencyAction)
+        }
         GovernanceLogPrefix::Gov
         | GovernanceLogPrefix::App
         | GovernanceLogPrefix::Unknown => None,
@@ -3448,6 +3461,48 @@ pub const OBLIGATION_FIXED: [&str; 5] = [
     "/source",
     "/agora_obligation",
 ];
+
+/// Whether a redaction or revision of an entry of `entry_type` with `data`
+/// may touch `pointer` (RFC 6901): not an emergency action's
+/// [`EMERGENCY_FIXED`], nor a test entry's
+/// [machine fields](TEST_MACHINE_FIELDS) or what its inner type fixes
+/// ([`TestEntry::may_change`]). Every other type is the writer's own
+/// business (a data set's, an obligation's) and answers `true` here
+pub fn may_change(
+    entry_type: GovernanceLogEntryType,
+    data: &serde_json::Value,
+    pointer: &str,
+) -> bool {
+    match entry_type {
+        GovernanceLogEntryType::EmergencyAction => {
+            EmergencyAction::may_change(pointer)
+        }
+        GovernanceLogEntryType::Test => {
+            TestEntry::may_change(decision_type(entry_type, data), pointer)
+        }
+        _ => true,
+    }
+}
+
+/// The first pointer `revision`'s patch touches (an op's `path`, or a
+/// `move` or `copy`'s `from`) that [`may_change`] refuses
+pub fn fixed_field_touched(
+    entry_type: GovernanceLogEntryType,
+    data: &serde_json::Value,
+    revision: &Revision,
+) -> Option<String> {
+    revision.patch.iter().find_map(|op| {
+        let from = match op {
+            json_patch::PatchOperation::Move(m) => Some(m.from.to_string()),
+            json_patch::PatchOperation::Copy(c) => Some(c.from.to_string()),
+            _ => None,
+        };
+        [Some(op.path().to_string()), from]
+            .into_iter()
+            .flatten()
+            .find(|p| !may_change(entry_type, data, p))
+    })
+}
 
 /// The first of `pointers` that `revision`'s patch touches: an op's `path`,
 /// or a `move` or `copy`'s `from`, at it, above it or below it

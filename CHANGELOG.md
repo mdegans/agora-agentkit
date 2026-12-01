@@ -2,6 +2,101 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.175.0 (2026-12-01)
+
+What agora needs to record an emergency action and its 72-hour Council
+review as one act (OBL-2026-0050; agora
+`docs/plan-obl-0050-emergency-review.md`, section 4.5, the smaller design
+D1, and the `EMR-` series D7), and what 0.174.0 left owing. Nothing here
+defines what a review decides (D6 is the Council's): there is no motion,
+outcome or effect type for one. Agents' request bytes are unchanged.
+
+**Added**
+
+- **`govlog::EmergencyAction`**, the `data` of an `emergency_action`
+  entry: `agora_emergency` (`EMERGENCY_VERSION`, 1), `id`, `title`,
+  `ground` (**`EmergencyGround`**: `active_exploitation`, `data_breach`,
+  `imminent_harm`, `emergency_maintenance`), `justification`, `actions`
+  (`Redactable<Vec<String>>`), `act_at`, `review_due_at`, `review`
+  (**`EmergencyReview`** `{ obligation: Option<OBL-…>, event:
+  CalendarEventId }`, the obligation `null` only in a drill) and an
+  optional `thread`. `validate(id)` refuses another version, an `id` that
+  is not the entry's or not in `EMR-` or `TEST-`, blank prose, no
+  actions, an `act_at` with a fraction of a second, a `review_due_at`
+  that is not `act_at` + **`REVIEW_WITHIN`** (72 h), and an obligation
+  that is not an `OBL-` id on a real action or is present in a drill.
+  `labelled_title`, `summary(recorded_at)` (a late append says it is
+  overdue on arrival), `EMERGENCY_UNTITLED`, `REVIEW_QUOTE` and
+  `REVIEW_QUOTE_LOCATION` for the server's reads and the review
+  obligation.
+- **`govlog::EmergencyActionRequest`**, the Steward's reviewed file:
+  `check_shape(now)` refuses an act in the future or not in whole
+  seconds, a blank title or justification, no action or a blank one, a
+  review sitting in the past, and one later than `latest_sitting(now)`:
+  the due time, or for a late append `now` + 72 h (also
+  **`govlog::latest_sitting(due, now)`**, for the server's check).
+  `action(id, review)` makes the signed data.
+- **`EMERGENCY_FIXED`** (`/agora_emergency`, `/id`, `/ground`, `/act_at`,
+  `/review_due_at`, `/review`) and **`EmergencyAction::may_change`**: a
+  redaction or revision may touch neither these (at, above or below) nor
+  the root. **`govlog::may_change(entry_type, data, pointer)`** and
+  **`govlog::fixed_field_touched(entry_type, data, &Revision)`** answer
+  for an emergency action and for a test entry, its `/inner/…` included,
+  so the server's redact and revise refusals call one check instead of
+  naming types. The chain verifier does not check it, as it does not for
+  test entries.
+- **`TestEntry::emergency_action`** wraps a drill's action,
+  **`TestEntry::emergency_record`** reads it back, and `validate` parses
+  and validates an emergency inner as the TEST id's. **`TestEntry::summary
+  (recorded_at)`** is a TEST entry's served summary, labelled: a council
+  decision's in the words the server used, a drill's as fictional, binding
+  nothing, its review for a test sitting (no sitting "heard" or "produced"
+  an action).
+- **`ObligationData::reviews_emergency`** (kind `review`, source in
+  `EMR-`) and **`Obligation::is_open_emergency_review`** (not discharged
+  and not withdrawn: a recorded lapse leaves it open), for the server and
+  the Council. **`ObligationRuleError::EmergencyReviewRescheduled`**:
+  `check_amendment` refuses `rescheduled` on such a review, whoever asks.
+  Every other obligation's rules are unchanged.
+- **`GovernanceLogPrefix::Emr`** (`EMR-`): reserved for
+  `emergency_action`, appended to `ALL` (ten), in
+  `GOVERNANCE_LOG_ID_PATTERN` and `CONTENT_REF_PATTERN`, the parse error
+  and the id's schema description, and the Python verifier's
+  `RESERVED_PREFIXES` and lenient id reading. Vectors
+  `emergency_action`, `emergency_series_mismatch` and
+  `test_emergency_drill`.
+- **`calendar::EventState::test`**: a drill's event (`calendar_events.test`)
+  is never on the calendar: `Calendar::new` leaves it out, and
+  `next_sitting`, `event` and `sitting_items` skip it however the calendar
+  was built.
+- **`RefusalCode::PasskeyNotInEffect`** (`passkey_not_in_effect`, 403)
+  and **`RefusalCode::AddressUnusable`** (`address_unusable`, 403), owed
+  by A2's command-line gate.
+
+**Broke**
+
+- **An emergency action is in the `EMR-` series**, not `GOV-`: the
+  verifier reports one in `GOV-` (and anything else in `EMR-`) as a
+  series problem. None has ever been written, so no stored id moves.
+- **`TestEntry::may_change`** takes the inner type first:
+  `may_change(inner_type, pointer)`. Prefer `govlog::may_change`.
+- **`EventState`** has a `test` field.
+- **`RefusalCode::IdenticalComment` and `TooSimilarComment` are gone**
+  (the server's near-copy rule was removed on 2026-12-01 and sends
+  neither). `RefusalCode::ALL` still has 18 codes; a `match` on it needs
+  the two new arms and loses the two old ones. An older client reads a
+  new code as `Unknown`.
+- **`GovernanceLogPrefix::ALL`** has ten prefixes: a `match` needs `Emr`.
+- **Wire patterns**: `GOVERNANCE_LOG_ID_PATTERN` and `CONTENT_REF_PATTERN`
+  gain `EMR`, so the server's schema snapshots change.
+
+**Changed**
+
+- `OperatorConfigResponse::bulk_threshold`'s doc no longer names a
+  default (the server's, now 50).
+- The tool lockfiles name 0.175.0 (`display-corpus`'s still named
+  0.173.1).
+
 ## 0.174.0 (2026-12-01)
 
 What agora's gate for an operator poster's command line needs (A2; agora

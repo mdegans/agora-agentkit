@@ -46,6 +46,7 @@ fn event(
         status,
         notes: None,
         changed_at: days(-5) + Duration::hours(n.into()),
+        test: false,
     }
 }
 
@@ -558,4 +559,35 @@ fn a_record_is_its_latest_version_and_its_state() {
         )
         .is_err()
     );
+}
+
+/// A drill's special sitting (0.175) is never on the calendar, never the
+/// next sitting, and no obligation resolves to it, however the calendar
+/// was built
+#[test]
+fn a_test_event_is_never_on_the_calendar() {
+    let mut drill = event(
+        1,
+        CalendarEventKind::SpecialSitting,
+        days(1),
+        CalendarEventStatus::Scheduled,
+    );
+    drill.test = true;
+    let real = sitting(2, days(5));
+    let calendar =
+        Calendar::new(vec![drill.clone(), real.clone()], None, now());
+    assert_eq!(calendar.events, vec![real.clone()]);
+    let built = Calendar {
+        events: vec![drill.clone(), real.clone()],
+        last_adjourned: None,
+        today: now().date_naive(),
+    };
+    for c in [&calendar, &built] {
+        assert_eq!(c.next_sitting().map(|e| e.id), Some(real.id));
+        assert_eq!(c.event(drill.id), None);
+        let items = c.sitting_items(&[(drill.id, ObligationStatus::Open)]);
+        assert_eq!(items.len(), 1, "{items:?}");
+        let r = c.resolve(Some(&Until::Sitting { event: drill.id }), |_| true);
+        assert_eq!(r, Resolved::default());
+    }
 }

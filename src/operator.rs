@@ -411,7 +411,7 @@ pub struct OperatorConfigResponse {
     /// and is not bulk (one minute by default, at most a day)
     pub dm_hold_seconds: i64,
     /// A send is bulk when its recipients and `recent_recipients` together
-    /// are more than this (10 by default)
+    /// are more than this. The platform's default is the server's to set
     #[deprecated(
         since = "0.140.0",
         note = "decision 9 replaces the bulk threshold: see `operator_security::tap::required_tap`"

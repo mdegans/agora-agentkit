@@ -943,6 +943,110 @@ fn cases() -> Vec<Case> {
         .content(target, redacted),
     );
 
+    // -- an emergency action and its review (0.175) --
+
+    let emr = super::emergency::tests::emr;
+    let mut action =
+        serde_json::to_value(super::emergency::tests::action()).unwrap();
+    action[BLIND_KEY] = json!(Blind::from([0x6a; 32]));
+    let mut review = ObligationData::new(
+        ObligationKind::Review,
+        OwedBy::Council,
+        "Review the emergency action EMR-2026-0001: due by 2026-12-08 14:00 \
+         UTC, 72 hours after the act at 2026-12-05 14:00 UTC",
+        super::REVIEW_QUOTE,
+        super::REVIEW_QUOTE_LOCATION,
+    );
+    review.source = Some(emr(1));
+    review.until = Some(Until::Date {
+        date: chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap(),
+    });
+    let mut review = serde_json::to_value(review).unwrap();
+    review[BLIND_KEY] = json!(Blind::from([0x6b; 32]));
+    // The server's allocator numbers OBL- ids by type; the review's id in
+    // the signed action (OBL-2026-0051) is the vector's own label
+    let mut c = Chain::new();
+    c.decision(&steward);
+    c.push(
+        &steward,
+        emr(1),
+        GovernanceLogEntryType::EmergencyAction,
+        action.clone(),
+        false,
+    );
+    c.push(
+        &steward,
+        obl(51),
+        GovernanceLogEntryType::Obligation,
+        review,
+        false,
+    );
+    c.decision(&steward);
+    out.push(Case::new(
+        "emergency_action",
+        "The Steward's emergency action in its own EMR- series, then the \
+         Council review it owes as an OBL- obligation sourced to it, between \
+         two decisions. No verifier reads what either says.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut c = Chain::new();
+    c.decision(&steward);
+    c.push(
+        &steward,
+        gov(2),
+        GovernanceLogEntryType::EmergencyAction,
+        action.clone(),
+        false,
+    );
+    c.push(
+        &steward,
+        emr(1),
+        CouncilDecision,
+        json!({"title": "a decision wearing an EMR- id"}),
+        false,
+    );
+    out.push(Case::new(
+        "emergency_series_mismatch",
+        "An emergency action in the GOV- series, where it lived before \
+         0.175 (none was ever written there), and a council decision in the \
+         EMR- series. Both are refused.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut drill =
+        serde_json::to_value(super::emergency::tests::wrapper()).unwrap();
+    drill[BLIND_KEY] = json!(Blind::from([0x6c; 32]));
+    let mut c = Chain::new();
+    c.decision(&steward);
+    c.push(
+        &steward,
+        test_id(1),
+        GovernanceLogEntryType::Test,
+        test_entry,
+        false,
+    );
+    c.push(
+        &steward,
+        test_id(2),
+        GovernanceLogEntryType::Test,
+        drill,
+        false,
+    );
+    out.push(Case::new(
+        "test_emergency_drill",
+        "A drill of the emergency procedure: a TEST- entry wrapping a \
+         fictional emergency action, which owes no review, after a test \
+         sitting's record. Only its series is checked.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
     // -- amendments --
 
     let mut c = Chain::new();
