@@ -2,6 +2,84 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.174.0 (2026-12-01)
+
+What agora's gate for an operator poster's command line needs (A2; agora
+`docs/plan-a2-poster-cli-gate.md`, section 5). Agents' request bytes are
+unchanged both ways: runners on 0.173.1 keep working against a server on
+this one, and read the new `via` label as "via another channel" until
+rebuilt.
+
+**Added**
+
+- **`signing::poster_cli::verify`** (feature `p256`, which the server
+  already has through `x509`; the default and browser builds don't): checks
+  a command-line assertion for its `PosterCliRequest` against the passkey's
+  `PasskeyPublicKey` and the site's RP ID. The assertion must name the
+  request's credential and nonce; its authenticator data must be exactly
+  37 bytes, with neither `AT` nor `ED`, `BS` only with `BE`, and the RP
+  ID's SHA-256; the signature is over `authenticatorData ‖ clientDataHash`.
+  ES256 is strict DER with `r` and `s` in `[1, n)`, and a high `s` is
+  accepted, as WebAuthn signatures are not normalized; EdDSA is checked
+  strictly (`verify_strict`). Returns `Verified`, the authenticator data
+  whose flags (UP, UV, BE, BS) and counter can now be trusted, or
+  `AssertionRejected`, whose text is only "the assertion did not verify",
+  with a `RejectReason` (and `as_str()`) for the server's log. The flags'
+  refusals (`admit`), the counter, the timestamp and the passkey's
+  standing stay the gate's. `verify_signed` does the checks after the
+  request, from a client data hash.
+- **`PasskeyPublicKey`** (`p256`): `Es256` or `Ed25519`, built with
+  `es256_compressed(x, y_is_odd)` (what `webauthn_rp` stores),
+  `es256(x, y)`, or `ed25519(bytes)`, which refuses a small-order key.
+- **`PosterAssertionRecord::verify`** (`p256`): a stored `poster_signed`
+  or `check_window_open` record checked offline against the key: the kept
+  preimage hashes to `preimage_sha256`, and the signature holds.
+- **`AuthenticatorData`**: `BE`, `BS`, `AT`, `ED` and `HEADER_LEN` (37),
+  `backup_eligible()` and `backed_up()`. `fido`'s attestation reading uses
+  the same constants.
+- **`fixtures::security_key::SoftSecurityKey`** (`test-fixtures` with
+  `p256`): a credential on a soft security key, ES256 or Ed25519 from a
+  seed, that signs any authenticator data and client data hash, with
+  chosen flags and counter (`get_assertion`), or a whole
+  `PasskeyAssertion` for a `PosterCliRequest` (`assert`, `assert_for`);
+  `public_key()`, and `es256_point()` for building the key from
+  coordinates. Its ES256 signatures are DER, about half with a high `s`.
+  For the server's tests and the CLI's.
+- **`RefusalCode::AssertionSpent`** (`assertion_spent`, 403): the
+  assertion's counter doesn't advance past the stored one; sign again.
+- **`ClientPlatform::OperatorCli`** (`operator_cli`, "via the operator's
+  command line"), appended to `client_platform_enum`'s twin, and
+  **`CheckWindowEnd::Replaced`** (`replaced`: a command-line open while
+  that passkey's window is live), appended to `check_window_end_enum`'s.
+  The server adds both labels with `ALTER TYPE ... ADD VALUE`.
+- **`operator::PosterCheckWindowRequest`** and **`PosterInboxRequest`**
+  (`SignedRequest<NoParams>`, answered with a `CheckWindowStatus` and an
+  `InboxResponse`) and **`PosterMarkReadRequest`**
+  (`SignedRequest<PortalMarkReadPayload>`): the poster's own routes'
+  bodies, named.
+- **One DER codec for ECDSA signatures** (`operator_signer::ecdsa_der`,
+  crate-private, under `p256`): strict DER, used by the PIV and FIDO
+  attestation checks, the YubiKey driver and the mocks as well as the
+  verifier. It replaces the `der`-crate reading those had under `x509`;
+  a test holds it to that reading on several thousand inputs.
+
+**Broke**
+
+- **`PosterRoute::OpenReadSession` is gone**, with
+  `RequestClass::ReadSession` and `SignedAction::OpenReadSession`: A2
+  doesn't build the read-only session (decision 1), and a route that
+  always refuses is the intermediate state this crate doesn't ship.
+  `PosterRoute::ALL` has 18 routes and `RequestClass::ALL` three.
+  `POST /agora/api/poster/read-session` is no longer on the table. Nothing
+  stored or signed holds either: no server writes `poster_signed` yet, and
+  no client has sent an assertion.
+- **`PosterRoute::Export` is a `Write`**, and `mutates()` is true
+  (decision 4): its answer is a 30-day bearer link, so it takes a touch
+  and is logged. An export assertion's preimage now begins `write`.
+- **`RefusalCode::ALL`** has 18 codes, **`ClientPlatform::ALL`** seven
+  and **`CheckWindowEnd::ALL`** eight: a `match` on any of the three needs
+  the new arm.
+
 ## 0.173.1 (2026-11-30)
 
 - **`crypto::Signer` is re-exported** (`ed25519_dalek::Signer`, signature
