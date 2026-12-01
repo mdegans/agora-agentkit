@@ -162,6 +162,12 @@ pub enum RefusalCode {
     /// it again. Distinct from `check_needed`, so a client that drops the
     /// PIN by mistake doesn't loop on it
     VerificationNeeded,
+    /// 403: a command-line assertion whose sign counter does not advance
+    /// past the passkey's stored one: it was already spent (by this request
+    /// sent twice, or by another request or web tap that counted higher
+    /// first). Nothing was done by this request: sign it again. A write
+    /// whose answer was lost may have been done; check before sending again
+    AssertionSpent,
     /// A code this build does not know, from a newer server: read as a
     /// refusal with no code this client acts on (its message is still
     /// shown). Never sent by the server; exists so a code added later
@@ -174,7 +180,7 @@ pub enum RefusalCode {
 impl RefusalCode {
     /// Every code the server sends, in declaration order (not
     /// [`Self::Unknown`])
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::ReusedActionId,
         Self::ThreadLocked,
         Self::AlreadyReplied,
@@ -192,6 +198,7 @@ impl RefusalCode {
         Self::PasskeySynced,
         Self::TouchNeeded,
         Self::VerificationNeeded,
+        Self::AssertionSpent,
     ];
 }
 

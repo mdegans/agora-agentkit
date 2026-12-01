@@ -618,36 +618,11 @@ fn p384_issuer_key(
         .ok_or_else(|| unsupported(index, curve))
 }
 
-/// An ECDSA signature's `r ‖ s` (each `N` bytes) from its DER form,
-/// `SEQUENCE { r, s }`.
-pub(crate) fn ecdsa_from_der<const N: usize>(der: &[u8]) -> Option<Vec<u8>> {
-    use x509_cert::der::asn1::Uint;
-    let integers = Vec::<Uint>::from_der(der).ok()?;
-    if integers.len() != 2 {
-        return None;
-    }
-    let mut bytes = vec![0u8; 2 * N];
-    for (half, integer) in bytes.chunks_mut(N).zip(&integers) {
-        let value = integer.as_bytes();
-        if value.len() > N {
-            return None;
-        }
-        half[N - value.len()..].copy_from_slice(value);
-    }
-    Some(bytes)
-}
-
-/// An ECDSA signature's DER form from `r ‖ s` (the inverse of
-/// `ecdsa_from_der`).
+// The one DER codec for ECDSA signatures, here under the names its callers
+// in this module and the mocks use
+pub(crate) use super::ecdsa_der::ecdsa_from_der;
 #[cfg(feature = "mock-hardware-key")]
-pub(crate) fn ecdsa_to_der(r_s: &[u8]) -> Vec<u8> {
-    use x509_cert::der::asn1::Uint;
-    let integers: Vec<Uint> = r_s
-        .chunks(r_s.len() / 2)
-        .map(|half| Uint::new(half).expect("a half is an integer"))
-        .collect();
-    integers.to_der().expect("two integers encode")
-}
+pub(crate) use super::ecdsa_der::ecdsa_to_der;
 
 /// The operator key a leaf certificate holds (Ed25519 or P-256).
 pub(crate) fn leaf_public_key(

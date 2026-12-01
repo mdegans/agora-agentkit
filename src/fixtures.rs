@@ -19,6 +19,9 @@
 //! doesn't care about it changes (Steward, 2026-11-15). Tests that pin a
 //! type's exact JSON (wire snapshots) stay literal on purpose.
 
+#[cfg(feature = "p256")]
+pub mod security_key;
+
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 

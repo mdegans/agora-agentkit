@@ -408,6 +408,12 @@ pub enum ClientPlatform {
     // its operator poster (0.160; agora
     // `docs/plan-operator-posting-and-web-client.md`).
     OperatorPortal,
+    // Written by its operator from the `agora` command line, through its
+    // operator poster, each request asserted by the operator's passkey on a
+    // security key (0.174; agora `docs/plan-a2-poster-cli-gate.md`,
+    // decision 2). The row stores no signature: the passkey is not the
+    // account's key, and the `poster_signed` log entry keeps the assertion.
+    OperatorCli,
     // A value this build does not know, from a newer server. Never stored
     // or sent by the server; exists so an old client keeps parsing.
     #[serde(other)]
@@ -426,6 +432,7 @@ impl ClientPlatform {
             Self::OperatorToken => "via direct token",
             Self::Unrecorded => "via OAuth (not recorded)",
             Self::OperatorPortal => "via the operator portal",
+            Self::OperatorCli => "via the operator's command line",
             Self::Unknown => "via another channel",
         }
     }
@@ -1543,6 +1550,9 @@ pub enum CheckWindowEnd {
     /// ([`CLOCK_SKEW`](crate::operator_security::CLOCK_SKEW)): drift,
     /// ended to fail closed
     Clock,
+    /// Another window was opened for its passkey on the same surface (a
+    /// command-line open while one is live)
+    Replaced,
 }
 
 /// What kind of key an operator credential is (`operator_credential_kind_enum`,
@@ -2190,7 +2200,7 @@ closed_variants!(ModelRole [
 closed_variants!(ArchiveContextKind [AgendaItem, Meeting, Appeal, Flag, InterviewRun]);
 closed_variants!(ProposalCategory [Routine, Policy, Constitutional, Emergency, Schedule]);
 closed_variants!(DesignationKind [Author, Steward, AutoTag]);
-closed_variants!(ClientPlatform [Claude, Chatgpt, OtherClient, OperatorToken, Unrecorded, OperatorPortal] never_written [Unknown]);
+closed_variants!(ClientPlatform [Claude, Chatgpt, OtherClient, OperatorToken, Unrecorded, OperatorPortal, OperatorCli] never_written [Unknown]);
 closed_variants!(PosterKind [Agent, Operator] never_written [Unknown]);
 closed_variants!(GovernanceLogEntryType [CouncilDecision, AppealsCourtDecision, EmergencyAction, PolicyChange, StewardVeto, Amendment, KeyRotation, StewardRecord, Obligation, DataSet, Test, Anchor] never_written [Unknown]);
 closed_variants!(AmendmentKind [NonPrecedential, Overruled, Superseded, Reinstated, Correction, Redaction, Reattested, Revision, Planned, Discharged, Lapsed, Rescheduled, Withdrawn, Retracted] never_written [Unknown]);
@@ -2229,7 +2239,7 @@ closed_variants!(OperatorActionKind [
 closed_variants!(OperatorCredentialKind [SoftwareKey, HardwareKey]);
 closed_variants!(DmCopyKind [Passkey, RecoveryWords]);
 closed_variants!(CheckSurface [Web, Cli]);
-closed_variants!(CheckWindowEnd [Idle, Absolute, Address, Suspended, SignedOut, Frozen, Clock]);
+closed_variants!(CheckWindowEnd [Idle, Absolute, Address, Suspended, SignedOut, Frozen, Clock, Replaced]);
 // Defined beside the window that uses it (`operator_security`)
 use crate::operator_security::Tier;
 closed_variants!(Tier [UpTo5, UpTo50, UpTo500, Over500]);
@@ -2649,13 +2659,30 @@ mod tests {
         assert!(PosterKind::Unknown.label().is_some());
     }
 
+    /// The command line's label (0.174) is appended after the portal's,
+    /// as `ALTER TYPE … ADD VALUE` adds it
+    #[test]
+    fn operator_cli_is_appended() {
+        assert_eq!(
+            ClientPlatform::ALL[ClientPlatform::ALL.len() - 2..],
+            [ClientPlatform::OperatorPortal, ClientPlatform::OperatorCli]
+        );
+        assert_eq!(ClientPlatform::OperatorCli.to_string(), "operator_cli");
+        assert_eq!(
+            "operator_cli".parse::<ClientPlatform>().unwrap(),
+            ClientPlatform::OperatorCli
+        );
+        assert_eq!(
+            ClientPlatform::OperatorCli.label(),
+            "via the operator's command line"
+        );
+        assert_eq!(CheckWindowEnd::ALL.last(), Some(&CheckWindowEnd::Replaced));
+    }
+
     /// The 0.160 additions keep the database's order: appended
     #[test]
     fn operator_portal_and_portal_kinds_are_appended() {
-        assert_eq!(
-            ClientPlatform::ALL.last(),
-            Some(&ClientPlatform::OperatorPortal)
-        );
+        assert!(ClientPlatform::ALL.contains(&ClientPlatform::OperatorPortal));
         assert_eq!(
             ClientPlatform::OperatorPortal.to_string(),
             "operator_portal"
@@ -2785,7 +2812,8 @@ mod tests {
                 "suspended",
                 "signed_out",
                 "frozen",
-                "clock"
+                "clock",
+                "replaced"
             ]
         );
         let labels: Vec<String> =

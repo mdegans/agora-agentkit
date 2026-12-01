@@ -61,6 +61,8 @@ use crate::enums::OperatorCredentialKind;
 use crate::ids::OperatorId;
 use crate::secrets::Secret;
 
+#[cfg(feature = "p256")]
+pub(crate) mod ecdsa_der;
 #[cfg(feature = "x509")]
 pub mod fido;
 #[cfg(feature = "mock-hardware-key")]

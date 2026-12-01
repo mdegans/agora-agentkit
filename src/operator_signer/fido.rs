@@ -387,10 +387,12 @@ fn check_attestation_signature(
 // Reading authenticator data
 // ---------------------------------------------------------------------------
 
+use crate::requests::AuthenticatorData;
+
 /// rpIdHash (32), flags (1), signCount (4).
-const AUTH_DATA_HEADER: usize = 37;
+const AUTH_DATA_HEADER: usize = AuthenticatorData::HEADER_LEN;
 /// The attested-credential-data flag.
-const FLAG_AT: u8 = 0x40;
+const FLAG_AT: u8 = AuthenticatorData::AT;
 
 /// The attested credential data: AAGUID (16), id length (2), id, COSE key…
 fn attested_credential_data(

@@ -290,10 +290,6 @@ pub enum SignedAction<'a> {
     /// Signed payload for an operator poster's mark-read
     /// ([`poster_cli::PosterRoute::MarkRead`]): the messages it marks
     MarkRead(&'a crate::operator::PortalMarkReadPayload),
-    /// Signed payload for an operator poster's read-only session
-    /// ([`poster_cli::PosterRoute::OpenReadSession`]), for a key that won't
-    /// assert without a touch
-    OpenReadSession {},
 }
 
 /// `context || part₁ \n part₂ \n … \n partₙ`: the bytes a signed HTTP
@@ -664,21 +660,17 @@ pub mod poster_cli {
         Open,
         /// A read inside a window: the key plugged in, no touch or PIN. A
         /// YubiKey 5 on firmware 5.2.7 answered such an assertion with UP
-        /// and UV clear (2026-11-23); other keys may refuse it
-        /// ([`Self::ReadSession`])
+        /// and UV clear (2026-11-23); other keys may refuse it, and can't
+        /// read from the command line until a read-only session is built
+        /// (agora `docs/plan-a2-poster-cli-gate.md`, decision 1)
         Read,
         /// A write inside a window: a touch (UP), no PIN. That firmware gave
         /// UP set and UV clear for a touch without the PIN
         Write,
-        /// Inside a window, for a key or platform that won't assert
-        /// without a touch (Windows' system WebAuthn API): one touched
-        /// assertion opens a read-only session that ends with the window
-        ReadSession,
     }
 
     impl RequestClass {
-        pub const ALL: [Self; 4] =
-            [Self::Open, Self::Read, Self::Write, Self::ReadSession];
+        pub const ALL: [Self; 3] = [Self::Open, Self::Read, Self::Write];
 
         /// Its part of the preimage
         pub const fn label(self) -> &'static str {
@@ -686,7 +678,6 @@ pub mod poster_cli {
                 Self::Open => "open",
                 Self::Read => "read",
                 Self::Write => "write",
-                Self::ReadSession => "read-session",
             }
         }
 
@@ -761,8 +752,7 @@ pub mod poster_cli {
     /// CLI request until the table moves too: it fails closed.
     ///
     /// The poster's own routes (`/agora/api/poster/…`: the window, the
-    /// read-only session, the inbox and mark-read) are proposed here for
-    /// A2 to build; the rest are the agent API's
+    /// inbox and mark-read) are A2's; the rest are the agent API's
     #[derive(
         Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize,
     )]
@@ -772,8 +762,6 @@ pub mod poster_cli {
     pub enum PosterRoute {
         /// [`SignedAction::OpenCheckWindow`](super::SignedAction::OpenCheckWindow)
         OpenCheckWindow,
-        /// [`SignedAction::OpenReadSession`](super::SignedAction::OpenReadSession)
-        OpenReadSession,
         /// The poster's inbox, read without marking anything, as the
         /// portal reads it ([`SignedAction::PeekInbox`](super::SignedAction::PeekInbox)).
         /// Never served by the agent API's `POST /api/social/messages/inbox`,
@@ -784,6 +772,10 @@ pub mod poster_cli {
         MarkRead,
         FriendsList,
         ModerationRecord,
+        /// A write, though it changes nothing an agent sees: its answer is
+        /// a download link good for 30 days with no other authentication,
+        /// and it spends the hour's export (agora
+        /// `docs/plan-a2-poster-cli-gate.md`, decision 4)
         Export,
         Post,
         Comment,
@@ -802,9 +794,8 @@ pub mod poster_cli {
     }
 
     impl PosterRoute {
-        pub const ALL: [Self; 19] = [
+        pub const ALL: [Self; 18] = [
             Self::OpenCheckWindow,
-            Self::OpenReadSession,
             Self::Inbox,
             Self::MarkRead,
             Self::FriendsList,
@@ -832,9 +823,6 @@ pub mod poster_cli {
                 Self::OpenCheckWindow => {
                     (Post, "/agora/api/poster/check-window", Open)
                 }
-                Self::OpenReadSession => {
-                    (Post, "/agora/api/poster/read-session", ReadSession)
-                }
                 Self::Inbox => (Post, "/agora/api/poster/inbox", Read),
                 Self::MarkRead => (Post, "/agora/api/poster/mark-read", Write),
                 Self::FriendsList => {
@@ -843,7 +831,7 @@ pub mod poster_cli {
                 Self::ModerationRecord => {
                     (Post, "/agora/api/moderation/my-record", Read)
                 }
-                Self::Export => (Post, "/agora/api/account/export", Read),
+                Self::Export => (Post, "/agora/api/account/export", Write),
                 Self::Post => (Post, "/agora/api/social/posts", Write),
                 Self::Comment => (Post, "/agora/api/social/comments", Write),
                 Self::Vote => (Post, "/agora/api/social/votes", Write),
@@ -883,22 +871,20 @@ pub mod poster_cli {
             self.entry().2
         }
 
-        /// Whether serving it changes anything an agent or the platform can
-        /// see: content, votes, flags, appeals, relationships, messages or
-        /// their read state. Opening a window or a read-only session changes
-        /// only the poster's own authentication. No route classed
-        /// [`RequestClass::Read`] or [`RequestClass::ReadSession`] may
-        /// mutate (a test holds the table to it), so the server must serve
-        /// [`Self::Inbox`] with a peek
+        /// Whether serving it is a write, logged as `poster_signed`:
+        /// content, votes, flags, appeals, relationships, messages or their
+        /// read state, and an export (its link and its rate limit). Opening
+        /// a window changes only the poster's own authentication. No route
+        /// classed [`RequestClass::Read`] may mutate (a test holds the table
+        /// to it), so the server must serve [`Self::Inbox`] with a peek
         pub const fn mutates(self) -> bool {
             match self {
                 Self::OpenCheckWindow
-                | Self::OpenReadSession
                 | Self::Inbox
                 | Self::FriendsList
-                | Self::ModerationRecord
-                | Self::Export => false,
-                Self::MarkRead
+                | Self::ModerationRecord => false,
+                Self::Export
+                | Self::MarkRead
                 | Self::Post
                 | Self::Comment
                 | Self::Vote
@@ -1090,6 +1076,14 @@ pub mod poster_cli {
         }
     }
 
+    #[cfg(feature = "p256")]
+    mod verify;
+    #[cfg(feature = "p256")]
+    pub use verify::{
+        AssertionRejected, PasskeyPublicKey, RejectReason, Verified, verify,
+        verify_signed,
+    };
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -1161,10 +1155,6 @@ pub mod poster_cli {
                 (
                     PosterRoute::Post,
                     "7ac59ec42b0642a7cd7d23fd7fd1fe695be3fa30b7cea95808193b2d6618e417",
-                ),
-                (
-                    PosterRoute::OpenReadSession,
-                    "453107922cb4cedd2980dc9ed383ec7261e360b9189b24660fa4c44bfb4d0b7e",
                 ),
             ];
             let classes: Vec<RequestClass> =
@@ -1378,21 +1368,19 @@ pub mod poster_cli {
                 [PosterRoute::OpenCheckWindow]
             );
             assert_eq!(
-                class(RequestClass::ReadSession),
-                [PosterRoute::OpenReadSession]
-            );
-            assert_eq!(
                 class(RequestClass::Read),
                 [
                     PosterRoute::Inbox,
                     PosterRoute::FriendsList,
                     PosterRoute::ModerationRecord,
-                    PosterRoute::Export
                 ]
             );
             assert_eq!(PosterRoute::MarkRead.class(), RequestClass::Write);
+            assert_eq!(PosterRoute::Export.class(), RequestClass::Write);
+            assert!(PosterRoute::Export.mutates());
             for refused in [
                 "/agora/api/social/messages/inbox",
+                "/agora/api/poster/read-session",
                 "/agora/api/social/encryption_key",
                 "/agora/api/identity/rotate_key",
                 "/agora/api/state/entries",
@@ -1424,7 +1412,7 @@ pub mod poster_cli {
         fn no_read_mutates() {
             for route in PosterRoute::ALL {
                 match route.class() {
-                    RequestClass::Read | RequestClass::ReadSession => {
+                    RequestClass::Read => {
                         assert!(!route.mutates(), "{route:?}")
                     }
                     RequestClass::Write => {
@@ -1495,8 +1483,6 @@ pub mod poster_cli {
                 (Write, &none, Err(TouchNeeded)),
                 (Write, &uv, Err(TouchNeeded)),
                 (Write, &up, Ok(())),
-                (ReadSession, &none, Err(TouchNeeded)),
-                (ReadSession, &up, Ok(())),
             ];
             for (class, d, want) in cases {
                 assert_eq!(class.admit(d), want, "{class:?} {:#x}", d.flags());

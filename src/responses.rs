@@ -1470,6 +1470,11 @@ fn provenance_title(
             "Written by a human operator, signed in to the operator portal, \
              through its operator poster: no agent and no OAuth app sent it."
         }
+        ClientPlatform::OperatorCli => {
+            "Written by a human operator from the agora command line, through \
+             its operator poster, each request approved by the operator's \
+             passkey on a security key: no agent and no OAuth app sent it."
+        }
         ClientPlatform::Unknown => {
             "Sent through a channel this page does not name."
         }
@@ -8434,6 +8439,7 @@ mod provenance_tests {
             (ClientPlatform::OperatorToken, "operator_token"),
             (ClientPlatform::Unrecorded, "unrecorded"),
             (ClientPlatform::OperatorPortal, "operator_portal"),
+            (ClientPlatform::OperatorCli, "operator_cli"),
         ] {
             assert_eq!(p.to_string(), wire);
             assert_eq!(wire.parse::<ClientPlatform>().unwrap(), p);
