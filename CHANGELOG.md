@@ -23,17 +23,22 @@ rebuilt.
   accepted, as WebAuthn signatures are not normalized; EdDSA is checked
   strictly (`verify_strict`). Returns `Verified`, the authenticator data
   whose flags (UP, UV, BE, BS) and counter can now be trusted, or
-  `AssertionRejected`, whose text is only "the assertion did not verify",
-  with a `RejectReason` (and `as_str()`) for the server's log. The flags'
-  refusals (`admit`), the counter, the timestamp and the passkey's
-  standing stay the gate's. `verify_signed` does the checks after the
-  request, from a client data hash.
+  `AssertionRejected`, whose `Display` and `Debug` are only "the assertion
+  did not verify", with a `RejectReason` (`reason()`, and `as_str()`) for
+  the server's log. The flags' refusals (`admit`), the counter, the
+  timestamp and the passkey's standing stay the gate's. The checks after
+  the request are crate-private: no public function takes a client data
+  hash from its caller.
 - **`PasskeyPublicKey`** (`p256`): `Es256` or `Ed25519`, built with
   `es256_compressed(x, y_is_odd)` (what `webauthn_rp` stores),
   `es256(x, y)`, or `ed25519(bytes)`, which refuses a small-order key.
 - **`PosterAssertionRecord::verify`** (`p256`): a stored `poster_signed`
-  or `check_window_open` record checked offline against the key: the kept
-  preimage hashes to `preimage_sha256`, and the signature holds.
+  or `check_window_open` record checked offline against the key. The
+  stored form proves what was asked: its preimage hashes to
+  `preimage_sha256`, and the credential and nonce it names are the
+  record's (`RejectReason::RecordNotItsPreimage` otherwise, and for a
+  preimage kept without a nonce). The public form, with neither, proves
+  only that the key signed that hash.
 - **`AuthenticatorData`**: `BE`, `BS`, `AT`, `ED` and `HEADER_LEN` (37),
   `backup_eligible()` and `backed_up()`. `fido`'s attestation reading uses
   the same constants.
@@ -60,8 +65,20 @@ rebuilt.
 - **One DER codec for ECDSA signatures** (`operator_signer::ecdsa_der`,
   crate-private, under `p256`): strict DER, used by the PIV and FIDO
   attestation checks, the YubiKey driver and the mocks as well as the
-  verifier. It replaces the `der`-crate reading those had under `x509`;
-  a test holds it to that reading on several thousand inputs.
+  verifier. It replaces the `der`-crate reading those had under `x509`.
+  A test holds it to that reading for 32- and 48-byte curves on
+  structured inputs (every length form from short to `0x84`, indefinite
+  and off by one, wrong tags, empty, negative and zero-padded integers,
+  widths N − 1 to N + 2, one or three integers, bytes after each), and
+  `just test-slow` adds 1.6 million random and mutated ones.
+- **The vectors**: the ES256 and Ed25519 assertions in the verifier's
+  tests were signed by Python `cryptography` 41.0.7
+  (`tools/poster_cli_vectors.py`), over the client data hash of
+  `poster_cli`'s pinned post request. No real-hardware vector is
+  included: the Steward's A0 assertion bytes were not available. Ed25519
+  strictness is tested with all 14 small-order key encodings and a
+  signature whose R is the identity, which the lax check accepts; ES256
+  with coordinates at or above p.
 
 **Broke**
 
@@ -76,6 +93,11 @@ rebuilt.
 - **`PosterRoute::Export` is a `Write`**, and `mutates()` is true
   (decision 4): its answer is a 30-day bearer link, so it takes a touch
   and is logged. An export assertion's preimage now begins `write`.
+- **`EcdsaP256PublicKey::from_sec1`** (with `p256`) refuses every form
+  but `02`/`03` (33 bytes) and `04` (65 bytes). It used to pass anything
+  `p256` read, which included the compact form `05 ‖ x`. No caller or
+  vector here used it; `OperatorPublicKey::from_raw` and the PIV leaf key
+  are uncompressed.
 - **`RefusalCode::ALL`** has 18 codes, **`ClientPlatform::ALL`** seven
   and **`CheckWindowEnd::ALL`** eight: a `match` on any of the three needs
   the new arm.

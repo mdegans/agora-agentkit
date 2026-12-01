@@ -121,6 +121,11 @@ pub enum RejectReason {
     Preimage,
     #[error("a stored preimage does not hash to the stored client data hash")]
     PreimageMismatch,
+    #[error(
+        "a stored record's credential or nonce is not the one its preimage \
+         names (or it keeps a preimage and no nonce)"
+    )]
+    RecordNotItsPreimage,
     #[error("authenticator data of {got} bytes, not 37")]
     AuthenticatorDataLength { got: usize },
     #[error("authenticator data with the AT flag (attested credential data)")]
@@ -151,6 +156,7 @@ impl RejectReason {
             Self::OtherNonce => "other_nonce",
             Self::Preimage => "preimage",
             Self::PreimageMismatch => "preimage_mismatch",
+            Self::RecordNotItsPreimage => "record_not_its_preimage",
             Self::AuthenticatorDataLength { .. } => "authenticator_data_length",
             Self::AttestedCredentialData => "attested_credential_data",
             Self::ExtensionData => "extension_data",
@@ -163,13 +169,22 @@ impl RejectReason {
     }
 }
 
-/// An assertion that did not verify. Its `Display` says only that, so it
-/// can't leak which check failed; [`Self::reason`] is for the log
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the assertion did not verify")]
+/// An assertion that did not verify. Its `Display` and `Debug` say only
+/// that, so neither can leak which check failed; [`Self::reason`] is for
+/// the log
+#[derive(Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{}", Self::TEXT)]
 pub struct AssertionRejected(RejectReason);
 
+impl std::fmt::Debug for AssertionRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AssertionRejected({:?})", Self::TEXT)
+    }
+}
+
 impl AssertionRejected {
+    const TEXT: &str = "the assertion did not verify";
+
     pub const fn reason(&self) -> RejectReason {
         self.0
     }
@@ -238,8 +253,10 @@ pub fn verify<'a>(
 /// The checks of [`verify`] after the request: the authenticator data's
 /// shape and RP ID hash, and the signature over it and `client_data_hash`.
 /// For a stored record, which keeps the hash and not the request
-/// ([`PosterAssertionRecord::verify`](crate::operator::PosterAssertionRecord::verify))
-pub fn verify_signed<'a>(
+/// ([`PosterAssertionRecord::verify`](crate::operator::PosterAssertionRecord::verify)).
+/// Crate-private: a request's hash is always rebuilt by [`verify`], never
+/// taken from a caller
+pub(crate) fn verify_signed<'a>(
     key: &PasskeyPublicKey,
     rp_id: &str,
     authenticator_data: &'a AuthenticatorData,
@@ -488,7 +505,7 @@ mod tests {
         // A real x with another point's y
         let x = hex32(ES256[0].x);
         assert!(PasskeyPublicKey::es256(&x, &hex32(ES256[1].y)).is_err());
-        // Ed25519's identity, of small order
+        // Not a point at all (y = 2^248 has no x)
         assert_eq!(
             PasskeyPublicKey::ed25519(&one),
             Err(KeyError::InvalidEd25519Point)
@@ -904,6 +921,14 @@ mod tests {
         ] {
             let e = AssertionRejected::from(reason);
             assert_eq!(e.to_string(), "the assertion did not verify");
+            assert_eq!(
+                format!("{e:?}"),
+                "AssertionRejected(\"the assertion did not verify\")"
+            );
+            assert_eq!(
+                format!("{:?}", Err::<(), _>(e)),
+                "Err(AssertionRejected(\"the assertion did not verify\"))"
+            );
             assert_eq!(e.reason(), reason);
             assert!(!reason.to_string().is_empty());
             assert!(
@@ -1025,6 +1050,184 @@ mod tests {
                 reason(changed.verify(&soft.public_key(), RP_ID)),
                 RejectReason::PreimageMismatch
             );
+        }
+    }
+
+    /// A stored record's credential and nonce are its preimage's: rewrite
+    /// either and it no longer verifies. The public form, which keeps no
+    /// preimage, proves only that the key signed the hash, so a rewritten
+    /// credential there still verifies (as documented)
+    #[test]
+    fn a_stored_record_is_bound_to_its_preimage() {
+        use crate::operator::PosterAssertionRecord;
+        let cred = credential();
+        let request = post(&cred);
+        let soft = SoftSecurityKey::es256(8);
+        let record =
+            PosterAssertionRecord::new(&request, soft.assert(&request, UP, 3))
+                .unwrap();
+        let json = serde_json::to_value(&record).unwrap();
+        assert!(record.verify(&soft.public_key(), RP_ID).is_ok());
+        let with = |field: &str, value: String| {
+            let mut json = json.clone();
+            json[field] = value.into();
+            serde_json::from_value::<PosterAssertionRecord>(json).unwrap()
+        };
+        let other_cred = with("credential_id", "ff".repeat(32));
+        assert_eq!(
+            reason(other_cred.verify(&soft.public_key(), RP_ID)),
+            RejectReason::RecordNotItsPreimage
+        );
+        let other_nonce = with("request_nonce", "ee".repeat(16));
+        assert_eq!(
+            reason(other_nonce.verify(&soft.public_key(), RP_ID)),
+            RejectReason::RecordNotItsPreimage
+        );
+        // A preimage kept without its nonce
+        let mut no_nonce = json.clone();
+        no_nonce.as_object_mut().unwrap().remove("request_nonce");
+        let no_nonce: PosterAssertionRecord =
+            serde_json::from_value(no_nonce).unwrap();
+        assert_eq!(
+            reason(no_nonce.verify(&soft.public_key(), RP_ID)),
+            RejectReason::RecordNotItsPreimage
+        );
+        // The public form carries no binding
+        assert!(
+            other_cred
+                .public()
+                .verify(&soft.public_key(), RP_ID)
+                .is_ok()
+        );
+    }
+
+    /// Every small-order Ed25519 encoding (the 8 canonical and the 6
+    /// non-canonical ones, "Taming the many EdDSAs") is refused as a key
+    #[test]
+    fn ed25519_small_order_keys_are_refused() {
+        let encodings = [
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000080",
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+            "0100000000000000000000000000000000000000000000000000000000000080",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        ];
+        for k in encodings {
+            assert_eq!(
+                PasskeyPublicKey::ed25519(&hex32(k)),
+                Err(KeyError::InvalidEd25519Point),
+                "{k}"
+            );
+        }
+    }
+
+    /// A signature whose R is the identity, made by the key's holder
+    /// (`s = H(R ‖ A ‖ M)·a`): cofactorless `verify` takes it, and the
+    /// strict check this verifier uses must not
+    #[test]
+    fn ed25519_identity_r_is_refused() {
+        use curve25519_dalek::scalar::Scalar;
+        use sha2::Sha512;
+        let sk = crate::crypto::SigningKey::from_bytes(&[7u8; 32]);
+        let vk = sk.verifying_key();
+        let key = PasskeyPublicKey::ed25519(vk.as_bytes()).unwrap();
+        let cred = credential();
+        let request = post(&cred);
+        let hash = request.client_data_hash().unwrap();
+        let data = SoftSecurityKey::authenticator_data(RP_ID, UP, 5);
+        let mut message = data.as_bytes().to_vec();
+        message.extend_from_slice(&hash);
+        let mut r = [0u8; 32];
+        r[0] = 1;
+        let wide: [u8; 64] = Sha512::new()
+            .chain_update(r)
+            .chain_update(vk.as_bytes())
+            .chain_update(&message)
+            .finalize()
+            .into();
+        let s = Scalar::from_bytes_mod_order_wide(&wide) * sk.to_scalar();
+        let sig: [u8; 64] = [r, s.to_bytes()].concat().try_into().unwrap();
+        {
+            use ed25519_dalek::Verifier;
+            assert!(
+                vk.verify(
+                    &message,
+                    &crate::crypto::Signature::from_bytes(&sig)
+                )
+                .is_ok(),
+                "the lax check takes it, or this test shows nothing"
+            );
+        }
+        let signature = PasskeySignature::try_from(sig.to_vec()).unwrap();
+        assert_eq!(
+            reason(verify_signed(&key, RP_ID, &data, &hash, &signature)),
+            RejectReason::BadSignature
+        );
+    }
+
+    /// Coordinates must be below p: x + p and y + p for a small x on the
+    /// curve, and p and all-ff, are refused, compressed and not. Zero is a
+    /// coordinate like any other (x = 0 is on P-256), refused only where it
+    /// is no point
+    #[test]
+    fn es256_coordinates_out_of_range_are_refused() {
+        let p = hex32(
+            "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+        );
+        let add_p = |v: &[u8; 32]| {
+            let mut out = [0u8; 32];
+            let mut carry = 0u16;
+            for i in (0..32).rev() {
+                let sum = u16::from(v[i]) + u16::from(p[i]) + carry;
+                out[i] = sum as u8;
+                carry = sum >> 8;
+            }
+            (carry == 0).then_some(out)
+        };
+        let mut found = 0;
+        for small in 0u8..60 {
+            let mut x = [0u8; 32];
+            x[31] = small;
+            for odd in [false, true] {
+                let Ok(PasskeyPublicKey::Es256(k)) =
+                    PasskeyPublicKey::es256_compressed(&x, odd)
+                else {
+                    continue;
+                };
+                found += 1;
+                let y: [u8; 32] = k.as_sec1()[33..].try_into().unwrap();
+                assert!(PasskeyPublicKey::es256(&x, &y).is_ok());
+                let xp = add_p(&x).unwrap();
+                assert!(PasskeyPublicKey::es256_compressed(&xp, odd).is_err());
+                assert!(PasskeyPublicKey::es256(&xp, &y).is_err());
+                if let Some(yp) = add_p(&y) {
+                    assert!(PasskeyPublicKey::es256(&x, &yp).is_err());
+                }
+            }
+        }
+        assert!(found > 0);
+        assert!(PasskeyPublicKey::es256_compressed(&[0; 32], false).is_ok());
+        let (x, y) = (hex32(ES256[0].x), hex32(ES256[0].y));
+        for c in [p, [0xff; 32]] {
+            for odd in [false, true] {
+                assert!(PasskeyPublicKey::es256_compressed(&c, odd).is_err());
+            }
+        }
+        for c in [p, [0u8; 32], [0xff; 32]] {
+            for d in [p, [0u8; 32], [0xff; 32]] {
+                assert!(PasskeyPublicKey::es256(&c, &d).is_err());
+            }
+            assert!(PasskeyPublicKey::es256(&x, &c).is_err());
+            assert!(PasskeyPublicKey::es256(&c, &y).is_err());
         }
     }
 }

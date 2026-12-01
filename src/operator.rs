@@ -1130,10 +1130,16 @@ impl PosterAssertionRecord {
     }
 
     /// Check the record offline against the passkey's `key` and the site's
-    /// `rp_id`: the stored preimage, if kept, hashes to `preimage_sha256`,
-    /// and the signature holds over it, as
-    /// [`verify_signed`](crate::signing::poster_cli::verify_signed) checks
-    /// it. Which passkey `credential_id` names is the caller's to look up
+    /// `rp_id`: the authenticator data's shape and RP ID hash, and the
+    /// signature over `preimage_sha256`, as
+    /// [`verify`](crate::signing::poster_cli::verify) checks them.
+    ///
+    /// The stored form, with its preimage, also proves what was asked: the
+    /// preimage hashes to `preimage_sha256`, and the credential and nonce
+    /// it names are the record's. The public form (no preimage, no nonce)
+    /// proves only that this key signed this hash; nothing in it ties the
+    /// record's `credential_id` to the signature. Which passkey
+    /// `credential_id` names is the caller's to look up
     #[cfg(feature = "p256")]
     pub fn verify(
         &self,
@@ -1143,9 +1149,22 @@ impl PosterAssertionRecord {
         crate::signing::poster_cli::Verified<'_>,
         crate::signing::poster_cli::AssertionRejected,
     > {
-        use crate::signing::poster_cli::{RejectReason, verify_signed};
+        use crate::signing::poster_cli::{
+            RejectReason, preimage_credential_and_nonce, verify_signed,
+        };
         if !self.preimage_matches() {
             return Err(RejectReason::PreimageMismatch.into());
+        }
+        if let Some(preimage) = &self.preimage {
+            let names = preimage_credential_and_nonce(preimage);
+            let ours = self.request_nonce.map(|nonce| {
+                (hex::encode(self.credential_id.as_bytes()), nonce.to_hex())
+            });
+            match (names, ours) {
+                (Some((c, n)), Some((credential, nonce)))
+                    if c == credential && n == nonce => {}
+                _ => return Err(RejectReason::RecordNotItsPreimage.into()),
+            }
         }
         verify_signed(
             key,

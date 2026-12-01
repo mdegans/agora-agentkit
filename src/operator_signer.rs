@@ -119,11 +119,17 @@ pub const YUBIKEY_ED25519_MIN_FIRMWARE: FirmwareVersion =
 pub struct EcdsaP256PublicKey([u8; 65]);
 
 impl EcdsaP256PublicKey {
-    /// From SEC1 bytes, uncompressed (65 bytes) or, with the `p256`
-    /// feature, compressed (33 bytes).
+    /// From SEC1 bytes, uncompressed (65 bytes, `0x04`) or, with the
+    /// `p256` feature, compressed (33 bytes, `0x02` or `0x03`). Any other
+    /// form (the identity, `0x05`'s compact form, the hybrid `0x06` and
+    /// `0x07`) is refused (0.174).
     pub fn from_sec1(bytes: &[u8]) -> Result<Self, KeyError> {
         #[cfg(feature = "p256")]
         {
+            match (bytes.first(), bytes.len()) {
+                (Some(0x02 | 0x03), 33) | (Some(0x04), 65) => {}
+                _ => return Err(KeyError::InvalidP256Point),
+            }
             let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(bytes)
                 .map_err(|_| KeyError::InvalidP256Point)?;
             Ok(Self::from_p256(&key))
@@ -1352,6 +1358,37 @@ pub fn verify_enrolment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only SEC1's compressed (`02`, `03`) and uncompressed (`04`) forms:
+    /// the compact `05`, the hybrid `06` and `07`, and the identity are
+    /// refused (0.174)
+    #[cfg(feature = "p256")]
+    #[test]
+    fn from_sec1_takes_only_the_three_tags() {
+        let key = p256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
+        let point = key.verifying_key().to_sec1_point(false);
+        let sec1 = point.as_bytes();
+        let (x, y) = (&sec1[1..33], &sec1[33..]);
+        let odd = y[31] & 1 == 1;
+        let want = EcdsaP256PublicKey::from_sec1(sec1).unwrap();
+        let compressed = [&[if odd { 0x03 } else { 0x02 }][..], x].concat();
+        assert_eq!(EcdsaP256PublicKey::from_sec1(&compressed).unwrap(), want);
+        let hybrid = [&[if odd { 0x07 } else { 0x06 }][..], x, y].concat();
+        for refused in [
+            [&[0x05][..], x].concat(),
+            hybrid,
+            vec![0x00],
+            vec![],
+            [&[0x04][..], x].concat(),
+            [&[0x02][..], x, y].concat(),
+        ] {
+            assert_eq!(
+                EcdsaP256PublicKey::from_sec1(&refused),
+                Err(KeyError::InvalidP256Point),
+                "{refused:02x?}"
+            );
+        }
+    }
 
     #[test]
     fn an_enrolment_proof_verifies_with_its_own_key_only() {

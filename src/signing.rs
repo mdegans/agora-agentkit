@@ -1076,12 +1076,31 @@ pub mod poster_cli {
         }
     }
 
+    /// The credential and nonce parts (lowercase hex) of a
+    /// [`PosterCliRequest::preimage`], read back from a stored one; `None`
+    /// when it isn't one (another context, or not nine parts)
+    #[cfg(feature = "p256")]
+    pub(crate) fn preimage_credential_and_nonce(
+        preimage: &str,
+    ) -> Option<(&str, &str)> {
+        let context = std::str::from_utf8(CONTEXT).expect("ASCII");
+        let parts: Vec<&str> =
+            preimage.strip_prefix(context)?.split('\n').collect();
+        match parts[..] {
+            [_, _, _, _, _, _, credential, nonce, _] => {
+                Some((credential, nonce))
+            }
+            _ => None,
+        }
+    }
+
     #[cfg(feature = "p256")]
     mod verify;
     #[cfg(feature = "p256")]
+    pub(crate) use verify::verify_signed;
+    #[cfg(feature = "p256")]
     pub use verify::{
         AssertionRejected, PasskeyPublicKey, RejectReason, Verified, verify,
-        verify_signed,
     };
 
     #[cfg(test)]

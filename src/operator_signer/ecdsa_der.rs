@@ -203,70 +203,215 @@ mod tests {
         assert_eq!(ecdsa_from_der::<66>(&der).unwrap(), rs);
     }
 
-    /// The `der` crate's reading, which this replaced (0.174): the same
-    /// answer on every input tried
+    /// The `der` crate's reading, which this replaced (0.174)
+    #[cfg(feature = "x509")]
+    fn theirs<const N: usize>(der: &[u8]) -> Option<Vec<u8>> {
+        use x509_cert::der::Decode;
+        use x509_cert::der::asn1::Uint;
+        let integers = Vec::<Uint>::from_der(der).ok()?;
+        if integers.len() != 2 {
+            return None;
+        }
+        let mut bytes = vec![0u8; 2 * N];
+        for (half, integer) in bytes.chunks_mut(N).zip(&integers) {
+            let value = integer.as_bytes();
+            if value.len() > N {
+                return None;
+            }
+            half[N - value.len()..].copy_from_slice(value);
+        }
+        Some(bytes)
+    }
+
+    #[cfg(feature = "x509")]
+    /// The ways a length `len` is written: DER's own, then 0x81, 0x82,
+    /// 0x83 and 0x84 forms whether minimal or not, indefinite, and one off
+    /// either way
+    fn lengths(len: usize) -> Vec<Vec<u8>> {
+        let mut out = vec![if len < 0x80 {
+            vec![len as u8]
+        } else {
+            vec![0x81, len as u8]
+        }];
+        if len < 0x100 {
+            out.push(vec![0x81, len as u8]);
+        }
+        out.push(vec![0x82, (len >> 8) as u8, len as u8]);
+        out.push(vec![0x83, 0, (len >> 8) as u8, len as u8]);
+        out.push(vec![0x84, 0, 0, (len >> 8) as u8, len as u8]);
+        out.push(vec![0x80]);
+        if len + 1 < 0x80 {
+            out.push(vec![len as u8 + 1]);
+        }
+        if (1..=0x80).contains(&len) {
+            out.push(vec![len as u8 - 1]);
+        }
+        out
+    }
+
+    #[cfg(feature = "x509")]
+    fn tlv_with(tag: u8, len: &[u8], value: &[u8]) -> Vec<u8> {
+        [&[tag][..], len, value].concat()
+    }
+
+    #[cfg(feature = "x509")]
+    /// Integers worth trying for an `N`-byte curve: empty, zero, minimal
+    /// and padded, negative, and widths `N - 1` to `N + 2` with each kind
+    /// of top byte
+    fn integers<const N: usize>() -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = vec![
+            vec![],
+            vec![0],
+            vec![0, 0],
+            vec![1],
+            vec![0x7f],
+            vec![0x80],
+            vec![0xff],
+            vec![0, 1],
+            vec![0, 0x7f],
+            vec![0, 0x80],
+            vec![0, 0, 0x80],
+        ];
+        for len in [N - 1, N, N + 1, N + 2] {
+            for top in [0x00u8, 0x01, 0x7f, 0x80, 0xff] {
+                for second in [0x00u8, 0x7f, 0x80] {
+                    let mut i = vec![0x5a; len];
+                    i[0] = top;
+                    i[1] = second;
+                    out.push(i);
+                }
+            }
+        }
+        out
+    }
+
+    /// Structured inputs, every one read the same as the `der` crate reads
+    /// it: lengths in every form for the sequence and each integer, wrong
+    /// tags, odd integers, one or three of them, and bytes after each
+    /// integer and after the sequence. Returns how many were tried and how
+    /// many accepted
+    #[cfg(feature = "x509")]
+    fn structured<const N: usize>() -> (usize, usize) {
+        let (mut tried, mut accepted) = (0, 0);
+        let mut check = |der: &[u8]| {
+            let ours = ecdsa_from_der::<N>(der);
+            assert_eq!(ours, theirs::<N>(der), "N = {N}: {der:02x?}");
+            tried += 1;
+            accepted += usize::from(ours.is_some());
+        };
+        let ints = integers::<N>();
+        let plain = |i: &[u8]| tlv_with(INTEGER, &lengths(i.len())[0], i);
+        // Every pair, in DER's own lengths, with what can go around it
+        for r in &ints {
+            for s in &ints {
+                let body = [plain(r), plain(s)].concat();
+                for inner in [&[][..], &[0], &[0x02, 0x01, 0x01], &[0x05, 0x00]]
+                {
+                    let body = [&body[..], inner].concat();
+                    for tag in [SEQUENCE, 0x31, 0x10, 0xb0] {
+                        let der = tlv_with(tag, &lengths(body.len())[0], &body);
+                        check(&der);
+                        check(&der[..der.len() - 1]);
+                        check(&[&der[..], &[0]].concat());
+                        check(&[&der[..], &[0, 0]].concat());
+                    }
+                }
+            }
+            // One integer, three
+            check(&tlv_with(SEQUENCE, &lengths(r.len() + 2)[0], &plain(r)));
+            let three = [plain(r), plain(r), plain(r)].concat();
+            check(&tlv_with(SEQUENCE, &lengths(three.len())[0], &three));
+        }
+        // Every length form, on the sequence and on each integer, for a
+        // few pairs; and other tags on the integers
+        let some = [&ints[3], &ints[9], &ints[12], &ints[ints.len() - 8]];
+        for r in some {
+            for s in some {
+                for rl in lengths(r.len()) {
+                    for sl in lengths(s.len()) {
+                        for rtag in [INTEGER, 0x22, 0x82, 0x03] {
+                            let body = [
+                                tlv_with(rtag, &rl, r),
+                                tlv_with(INTEGER, &sl, s),
+                            ]
+                            .concat();
+                            for ql in lengths(body.len()) {
+                                check(&tlv_with(SEQUENCE, &ql, &body));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (tried, accepted)
+    }
+
     #[cfg(feature = "x509")]
     #[test]
     fn agrees_with_the_der_crate() {
-        fn theirs<const N: usize>(der: &[u8]) -> Option<Vec<u8>> {
-            use x509_cert::der::Decode;
-            use x509_cert::der::asn1::Uint;
-            let integers = Vec::<Uint>::from_der(der).ok()?;
-            if integers.len() != 2 {
-                return None;
-            }
-            let mut bytes = vec![0u8; 2 * N];
-            for (half, integer) in bytes.chunks_mut(N).zip(&integers) {
-                let value = integer.as_bytes();
-                if value.len() > N {
-                    return None;
-                }
-                half[N - value.len()..].copy_from_slice(value);
-            }
-            Some(bytes)
-        }
-        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let (tried, accepted) = structured::<32>();
+        assert!(tried > 50_000 && accepted > 100, "{tried} {accepted}");
+        let (tried, accepted) = structured::<48>();
+        assert!(tried > 50_000 && accepted > 100, "{tried} {accepted}");
+    }
+
+    /// Random signatures and mutations of them, many: `just test-slow`
+    #[cfg(feature = "x509")]
+    #[test]
+    #[ignore = "slow: run by `just test-slow`"]
+    fn agrees_with_the_der_crate_at_random() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = move || {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
             state
         };
-        let mut seeds = Vec::new();
-        for len in [1usize, 2, 31, 32, 33] {
-            for top in [0x00u8, 0x01, 0x7f, 0x80, 0xff] {
-                let mut half = vec![0x5a; len];
-                half[0] = top;
-                seeds.push(half);
-            }
-        }
-        let mut checked = 0;
-        for r in &seeds {
-            for s in &seeds {
-                let mut body = vec![0x02, r.len() as u8];
-                body.extend(r);
-                body.extend([0x02, s.len() as u8]);
-                body.extend(s);
-                let mut der = vec![0x30, body.len() as u8];
-                der.extend(&body);
-                assert_eq!(ecdsa_from_der::<32>(&der), theirs::<32>(&der));
-                // Mutate a byte or the length, many ways
-                for _ in 0..8 {
-                    let mut bad = der.clone();
-                    let at = (next() as usize) % bad.len();
-                    bad[at] = next() as u8;
-                    if next() % 4 == 0 {
-                        bad.truncate((next() as usize) % bad.len());
+        for _ in 0..400_000 {
+            let n = if next() % 2 == 0 { 32 } else { 48 };
+            let mut integer = || {
+                let len = match next() % 6 {
+                    0 => n - 1,
+                    1 => n + 1,
+                    2 => (next() % 4) as usize,
+                    _ => n,
+                };
+                let mut v: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+                if let Some(first) = v.first_mut() {
+                    match next() % 4 {
+                        0 => *first = 0,
+                        1 => *first |= 0x80,
+                        2 => *first &= 0x7f,
+                        _ => {}
                     }
-                    assert_eq!(
-                        ecdsa_from_der::<32>(&bad),
-                        theirs::<32>(&bad),
-                        "{bad:02x?}"
-                    );
-                    checked += 1;
+                }
+                v
+            };
+            let (r, s) = (integer(), integer());
+            let body = [
+                tlv_with(INTEGER, &lengths(r.len())[0], &r),
+                tlv_with(INTEGER, &lengths(s.len())[0], &s),
+            ]
+            .concat();
+            let der = tlv_with(SEQUENCE, &lengths(body.len())[0], &body);
+            for changes in 0..4 {
+                let mut bad = der.clone();
+                for _ in 0..changes {
+                    let at = (next() as usize) % bad.len();
+                    bad[at] = match next() % 4 {
+                        0 => next() as u8,
+                        1 => bad[at].wrapping_add(1),
+                        2 => bad[at].wrapping_sub(1),
+                        _ => [0, 0x80, 0x81, 0x82, 0x02, 0x30, 0x7f, 0xff]
+                            [(next() % 8) as usize],
+                    };
+                }
+                if n == 32 {
+                    assert_eq!(ecdsa_from_der::<32>(&bad), theirs::<32>(&bad));
+                } else {
+                    assert_eq!(ecdsa_from_der::<48>(&bad), theirs::<48>(&bad));
                 }
             }
         }
-        assert!(checked > 4000);
     }
 }
