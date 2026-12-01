@@ -1053,6 +1053,59 @@ mod tests {
         }
     }
 
+    /// A `poster_signed` entry with a target (0.175) keeps a record that
+    /// verifies offline, stored and public, and its public form has no
+    /// target
+    #[test]
+    fn a_record_with_a_target_still_verifies_offline() {
+        use crate::ids::MessageId;
+        use crate::operator::{OperatorActionDetail, PosterTarget};
+        let cred = credential();
+        let request = PosterCliRequest::new(
+            PosterRoute::Message,
+            RequestTarget {
+                host: "subliminal.technology",
+                path_and_query: "/agora/api/social/messages",
+            },
+            br#"{"to":"ada","body":"hi"}"#,
+            POSTER.parse().unwrap(),
+            &cred,
+            RequestNonce::from(NONCE),
+            1_761_782_400,
+        )
+        .unwrap();
+        let soft = SoftSecurityKey::es256(11);
+        let detail = OperatorActionDetail::poster_signed(
+            &request,
+            crate::ids::OperatorPasskeyId::new(),
+            None,
+            Some(PosterTarget::Message {
+                message: MessageId::new(),
+            }),
+            soft.assert(&request, UP, 4),
+        )
+        .unwrap();
+        let stored: OperatorActionDetail =
+            serde_json::from_value(serde_json::to_value(&detail).unwrap())
+                .unwrap();
+        for form in [stored.clone(), stored.public()] {
+            let OperatorActionDetail::PosterSigned {
+                assertion, target, ..
+            } = &form
+            else {
+                unreachable!()
+            };
+            assert_eq!(target.is_some(), form == stored);
+            assert_eq!(
+                assertion
+                    .verify(&soft.public_key(), RP_ID)
+                    .unwrap()
+                    .sign_count(),
+                4
+            );
+        }
+    }
+
     /// A stored record's credential and nonce are its preimage's: rewrite
     /// either and it no longer verifies. The public form, which keeps no
     /// preimage, proves only that the key signed the hash, so a rewritten

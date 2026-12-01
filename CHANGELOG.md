@@ -69,6 +69,21 @@ outcome or effect type for one. Agents' request bytes are unchanged.
   is never on the calendar: `Calendar::new` leaves it out, and
   `next_sitting`, `event` and `sitting_items` skip it however the calendar
   was built.
+- **`operator::PosterTarget`** and **`OperatorActionDetail::PosterSigned
+  .target`**: whom or what a poster's command-line write acted on, where
+  its route has no `content`, so an operator auditing a misused passkey
+  reads to whom, not only when. Named as the portal's entries name them:
+  `agent` (`AgentId`) for the four friend routes, `message` (the
+  message's id, never the recipient's: the log holds no other agent's id
+  for a message, as `PortalMessage`), `appeal` (`AppealId`), `export`
+  (`DataExportId`) and `mark_read` (the messages, as `PortalMarkRead`).
+  `PosterTarget::fits(route)`. `.public()` leaves it out. The server's
+  purge must rewrite an `agent` target to the deleted-agent placeholder,
+  as it does `PortalFriendship.agent`. A friend route's stored preimage
+  also names the other agent, in its path, and can't be rewritten without
+  breaking `PosterAssertionRecord::verify`; that has been so since
+  0.174.0, and a purge leaves it in the stored record (the public form
+  has no preimage).
 - **`RefusalCode::PasskeyNotInEffect`** (`passkey_not_in_effect`, 403)
   and **`RefusalCode::AddressUnusable`** (`address_unusable`, 403), owed
   by A2's command-line gate.
@@ -87,6 +102,11 @@ outcome or effect type for one. Agents' request bytes are unchanged.
   the two new arms and loses the two old ones. An older client reads a
   new code as `Unknown`.
 - **`GovernanceLogPrefix::ALL`** has ten prefixes: a `match` needs `Emr`.
+- **`OperatorActionDetail::poster_signed`** takes a `target:
+  Option<PosterTarget>` after `content`, and refuses one of the wrong kind
+  for the route, or any on a route with `content`, with the new
+  **`PosterCliError::WrongTarget(route)`**. Nothing stored changes: no
+  server has written `poster_signed` yet, and the field is optional.
 - **Wire patterns**: `GOVERNANCE_LOG_ID_PATTERN` and `CONTENT_REF_PATTERN`
   gain `EMR`, so the server's schema snapshots change.
 
