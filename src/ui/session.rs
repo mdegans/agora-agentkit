@@ -309,6 +309,7 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
         | RefusalCode::PasskeySynced
         | RefusalCode::TouchNeeded
         | RefusalCode::VerificationNeeded
+        | RefusalCode::AssertionSpent
         | RefusalCode::OwnOperatorAgent
         | RefusalCode::NoPasskey
         | RefusalCode::IdenticalComment
@@ -1669,6 +1670,11 @@ pub fn no_window_words(why: Option<NoWindow>) -> &'static str {
                 "Agora ended the passkey check for this session as a precaution \
                  (its stored times were ahead of Agora's clock)"
             }
+            // Only a command-line window is replaced today; worded for any
+            CheckWindowEnd::Replaced => {
+                "the passkey check for this session was replaced by a newer \
+                 one opened with the same passkey"
+            }
         },
         Some(NoWindow::AddressUnusable) => {
             "this connection doesn't tell Agora which network you're on, so no \
@@ -1704,7 +1710,8 @@ pub fn no_window_next(why: Option<NoWindow>) -> &'static str {
                 | CheckWindowEnd::Absolute
                 | CheckWindowEnd::Address
                 | CheckWindowEnd::Suspended
-                | CheckWindowEnd::Frozen,
+                | CheckWindowEnd::Frozen
+                | CheckWindowEnd::Replaced,
         }) => {
             "Confirm with your passkey to carry on here; your drafts are \
                kept."

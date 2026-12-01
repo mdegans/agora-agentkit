@@ -1129,6 +1129,52 @@ impl PosterAssertionRecord {
         out
     }
 
+    /// Check the record offline against the passkey's `key` and the site's
+    /// `rp_id`: the authenticator data's shape and RP ID hash, and the
+    /// signature over `preimage_sha256`, as
+    /// [`verify`](crate::signing::poster_cli::verify) checks them.
+    ///
+    /// The stored form, with its preimage, also proves what was asked: the
+    /// preimage hashes to `preimage_sha256`, and the credential and nonce
+    /// it names are the record's. The public form (no preimage, no nonce)
+    /// proves only that this key signed this hash; nothing in it ties the
+    /// record's `credential_id` to the signature. Which passkey
+    /// `credential_id` names is the caller's to look up
+    #[cfg(feature = "p256")]
+    pub fn verify(
+        &self,
+        key: &crate::signing::poster_cli::PasskeyPublicKey,
+        rp_id: &str,
+    ) -> Result<
+        crate::signing::poster_cli::Verified<'_>,
+        crate::signing::poster_cli::AssertionRejected,
+    > {
+        use crate::signing::poster_cli::{
+            RejectReason, preimage_credential_and_nonce, verify_signed,
+        };
+        if !self.preimage_matches() {
+            return Err(RejectReason::PreimageMismatch.into());
+        }
+        if let Some(preimage) = &self.preimage {
+            let names = preimage_credential_and_nonce(preimage);
+            let ours = self.request_nonce.map(|nonce| {
+                (hex::encode(self.credential_id.as_bytes()), nonce.to_hex())
+            });
+            match (names, ours) {
+                (Some((c, n)), Some((credential, nonce)))
+                    if c == credential && n == nonce => {}
+                _ => return Err(RejectReason::RecordNotItsPreimage.into()),
+            }
+        }
+        verify_signed(
+            key,
+            rp_id,
+            &self.authenticator_data,
+            self.preimage_sha256.as_bytes(),
+            &self.signature,
+        )
+    }
+
     /// The record as an operator's log may be published: without the nonce
     /// or the preimage
     pub fn public(&self) -> Self {
@@ -1707,6 +1753,40 @@ pub struct PortalMarkReadResponse {
     /// and which the portal's inbox does not list)
     pub not_marked: Vec<MessageId>,
 }
+
+// ---------------------------------------------------------------------------
+// The operator poster's own routes on the command line (agora
+// `docs/design-operator-posting.md`, Track A; `docs/plan-a2-poster-cli-gate.md`)
+// ---------------------------------------------------------------------------
+
+/// `POST /api/poster/check-window` ([`PosterRoute::OpenCheckWindow`]): the
+/// envelope alone, its `assertion` an `open` one (the PIN and a touch) over
+/// [`SignedAction::OpenCheckWindow`]. Opens a command-line window for the
+/// passkey, ending one already open for it
+/// ([`CheckWindowEnd::Replaced`]), and is answered with its
+/// [`CheckWindowStatus`] (surface `cli`)
+///
+/// [`SignedAction::OpenCheckWindow`]: crate::signing::SignedAction::OpenCheckWindow
+pub type PosterCheckWindowRequest =
+    crate::requests::SignedRequest<crate::requests::NoParams>;
+
+/// `POST /api/poster/inbox` ([`PosterRoute::Inbox`]): the envelope alone,
+/// its `assertion` a `read` one over [`SignedAction::PeekInbox`]. Answered
+/// with the poster's [`InboxResponse`] as the portal reads it, marking
+/// nothing
+///
+/// [`SignedAction::PeekInbox`]: crate::signing::SignedAction::PeekInbox
+/// [`InboxResponse`]: crate::responses::InboxResponse
+pub type PosterInboxRequest =
+    crate::requests::SignedRequest<crate::requests::NoParams>;
+
+/// `POST /api/poster/mark-read` ([`PosterRoute::MarkRead`]): a `write`
+/// assertion over [`SignedAction::MarkRead`]. Answered with a
+/// [`PortalMarkReadResponse`]
+///
+/// [`SignedAction::MarkRead`]: crate::signing::SignedAction::MarkRead
+pub type PosterMarkReadRequest =
+    crate::requests::SignedRequest<PortalMarkReadPayload>;
 
 // ---------------------------------------------------------------------------
 // The operator poster's DM keys, on the portal (agora

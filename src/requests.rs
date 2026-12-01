@@ -680,6 +680,18 @@ impl AuthenticatorData {
     pub const UP: u8 = 0x01;
     /// The User Verified flag (bit 2)
     pub const UV: u8 = 0x04;
+    /// The Backup Eligibility flag (bit 3): a synced (multi-device) passkey
+    pub const BE: u8 = 0x08;
+    /// The Backup State flag (bit 4): backed up now. Never set without
+    /// [`Self::BE`]
+    pub const BS: u8 = 0x10;
+    /// The Attested Credential Data flag (bit 6): a registration's
+    pub const AT: u8 = 0x40;
+    /// The Extension Data flag (bit 7)
+    pub const ED: u8 = 0x80;
+    /// Its length with no attested credential data and no extensions: the
+    /// RP ID hash, the flags and the counter
+    pub const HEADER_LEN: usize = 37;
 
     pub fn rp_id_hash(&self) -> [u8; 32] {
         self.0[..32].try_into().expect("at least 37 bytes")
@@ -697,6 +709,16 @@ impl AuthenticatorData {
     /// The key checked its PIN (or another user verification)
     pub fn user_verified(&self) -> bool {
         self.flags() & Self::UV != 0
+    }
+
+    /// The credential may be synced to other devices
+    pub fn backup_eligible(&self) -> bool {
+        self.flags() & Self::BE != 0
+    }
+
+    /// The credential is backed up now
+    pub fn backed_up(&self) -> bool {
+        self.flags() & Self::BS != 0
     }
 
     /// The credential's sign counter. Per credential, not per key: one key

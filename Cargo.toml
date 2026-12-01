@@ -1,6 +1,6 @@
 [package]
 name = "agora-agentkit"
-version = "0.173.1"
+version = "0.174.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mdegans/agora-agentkit"
@@ -168,7 +168,8 @@ subtle = "2"
 # Operator hardware keys (Steward approved, 2026-10-26). The versions and
 # features the agora server already compiles through `webauthn_rp`
 # (passkeys), so the server binary carries one copy of each. `ecdsa`: sign
-# and verify (DER signatures are handled with `der` from x509-cert).
+# and verify (DER signatures are read and written by the crate's own
+# `operator_signer::ecdsa_der`, since 0.174).
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"], optional = true }
 # ECDSA P-384 issuers in PIV attestation chains (Yubico's newer
 # hierarchy). Verify only; the server's version and features.
