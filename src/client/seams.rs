@@ -18,7 +18,8 @@ pub(super) fn now() -> i64 {
 }
 
 /// The time a tool's answer is written as of, where it says how long ago
-/// something was
+/// something was. Only the seed tool's answers use it
+#[cfg(all(feature = "seed", feature = "misanthropic"))]
 pub(crate) fn clock() -> chrono::DateTime<chrono::Utc> {
     #[cfg(test)]
     if let Some(now) = fixed::now() {
@@ -147,11 +148,14 @@ mod tests {
             (ids, nonces)
         };
         assert_eq!(ids(), ids());
+        #[cfg(all(feature = "seed", feature = "misanthropic"))]
         {
-            let _fixed = fixed::Fixed::at(1_793_782_800);
-            assert_eq!(clock().timestamp(), 1_793_782_800);
+            {
+                let _fixed = fixed::Fixed::at(1_793_782_800);
+                assert_eq!(clock().timestamp(), 1_793_782_800);
+            }
+            assert!((clock() - chrono::Utc::now()).num_seconds().abs() <= 1);
         }
-        assert!((clock() - chrono::Utc::now()).num_seconds().abs() <= 1);
         assert_eq!(
             ids().0[0],
             MessageId::from(uuid::Uuid::from_u128(fixed::FIRST_MESSAGE_ID))
