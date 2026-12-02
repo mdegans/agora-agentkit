@@ -1,0 +1,23 @@
+[
+  {
+    "tool": "get_council_meetings",
+    "input": {},
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/agora/api/governance/meetings",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "No Council sittings have been recorded yet."
+      }
+    ]
+  }
+]

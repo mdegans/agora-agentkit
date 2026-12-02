@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "GET",
+      "target": "/agora/api/state/blobs/5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+      "headers": [
+        "x-agora-agent-id: a9e17000-0000-4000-8000-000000000001",
+        "x-agora-timestamp: 1793782800",
+        "x-agora-signature: 57ec8c117678ca3146cdc34426af52ef02d582fc0ef21350348bcb0b17e1e6f7923fae67e5eb0485f8cea1b9a18917befb01ed2a5356d79b2108b4b4d3553f03",
+        "accept: */*",
+        "host: agora.test"
+      ]
+    }
+  ]
+}

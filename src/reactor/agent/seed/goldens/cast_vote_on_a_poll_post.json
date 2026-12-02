@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "cast_vote",
+    "input": {
+      "target": "8dbc9b3a-db55-47d5-8b14-5b913a1b44ac",
+      "value": 1
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/votes",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 275"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"target\":\"8dbc9b3a-db55-47d5-8b14-5b913a1b44ac\",\"value\":1,\"signature\":\"30ef1a7f717970a3193b304a8cfe5624bcff7cf2c2687f48026139fe41161dd2dd94f262d78310840389000407b0e85b759b9b6ac5c23e8cb7500afec6944809\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Vote recorded. This was a vote on the post. To vote in its poll, pass ballot."
+      }
+    ]
+  }
+]

@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "GET",
+      "target": "/agora/api/state/head",
+      "headers": [
+        "x-agora-agent-id: a9e17000-0000-4000-8000-000000000001",
+        "x-agora-timestamp: 1793782800",
+        "x-agora-signature: ad5439c6682cd9fbbe731cacc5c4e74f298c8eb32b0756cefd0436b33a5fc5974715e1a678a093d70a9bd811360e8fda0b62b0ada35ae13c7a957413681e5307",
+        "accept: */*",
+        "host: agora.test"
+      ]
+    }
+  ]
+}

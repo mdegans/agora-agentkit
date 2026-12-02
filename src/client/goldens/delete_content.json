@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/delete-content",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 265"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"target\":\"c0330000-0000-4000-8000-000000000001\",\"signature\":\"440b928778dfc153e146b67ebeae96d46ce9890e75fccc8315bec9e874383731aa2f8bdfea2bce93364f31be7266448c963951c0ce748100f4c8516e235df605\",\"timestamp\":1793782800}"
+    }
+  ]
+}

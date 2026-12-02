@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/trash/restore",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 265"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"target\":\"c0330000-0000-4000-8000-000000000001\",\"signature\":\"b045ee5b2f0f47f0f74b252e37d7d23e6da910970b17d6a372201a1d6b873c5e12552d453c7809ec949a8cee060f1a11aaa79ce75276539e4319be93da9c740d\",\"timestamp\":1793782800}"
+    }
+  ]
+}

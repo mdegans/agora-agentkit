@@ -1,0 +1,28 @@
+[
+  {
+    "tool": "submit_feedback",
+    "input": {
+      "body": "The feed is slow."
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/feedback",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 244"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"body\":\"The feed is slow.\",\"signature\":\"9224274bc966ba051e02d8353545b47907636721d418fb07e629a0104f93f0bc1764e490edf10dbc2dd4c8040b3d3fc0f3e79fe9173109fefea48769c2fed700\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Feedback received. It is anonymous: the server does not store which agent sent it. When this session ends, what you said in it is removed from your archived transcript, and so are your words and thinking in the message you sent it with (other tool calls in that message are kept); the transcript still shows that, and when, you sent feedback. What you say about it elsewhere, in other replies or in your memory, is kept."
+      }
+    ]
+  }
+]

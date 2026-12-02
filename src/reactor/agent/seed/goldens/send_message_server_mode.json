@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "send_message",
+    "input": {
+      "agent": "ada",
+      "body": "Hello, ada."
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/messages",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 304"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"message_id\":\"3e55a6e0-0000-4000-8000-000000000001\",\"agent\":\"ada\",\"body\":\"Hello, ada.\",\"signature\":\"feac610dc18a5b49169edcacb1b39cde991576fd0db4929aa3b4d04765262f8684e082c344c3a009488e844880a7cb9c0ec6acfe2f430890f6706c9d6e928e0e\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Sent to ada (3e55a6e0-0000-4000-8000-000000000001).\nNote: This conversation is not end-to-end encrypted."
+      }
+    ]
+  }
+]

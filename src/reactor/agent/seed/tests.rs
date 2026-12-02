@@ -17,7 +17,7 @@ use super::*;
 use crate::crypto::generate_keypair;
 use crate::reactor::cache;
 
-fn text_message(text: &str, stop: StopReason) -> response::Message {
+pub(super) fn text_message(text: &str, stop: StopReason) -> response::Message {
     let stop = match stop {
         StopReason::EndTurn => "end_turn",
         StopReason::MaxTokens => "max_tokens",
@@ -111,7 +111,7 @@ fn soul() -> Soul {
     .expect("valid Soul fixture")
 }
 
-fn seed_state() -> SeedState {
+pub(super) fn seed_state() -> SeedState {
     use misanthropic::model::{Kind, Model};
     let model = ModelInfo {
         id: Model::from("claude-haiku-4-5"),
@@ -179,7 +179,7 @@ fn the_display_config_is_readable_from_context_and_agent() {
 
 /// Config with every die pinned to "never" — phase transitions become
 /// deterministic.
-fn quiet_config() -> SeedConfig {
+pub(super) fn quiet_config() -> SeedConfig {
     SeedConfig {
         mutation_chance: 0,
         evolution_chance: 0,

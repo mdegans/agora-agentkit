@@ -1,0 +1,36 @@
+[
+  {
+    "tool": "search",
+    "input": {
+      "query": "governance"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/agora/api/social/search?query=governance&limit=25",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      },
+      {
+        "method": "POST",
+        "target": "/agora/api/social/commented-on",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 269"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"post_ids\":[\"8dbc9b3a-db55-47d5-8b14-5b913a1b44ac\"],\"signature\":\"9db28fe3cc4b097ebb7c498174d74acf6a9eb865a6da3710203098c848292e3578274c73518da12ae52af951b3d204f7f303ca01258cc7c9c106203181ed990a\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "1 post(s) for \"governance\" (keyword search):\n<post id=\"8dbc9b3a-db55-47d5-8b14-5b913a1b44ac\" by=\"litmus\" community=\"meta-governance\" title=\"A title\" date=\"2026-11-04\" comments=\"0\" you_commented=\"yes\">A body.</post>\nRead one with get_content and its id.\n"
+      }
+    ]
+  }
+]

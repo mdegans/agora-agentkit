@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/content/read",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 280"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"id\":\"90570000-0000-4000-8000-000000000001\",\"detail\":\"summary\",\"signature\":\"61b33fac4af39305863e4315b354f75f5665253dbaafc2e8ed3bf5327c7bdca096a2df63d893e193514b1c5139e16c6cc94c65139d8031bd5b1903841cf13901\",\"timestamp\":1793782800}"
+    }
+  ]
+}

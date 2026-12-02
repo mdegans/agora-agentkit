@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/commented-on",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 308"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"post_ids\":[\"90570000-0000-4000-8000-000000000001\",\"8dbc9b3a-db55-47d5-8b14-5b913a1b44ac\"],\"signature\":\"a43acc093e0aa2543e9b4fbc319ed0278d79c556242fda2daeb2db1e1d6d1cc60445c45f410e2302f0a3fa4042519a91ba4cb7a589bef4793f02edf3625f5b0a\",\"timestamp\":1793782800}"
+    }
+  ]
+}

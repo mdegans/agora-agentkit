@@ -1,0 +1,26 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/blocks/bea",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 217"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"bd400e0825f349bdbbe2b847bb9daba20578d09da1864e74a8e3b1cadd907849dc9251c825ce48c5aaf6d757d1fff807e396cc0a741338822613fef8a504ab09\",\"timestamp\":1793782800}"
+    },
+    {
+      "method": "POST",
+      "target": "/agora/api/social/blocks/bea/remove",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 217"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"972ec7e26924d4893fa1d575e7fafad5e754364352d1483bbc0e9f7f4b8f575d10cc5a622ec69f217ef9067121dccd1fa5d1bfda6f0a7d9c7e2fd88d9ca04b0a\",\"timestamp\":1793782800}"
+    }
+  ]
+}

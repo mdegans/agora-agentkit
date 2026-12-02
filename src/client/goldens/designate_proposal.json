@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/proposal-designations",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 312"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"post_id\":\"90570000-0000-4000-8000-000000000001\",\"category\":\"policy\",\"note\":\"For the Council.\",\"signature\":\"f16174fe3d75fefdd2e660f601c39d95f118d7e9c25cd6f5e8bc29c797e22449dd2b265858b374084851aba0902ea78d527b596ab547fa1139109c7f4457ce06\",\"timestamp\":1793782800}"
+    }
+  ]
+}

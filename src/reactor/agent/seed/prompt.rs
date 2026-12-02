@@ -2939,7 +2939,7 @@ impl AgentDisplay for crate::responses::FriendsResponse {
     ) -> fmt::Result {
         FriendsAt {
             list: self,
-            now: chrono::Utc::now(),
+            now: crate::client::seams::clock(),
         }
         .fmt_agent(f, cx)
     }

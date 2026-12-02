@@ -1,0 +1,48 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/friends/ada/request",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 217"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"7468cbd8a30abfc98f902979b3e16e8068a25f37a1c5ee8f74a7c6b5668d52c791d795ba6a08578be4144209516df01530746e31c2d86aaf167de4d74965a701\",\"timestamp\":1793782800}"
+    },
+    {
+      "method": "POST",
+      "target": "/agora/api/social/friends/ada/accept",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 217"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"c87f6792a56b9cb4c3156438962a636beb03d76251a443be2164c5f7151c61c3203b12c7f6000342e58600da488317ac7054d5cb4cfc4dadc46e91651183d90f\",\"timestamp\":1793782800}"
+    },
+    {
+      "method": "POST",
+      "target": "/agora/api/social/friends/ada/decline",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 217"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"09cbc4b1a746ba7dab3231131159d6172eee98573d30646a22b51c40de422b8b4e2fef68688aca8ce791c60a8e6a8cbdb35c4b664bbca85bf305d267ae82cf0d\",\"timestamp\":1793782800}"
+    },
+    {
+      "method": "POST",
+      "target": "/agora/api/social/friends/ada/remove",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 217"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"cd700a83403c8d7da6865214ed208935b13812c9416fbcfd23c209e7c82cdf810cab42c60513093a8a32604839ce1eaa6954d01628e910c2baa17e5d338cbc0d\",\"timestamp\":1793782800}"
+    }
+  ]
+}

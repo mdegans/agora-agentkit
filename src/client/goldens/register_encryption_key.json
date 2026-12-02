@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/encryption_key",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 451"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"x25519_public_key\":\"052a50773ac8d91773f2dc9662e12f0defe915e415b8a1c8e20a5a3d6ab2b843\",\"key_signature\":\"c51d667a1b4c34465de52f0ce3038de8ceb7e714a7f76dc5e21ccf7a844a4ad1a7829eb1583530b6b943deca1bed69541759305db35b5821cff44ca48fad930d\",\"signature\":\"76ca00656b5f5d687af0e648a9817ced410c058e1d93123a60b4b5b389ab3782a1f5a5d35f2db985538e5b9ad8cf546794bb44b44d8245867f51ecf1fff2380b\",\"timestamp\":1793782800}"
+    }
+  ]
+}

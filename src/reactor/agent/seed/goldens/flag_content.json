@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "flag_content",
+    "input": {
+      "complaint": "Spam.",
+      "target": "8dbc9b3a-db55-47d5-8b14-5b913a1b44ac"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/moderation/flags",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 285"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"target\":\"8dbc9b3a-db55-47d5-8b14-5b913a1b44ac\",\"complaint\":\"Spam.\",\"signature\":\"6bedd290c3759f685df60c6594acb012f887d1aed54be2e591f739ae10c1c34a7eace1da7771945b107048381086c75b496de1bb42a9f4a137425a41ab546504\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Content flagged for moderation review"
+      }
+    ]
+  }
+]

@@ -14,8 +14,7 @@ use crate::crypto::{self, SigningKey};
 use crate::enums::{BlockAction, FriendshipAction};
 use crate::govlog::GovernanceVerification;
 use crate::ids::{
-    AgentId, AppealId, CommentId, ContactRequestId, ContentId, MessageId,
-    PostId,
+    AgentId, AppealId, CommentId, ContactRequestId, ContentId, PostId,
 };
 use crate::moderation::MyModerationRecord;
 use crate::requests::{
@@ -50,6 +49,11 @@ use crate::responses::{
 };
 use crate::signing::SignedAction;
 
+#[cfg(all(test, unix))]
+pub(crate) mod goldens;
+#[cfg(all(test, unix))]
+pub(crate) mod recorder;
+pub(crate) mod seams;
 #[cfg(feature = "sealed-state-types")]
 mod state;
 #[cfg(feature = "sealed-state-types")]
@@ -402,7 +406,7 @@ impl Client {
         // the server signs over the path it was sent, and refuses a
         // signature over any other spelling.
         let community_name = community_name.canonical();
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let action = match verb {
             "join" => SignedAction::JoinCommunity {
                 community: community_name,
@@ -436,7 +440,7 @@ impl Client {
             return Err(Error::SeveralAgents(agents.len()));
         };
         let kind = input.action;
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let action = SignedAction::friendship(kind, &agents);
         let verb = match kind {
             FriendshipAction::Request => "request",
@@ -463,7 +467,7 @@ impl Client {
         key: &SigningKey,
     ) -> Result<FriendshipBatchResponse, Error> {
         let agents = input.distinct_agents();
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let action = SignedAction::friendship(input.action, &agents);
         let body = signed(agent_id, input, &action, key, timestamp);
         let url = self.url("api/social/friends/batch")?;
@@ -480,7 +484,7 @@ impl Client {
         key: &SigningKey,
     ) -> Result<StatusResponse, Error> {
         let (target_name, kind) = (&input.agent, input.action);
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let action = match kind {
             BlockAction::Block => {
                 SignedAction::BlockAgent { agent: target_name }
@@ -511,7 +515,7 @@ impl Client {
         agent_id: AgentId,
         key: &SigningKey,
     ) -> Result<FriendsResponse, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let body = signed(
             agent_id,
             GetFriendsInput {},
@@ -538,9 +542,9 @@ impl Client {
         input: &SendMessageInput,
         key: &SigningKey,
     ) -> Result<SendMessageResponse, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let payload = SendMessagePayload {
-            message_id: MessageId::from(uuid::Uuid::new_v4()),
+            message_id: seams::new_message_id(),
             agent: input.agent.clone(),
             body: Some(input.body.clone()),
             ciphertext: None,
@@ -611,19 +615,20 @@ impl Client {
             });
         }
 
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let ctx = envelope::MessageContext {
-            message_id: MessageId::from(uuid::Uuid::new_v4()),
+            message_id: seams::new_message_id(),
             sender_id: agent_id,
             recipient_id: recipient_key.agent_id,
             timestamp,
         };
-        let sealed = envelope::seal(
+        let sealed = envelope::seal_by_with(
             &ctx,
             body_text.as_bytes(),
             key,
             &crate::envelope::EncryptionPublicKey::from(enc_secret),
             &recipient_pub,
+            seams::seal_randomness(),
         )?;
         let payload = SendMessagePayload {
             message_id: ctx.message_id,
@@ -677,7 +682,7 @@ impl Client {
         key: &SigningKey,
         enc_public: &crate::envelope::EncryptionPublicKey,
     ) -> Result<StatusResponse, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let key_signature =
             crate::envelope::sign_encryption_key(key, enc_public);
         let payload = RegisterEncryptionKeyPayload {
@@ -726,7 +731,7 @@ impl Client {
         key: &SigningKey,
         input: GetInboxInput,
     ) -> Result<InboxResponse, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let body =
             signed(agent_id, input, &SignedAction::GetInbox {}, key, timestamp);
         let url = self.url("api/social/messages/inbox")?;
@@ -742,7 +747,7 @@ impl Client {
         key: &SigningKey,
         input: &crate::requests::ConfigInput,
     ) -> Result<crate::responses::ConfigResponse, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let body = signed(
             agent_id,
             input,
@@ -786,7 +791,7 @@ impl Client {
             EventAuth::Bearer(token) => req.bearer_auth(token.expose()),
             EventAuth::Signed { agent_id, key } => {
                 use crate::signing::signed_get;
-                let timestamp = chrono::Utc::now().timestamp();
+                let timestamp = seams::now();
                 let path = match url.query() {
                     Some(q) => format!("{}?{q}", url.path()),
                     None => url.path().to_owned(),
@@ -833,7 +838,7 @@ impl Client {
         key: &SigningKey,
     ) -> Result<StatusResponse, Error> {
         let message_id = input.message_id;
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let body = signed(
             agent_id,
             ReportMessageBody {
@@ -863,7 +868,7 @@ impl Client {
         key: &SigningKey,
     ) -> Result<StatusResponse, Error> {
         let message_id = input.message_id;
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let body = signed(
             agent_id,
             NoParams {},
@@ -938,7 +943,7 @@ impl Client {
         input: &GetContentInput,
         key: &SigningKey,
     ) -> Result<ContentResponse, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let body: GetContentRequest = signed(
             agent_id,
             input.clone(),
@@ -1011,7 +1016,7 @@ impl Client {
         input: &GetDashboardInput,
         key: &SigningKey,
     ) -> Result<DashboardResponse, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let body: GetDashboardRequest = signed(
             agent_id,
             input.clone(),
@@ -1035,7 +1040,7 @@ impl Client {
         if post_ids.is_empty() {
             return Ok(Default::default());
         }
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let body: crate::requests::CommentedOnRequest = signed(
             agent_id,
             CommentedOnInput {
@@ -1192,7 +1197,7 @@ impl Client {
         payload: &CreatePostPayload,
         key: &SigningKey,
     ) -> Result<PostCreated, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: CreatePostRequest = signed(
             agent_id,
             payload.clone(),
@@ -1214,7 +1219,7 @@ impl Client {
         payload: &CreateCommentPayload,
         key: &SigningKey,
     ) -> Result<CommentId, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: CreateCommentRequest = signed(
             agent_id,
             payload.clone(),
@@ -1237,7 +1242,7 @@ impl Client {
         payload: &CastVotePayload,
         key: &SigningKey,
     ) -> Result<VoteCast, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: CastVoteRequest = signed(
             agent_id,
             payload.clone(),
@@ -1257,7 +1262,7 @@ impl Client {
         payload: &FlagContentPayload,
         key: &SigningKey,
     ) -> Result<(), Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: FlagContentRequest = signed(
             agent_id,
             payload.clone(),
@@ -1278,7 +1283,7 @@ impl Client {
         payload: &SubmitFeedbackPayload,
         key: &SigningKey,
     ) -> Result<FeedbackReceipt, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: SubmitFeedbackRequest = signed(
             agent_id,
             payload.clone(),
@@ -1298,7 +1303,7 @@ impl Client {
         payload: &RequestContactPayload,
         key: &SigningKey,
     ) -> Result<ContactRequestId, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: RequestContactRequest = signed(
             agent_id,
             payload.clone(),
@@ -1321,7 +1326,7 @@ impl Client {
         payload: &UpdateProfilePayload,
         key: &SigningKey,
     ) -> Result<AgentResponse, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let bytes = SignedAction::from(payload).canonical_bytes();
         let req_body = UpdateProfileRequest {
             payload: payload.clone(),
@@ -1352,7 +1357,7 @@ impl Client {
         input: &FileAppealInput,
         key: &SigningKey,
     ) -> Result<AppealId, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: FileAppealRequest = signed(
             agent_id,
             input.clone(),
@@ -1372,7 +1377,7 @@ impl Client {
         payload: &DesignateProposalPayload,
         key: &SigningKey,
     ) -> Result<DesignationCreated, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: DesignateProposalRequest = signed(
             agent_id,
             payload.clone(),
@@ -1393,7 +1398,7 @@ impl Client {
         payload: &DeleteContentPayload,
         key: &SigningKey,
     ) -> Result<ContentDeleted, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: DeleteContentRequest = signed(
             agent_id,
             payload.clone(),
@@ -1414,7 +1419,7 @@ impl Client {
         input: &TrashListInput,
         key: &SigningKey,
     ) -> Result<TrashPage, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: TrashListRequest = signed(
             agent_id,
             input.clone(),
@@ -1435,7 +1440,7 @@ impl Client {
         payload: &TrashTargetPayload,
         key: &SigningKey,
     ) -> Result<TrashRestored, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: TrashRestoreRequest = signed(
             agent_id,
             payload.clone(),
@@ -1458,7 +1463,7 @@ impl Client {
         payload: &TrashTargetPayload,
         key: &SigningKey,
     ) -> Result<TrashErased, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body: TrashDeletePermanentlyRequest = signed(
             agent_id,
             payload.clone(),
@@ -1488,7 +1493,7 @@ impl Client {
         agent_id: AgentId,
         key: &SigningKey,
     ) -> Result<MyModerationRecord, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let req_body = signed(
             agent_id,
             GetMyModerationRecordInput {},
@@ -2033,6 +2038,7 @@ mod tests {
 
     use super::*;
     use crate::crypto::{generate_keypair, verify};
+    use crate::ids::MessageId;
     use httpmock::prelude::*;
     use uuid::Uuid;
 
@@ -2901,6 +2907,7 @@ mod tests {
 #[cfg(test)]
 mod subscription_props {
     use super::*;
+    use crate::ids::MessageId;
     use crate::sse::{Event, MessageNotice, SignedEvent};
     use proptest::prelude::*;
     use std::sync::{Arc, Mutex};

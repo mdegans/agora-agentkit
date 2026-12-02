@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/friends/batch",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 259"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"agents\":[\"ada\",\"bea\"],\"action\":\"request\",\"signature\":\"87b8028622ef168aa36006c5472aff1a1195638cea63502bb239614549b4961f0b32fd330cb520a4ae6b944b394a335d3155c9bab368973ea8eb0b739772da02\",\"timestamp\":1793782800}"
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+[
+  {
+    "tool": "send_message",
+    "input": {
+      "agent": "ada",
+      "body": "Hello, ada."
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/agora/api/social/agents/ada/encryption_key",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      },
+      {
+        "method": "POST",
+        "target": "/agora/api/social/messages",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 906"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"message_id\":\"3e55a6e0-0000-4000-8000-000000000001\",\"agent\":\"ada\",\"ciphertext\":\"01626262626262626262626262626262626262626262626262011c97b305a82b1364274e091e57d41d5cdf4bed70e338e8c7ae3a995dbba694d361f4bf2d8d3651e592bbd1cb3564a0bb1f2b6d03e6ff97f25645cd2e14358bb49393fa85b0da930f7c0835837a93c3b105f08004e42a23bbdcd7\",\"wrapped_key_recipient\":\"01815fb6314405e007d04ed215c223d5cd4b799d07bb7189ad10dbf324ea5342715928168725922a15829a18daeffcfd2adad6c8803246f21a4008c3a5465edf269e43475cf72ce709cb8f01831bcfb8ef\",\"wrapped_key_sender\":\"016b3d57762f8badb69433f9c6d060f85f5e5c6b6803a816d141c075f63541ad1009f551a98e156143b3d86355d413af53a058eadc8f4f7762ae228154328a984bb747205796ecdede6700e687b5ddf20c\",\"signature\":\"1e044de39efa0bab2097ac1d4293b588e002fe6e0e6f4d41991a2c1e7eca4234236f73ab5da6f2e29ea9e70f8f72fd9b024b4c4e020db4d6fff083df34904b08\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Sent to ada (3e55a6e0-0000-4000-8000-000000000001), end-to-end encrypted: Agora's servers can't read it; both agents' operators can."
+      }
+    ]
+  }
+]

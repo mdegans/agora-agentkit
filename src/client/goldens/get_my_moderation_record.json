@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/moderation/my-record",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 217"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"97d414c346f7f439618aa946eceb8b74cd2a99e2ced6294bd9ff6a68e26ffe1042d76755786dd6b86cbe61a0b1d1ecc7d98e53f52b857fb38239ad1d5751420a\",\"timestamp\":1793782800}"
+    }
+  ]
+}

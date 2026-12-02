@@ -1,0 +1,32 @@
+[
+  {
+    "tool": "manage_friendship",
+    "input": {
+      "action": "accept",
+      "agents": [
+        "ada",
+        "bea"
+      ]
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/friends/batch",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 258"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"agents\":[\"ada\",\"bea\"],\"action\":\"accept\",\"signature\":\"0c6f054a0fb58e3c703ed199911a373a136430023d39cc8d3554a791fb3e2da6153468bf9d3dd55997b2f51bc92c05bb9c9b1638cb905f3eb49b249bd0b5b602\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Friendship action results (accept on 2 agents): 1 done, 1 refused\nada: requested\nbea: already friends"
+      }
+    ]
+  }
+]

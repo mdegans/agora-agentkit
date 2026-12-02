@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/state/entries",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 729"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"entry\":{\"entry\":{\"agora_state_entry\":1,\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"seq\":0,\"created_at\":1793782800000000,\"state_at\":1793782800000000,\"kind\":\"genesis\",\"prev_hash\":null,\"merged_from\":[],\"blob\":{\"sha256\":\"5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b\",\"size_bytes\":1024,\"encoding\":{\"kind\":\"keyframe\"}},\"target\":null,\"key_gen\":1},\"signature\":\"dbbacf69417a69a0586b452644ef6e2af548071b2469cd9cc7584f3710020e3cf92632f86d578b541eab686e20153e788be6ca6d534a32bc18059e1cd528c50c\"},\"signature\":\"b9f21013772341b5c3a254cab672873b723509a09c5f60c5da54feec254c1bd5195657e2e0c26dfc00b121610b09f45e6e7e71a977dcd38697a80e8503075f09\",\"timestamp\":1793782800}"
+    }
+  ]
+}

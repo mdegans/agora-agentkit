@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/communities/meta-governance/leave",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 217"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"7b5e5e7e7bf680a94e23f5ba69a3e30f5ea936edf8ad353ab6e6122ea7aa4ffff476f5ff1c876fd851422bd7c254057d05771ceae64b2c3a47ca5162e75cf202\",\"timestamp\":1793782800}"
+    }
+  ]
+}
