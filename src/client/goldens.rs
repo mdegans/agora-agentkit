@@ -952,11 +952,20 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
 const SIGNING_FNS: usize = 52;
 
 /// Words that, in a parameter list, mean the function is given a key. With
-/// `Signer`, slice 2's change of a parameter's type keeps a method found
-const KEY_TYPES: &[&str] = &["SigningKey", "StateAuth", "EventAuth", "Signer"];
+/// `Signer`, slice 2's change of a parameter's type keeps a method found;
+/// `PosterKey` is a poster's own routes'
+const KEY_TYPES: &[&str] = &[
+    "SigningKey",
+    "StateAuth",
+    "EventAuth",
+    "Signer",
+    "PosterKey",
+];
 
 /// Calls that, in a body, mean the function signs, whatever its
-/// parameters are called
+/// parameters are called. Each is matched at a word boundary, so
+/// `presigned(` is not `signed(` (and `send_signed(` is not either: the
+/// functions that call it are given a `StateAuth`)
 const SIGNING_CALLS: &[&str] = &[
     "signed(",
     "sign_proof(",
@@ -964,7 +973,21 @@ const SIGNING_CALLS: &[&str] = &[
     "signed_request(",
     "crypto::sign(",
     "seal_by_with(",
+    ".sign(",
 ];
+
+/// Whether `body` calls one of [`SIGNING_CALLS`]: a call that begins with
+/// a name counts only where no other name runs into it
+fn calls_a_signer(body: &str) -> bool {
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    SIGNING_CALLS.iter().any(|call| {
+        body.match_indices(call).any(|(at, _)| {
+            !ident(call.as_bytes()[0])
+                || at == 0
+                || !ident(body.as_bytes()[at - 1])
+        })
+    })
+}
 
 /// The source files of `Client`: `src/client.rs` and every `.rs` under
 /// `dir` (`src/client/`), found by reading it, but the test-only ones
@@ -1040,7 +1063,12 @@ fn closing(text: &[u8], open: usize) -> Option<usize> {
 }
 
 /// Every `fn` in `source` (before its tests) that is given a key
-/// ([`KEY_TYPES`]) or signs ([`SIGNING_CALLS`]), by name
+/// ([`KEY_TYPES`]) or signs ([`SIGNING_CALLS`]), by name.
+///
+/// It reads text, so macros are not followed: a function a macro defines
+/// is not found, and a signing call inside a macro's own definition counts
+/// for no function. `Client` has neither today; one added would need a
+/// case named by hand
 fn signing_fns(source: &str) -> Vec<String> {
     let source = source
         .split("\n#[cfg(test)]\nmod tests {")
@@ -1094,8 +1122,7 @@ fn signing_fns(source: &str) -> Vec<String> {
             Some(b'{') => &source[j..closing(text, j).unwrap_or(text.len())],
             _ => "",
         };
-        if KEY_TYPES.iter().any(|k| params.contains(k))
-            || SIGNING_CALLS.iter().any(|c| body.contains(c))
+        if KEY_TYPES.iter().any(|k| params.contains(k)) || calls_a_signer(body)
         {
             found.push(name.to_owned());
         }
@@ -1239,6 +1266,21 @@ mod scan {
     fn neither_a_read_nor_a_literal() {
         let source = "impl Client {\n    pub async fn get_feed(&self, input: &GetFeedInput) -> R {\n        let s = \"{ } ( \";\n        let c = '{';\n        let q = '\\'';\n        Ok(())\n    }\n    fn after<'a>(&self, x: &'a str) {}\n    pub fn last(&self, key: &SigningKey) {}\n}\n";
         assert_eq!(finds(source), ["last"]);
+    }
+
+    /// A signing call is one at a word boundary: a longer name that ends
+    /// in one is not, and a method call `.sign(` is
+    #[test]
+    fn a_call_at_a_word_boundary() {
+        let source = "impl Client {\n    fn pre(&self) {\n        presigned(x);\n        resign_hex(y);\n    }\n    fn entry(&self, e: E) {\n        e.sign(k);\n    }\n    fn bare(&self) {\n        signed(a, b, c, d, e);\n    }\n}\n";
+        assert_eq!(finds(source), ["entry", "bare"]);
+    }
+
+    /// A poster's own routes are given a `PosterKey`
+    #[test]
+    fn a_poster_key_parameter() {
+        let source = "impl Client {\n    pub async fn poster_inbox(&self, key: &PosterKey) -> R {\n        self.by_poster(key).await\n    }\n}\n";
+        assert_eq!(finds(source), ["poster_inbox"]);
     }
 
     /// A trait's declaration has no body, and the scan goes on past it
