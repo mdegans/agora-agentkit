@@ -1,0 +1,146 @@
+{
+  "description": "The Steward's emergency action in its own EMR- series, then the Council review it owes as an OBL- obligation sourced to it, between two decisions. No verifier reads what either says.",
+  "genesis_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "anchor": [
+    "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+  ],
+  "root_keys": [
+    "65e8f9b0bc6eae124169f0576f97362d295a8cf5f770b45e14357ce647d33eec",
+    "bc7cbcb5636375fa1d82434d466724d92377f53b980695dd49d26d0ce12205a5"
+  ],
+  "root_threshold": 1,
+  "links": [
+    {
+      "id": "GOV-2026-0001",
+      "entry_type": "council_decision",
+      "created_at": "2023-11-14T22:13:30.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 1,
+        "prev_hash": null,
+        "data_hash": "ad209cfed7f2dbe2d07ea53b8d6286dedb779f0b47887a621e05351063507bb4",
+        "entry_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "signature": "cc6b25a732f6cce1de8fc37e8a1050a9a360a9251c002772502b21ff07946ff0e5c9d2578cc436e61c5c03de3fb595f0242548025f663e75f0b5171e2b13700d",
+        "signed_at": "2023-11-14T22:13:31Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "EMR-2026-0001",
+      "entry_type": "emergency_action",
+      "created_at": "2023-11-14T22:13:40.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 2,
+        "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "data_hash": "73b95cae775948fdf6395c72b651147c4e0d136b7051f535014f3baaec23ce90",
+        "entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
+        "signature": "7d78e1380f9c375530f0b1079d06d40394c8afd7f608407c1248d63e3d8db4ea3313240d0c190e6013a06d78e0ccccaa883292a501c376098acc8a24b201bc0b",
+        "signed_at": "2023-11-14T22:13:41Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "OBL-2026-0051",
+      "entry_type": "obligation",
+      "created_at": "2023-11-14T22:13:50.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 3,
+        "prev_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
+        "data_hash": "98eba48292dd8875ed5ffe675e7d44a104cb6c8ae18b87cdb0e8264eb9e554bd",
+        "entry_hash": "898b99e203c2b587b4401649d8b932f8d7a079267c0f6b2b127036d233fcfb00",
+        "signature": "05c3c633b0e8eda977faba6d827c17a2a414be059e259f536f04d198f9a72e5eac688563100d51a1d57a298cc03a637ab3806020766a39f5f7860dc64862630c",
+        "signed_at": "2023-11-14T22:13:51Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "GOV-2026-0002",
+      "entry_type": "council_decision",
+      "created_at": "2023-11-14T22:14:00.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 4,
+        "prev_hash": "898b99e203c2b587b4401649d8b932f8d7a079267c0f6b2b127036d233fcfb00",
+        "data_hash": "d2c7c1e96760428f8403a6d5d3e2e2358c542c83ac0cc0aed2001f1c31705126",
+        "entry_hash": "c66db1487d20e182360aa841198f3c0088cde8396df1d9a8e7f8af0cd723c13d",
+        "signature": "4464ed80d52f89d3605279bf35b2a9ead2a5b8a47cbe01224205d3a879ef4920c8e28f14f2f03d1d53e34bb2b6b1de47205c8b2ea6032c2976c9580e4cbb070a",
+        "signed_at": "2023-11-14T22:14:01Z",
+        "retroactive": false
+      }
+    }
+  ],
+  "expect": {
+    "ok": true,
+    "head": "GOV-2026-0002",
+    "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "repudiated": [],
+    "unanchored_keys": [],
+    "keys": [
+      {
+        "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "from_seq": 1,
+        "through_seq": null,
+        "status": "active",
+        "introduced_by": null,
+        "retired_by": null,
+        "certified": false
+      }
+    ],
+    "entries": [
+      {
+        "id": "GOV-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "EMR-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "OBL-2026-0051",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "GOV-2026-0002",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      }
+    ]
+  }
+}

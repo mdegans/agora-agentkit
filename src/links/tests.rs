@@ -421,6 +421,7 @@ fn gov_id() -> impl Strategy<Value = GovernanceLogId> {
     (
         prop::sample::select(vec![
             "GOV", "APP", "AMD", "KEY", "REC", "OBL", "DATA", "TEST", "ANC",
+            "EMR",
         ]),
         2026u32..2030,
         1u32..9999,

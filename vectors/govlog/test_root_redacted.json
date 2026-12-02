@@ -1,0 +1,150 @@
+{
+  "description": "A redaction of the root pointer of a drill's test entry: refused.",
+  "genesis_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "anchor": [
+    "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+  ],
+  "root_keys": [
+    "65e8f9b0bc6eae124169f0576f97362d295a8cf5f770b45e14357ce647d33eec",
+    "bc7cbcb5636375fa1d82434d466724d92377f53b980695dd49d26d0ce12205a5"
+  ],
+  "root_threshold": 1,
+  "links": [
+    {
+      "id": "GOV-2026-0001",
+      "entry_type": "council_decision",
+      "created_at": "2023-11-14T22:13:30.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 1,
+        "prev_hash": null,
+        "data_hash": "ad209cfed7f2dbe2d07ea53b8d6286dedb779f0b47887a621e05351063507bb4",
+        "entry_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "signature": "cc6b25a732f6cce1de8fc37e8a1050a9a360a9251c002772502b21ff07946ff0e5c9d2578cc436e61c5c03de3fb595f0242548025f663e75f0b5171e2b13700d",
+        "signed_at": "2023-11-14T22:13:31Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "TEST-2026-0003",
+      "entry_type": "test",
+      "created_at": "2023-11-14T22:13:40.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 2,
+        "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "data_hash": "5d133e85e81465859c0af182df9fd911e9f92a8798d91c3651875863a2a3a09e",
+        "entry_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4",
+        "signature": "a2cd21832ee455667868b7f9b85e2620af7c4b200f70e0f88d2bdb29045a21c409f0538d4eaac4edd458c907d1d262361f980541c3af97e056f58205fb37400d",
+        "signed_at": "2023-11-14T22:13:41Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "AMD-2026-0001",
+      "entry_type": "amendment",
+      "created_at": "2023-11-14T22:13:50.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 3,
+        "prev_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4",
+        "data_hash": "3142aa7b9b35b4ca7e0bf40ef74d7b9165ac17ffe79906882ee6fe2418c2fa87",
+        "entry_hash": "d34153a39002a8048423221306f9865b8fe41b4c89d04a148850f1eb29eea154",
+        "signature": "e065aaa79decfbe5388cc822082820ed7e8532f034feabeba12583802d280f8ccc1f98f9ba44e02dc826e265158f258eaf9a777aa7dcc44ee670f36b56240b05",
+        "signed_at": "2023-11-14T22:13:51Z",
+        "retroactive": false
+      },
+      "data": {
+        "agora_governance_amendment": 2,
+        "authority": null,
+        "basis": {
+          "commitment": "657a8d8abf6d51317e121d617c371c0e4b88277bf4da62f1282b09cababfe04f"
+        },
+        "kind": "redaction",
+        "note": {
+          "commitment": "7b00dcb6e16c81b3279e6427b1082d14df558808583555fc89c1cc2aebce20a7"
+        },
+        "redaction": {
+          "fields": [
+            ""
+          ],
+          "resulting_data_hash": "5fc8cb72205ad6e4cd2361a8ac88e8fecc717a3c4e1734300dfd6adfe34c722c"
+        },
+        "target": "TEST-2026-0003",
+        "target_entry_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4"
+      },
+      "texts": {
+        "basis": {
+          "salt": "f38f78edf426758c20fdba6be11cf07e50c914b2cae81f6ce6bb8c2381b04eb9",
+          "text": "GDPR Art. 17(1)(a)"
+        },
+        "note": {
+          "salt": "1ff50cd45a1302f5a502e27dead2327f728b75104abc8c12a3d89d2d2e317fc6",
+          "text": "removed on request"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "ok": false,
+    "head": "AMD-2026-0001",
+    "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "repudiated": [],
+    "unanchored_keys": [],
+    "keys": [
+      {
+        "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "from_seq": 1,
+        "through_seq": null,
+        "status": "active",
+        "introduced_by": null,
+        "retired_by": null,
+        "certified": false
+      }
+    ],
+    "entries": [
+      {
+        "id": "GOV-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "TEST-2026-0003",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "AMD-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": true,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": {
+          "basis": "present",
+          "note": "present"
+        },
+        "problem": true
+      }
+    ]
+  }
+}

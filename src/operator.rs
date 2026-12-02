@@ -15,10 +15,11 @@ use crate::enums::{
 pub use crate::enums::{OperatorActionKind, OperatorCredentialKind};
 use crate::govlog::{HexLengthError, PublicKeyHex, Sha256Hex, SignatureHex};
 use crate::ids::{
-    AgentGroupId, AgentId, CommentId, MessageId, ModerationActionId,
-    OperatorActionId, OperatorCheckWindowId, OperatorCredentialId,
-    OperatorDmCopyKeyId, OperatorDmKeyId, OperatorEnrolmentId, OperatorId,
-    OperatorPasskeyId, OperatorRecoveryCaseId, PasskeyCredentialId, PostId,
+    AgentGroupId, AgentId, AppealId, CommentId, DataExportId, MessageId,
+    ModerationActionId, OperatorActionId, OperatorCheckWindowId,
+    OperatorCredentialId, OperatorDmCopyKeyId, OperatorDmKeyId,
+    OperatorEnrolmentId, OperatorId, OperatorPasskeyId, OperatorRecoveryCaseId,
+    PasskeyCredentialId, PostId,
 };
 use crate::limits;
 pub use crate::moderation::ActionAppeal;
@@ -411,7 +412,7 @@ pub struct OperatorConfigResponse {
     /// and is not bulk (one minute by default, at most a day)
     pub dm_hold_seconds: i64,
     /// A send is bulk when its recipients and `recent_recipients` together
-    /// are more than this (10 by default)
+    /// are more than this. The platform's default is the server's to set
     #[deprecated(
         since = "0.140.0",
         note = "decision 9 replaces the bulk threshold: see `operator_security::tap::required_tap`"
@@ -955,15 +956,19 @@ pub enum OperatorActionDetail {
     /// anyone with the passkey's public key can check it later. `route` is
     /// the allow-list's (its method and path pattern are the table's);
     /// `content` what the write made or named, where that is a post or
-    /// comment. Built by [`Self::poster_signed`] from the request the
+    /// comment; `target` whom or what a route without content acted on
+    /// (0.175). Built by [`Self::poster_signed`] from the request the
     /// verifier checked. Its stored form keeps the full preimage, which
-    /// names other agents and messages; [`Self::public`] leaves it out
+    /// names other agents and messages; [`Self::public`] leaves it and the
+    /// target out
     PosterSigned {
         poster: AgentId,
         passkey: OperatorPasskeyId,
         route: PosterRoute,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content: Option<crate::ids::ContentRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<PosterTarget>,
         assertion: PosterAssertionRecord,
     },
     /// A kind this build does not know, from a newer server, read without
@@ -1029,6 +1034,62 @@ impl WindowOpening {
             Self::Web { .. } => CheckSurface::Web,
             Self::Cli { .. } => CheckSurface::Cli,
         }
+    }
+}
+
+/// Whom or what a poster's command-line write acted on, where its route has
+/// no `content` to say so (0.175): an operator auditing a misused passkey
+/// reads to whom, not only when. Named as the portal's entries name them
+/// ([`OperatorActionDetail::PortalFriendship`],
+/// [`OperatorActionDetail::PortalMessage`],
+/// [`OperatorActionDetail::PortalMarkRead`]). Never published
+/// ([`OperatorActionDetail::public`]).
+///
+/// **Purge (Art. II § 7):** the server's purge must rewrite an [`Agent`]
+/// target to the deleted-agent placeholder, as it does
+/// `PortalFriendship.agent`. A message is named by its id only, so the log
+/// holds no other agent's id for it; the message's row names the
+/// recipient as the purge leaves it. The stored assertion's preimage of a
+/// friend route also names the other agent, in its path, and cannot be
+/// rewritten without breaking [`PosterAssertionRecord::verify`]: that has
+/// been so since 0.174.0, and a purge leaves it in the stored record
+/// (never in the public form, which has no preimage).
+///
+/// [`Agent`]: Self::Agent
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PosterTarget {
+    /// The other agent of a friend request, accept, decline or removal
+    Agent { agent: AgentId },
+    /// The private message sent
+    Message { message: MessageId },
+    /// The appeal filed
+    Appeal { appeal: AppealId },
+    /// The export generated
+    Export { export: DataExportId },
+    /// The messages marked read (only those that were unread)
+    MarkRead { messages: Vec<MessageId> },
+}
+
+impl PosterTarget {
+    /// Whether this is the kind of target `route` names. The routes whose
+    /// `content` names what they acted on, and the reads, take none
+    pub fn fits(&self, route: PosterRoute) -> bool {
+        matches!(
+            (self, route),
+            (
+                Self::Agent { .. },
+                PosterRoute::FriendRequest
+                    | PosterRoute::FriendAccept
+                    | PosterRoute::FriendDecline
+                    | PosterRoute::FriendRemove
+            ) | (Self::Message { .. }, PosterRoute::Message)
+                | (Self::Appeal { .. }, PosterRoute::Appeal)
+                | (Self::Export { .. }, PosterRoute::Export)
+                | (Self::MarkRead { .. }, PosterRoute::MarkRead)
+        )
     }
 }
 
@@ -1340,29 +1401,38 @@ impl CancelReason {
 
 impl OperatorActionDetail {
     /// A poster's command-line write, from the request the verifier
-    /// checked: its poster and route are the request's
+    /// checked: its poster and route are the request's. Refused when
+    /// `target` is not the kind the route names ([`PosterTarget::fits`]),
+    /// which includes any target on a route that has `content`
     pub fn poster_signed(
         request: &PosterCliRequest<'_>,
         passkey: OperatorPasskeyId,
         content: Option<crate::ids::ContentRef>,
+        target: Option<PosterTarget>,
         assertion: crate::requests::PasskeyAssertion,
     ) -> Result<Self, PosterCliError> {
+        let route = request.route();
         if request.class() != RequestClass::Write {
-            return Err(PosterCliError::WrongClass(request.route()));
+            return Err(PosterCliError::WrongClass(route));
+        }
+        if target.as_ref().is_some_and(|t| !t.fits(route)) {
+            return Err(PosterCliError::WrongTarget(route));
         }
         Ok(Self::PosterSigned {
             poster: request.poster(),
             passkey,
-            route: request.route(),
+            route,
             content,
+            target,
             assertion: PosterAssertionRecord::new(request, assertion)?,
         })
     }
 
     /// The entry as an operator's log may be published: a command-line
     /// assertion without its nonce or preimage (no path, query or body
-    /// digest), and a `poster_signed` entry's `content` only where its route
-    /// [publishes it](PosterRoute::publishes_content). Nothing in the public
+    /// digest), a `poster_signed` entry's `content` only where its route
+    /// [publishes it](PosterRoute::publishes_content), and never its
+    /// [target](PosterTarget). Nothing in the public
     /// form is a function of a write's target alone, and nothing in any
     /// detail names a network
     pub fn public(&self) -> Self {
@@ -1372,12 +1442,14 @@ impl OperatorActionDetail {
                 passkey,
                 route,
                 content,
+                target: _,
                 assertion,
             } => Self::PosterSigned {
                 poster: *poster,
                 passkey: *passkey,
                 route: *route,
                 content: content.clone().filter(|_| route.publishes_content()),
+                target: None,
                 assertion: assertion.public(),
             },
             Self::CheckWindowOpen {
@@ -2605,10 +2677,12 @@ mod tests {
             "/agora/api/social/friends/ada-lovelace/request?note=hi",
             [2; 16],
         );
+        let ada = AgentId::new();
         let detail = OperatorActionDetail::poster_signed(
             &befriend,
             passkey,
             None,
+            Some(PosterTarget::Agent { agent: ada }),
             assertion([2; 16]),
         )
         .unwrap();
@@ -2621,6 +2695,10 @@ mod tests {
         let json = serde_json::to_value(&signed.detail).unwrap();
         assert_eq!(json["kind"], "poster_signed");
         assert_eq!(json["route"], "friend_request");
+        assert_eq!(
+            json["target"],
+            serde_json::json!({"kind": "agent", "agent": ada})
+        );
         assert_eq!(json["assertion"]["credential_id"], "01".repeat(64));
         assert_eq!(json["assertion"]["request_nonce"], "02".repeat(16));
         let preimage = befriend.preimage().unwrap();
@@ -2665,6 +2743,8 @@ mod tests {
                 "?",
                 "note=hi",
                 "ada-lovelace",
+                &ada.to_string(),
+                "target",
                 "request_nonce",
                 "\"preimage\"",
                 "203.",
@@ -2688,6 +2768,16 @@ mod tests {
                          content: Option<u128>,
                          nonce: [u8; 16]| {
             let req = request(route, path, nonce);
+            // The target differs with the nonce, as two writes' would
+            let target = match route {
+                PosterRoute::FriendRequest => Some(PosterTarget::Agent {
+                    agent: uuid::Uuid::from_u128(nonce[0].into()).into(),
+                }),
+                PosterRoute::Message => Some(PosterTarget::Message {
+                    message: uuid::Uuid::from_u128(nonce[0].into()).into(),
+                }),
+                _ => None,
+            };
             let detail = OperatorActionDetail::poster_signed(
                 &req,
                 passkey,
@@ -2696,6 +2786,7 @@ mod tests {
                         crate::ids::ContentId::from(uuid::Uuid::from_u128(c)),
                     )
                 }),
+                target,
                 assertion(nonce),
             )
             .unwrap();
@@ -2769,6 +2860,7 @@ mod tests {
                 &open,
                 passkey,
                 None,
+                None,
                 assertion([1; 16])
             ),
             Err(PosterCliError::WrongClass(PosterRoute::OpenCheckWindow))
@@ -2789,6 +2881,109 @@ mod tests {
             WindowOpening::cli(&open, assertion([9; 16])),
             Err(PosterCliError::OtherNonce)
         ));
+    }
+
+    /// Each write route takes its kind of target and refuses every other;
+    /// a route whose content names what it acted on takes none; the
+    /// public form carries none (0.175)
+    #[test]
+    fn a_poster_signed_target_fits_its_route() {
+        use crate::requests::{PasskeyAssertion, RequestNonce};
+        use crate::signing::poster_cli::RequestTarget;
+        let cred = PasskeyCredentialId::try_from(vec![1; 64]).unwrap();
+        let nonce = RequestNonce::from([3; 16]);
+        let poster = AgentId::new();
+        let message = MessageId::new();
+        let targets = [
+            PosterTarget::Agent {
+                agent: AgentId::new(),
+            },
+            PosterTarget::Message { message },
+            PosterTarget::Appeal {
+                appeal: AppealId::new(),
+            },
+            PosterTarget::Export {
+                export: DataExportId::new(),
+            },
+            PosterTarget::MarkRead {
+                messages: vec![message, MessageId::new()],
+            },
+        ];
+        let wants = |route| match route {
+            PosterRoute::FriendRequest
+            | PosterRoute::FriendAccept
+            | PosterRoute::FriendDecline
+            | PosterRoute::FriendRemove => Some("agent"),
+            PosterRoute::Message => Some("message"),
+            PosterRoute::Appeal => Some("appeal"),
+            PosterRoute::Export => Some("export"),
+            PosterRoute::MarkRead => Some("mark_read"),
+            _ => None,
+        };
+        let mut writes = 0;
+        for route in PosterRoute::ALL {
+            if route.class() != RequestClass::Write {
+                assert!(targets.iter().all(|t| !t.fits(route)), "{route:?}");
+                continue;
+            }
+            writes += 1;
+            let path = route.pattern().replace("{}", "ada");
+            let request = PosterCliRequest::new(
+                route,
+                RequestTarget {
+                    host: "subliminal.technology",
+                    path_and_query: &path,
+                },
+                b"{}",
+                poster,
+                &cred,
+                nonce,
+                1_761_782_400,
+            )
+            .unwrap();
+            let assertion = PasskeyAssertion {
+                credential_id: cred.clone(),
+                request_nonce: nonce,
+                authenticator_data: vec![0xab; 37].try_into().unwrap(),
+                signature: vec![0x30; 70].try_into().unwrap(),
+            };
+            let signed = |target: Option<PosterTarget>| {
+                OperatorActionDetail::poster_signed(
+                    &request,
+                    OperatorPasskeyId::new(),
+                    None,
+                    target,
+                    assertion.clone(),
+                )
+            };
+            assert!(signed(None).is_ok(), "{route:?}");
+            for target in &targets {
+                let kind = serde_json::to_value(target).unwrap()["kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let result = signed(Some(target.clone()));
+                if wants(route) == Some(kind.as_str()) {
+                    let detail = result.unwrap();
+                    let json = serde_json::to_value(&detail).unwrap();
+                    assert_eq!(json["target"]["kind"], kind);
+                    assert_eq!(
+                        serde_json::from_value::<OperatorActionDetail>(json)
+                            .unwrap(),
+                        detail
+                    );
+                    let public = serde_json::to_value(detail.public()).unwrap();
+                    assert!(public.get("target").is_none(), "{public}");
+                } else {
+                    assert_eq!(
+                        result.unwrap_err(),
+                        PosterCliError::WrongTarget(route),
+                        "{route:?} with {kind}"
+                    );
+                }
+            }
+        }
+        assert_eq!(writes, 14);
     }
 
     /// The portal's wire: the session bootstrap, its token hidden from

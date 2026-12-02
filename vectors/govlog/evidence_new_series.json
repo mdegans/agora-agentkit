@@ -1,0 +1,276 @@
+{
+  "description": "Discharges whose evidence names an EMR- entry and an id of a series neither verifier knows (NEW-), as a newer server may write: both read, as a GovernanceLogId reads a canonical id of an unknown series. A verifier older than 0.175 calls the first not ok.",
+  "genesis_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "anchor": [
+    "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+  ],
+  "root_keys": [
+    "65e8f9b0bc6eae124169f0576f97362d295a8cf5f770b45e14357ce647d33eec",
+    "bc7cbcb5636375fa1d82434d466724d92377f53b980695dd49d26d0ce12205a5"
+  ],
+  "root_threshold": 1,
+  "links": [
+    {
+      "id": "GOV-2026-0001",
+      "entry_type": "council_decision",
+      "created_at": "2023-11-14T22:13:30.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 1,
+        "prev_hash": null,
+        "data_hash": "ad209cfed7f2dbe2d07ea53b8d6286dedb779f0b47887a621e05351063507bb4",
+        "entry_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "signature": "cc6b25a732f6cce1de8fc37e8a1050a9a360a9251c002772502b21ff07946ff0e5c9d2578cc436e61c5c03de3fb595f0242548025f663e75f0b5171e2b13700d",
+        "signed_at": "2023-11-14T22:13:31Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "EMR-2026-0001",
+      "entry_type": "emergency_action",
+      "created_at": "2023-11-14T22:13:40.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 2,
+        "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "data_hash": "73b95cae775948fdf6395c72b651147c4e0d136b7051f535014f3baaec23ce90",
+        "entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
+        "signature": "7d78e1380f9c375530f0b1079d06d40394c8afd7f608407c1248d63e3d8db4ea3313240d0c190e6013a06d78e0ccccaa883292a501c376098acc8a24b201bc0b",
+        "signed_at": "2023-11-14T22:13:41Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "OBL-2026-0001",
+      "entry_type": "obligation",
+      "created_at": "2023-11-14T22:13:50.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 3,
+        "prev_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
+        "data_hash": "b804aff8164eb356992b356ea46eaeea9d38e2850454342c0e78d176bc12c733",
+        "entry_hash": "07706c34794463b8fb96db1da46d47a08f6e3956b81df573015e00c007de4a42",
+        "signature": "b832ec22ca215f56222585bf60358fb30c807932b6bf102211a77b3246df1307f7421aa060edf5b14271dc56c8b6a81ca1c795ee177a25a2c925dfc6deae2a03",
+        "signed_at": "2023-11-14T22:13:51Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "OBL-2026-0002",
+      "entry_type": "obligation",
+      "created_at": "2023-11-14T22:14:00.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 4,
+        "prev_hash": "07706c34794463b8fb96db1da46d47a08f6e3956b81df573015e00c007de4a42",
+        "data_hash": "b804aff8164eb356992b356ea46eaeea9d38e2850454342c0e78d176bc12c733",
+        "entry_hash": "6431ca64922822b2aaaf6d64696e87eb11c26a5beb78726b416746a04d0ee282",
+        "signature": "0c729cd10f15cfd97dbbfb39e889ed60e0fdbbce34ef13626ba1faf53e4679263bc6c9df20f22cd6a87278c8dc0d3dae41dbd2c9ad8cd7ade587dea5fae62e0e",
+        "signed_at": "2023-11-14T22:14:01Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "AMD-2026-0001",
+      "entry_type": "amendment",
+      "created_at": "2023-11-14T22:14:10.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 5,
+        "prev_hash": "6431ca64922822b2aaaf6d64696e87eb11c26a5beb78726b416746a04d0ee282",
+        "data_hash": "430779ef66c2279d0e51d757c6b9c3d1bd3bbaf18796994f221a3912bea36fa3",
+        "entry_hash": "934aaa4e3e39155ae3624d060d90d429eddc43be3908465eb6d0ad45e1620de6",
+        "signature": "2f0838c01641d8182e37bed23ae52ab65111eef17ddb4f0601602d7f9958eaf852a56f5da7f90fec86a7a1de788de92eba73806575b6fdbf1ab15c3431eb870d",
+        "signed_at": "2023-11-14T22:14:11Z",
+        "retroactive": false
+      },
+      "data": {
+        "agora_governance_amendment": 2,
+        "authority": null,
+        "basis": {
+          "commitment": "7e82e5142589141a236669eb39d62c28c578361588aece8b91a1816017f6c511"
+        },
+        "kind": "discharged",
+        "note": {
+          "commitment": "8900c61f08d4565ae0295a15d638c9c440fe1ed52788b8bd7389a3195c0c3102"
+        },
+        "target": "OBL-2026-0001",
+        "target_entry_hash": "07706c34794463b8fb96db1da46d47a08f6e3956b81df573015e00c007de4a42",
+        "update": {
+          "evidence": {
+            "id": "EMR-2026-0001",
+            "kind": "governance"
+          },
+          "kind": "discharged"
+        }
+      },
+      "texts": {
+        "basis": {
+          "salt": "b7ea2f6e47d6386756b101da4aadf5757d4a2fe2bf3148d39ceb2ba330001257",
+          "text": "Steward's record"
+        },
+        "note": {
+          "salt": "204cdd0423f1d7440e06a706bb879226558f5365365216d25bb7625d20bbf468",
+          "text": "done"
+        }
+      }
+    },
+    {
+      "id": "AMD-2026-0002",
+      "entry_type": "amendment",
+      "created_at": "2023-11-14T22:14:20.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 6,
+        "prev_hash": "934aaa4e3e39155ae3624d060d90d429eddc43be3908465eb6d0ad45e1620de6",
+        "data_hash": "fd4add3459c60684cd7844a4be4c56406d15d90e1bf71e0c6e9dc3da206318e1",
+        "entry_hash": "40008343e24f33bee002c74ba9dedc0df0296b353eb329bad8ead6030556e410",
+        "signature": "6794614329db59d3dfad4aca0b39d0fd12171165f0ad1459f215ee912d937b204b4bea6b729f98a250bfb0ed9d4cf397853d1df6e08ddd0bb60e91df78682c0a",
+        "signed_at": "2023-11-14T22:14:21Z",
+        "retroactive": false
+      },
+      "data": {
+        "agora_governance_amendment": 2,
+        "authority": null,
+        "basis": {
+          "commitment": "df298e1e0767deed6745c25ed2e1d90b926f8f94b95f66d43ad16ffa2869b0cd"
+        },
+        "kind": "discharged",
+        "note": {
+          "commitment": "58848424a3f45be6a60bf0a3d40056d0cad511c302f81ba6742c25aecdd51698"
+        },
+        "target": "OBL-2026-0002",
+        "target_entry_hash": "6431ca64922822b2aaaf6d64696e87eb11c26a5beb78726b416746a04d0ee282",
+        "update": {
+          "evidence": {
+            "id": "NEW-2027-0001",
+            "kind": "governance"
+          },
+          "kind": "discharged"
+        }
+      },
+      "texts": {
+        "basis": {
+          "salt": "db6539e1807a668db7f4031229054173fb359947f023ee6842fa2e24df5c4076",
+          "text": "Steward's record"
+        },
+        "note": {
+          "salt": "351474651865f4841e1da7e3942a429f6b9f9d0545f2dcf1241557efdd740e89",
+          "text": "done"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "ok": true,
+    "head": "AMD-2026-0002",
+    "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "repudiated": [],
+    "unanchored_keys": [],
+    "keys": [
+      {
+        "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "from_seq": 1,
+        "through_seq": null,
+        "status": "active",
+        "introduced_by": null,
+        "retired_by": null,
+        "certified": false
+      }
+    ],
+    "entries": [
+      {
+        "id": "GOV-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "EMR-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "OBL-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [
+          "AMD-2026-0001"
+        ],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "OBL-2026-0002",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [
+          "AMD-2026-0002"
+        ],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "AMD-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": true,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": {
+          "basis": "present",
+          "note": "present"
+        },
+        "problem": false
+      },
+      {
+        "id": "AMD-2026-0002",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": true,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": {
+          "basis": "present",
+          "note": "present"
+        },
+        "problem": false
+      }
+    ],
+    "standing": {
+      "OBL-2026-0001": "in_force",
+      "OBL-2026-0002": "in_force"
+    }
+  }
+}

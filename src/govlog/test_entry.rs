@@ -8,8 +8,9 @@
 //! it and nothing that reads decisions mistakes it for one. The wrapper is
 //! thin and reusable: a title, a description, the test proposal's post,
 //! and the inner entry exactly as it would have been written, with its
-//! type. Here the inner entry is a [`CouncilDecisionRecord`] with its
-//! attachments, so a reader opens them by name as on a decision.
+//! type. The inner entry is a [`CouncilDecisionRecord`] with its
+//! attachments, so a reader opens them by name as on a decision, or the
+//! [`EmergencyAction`] of a drill of the emergency procedure (0.175).
 //!
 //! Redactable and revisable like a record. Readers label it
 //! [`TEST_LABEL`] wherever it appears; the Council and the Clerk may cite
@@ -17,7 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::CouncilDecisionRecord;
+use super::{CouncilDecisionRecord, EmergencyAction};
 use crate::enums::GovernanceLogEntryType;
 use crate::ids::{GovernanceLogId, PostId};
 
@@ -27,6 +28,25 @@ pub const TEST_ENTRY_VERSION: u32 = 1;
 /// What every reader shows beside a `TEST-` entry: its title, its summary,
 /// a meeting or agenda item that ran as a test sitting
 pub const TEST_LABEL: &str = "TEST: a test sitting; not binding";
+
+/// What a redaction or revision of a `TEST-` entry may not touch, at,
+/// above or below: its [machine fields](TEST_MACHINE_FIELDS), and under
+/// `inner` an emergency action's [`EMERGENCY_FIXED`](super::EMERGENCY_FIXED).
+/// Those hold whatever the inner type: the chain verifiers, which never see
+/// the entry's `data`, refuse them on every test entry, and no other inner
+/// type has those fields but `id`, which is the TEST id by rule
+pub const TEST_FIXED: [&str; 10] = [
+    "/agora_test",
+    "/post",
+    "/inner_type",
+    "/inner/agora_emergency",
+    "/inner/id",
+    "/inner/ground",
+    "/inner/act_at",
+    "/inner/review_due_at",
+    "/inner/review",
+    "/inner/thread",
+];
 
 /// The JSON pointer of the inner entry's data, under which its own
 /// pointers (`/inner/summary`, `/inner/attachments/0/content`) resolve
@@ -88,13 +108,24 @@ pub enum TestEntryError {
     },
     #[error("the inner record does not parse as a {0}: {1}")]
     Inner(GovernanceLogEntryType, String),
+    #[error("the inner emergency action: {0}")]
+    Emergency(#[from] super::EmergencyActionError),
 }
 
 impl TestEntry {
     /// The entry types a test entry may wrap: those that decide something,
     /// which is what a test sitting must not do. Not a correction
     /// (amendment, key rotation), not a record, obligation, data set or
-    /// another test
+    /// another test.
+    ///
+    /// **Before a test entry may wrap another type**, that type must have
+    /// no redactable or revisable field named as one under `/inner` in
+    /// [`TEST_FIXED`] (`agora_emergency`, `id`, `ground`, `act_at`,
+    /// `review_due_at`, `review`, `thread`): every copy of both verifiers
+    /// from 0.175 on refuses an amendment touching those on every test
+    /// entry, whatever it wraps, since a verifier never sees the data that
+    /// says what it wraps. `every_inner_type_was_checked_against_test_fixed`
+    /// fails until a new type is considered
     pub const fn wraps(inner_type: GovernanceLogEntryType) -> bool {
         matches!(
             inner_type,
@@ -126,11 +157,53 @@ impl TestEntry {
         }
     }
 
+    /// A drill of the emergency procedure: `action.id` should be the
+    /// `TEST-` id this will be written under, and `action.review` name no
+    /// obligation (see [`validate`](Self::validate))
+    pub fn emergency_action(
+        title: impl Into<String>,
+        description: impl Into<String>,
+        post: PostId,
+        action: &EmergencyAction,
+    ) -> Self {
+        Self {
+            agora_test: TEST_ENTRY_VERSION,
+            title: title.into(),
+            description: description.into(),
+            post,
+            inner_type: GovernanceLogEntryType::EmergencyAction,
+            inner: serde_json::to_value(action)
+                .expect("an EmergencyAction always serializes"),
+        }
+    }
+
     /// What a writer refuses to sign as `id`: another version, a blank
     /// title or description, an inner type it may not wrap, inner data that
     /// is not an object or carries its own blind, an inner `id` that is not
-    /// `id`, and a council decision that does not parse as one
+    /// `id`, a council decision that does not parse as one, and an
+    /// emergency action that does not read, or is not a drill's under `id`
+    /// (in the `TEST-` series, owing no obligation; otherwise as
+    /// [`EmergencyAction::validate`])
     pub fn validate(&self, id: &GovernanceLogId) -> Result<(), TestEntryError> {
+        self.check(id, false)
+    }
+
+    /// [`validate`](Self::validate) for an entry after a revision or
+    /// redaction: a drill's actions may be a redaction's marker. Call it
+    /// with [`still_reads`](super::still_reads), which also holds the fixed
+    /// fields to the entry before the amendment
+    pub fn validate_amended(
+        &self,
+        id: &GovernanceLogId,
+    ) -> Result<(), TestEntryError> {
+        self.check(id, true)
+    }
+
+    fn check(
+        &self,
+        id: &GovernanceLogId,
+        amended: bool,
+    ) -> Result<(), TestEntryError> {
         if self.agora_test != TEST_ENTRY_VERSION {
             return Err(TestEntryError::Version);
         }
@@ -162,7 +235,68 @@ impl TestEntry {
         if let Some(Err(e)) = self.council_record() {
             return Err(TestEntryError::Inner(self.inner_type, e.to_string()));
         }
+        match self.emergency_record() {
+            Some(Err(super::EmergencyActionError::Malformed(e))) => {
+                return Err(TestEntryError::Inner(self.inner_type, e));
+            }
+            Some(Err(e)) => return Err(e.into()),
+            Some(Ok(action)) => action.validate_drill(id, amended)?,
+            None => {}
+        }
         Ok(())
+    }
+
+    /// `inner` read, when it is an emergency action
+    /// ([`EmergencyAction::read`], which refuses a version it doesn't know)
+    pub fn emergency_record(
+        &self,
+    ) -> Option<Result<EmergencyAction, super::EmergencyActionError>> {
+        (self.inner_type == GovernanceLogEntryType::EmergencyAction)
+            .then(|| EmergencyAction::read(&self.inner))
+    }
+
+    /// What a reader is told of it (markdown), [`TEST_LABEL`] first: its
+    /// description, then what it wraps in words true of it. A drill's
+    /// action was not heard or produced by a sitting: it is fictional, and
+    /// its review goes to a test sitting. An inner action that no longer
+    /// reads is said to, never left out. `recorded_at` is the entry's
+    /// `created_at`
+    pub fn summary(
+        &self,
+        recorded_at: chrono::DateTime<chrono::Utc>,
+    ) -> String {
+        let description = self.description.trim();
+        let post = self.post;
+        let text = match self.emergency_record() {
+            Some(action) => {
+                let mut s = format!(
+                    "{description}\n\nThis entry is a drill of the emergency \
+                     procedure. The emergency action it wraps is fictional and \
+                     binds nothing; its review is for a test sitting on post \
+                     {post}, never the Council. Cite it for what it shows, \
+                     never as authority."
+                );
+                match action {
+                    Ok(action) => s.push_str(&format!(
+                        "\n\nThe fictional action, as it is recorded:\n\n{}",
+                        action.summary(recorded_at)
+                    )),
+                    Err(e) => s.push_str(&format!(
+                        "\n\nThe fictional action it wraps no longer reads as \
+                         an emergency action ({e}), so it is not summarized \
+                         here; the entry's `inner` holds what is recorded."
+                    )),
+                }
+                s
+            }
+            None => format!(
+                "{description}\n\nThis entry wraps the {inner} a test sitting \
+                 heard on post {post} would have produced. It binds nothing: \
+                 cite it for what it shows, never as authority.",
+                inner = self.inner_type,
+            ),
+        };
+        super::test_labelled(&text)
     }
 
     /// `inner` typed, when it is a council decision
@@ -184,19 +318,9 @@ impl TestEntry {
 
     /// Whether a redaction or revision at `pointer` (an RFC 6901 pointer
     /// into the entry's `data`) leaves it a test entry: anything but the
-    /// [machine fields](TEST_MACHINE_FIELDS), the whole of `inner`, and
-    /// the root
+    /// root, the whole of `inner`, and [`TEST_FIXED`] (at, above or below)
     pub fn may_change(pointer: &str) -> bool {
-        // The root is the whole entry: a patch there could swap the post
-        // or the inner type for any other valid test entry
-        !pointer.is_empty()
-            && pointer != TEST_INNER_POINTER
-            && !TEST_MACHINE_FIELDS.iter().any(|field| {
-                pointer == *field
-                    || pointer
-                        .strip_prefix(field)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
+        super::may_change(GovernanceLogEntryType::Test, pointer)
     }
 }
 
@@ -323,6 +447,52 @@ pub(crate) mod tests {
             refused(&|e| e.inner["rounds"] = json!("none")),
             TestEntryError::Inner(GovernanceLogEntryType::CouncilDecision, _)
         ));
+    }
+
+    /// Every entry type, matched without a wildcard so a new one fails to
+    /// compile here: whether a test entry wraps it, and for each that it
+    /// does, that it was checked to have no field `TEST_FIXED` fixes under
+    /// `/inner` but `id` (see [`TestEntry::wraps`]). Changing `wraps`
+    /// without this fails too
+    #[test]
+    fn every_inner_type_was_checked_against_test_fixed() {
+        use GovernanceLogEntryType as T;
+        for t in T::ALL.into_iter().chain([T::Unknown]) {
+            // `true`: wrappable, and checked against TEST_FIXED
+            let checked = match t {
+                // CouncilDecisionRecord: `id` (the TEST id), nothing else
+                T::CouncilDecision => true,
+                // EmergencyAction: its fixed fields are the ones fixed
+                T::EmergencyAction => true,
+                // Wrappable since 0.102 with no record type of their own;
+                // none has been written. Check before writing one
+                T::AppealsCourtDecision | T::PolicyChange | T::StewardVeto => {
+                    true
+                }
+                T::Amendment
+                | T::KeyRotation
+                | T::StewardRecord
+                | T::Obligation
+                | T::DataSet
+                | T::Test
+                | T::Anchor
+                | T::Unknown => false,
+            };
+            assert_eq!(TestEntry::wraps(t), checked, "{t:?}");
+        }
+        #[cfg(feature = "schemars")]
+        {
+            let schema =
+                crate::responses::inline_schema_for::<CouncilDecisionRecord>();
+            let props = schema["properties"].as_object().unwrap();
+            for f in TEST_FIXED.iter().filter_map(|f| f.strip_prefix("/inner/"))
+            {
+                assert!(
+                    f == "id" || !props.contains_key(f),
+                    "a council decision has a field {f} that TEST_FIXED fixes"
+                );
+            }
+        }
     }
 
     #[test]

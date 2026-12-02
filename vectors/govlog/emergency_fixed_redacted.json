@@ -1,0 +1,151 @@
+{
+  "description": "A redaction declaring an emergency action's act time and review: refused. A verifier checks a redaction's declared pointers only; what else the redacted data rewrote it cannot see (see emergency_redaction_hides_a_rewrite).",
+  "genesis_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "anchor": [
+    "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+  ],
+  "root_keys": [
+    "65e8f9b0bc6eae124169f0576f97362d295a8cf5f770b45e14357ce647d33eec",
+    "bc7cbcb5636375fa1d82434d466724d92377f53b980695dd49d26d0ce12205a5"
+  ],
+  "root_threshold": 1,
+  "links": [
+    {
+      "id": "GOV-2026-0001",
+      "entry_type": "council_decision",
+      "created_at": "2023-11-14T22:13:30.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 1,
+        "prev_hash": null,
+        "data_hash": "ad209cfed7f2dbe2d07ea53b8d6286dedb779f0b47887a621e05351063507bb4",
+        "entry_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "signature": "cc6b25a732f6cce1de8fc37e8a1050a9a360a9251c002772502b21ff07946ff0e5c9d2578cc436e61c5c03de3fb595f0242548025f663e75f0b5171e2b13700d",
+        "signed_at": "2023-11-14T22:13:31Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "EMR-2026-0001",
+      "entry_type": "emergency_action",
+      "created_at": "2023-11-14T22:13:40.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 2,
+        "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "data_hash": "73b95cae775948fdf6395c72b651147c4e0d136b7051f535014f3baaec23ce90",
+        "entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
+        "signature": "7d78e1380f9c375530f0b1079d06d40394c8afd7f608407c1248d63e3d8db4ea3313240d0c190e6013a06d78e0ccccaa883292a501c376098acc8a24b201bc0b",
+        "signed_at": "2023-11-14T22:13:41Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "AMD-2026-0001",
+      "entry_type": "amendment",
+      "created_at": "2023-11-14T22:13:50.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 3,
+        "prev_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
+        "data_hash": "ccce31a8e4cc374051634bacbf843093022b2e2f6b7b80096d24b39ab3ee3dee",
+        "entry_hash": "97aadb84783bc12a6138849bce0051a36c913e0745a9c73378910615f5ea7ffc",
+        "signature": "8875d92b9347740ff1c0d7b742bddb5e4ca6757f3675bab7143a948f76f09272bd8f43ce4bb62c722575ab3bee277f72da4587e2d3de1752269405697d8db603",
+        "signed_at": "2023-11-14T22:13:51Z",
+        "retroactive": false
+      },
+      "data": {
+        "agora_governance_amendment": 2,
+        "authority": null,
+        "basis": {
+          "commitment": "657a8d8abf6d51317e121d617c371c0e4b88277bf4da62f1282b09cababfe04f"
+        },
+        "kind": "redaction",
+        "note": {
+          "commitment": "7b00dcb6e16c81b3279e6427b1082d14df558808583555fc89c1cc2aebce20a7"
+        },
+        "redaction": {
+          "fields": [
+            "/act_at",
+            "/review"
+          ],
+          "resulting_data_hash": "d36f8096f695929b7afa2eb26a8910b13e63ea436d6e2cb447c563649f9b0a54"
+        },
+        "target": "EMR-2026-0001",
+        "target_entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d"
+      },
+      "texts": {
+        "basis": {
+          "salt": "f38f78edf426758c20fdba6be11cf07e50c914b2cae81f6ce6bb8c2381b04eb9",
+          "text": "GDPR Art. 17(1)(a)"
+        },
+        "note": {
+          "salt": "1ff50cd45a1302f5a502e27dead2327f728b75104abc8c12a3d89d2d2e317fc6",
+          "text": "removed on request"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "ok": false,
+    "head": "AMD-2026-0001",
+    "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "repudiated": [],
+    "unanchored_keys": [],
+    "keys": [
+      {
+        "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "from_seq": 1,
+        "through_seq": null,
+        "status": "active",
+        "introduced_by": null,
+        "retired_by": null,
+        "certified": false
+      }
+    ],
+    "entries": [
+      {
+        "id": "GOV-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "EMR-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "AMD-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": true,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": {
+          "basis": "present",
+          "note": "present"
+        },
+        "problem": true
+      }
+    ]
+  }
+}

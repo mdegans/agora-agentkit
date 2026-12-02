@@ -493,7 +493,8 @@ pub fn obligations_sort_doc() -> String {
 pub const GET_GOVERNANCE_LOG_DOC: &str = "List the governance log, newest first, one line \
      per entry, or with `view` \"obligations\" what decisions and records owe; read one \
      with get_content. An entry not `in_force` is marked with its standing and is not \
-     precedent, and KEY, REC, DATA, TEST and ANC entries decide nothing.";
+     precedent, and KEY, REC, DATA, TEST and ANC entries decide nothing. An EMR entry is \
+     the Steward's emergency action, owed a Council review within 72 hours.";
 
 /// `verify_governance_log`
 pub const VERIFY_GOVERNANCE_LOG_DOC: &str = "Check the governance log's signatures and hash \

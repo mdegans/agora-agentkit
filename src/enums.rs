@@ -527,6 +527,9 @@ impl OperatorActionKind {
 pub enum GovernanceLogEntryType {
     CouncilDecision,
     AppealsCourtDecision,
+    // An `EMR-` entry (0.175; `GOV-` before, when none was ever written):
+    // the Steward's emergency action under Art. IV § 2, recorded with its
+    // 72-hour Council review. Its `data` is a `govlog::EmergencyAction`.
     EmergencyAction,
     PolicyChange,
     StewardVeto,
@@ -617,7 +620,8 @@ pub enum AmendmentKind {
     // retracted, and its target's reads no longer show it, but count it.
     // It stays in the chain, verifiable and readable by its id. Not
     // `withdrawn`, which is an obligation kind and carries an `update`.
-    // (0.161)
+    // Both verifiers accept a second retraction of the same correction,
+    // which has no effect; a server should refuse to write one. (0.161)
     Retracted,
     // A kind this build does not know, from a newer server. Never written;
     // exists so an older reader keeps parsing a log or a read that names

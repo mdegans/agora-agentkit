@@ -135,8 +135,18 @@ pub use data_read::{
 
 mod test_entry;
 pub use test_entry::{
-    TEST_ENTRY_VERSION, TEST_INNER_POINTER, TEST_LABEL, TEST_MACHINE_FIELDS,
-    TestEntry, TestEntryError, decision_data, decision_type,
+    TEST_ENTRY_VERSION, TEST_FIXED, TEST_INNER_POINTER, TEST_LABEL,
+    TEST_MACHINE_FIELDS, TestEntry, TestEntryError, decision_data,
+    decision_type,
+};
+
+mod emergency;
+pub use emergency::{
+    EMERGENCY_FIXED, EMERGENCY_UNTITLED, EMERGENCY_VERSION, EmergencyAction,
+    EmergencyActionError, EmergencyActionRequest, EmergencyGround,
+    EmergencyReview, REVIEW_QUOTE, REVIEW_QUOTE_LOCATION, REVIEW_WITHIN,
+    StillReadsError, emergency_content_problem, latest_sitting, review_due,
+    still_reads,
 };
 
 mod record;
@@ -743,6 +753,14 @@ pub enum AmendmentError {
          deadline change only through the obligation kinds"
     )]
     FixedObligationField(String),
+    #[error(
+        "a {entry_type} entry's `{pointer}` is fixed: no redaction or \
+         revision may touch it"
+    )]
+    FixedField {
+        entry_type: GovernanceLogEntryType,
+        pointer: String,
+    },
     #[error("kind `unknown`: this build does not know the amendment's kind")]
     UnknownKind,
     #[error(transparent)]
@@ -807,7 +825,19 @@ pub struct Amendment {
     pub update: Option<ObligationUpdate>,
 }
 
-/// What a [`AmendmentKind::Redaction`] removed, and what is left
+/// What a [`AmendmentKind::Redaction`] removed, and what is left.
+///
+/// **What a verifier can check of it, and what not.** A redaction
+/// destroys the original, and the entry's `data_hash` covers the whole of
+/// it, so no verifier can tell that the redacted data differs from the
+/// original only at `fields`: a signed redaction may declare one pointer
+/// and leave other values rewritten, and it verifies. The verifiers check
+/// the declared `fields` (against [`fixed_fields`]) and that the stored
+/// data hashes to `resulting_data_hash`; a revision's patch, which is
+/// signed whole, they check in full. That has held for every entry type
+/// since redactions began. For an emergency action, the content check
+/// adds what needs no original ([`EmergencyAction`]'s invariants, see
+/// [`GovernanceVerification::check_content`])
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
@@ -1084,6 +1114,7 @@ impl AmendmentDraft {
     pub fn redaction(
         amendment_id: &GovernanceLogId,
         target: GovernanceLogId,
+        target_type: GovernanceLogEntryType,
         target_entry_hash: Sha256Hex,
         basis: impl Into<CommittedText>,
         note: impl Into<CommittedText>,
@@ -1101,6 +1132,10 @@ impl AmendmentDraft {
             if !covered && data.pointer(&extra).is_some() {
                 fields.push(extra);
             }
+        }
+        if let Some(fixed) = fields.iter().find(|f| !may_change(target_type, f))
+        {
+            return Err(RedactError::FixedField(fixed.clone()));
         }
         let redacted = redact_data(data, &fields, amendment_id, blind)?;
         let resulting_latest_hash = match revisions {
@@ -1169,6 +1204,9 @@ impl AmendmentDraft {
         }
         if patch.is_empty() {
             return Err(ReviseError::EmptyPatch);
+        }
+        if let Some(fixed) = patch_fixed_field(target_type, &patch) {
+            return Err(ReviseError::FixedField(fixed));
         }
         let blind_pointer = format!("/{BLIND_KEY}");
         for op in patch.iter() {
@@ -1607,6 +1645,8 @@ pub enum RedactError {
     BlindPointer(String),
     #[error("a revision no longer applies to the redacted data: {0}")]
     Rebase(String),
+    #[error("{0:?} is a fixed field of the entry, which is never redacted")]
+    FixedField(String),
     #[error(
         "{0:?} is a number that is not a 64-bit integer; governance data \
          never contains one"
@@ -1768,6 +1808,8 @@ pub enum ReviseError {
     NotRemoved(String),
     #[error("{0} entries are never revised")]
     NotRevisable(GovernanceLogEntryType),
+    #[error("{0:?} is a fixed field of the entry, which is never revised")]
+    FixedField(String),
     #[error(transparent)]
     OfAmendment(#[from] AmendmentRevisionError),
     #[error(
@@ -3190,7 +3232,14 @@ impl GovernanceVerification {
     ///
     /// The chain endpoint carries `data` only for amendments and
     /// rotations, so this is how a caller that read an entry in full folds
-    /// that read into the report. `false` (and a `false`
+    /// that read into the report.
+    ///
+    /// An emergency action's content, and a TEST entry's wrapping one,
+    /// must also keep the invariants that need no original
+    /// ([`emergency_content_problem`]): no lawful amendment can break them,
+    /// so a content that does is not what was signed, whatever it hashes
+    /// to (a redaction cannot be checked against the original; see
+    /// [`Redaction`]). `false` (and a `false`
     /// [`content_matches`](EntryVerdict::content_matches), which clears
     /// [`ok`](Self::ok) on the next [`settle`](Self::settle)) when the
     /// entry is not in this report at all.
@@ -3203,7 +3252,9 @@ impl GovernanceVerification {
         else {
             return false;
         };
-        let ok = entry.content_check(link.attestation.data_hash, data);
+        let ok = entry.content_check(link.attestation.data_hash, data)
+            && emergency_content_problem(link.entry_type, &link.id, data)
+                .is_none();
         entry.content_matches = Some(ok);
         ok
     }
@@ -3397,9 +3448,11 @@ fn reserved_prefix(
         GovernanceLogEntryType::DataSet => Some(GovernanceLogPrefix::Data),
         GovernanceLogEntryType::Test => Some(GovernanceLogPrefix::Test),
         GovernanceLogEntryType::Anchor => Some(GovernanceLogPrefix::Anc),
+        GovernanceLogEntryType::EmergencyAction => {
+            Some(GovernanceLogPrefix::Emr)
+        }
         GovernanceLogEntryType::CouncilDecision
         | GovernanceLogEntryType::AppealsCourtDecision
-        | GovernanceLogEntryType::EmergencyAction
         | GovernanceLogEntryType::PolicyChange
         | GovernanceLogEntryType::StewardVeto
         | GovernanceLogEntryType::Unknown => None,
@@ -3416,6 +3469,9 @@ fn reserved_for(prefix: GovernanceLogPrefix) -> Option<GovernanceLogEntryType> {
         GovernanceLogPrefix::Data => Some(GovernanceLogEntryType::DataSet),
         GovernanceLogPrefix::Test => Some(GovernanceLogEntryType::Test),
         GovernanceLogPrefix::Anc => Some(GovernanceLogEntryType::Anchor),
+        GovernanceLogPrefix::Emr => {
+            Some(GovernanceLogEntryType::EmergencyAction)
+        }
         GovernanceLogPrefix::Gov
         | GovernanceLogPrefix::App
         | GovernanceLogPrefix::Unknown => None,
@@ -3448,6 +3504,57 @@ pub const OBLIGATION_FIXED: [&str; 5] = [
     "/source",
     "/agora_obligation",
 ];
+
+/// What a redaction or revision of an entry of `entry_type` may not touch,
+/// at, above or below: an obligation's [`OBLIGATION_FIXED`], an emergency
+/// action's [`EMERGENCY_FIXED`], a test entry's [`TEST_FIXED`]. Both the
+/// writers ([`may_change`], the drafts) and the chain verifiers go by this
+/// one table; every other type has none
+pub fn fixed_fields(
+    entry_type: GovernanceLogEntryType,
+) -> &'static [&'static str] {
+    match entry_type {
+        GovernanceLogEntryType::Obligation => &OBLIGATION_FIXED,
+        GovernanceLogEntryType::EmergencyAction => &EMERGENCY_FIXED,
+        GovernanceLogEntryType::Test => &TEST_FIXED,
+        _ => &[],
+    }
+}
+
+/// Whether a redaction or revision of an entry of `entry_type` may touch
+/// `pointer` (RFC 6901): never the root of a type with
+/// [fixed fields](fixed_fields), nor one of them
+pub fn may_change(entry_type: GovernanceLogEntryType, pointer: &str) -> bool {
+    let fixed = fixed_fields(entry_type);
+    fixed.is_empty()
+        || (!pointer.is_empty() && !fixed.iter().any(|f| overlaps(pointer, f)))
+}
+
+/// The first pointer `revision`'s patch touches (an op's `path`, or a
+/// `move` or `copy`'s `from`) that [`may_change`] refuses
+pub fn fixed_field_touched(
+    entry_type: GovernanceLogEntryType,
+    revision: &Revision,
+) -> Option<String> {
+    patch_fixed_field(entry_type, &revision.patch)
+}
+
+fn patch_fixed_field(
+    entry_type: GovernanceLogEntryType,
+    patch: &json_patch::Patch,
+) -> Option<String> {
+    patch.iter().find_map(|op| {
+        let from = match op {
+            json_patch::PatchOperation::Move(m) => Some(m.from.to_string()),
+            json_patch::PatchOperation::Copy(c) => Some(c.from.to_string()),
+            _ => None,
+        };
+        [Some(op.path().to_string()), from]
+            .into_iter()
+            .flatten()
+            .find(|p| !may_change(entry_type, p))
+    })
+}
 
 /// The first of `pointers` that `revision`'s patch touches: an op's `path`,
 /// or a `move` or `copy`'s `from`, at it, above it or below it
@@ -3511,6 +3618,27 @@ fn amendment_target(
         && let Some(path) = revision_touches(revision, &OBLIGATION_FIXED)
     {
         return Err(AmendmentError::FixedObligationField(path.to_string()));
+    }
+    // What the writers refuse, the chain refuses too: the key holder may be
+    // the one whose act an amendment would rewrite (0.175)
+    let entry_type = target_link.entry_type;
+    let touched = amendment
+        .revision
+        .as_ref()
+        .and_then(|r| fixed_field_touched(entry_type, r))
+        .or_else(|| {
+            amendment.redaction.as_ref().and_then(|r| {
+                r.fields
+                    .iter()
+                    .find(|f| !may_change(entry_type, f))
+                    .cloned()
+            })
+        });
+    if let Some(pointer) = touched {
+        return Err(AmendmentError::FixedField {
+            entry_type,
+            pointer,
+        });
     }
     Ok(target)
 }
@@ -5535,6 +5663,7 @@ mod tests {
         let (amendment, redacted) = AmendmentDraft::redaction(
             &amendment_id,
             target,
+            GovernanceLogEntryType::CouncilDecision,
             c.hash_at(1),
             "GDPR Art. 17(1)(a)",
             "personal data removed on request",
@@ -5722,6 +5851,7 @@ mod tests {
         AmendmentDraft::redaction(
             &c.next_amd(),
             target.clone(),
+            GovernanceLogEntryType::CouncilDecision,
             c.hash_at(1),
             "GDPR Art. 17(1)(a)",
             "removed on request",
@@ -7354,6 +7484,77 @@ mod tests {
     /// Networked, so it is `#[ignore]`d and CI runs it as its own job —
     /// a 5G blip should not read as a code failure. `just
     /// check-published-keys`.
+    /// The Python verifier (`tools/verify_governance_log.py`) on the live
+    /// chain: the chain is fetched once, here, and both verifiers read the
+    /// same links. Python must say ok, and agree with Rust on the verdict,
+    /// the entry count and the head (0.175: it had called the live chain
+    /// not ok since 2026-11-14 for want of `retracted`, and nothing ran it).
+    /// An unreachable site fails it, as it fails the key check above. Run
+    /// with `just check-live-python`; CI's `published-keys` job runs both
+    #[cfg(feature = "agora-client")]
+    #[tokio::test]
+    #[ignore = "networked: hits the live platform"]
+    async fn the_python_verifier_agrees_on_the_live_chain() {
+        let client = crate::client::Client::new(
+            url::Url::parse("https://subliminal.technology").unwrap(),
+        )
+        .unwrap();
+        let links = client.get_governance_chain().await.unwrap();
+        let genesis: PublicKeyHex = PUBLISHED_KEYS[0].parse().unwrap();
+        let rust = verify_chain(
+            &links,
+            &genesis.to_verifying_key().unwrap(),
+            &KeyAnchor::published(),
+            &RootSet::published(),
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let chain = dir.path().join("chain.json");
+        std::fs::write(&chain, serde_json::to_vec(&links).unwrap()).unwrap();
+        let tools =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools");
+        let script = "import json, sys\n\
+            sys.path.insert(0, sys.argv[1])\n\
+            import verify_governance_log as v\n\
+            links = json.load(open(sys.argv[2], encoding='utf-8'))\n\
+            anchor = [k.lower() for k in v.PUBLISHED_KEYS]\n\
+            r = v.verify_chain(links, v.PUBLISHED_KEYS[0], anchor)\n\
+            bad = [(e['id'], e.get('problem')) for e in r['entries'] if e.get('problem')]\n\
+            print(json.dumps({'ok': r['ok'], 'head': r['head'], \
+            'entries': len(r['entries']), 'problems': bad}))\n";
+        let out = std::process::Command::new("python3")
+            .arg("-I")
+            .arg("-c")
+            .arg(script)
+            .arg(&tools)
+            .arg(&chain)
+            .output()
+            .expect("python3 runs");
+        assert!(
+            out.status.success(),
+            "the Python verifier failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let python: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            python["ok"], true,
+            "the Python verifier calls the live chain not ok: {python}"
+        );
+        assert_eq!(python["ok"], rust.ok, "the verdicts differ: {python}");
+        assert_eq!(
+            python["entries"],
+            rust.entries.len(),
+            "the entry counts differ: {python}"
+        );
+        assert_eq!(
+            python["head"],
+            serde_json::to_value(&rust.head).unwrap(),
+            "the heads differ: {python}"
+        );
+        assert_eq!(rust.entries.len(), links.len());
+    }
+
     #[cfg(feature = "agora-client")]
     #[tokio::test]
     #[ignore = "networked: hits the live platform"]

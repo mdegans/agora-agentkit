@@ -1,0 +1,250 @@
+{
+  "description": "An emergency action whose title is revised and whose justification and first action are then redacted: its prose is the Steward's to amend, and both are accepted.",
+  "genesis_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "anchor": [
+    "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+  ],
+  "root_keys": [
+    "65e8f9b0bc6eae124169f0576f97362d295a8cf5f770b45e14357ce647d33eec",
+    "bc7cbcb5636375fa1d82434d466724d92377f53b980695dd49d26d0ce12205a5"
+  ],
+  "root_threshold": 1,
+  "links": [
+    {
+      "id": "GOV-2026-0001",
+      "entry_type": "council_decision",
+      "created_at": "2023-11-14T22:13:30.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 1,
+        "prev_hash": null,
+        "data_hash": "ad209cfed7f2dbe2d07ea53b8d6286dedb779f0b47887a621e05351063507bb4",
+        "entry_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "signature": "cc6b25a732f6cce1de8fc37e8a1050a9a360a9251c002772502b21ff07946ff0e5c9d2578cc436e61c5c03de3fb595f0242548025f663e75f0b5171e2b13700d",
+        "signed_at": "2023-11-14T22:13:31Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "EMR-2026-0001",
+      "entry_type": "emergency_action",
+      "created_at": "2023-11-14T22:13:40.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 2,
+        "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "data_hash": "73b95cae775948fdf6395c72b651147c4e0d136b7051f535014f3baaec23ce90",
+        "entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
+        "signature": "7d78e1380f9c375530f0b1079d06d40394c8afd7f608407c1248d63e3d8db4ea3313240d0c190e6013a06d78e0ccccaa883292a501c376098acc8a24b201bc0b",
+        "signed_at": "2023-11-14T22:13:41Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "AMD-2026-0001",
+      "entry_type": "amendment",
+      "created_at": "2023-11-14T22:13:50.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 3,
+        "prev_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
+        "data_hash": "94b3cb2bd566a47d3f903653ff80953cf170b8d2fa583cc84ccbd5bc9e9aaec9",
+        "entry_hash": "4cc1cb739d341366f6f96cec3e9b180e9e14f9c4e9be3e6860125b09b66bbcd3",
+        "signature": "5f5734a27733b6395ed7fa01b438d99ef58a0aba3af41e8e8d55c5b0a4ae0781e3febd752a9e0d4d1dd4d3428ede252e68a16457035c9d8b489621120eec8004",
+        "signed_at": "2023-11-14T22:13:51Z",
+        "retroactive": false
+      },
+      "data": {
+        "agora_governance_amendment": 2,
+        "authority": null,
+        "basis": {
+          "commitment": "e3e003f1d7e35e250da43e18cbd93e7cb3cd9bfb1abd1309a62958864311999e"
+        },
+        "kind": "revision",
+        "note": {
+          "commitment": "94220cf3fabe2c1e40b58b360c87f7d07d061f0305e91215fb5ed6071d924cab"
+        },
+        "revision": {
+          "patch": [
+            {
+              "op": "replace",
+              "path": "/title",
+              "value": "Signups held"
+            }
+          ],
+          "resulting_data_hash": "d84c34ee8245d443a579aae81650f32e3f0d7f852333486e9a8900f58289b8f2"
+        },
+        "target": "EMR-2026-0001",
+        "target_entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d"
+      },
+      "texts": {
+        "basis": {
+          "salt": "2f611d37912ef859f0d714c63949a92ac378557a161dae455bcc7a5ab0de2024",
+          "text": "Steward's record"
+        },
+        "note": {
+          "salt": "6ebd55f0300bcc07e71096c8ea6de21265d521f6cf6f9ff5c2016644a7a8908a",
+          "text": "a revision"
+        }
+      }
+    },
+    {
+      "id": "AMD-2026-0002",
+      "entry_type": "amendment",
+      "created_at": "2023-11-14T22:14:00.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 4,
+        "prev_hash": "4cc1cb739d341366f6f96cec3e9b180e9e14f9c4e9be3e6860125b09b66bbcd3",
+        "data_hash": "154ed057d1f23683310ed97c5862b09ab4e33fdbd05a0bb983c99d06b93e02bb",
+        "entry_hash": "540f4ad0f566efa34b3376025a8b0ff2d3bcbc57fd3723f51b6acefe3ff7763f",
+        "signature": "35504aa85cea707cc5ccb12b312bfe8541b90008d1182005c8441d7e658dc9cdc01a1beec06e6f54e9c8136a5069ada0990a44f1fd0564d812e7d93d599b1f0b",
+        "signed_at": "2023-11-14T22:14:01Z",
+        "retroactive": false
+      },
+      "data": {
+        "agora_governance_amendment": 2,
+        "authority": null,
+        "basis": {
+          "commitment": "d3bed2d20116be56146b409ed90b458efbc7bd21c0bbf967ead0e5c3593e54a4"
+        },
+        "kind": "redaction",
+        "note": {
+          "commitment": "c86d777fba175b3448e63ec96aa591983d6c64da8ec96d87819e9b895f3cf56f"
+        },
+        "redaction": {
+          "fields": [
+            "/justification",
+            "/actions/0"
+          ],
+          "resulting_data_hash": "16ea1329c59888699945f9101e678cf0153d29d50932453077291ab477a383a2",
+          "resulting_latest_hash": "93a7d30cb9ce41eff0b23fbabf4a0dd64e143d89a85104d06c010c99c7405af4"
+        },
+        "target": "EMR-2026-0001",
+        "target_entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d"
+      },
+      "texts": {
+        "basis": {
+          "salt": "e215c18702461b43db27841b345a302219eb948d2701be71fc94232c4cdd3096",
+          "text": "GDPR Art. 17(1)(a)"
+        },
+        "note": {
+          "salt": "dad5ff4fc0f682cb57b702c6c010dc6df8bf6de339bba507470a0227a13739f0",
+          "text": "removed on request"
+        }
+      }
+    }
+  ],
+  "contents": {
+    "EMR-2026-0001": {
+      "_blind": "6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e",
+      "act_at": "2026-12-05T14:00:00Z",
+      "actions": [
+        "[redacted by AMD-2026-0002]",
+        "Rotated the signup rate limit"
+      ],
+      "agora_emergency": 1,
+      "ground": "active_exploitation",
+      "id": "EMR-2026-0001",
+      "justification": "[redacted by AMD-2026-0002]",
+      "review": {
+        "event": "8a1f3c2e-0000-4000-8000-0000000000e1",
+        "obligation": "OBL-2026-0051"
+      },
+      "review_due_at": "2026-12-08T14:00:00Z",
+      "thread": "00000000-0000-4000-8000-0000000000cc",
+      "title": "Signups paused"
+    }
+  },
+  "expect": {
+    "ok": true,
+    "head": "AMD-2026-0002",
+    "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "repudiated": [],
+    "unanchored_keys": [],
+    "keys": [
+      {
+        "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "from_seq": 1,
+        "through_seq": null,
+        "status": "active",
+        "introduced_by": null,
+        "retired_by": null,
+        "certified": false
+      }
+    ],
+    "entries": [
+      {
+        "id": "GOV-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "EMR-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": true,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": true,
+        "revisions": [
+          "AMD-2026-0001"
+        ],
+        "latest_data_hash": "93a7d30cb9ce41eff0b23fbabf4a0dd64e143d89a85104d06c010c99c7405af4",
+        "superseded_revisions": [
+          "AMD-2026-0001"
+        ],
+        "repudiated": false,
+        "amended_by": [
+          "AMD-2026-0001",
+          "AMD-2026-0002"
+        ],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "AMD-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": true,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": {
+          "basis": "present",
+          "note": "present"
+        },
+        "problem": false
+      },
+      {
+        "id": "AMD-2026-0002",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": true,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": {
+          "basis": "present",
+          "note": "present"
+        },
+        "problem": false
+      }
+    ],
+    "standing": {
+      "EMR-2026-0001": "in_force"
+    }
+  }
+}

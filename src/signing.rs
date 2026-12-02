@@ -945,6 +945,11 @@ pub mod poster_cli {
         OtherCredential,
         #[error("the assertion carries another nonce than the request")]
         OtherNonce,
+        #[error(
+            "a `poster_signed` target of another kind than {0:?} names, or \
+             on a route whose `content` already names what it acted on"
+        )]
+        WrongTarget(PosterRoute),
         #[error(transparent)]
         Newline(#[from] NewlineInPart),
     }

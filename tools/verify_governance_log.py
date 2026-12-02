@@ -60,6 +60,7 @@ Exit status is 0 if and only if the verdict is ok.
 
 import argparse
 import copy
+import datetime
 import hashlib
 import json
 import os
@@ -122,6 +123,7 @@ RESERVED_PREFIXES = {
     "data_set": "DATA",
     "test": "TEST",
     "anchor": "ANC",
+    "emergency_action": "EMR",
 }
 AMENDMENT_KINDS = {
     "non_precedential",
@@ -137,13 +139,149 @@ AMENDMENT_KINDS = {
     "lapsed",
     "rescheduled",
     "withdrawn",
+    "retracted",
 }
+#: The amendment kinds a `retracted` one may name (`AmendmentKind::RETRACTABLE`):
+#: those that change nothing derived, so retracting one only hides it. A
+#: retraction names an `amendment` entry, and changes nothing either
+RETRACTABLE = ("correction",)
 #: The amendment kinds valid only on an `obligation`, each carrying an
 #: `update` of its own kind
 OBLIGATION_KINDS = ("planned", "discharged", "lapsed", "rescheduled", "withdrawn")
 #: The fields of an obligation a revision may not touch: what it is, who
 #: owes it and when change only through the obligation kinds
 OBLIGATION_FIXED = ("/until", "/owed_by", "/kind", "/source", "/agora_obligation")
+#: An emergency action's fields no redaction or revision may touch
+#: (`govlog::EMERGENCY_FIXED`, 0.175)
+EMERGENCY_FIXED = (
+    "/agora_emergency",
+    "/id",
+    "/ground",
+    "/act_at",
+    "/review_due_at",
+    "/review",
+    "/thread",
+)
+#: A test entry's: its machine fields, and an emergency action's under
+#: `/inner` whatever the inner type, since a verifier never sees the data
+#: that says it (`govlog::TEST_FIXED`)
+TEST_FIXED = ("/agora_test", "/post", "/inner_type") + tuple(
+    "/inner" + f for f in EMERGENCY_FIXED
+)
+#: `govlog::fixed_fields`: what no amendment of an entry of the type may
+#: touch, at, above or below
+FIXED_FIELDS = {
+    "obligation": OBLIGATION_FIXED,
+    "emergency_action": EMERGENCY_FIXED,
+    "test": TEST_FIXED,
+}
+
+
+#: The fields of an amendment a revision of it may replace: its free texts
+#: (`govlog::AMENDMENT_TEXT_FIELDS`, Rust since 0.161)
+AMENDMENT_TEXT_FIELDS = ("/basis", "/note", "/rationale")
+
+
+def _is_commitment(value):
+    """What serde reads as a `TextCommitment`: exactly `commitment`, 32
+    bytes of hex (any case, surrounding whitespace trimmed, as `Sha256Hex`
+    parses)"""
+    return (
+        isinstance(value, dict)
+        and set(value) == {"commitment"}
+        and isinstance(value["commitment"], str)
+        and re.fullmatch("[0-9a-fA-F]{64}", value["commitment"].strip(_RUST_WHITESPACE))
+        is not None
+    )
+
+
+#: What Rust's `str::trim` trims (Unicode White_Space); Python's `strip()`
+#: also trims U+001C to U+001F, which Rust does not
+_RUST_WHITESPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680"
+    + "".join(chr(c) for c in range(0x2000, 0x200B))
+    + "\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def amendment_revision_problem(target, patch):
+    """Why `patch` may not revise the amendment whose data is `target`, as
+    Rust's `check_amendment_revision` says: never a revision or a redaction
+    (or a kind this verifier doesn't know); only `replace` (or `test`) ops
+    at its texts, each keeping its shape, plain or committed"""
+    kind = target.get("kind") if isinstance(target, dict) else None
+    if not isinstance(kind, str) or kind not in AMENDMENT_KINDS:
+        kind = "unknown"
+    if kind in ("revision", "redaction", "unknown"):
+        return (
+            "an amendment of kind `%s` is never revised; only one that is not "
+            "itself a revision or a redaction" % kind
+        )
+    for op in patch:
+        path = op["path"]
+        if op["op"] == "test" and path in AMENDMENT_TEXT_FIELDS:
+            continue
+        if op["op"] != "replace" or path not in AMENDMENT_TEXT_FIELDS:
+            return (
+                "a revision of an amendment may only replace its basis, note or "
+                "rationale, not touch `%s`" % path
+            )
+        plain = isinstance(target.get(path[1:]), str)
+        value = op["value"]
+        if isinstance(value, str):
+            same = plain
+        elif _is_commitment(value):
+            same = not plain
+        else:
+            same = False
+        if not same:
+            return (
+                "a revision of an amendment replaces `%s` with a text of another "
+                "shape" % path
+            )
+    return None
+
+
+def retraction_problem(target_id, target):
+    """Why a `retracted` amendment may not name `target`, as Rust's
+    `retraction_target` says: it must be an amendment, of a retractable
+    kind. Its data was hashed against its attestation when the walk
+    reached it"""
+    if target["entry_type"] != "amendment":
+        return "kind `retracted` is only valid on an amendment, and %s is not one" % (
+            target_id
+        )
+    data = target.get("data")
+    kind = data.get("kind") if isinstance(data, dict) else None
+    if not isinstance(kind, str) or kind not in AMENDMENT_KINDS:
+        kind = "unknown"
+    if kind not in RETRACTABLE:
+        return (
+            "%s is an amendment of kind `%s`, which cannot be retracted; only a "
+            "`correction` can" % (target_id, kind)
+        )
+    return None
+
+
+def fixed_field_touched(entry_type, amendment):
+    """The first pointer a revision's patch or a redaction's fields touch
+    that is fixed for `entry_type`, as `govlog::may_change` reads it: the
+    root, or a fixed field at, above or below"""
+    fixed = FIXED_FIELDS.get(entry_type)
+    if not fixed:
+        return None
+    pointers = []
+    if amendment["kind"] == "revision":
+        for op in amendment["patch"]:
+            pointers.append(op["path"])
+            if op.get("from") is not None:
+                pointers.append(op["from"])
+    elif amendment["kind"] == "redaction":
+        pointers.extend(amendment["redaction"]["fields"])
+    for pointer in pointers:
+        if pointer == "" or any(_overlaps(pointer, f) for f in fixed):
+            return pointer
+    return None
 
 
 def _overlaps(a, b):
@@ -805,7 +943,7 @@ _UUID = re.compile(
     r"|[0-9a-f]{32}",
     re.IGNORECASE,
 )
-_PREFIXES = ("GOV", "APP", "AMD", "KEY", "REC", "OBL", "DATA", "TEST", "ANC")
+_PREFIXES = ("GOV", "APP", "AMD", "KEY", "REC", "OBL", "DATA", "TEST", "ANC", "EMR")
 
 
 def _string(obj, name, where):
@@ -834,7 +972,9 @@ def _lenient_id(obj, name, where):
         and re.fullmatch(r"[0-9]{4}", parts[1])
         and re.fullmatch(r"[0-9]{1,4}", parts[2])
     )
-    if not ok and not re.fullmatch(r"(%s)-[0-9]{4}-[0-9]{4}" % "|".join(_PREFIXES), value):
+    # A canonical id of a series this verifier does not know reads too, as
+    # `GovernanceLogId` reads one off the wire (0.175)
+    if not ok and not re.fullmatch(r"[A-Z]{3,4}-[0-9]{4}-[0-9]{4}", value):
         raise InputError("%s.%s is not a governance log id" % (where, name))
     return value
 
@@ -1758,12 +1898,47 @@ def verify_chain(raw_links, genesis_key, anchor, roots=None, threshold=None):
                     "a revision of an obligation may not touch `%s`"
                     % revision_touches(amendment["patch"], OBLIGATION_FIXED)
                 )
+            elif amendment["kind"] == "retracted" and retraction_problem(
+                amendment["target"], links[target - 1]
+            ):
+                problems.append(
+                    retraction_problem(amendment["target"], links[target - 1])
+                )
+            elif (
+                links[target - 1]["entry_type"] == "amendment"
+                and amendment["kind"] == "revision"
+                and links[target - 1].get("data") is not None
+                and amendment_revision_problem(
+                    links[target - 1].get("data"), amendment["patch"]
+                )
+            ):
+                problems.append(
+                    amendment_revision_problem(
+                        links[target - 1].get("data"), amendment["patch"]
+                    )
+                )
+            # `is not None`: the root, "", is a pointer it refuses too
+            elif (
+                fixed_field_touched(links[target - 1]["entry_type"], amendment)
+                is not None
+            ):
+                problems.append(
+                    "a %s entry's `%s` is fixed: no redaction or revision may "
+                    "touch it"
+                    % (
+                        links[target - 1]["entry_type"],
+                        fixed_field_touched(
+                            links[target - 1]["entry_type"], amendment
+                        ),
+                    )
+                )
             else:
                 amendments.append((seq, link["id"], amendment, target))
 
         entries.append(
             {
                 "id": link["id"],
+                "entry_type": link["entry_type"],
                 "chain_seq": a["chain_seq"],
                 "entry_hash": a["entry_hash"],
                 "attested_data_hash": a["data_hash"],
@@ -1979,13 +2154,85 @@ def _false_duplicate(revision_id, duplicates, current):
     return None
 
 
+_UTC_SECONDS = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]Z")
+_OBL_ID = re.compile(r"OBL-[0-9]{4}-[0-9]{4}")
+
+
+def _utc_seconds(value):
+    """`YYYY-MM-DDTHH:MM:SSZ`, exactly, as an instant, or None"""
+    if not isinstance(value, str) or not _UTC_SECONDS.fullmatch(value):
+        return None
+    try:
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+
+
+def emergency_content_problem(entry_type, entry_id, data):
+    """Why an emergency action's content (or a TEST entry's wrapping one)
+    breaks the invariants that need no original, or None, as Rust's
+    `govlog::emergency_content_problem` says: the version, the id, an OBL-
+    obligation on a real action and none on a drill, and review_due_at 72
+    hours after act_at. No lawful amendment breaks one; a redaction that
+    rewrote them consistently passes, and no verifier can catch it"""
+    if entry_type == "emergency_action":
+        action, drill = data, False
+    elif (
+        entry_type == "test"
+        and isinstance(data, dict)
+        and data.get("inner_type") == "emergency_action"
+    ):
+        if "inner" not in data:
+            return None
+        action, drill = data["inner"], True
+    else:
+        return None
+    if not isinstance(action, dict):
+        return "the action is not an object"
+    version = action.get("agora_emergency")
+    if isinstance(version, bool) or not isinstance(version, int) or version != 1:
+        return "agora_emergency is not a version this verifier reads"
+    if action.get("id") != entry_id:
+        return "the action's id is not %s" % entry_id
+    review = action.get("review")
+    if not isinstance(review, dict) or "obligation" not in review:
+        return "the review's obligation is not an OBL- id or null"
+    obligation = review["obligation"]
+    if obligation is None:
+        owes = False
+    elif isinstance(obligation, str) and _OBL_ID.fullmatch(obligation):
+        owes = True
+    else:
+        return "the review's obligation is not an OBL- id or null"
+    if owes == drill:
+        return (
+            "a drill names a review obligation"
+            if drill
+            else "a real emergency action names no review obligation"
+        )
+    act = _utc_seconds(action.get("act_at"))
+    due = _utc_seconds(action.get("review_due_at"))
+    if act is None or due is None:
+        return "act_at or review_due_at is not written YYYY-MM-DDTHH:MM:SSZ"
+    try:
+        expected = act + datetime.timedelta(hours=72)
+    except OverflowError:
+        return "review_due_at is not 72 hours after act_at"
+    if expected != due:
+        return "review_due_at is not 72 hours after act_at"
+    return None
+
+
 def check_content(report, entry_id, data):
     """Record whether `data` is the content the entry attested — what a
     redaction of it lawfully left behind, or its latest version"""
     for entry in report["entries"]:
         if entry["id"] != entry_id:
             continue
-        entry["content_matches"] = _content_check(entry, data)
+        entry["content_matches"] = (
+            _content_check(entry, data)
+            and emergency_content_problem(entry["entry_type"], entry_id, data) is None
+        )
         return entry["content_matches"]
     return False
 

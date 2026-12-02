@@ -1,0 +1,154 @@
+{
+  "description": "A revision of a drill's fictional act time, under /inner. A verifier never sees a test entry's data, so it refuses an emergency action's fixed fields under /inner on every test entry, and the test entry's own post, inner_type and version.",
+  "genesis_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "anchor": [
+    "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+  ],
+  "root_keys": [
+    "65e8f9b0bc6eae124169f0576f97362d295a8cf5f770b45e14357ce647d33eec",
+    "bc7cbcb5636375fa1d82434d466724d92377f53b980695dd49d26d0ce12205a5"
+  ],
+  "root_threshold": 1,
+  "links": [
+    {
+      "id": "GOV-2026-0001",
+      "entry_type": "council_decision",
+      "created_at": "2023-11-14T22:13:30.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 1,
+        "prev_hash": null,
+        "data_hash": "ad209cfed7f2dbe2d07ea53b8d6286dedb779f0b47887a621e05351063507bb4",
+        "entry_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "signature": "cc6b25a732f6cce1de8fc37e8a1050a9a360a9251c002772502b21ff07946ff0e5c9d2578cc436e61c5c03de3fb595f0242548025f663e75f0b5171e2b13700d",
+        "signed_at": "2023-11-14T22:13:31Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "TEST-2026-0003",
+      "entry_type": "test",
+      "created_at": "2023-11-14T22:13:40.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 2,
+        "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "data_hash": "5d133e85e81465859c0af182df9fd911e9f92a8798d91c3651875863a2a3a09e",
+        "entry_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4",
+        "signature": "a2cd21832ee455667868b7f9b85e2620af7c4b200f70e0f88d2bdb29045a21c409f0538d4eaac4edd458c907d1d262361f980541c3af97e056f58205fb37400d",
+        "signed_at": "2023-11-14T22:13:41Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "AMD-2026-0001",
+      "entry_type": "amendment",
+      "created_at": "2023-11-14T22:13:50.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 3,
+        "prev_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4",
+        "data_hash": "f1ff3e7c44e087a4d031f79bc8c4e89c86a1d8376b02834165de885f92e9bb4c",
+        "entry_hash": "368f90ca072538676c6148123fd9059b8a6dbfae3cd083f02f7be351848f5957",
+        "signature": "2619929e94e2069d1e88a86f9cc93ecd6823899572efb801f0cd679cc83a3f8da80ece34824af34c5e4576b08fb73cc7d6e889cdcffd4ebfd408e2f69c34370c",
+        "signed_at": "2023-11-14T22:13:51Z",
+        "retroactive": false
+      },
+      "data": {
+        "agora_governance_amendment": 2,
+        "authority": null,
+        "basis": {
+          "commitment": "e3e003f1d7e35e250da43e18cbd93e7cb3cd9bfb1abd1309a62958864311999e"
+        },
+        "kind": "revision",
+        "note": {
+          "commitment": "94220cf3fabe2c1e40b58b360c87f7d07d061f0305e91215fb5ed6071d924cab"
+        },
+        "revision": {
+          "patch": [
+            {
+              "op": "replace",
+              "path": "/inner/act_at",
+              "value": "2026-12-20T00:00:00Z"
+            }
+          ],
+          "resulting_data_hash": "f7ebe484b2e5b37068b547093f02698bc58a8ed20bf717d45afc005cd122f564"
+        },
+        "target": "TEST-2026-0003",
+        "target_entry_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4"
+      },
+      "texts": {
+        "basis": {
+          "salt": "2f611d37912ef859f0d714c63949a92ac378557a161dae455bcc7a5ab0de2024",
+          "text": "Steward's record"
+        },
+        "note": {
+          "salt": "6ebd55f0300bcc07e71096c8ea6de21265d521f6cf6f9ff5c2016644a7a8908a",
+          "text": "a revision"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "ok": false,
+    "head": "AMD-2026-0001",
+    "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "repudiated": [],
+    "unanchored_keys": [],
+    "keys": [
+      {
+        "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "from_seq": 1,
+        "through_seq": null,
+        "status": "active",
+        "introduced_by": null,
+        "retired_by": null,
+        "certified": false
+      }
+    ],
+    "entries": [
+      {
+        "id": "GOV-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "TEST-2026-0003",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "AMD-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": true,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": {
+          "basis": "present",
+          "note": "present"
+        },
+        "problem": true
+      }
+    ]
+  }
+}

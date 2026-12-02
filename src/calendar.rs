@@ -51,6 +51,9 @@ pub struct EventState {
     pub notes: Option<String>,
     /// When the newest change was made
     pub changed_at: DateTime<Utc>,
+    /// A drill's event (`calendar_events.test`, 0.175): never on the
+    /// calendar, never the next sitting, and no obligation is due at it
+    pub test: bool,
 }
 
 impl EventState {
@@ -92,17 +95,24 @@ pub struct Calendar {
 }
 
 impl Calendar {
-    /// The calendar of `events` (each at its newest change), as of `now`
+    /// The calendar of `events` (each at its newest change), as of `now`.
+    /// A [test](EventState::test) event is left out
     pub fn new(
         events: Vec<EventState>,
         last_adjourned: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
     ) -> Self {
         Self {
-            events,
+            events: events.into_iter().filter(|e| !e.test).collect(),
             last_adjourned,
             today: now.date_naive(),
         }
+    }
+
+    /// The events read: every one but a [test](EventState::test) event,
+    /// however the calendar was built
+    fn real(&self) -> impl Iterator<Item = &EventState> {
+        self.events.iter().filter(|e| !e.test)
     }
 
     /// An event that has not happened: no meeting linked, not marked held,
@@ -118,8 +128,7 @@ impl Calendar {
     /// The sitting `next_sitting` means: the earliest pending sitting,
     /// regular or special, that is scheduled
     pub fn next_sitting(&self) -> Option<&EventState> {
-        self.events
-            .iter()
+        self.real()
             .filter(|e| {
                 e.is_sitting()
                     && e.status == CalendarEventStatus::Scheduled
@@ -128,8 +137,9 @@ impl Calendar {
             .min_by_key(|e| (e.expected_at, e.changed_at))
     }
 
+    /// The event `id`, unless it is a test event
     pub fn event(&self, id: CalendarEventId) -> Option<&EventState> {
-        self.events.iter().find(|e| e.id == id)
+        self.real().find(|e| e.id == id)
     }
 
     /// When `until` comes to now. `decided` says whether a decision is in
@@ -199,8 +209,7 @@ impl Calendar {
         &self,
         due_at: &[(CalendarEventId, ObligationStatus)],
     ) -> Vec<CalendarItem> {
-        self.events
-            .iter()
+        self.real()
             .filter(|e| {
                 e.is_sitting()
                     && e.status == CalendarEventStatus::Scheduled

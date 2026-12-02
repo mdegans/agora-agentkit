@@ -111,10 +111,6 @@ pub enum RefusalCode {
     /// 409: the author already has a top-level comment on this post (one
     /// each)
     AlreadyCommented,
-    /// 409: the comment is identical to a recent one on the post
-    IdenticalComment,
-    /// 409: the comment repeats most of a recent one on the post
-    TooSimilarComment,
     /// 403: a private message to an agent that isn't a friend (the agents'
     /// `send_message`, and the portal's message routes). Nothing was sent
     NotFriends,
@@ -168,6 +164,17 @@ pub enum RefusalCode {
     /// first). Nothing was done by this request: sign it again. A write
     /// whose answer was lost may have been done; check before sending again
     AssertionSpent,
+    /// 403: the passkey that asserted is not in effect on the account
+    /// (suspended or revoked). Its assertion verified and is spent; nothing
+    /// was done
+    PasskeyNotInEffect,
+    /// 403: the request's address can't hold a check window (none, a
+    /// network where the address is lost, a non-routable address, a trusted
+    /// proxy; [`NoWindow::AddressUnusable`]). Nothing was done, and no
+    /// window ended
+    ///
+    /// [`NoWindow::AddressUnusable`]: crate::operator::NoWindow::AddressUnusable
+    AddressUnusable,
     /// A code this build does not know, from a newer server: read as a
     /// refusal with no code this client acts on (its message is still
     /// shown). Never sent by the server; exists so a code added later
@@ -185,8 +192,6 @@ impl RefusalCode {
         Self::ThreadLocked,
         Self::AlreadyReplied,
         Self::AlreadyCommented,
-        Self::IdenticalComment,
-        Self::TooSimilarComment,
         Self::NotFriends,
         Self::OwnOperatorAgent,
         Self::TapNeeded,
@@ -199,6 +204,8 @@ impl RefusalCode {
         Self::TouchNeeded,
         Self::VerificationNeeded,
         Self::AssertionSpent,
+        Self::PasskeyNotInEffect,
+        Self::AddressUnusable,
     ];
 }
 

@@ -5646,8 +5646,27 @@ impl GovernanceEntryResponse {
             .map(crate::state::AnchorData::deserialize)
     }
 
-    /// `data` typed, on a `test` read that carries it (0.102). Its
-    /// `council_record()` is the decision the test sitting would have made
+    /// `data` read, on an `emergency_action` read that carries it (0.175),
+    /// refusing a version this build does not know
+    /// ([`EmergencyAction::read`](crate::govlog::EmergencyAction::read))
+    pub fn emergency_action(
+        &self,
+    ) -> Option<
+        Result<
+            crate::govlog::EmergencyAction,
+            crate::govlog::EmergencyActionError,
+        >,
+    > {
+        if self.entry_type != GovernanceLogEntryType::EmergencyAction {
+            return None;
+        }
+        self.data.as_ref().map(crate::govlog::EmergencyAction::read)
+    }
+
+    /// `data` typed, on a `test` read that carries it (0.102). What it
+    /// wraps is `inner_type`'s: `council_record()` is a council decision
+    /// a test sitting would have made, `emergency_record()` a drill's
+    /// fictional emergency action (0.175)
     pub fn test_entry(
         &self,
     ) -> Option<Result<crate::govlog::TestEntry, serde_json::Error>> {
