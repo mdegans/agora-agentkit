@@ -114,9 +114,7 @@ display-corpus corpus allow out site="https://subliminal.technology":
 # A rotation needs no release here any more: the root certifies the new key
 # in the chain itself, and this check follows it.
 check-published-keys:
-    cargo test --features agora-client --lib \
-        govlog::tests::the_published_key_is_the_one_the_platform_serves \
-        -- --ignored --exact --nocapture
+    @just _live-test govlog::tests::the_published_key_is_the_one_the_platform_serves
 
 # The Python verifier on the live chain, beside the Rust check above, so the
 # two cannot drift apart unnoticed: the chain is fetched once and Python must
@@ -125,9 +123,26 @@ check-published-keys:
 # part of `check`; CI's published-keys job runs both. Before 0.175 it called the live chain not ok from AMD-2026-0090
 # (2026-11-14) on, for want of the `retracted` kind, and nothing ran it.
 check-live-python:
-    cargo test --features agora-client --lib \
-        govlog::tests::the_python_verifier_agrees_on_the_live_chain \
-        -- --ignored --exact --nocapture
+    @just _live-test govlog::tests::the_python_verifier_agrees_on_the_live_chain
+
+# One ignored live test, by its exact name, that must have run and passed:
+# `cargo test` with a name that matches nothing exits 0 with "0 passed", so
+# a renamed test would otherwise pass every check silently. Both live
+# recipes, and through them CI, go through this.
+_live-test name:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    out=$(cargo test --features agora-client --lib "{{name}}" -- --ignored --exact --nocapture 2>&1)
+    status=$?
+    printf '%s\n' "$out"
+    if [ "$status" -ne 0 ]; then
+        exit "$status"
+    fi
+    if ! grep -qE '^test result: ok\. 1 passed; 0 failed; 0 ignored' <<<"$out" \
+        || ! grep -qxF "test {{name}} ... ok" <<<"$out"; then
+        echo "error: {{name}} did not run exactly once and pass" >&2
+        exit 1
+    fi
 
 # Refuse to release half-built code: the same deny as agora's `todo-gate`,
 # plus `--all-features` so feature-gated code is linted too. Not part of

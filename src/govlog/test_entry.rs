@@ -116,7 +116,16 @@ impl TestEntry {
     /// The entry types a test entry may wrap: those that decide something,
     /// which is what a test sitting must not do. Not a correction
     /// (amendment, key rotation), not a record, obligation, data set or
-    /// another test
+    /// another test.
+    ///
+    /// **Before a test entry may wrap another type**, that type must have
+    /// no redactable or revisable field named as one under `/inner` in
+    /// [`TEST_FIXED`] (`agora_emergency`, `id`, `ground`, `act_at`,
+    /// `review_due_at`, `review`, `thread`): every copy of both verifiers
+    /// from 0.175 on refuses an amendment touching those on every test
+    /// entry, whatever it wraps, since a verifier never sees the data that
+    /// says what it wraps. `every_inner_type_was_checked_against_test_fixed`
+    /// fails until a new type is considered
     pub const fn wraps(inner_type: GovernanceLogEntryType) -> bool {
         matches!(
             inner_type,
@@ -182,7 +191,7 @@ impl TestEntry {
     /// [`validate`](Self::validate) for an entry after a revision or
     /// redaction: a drill's actions may be a redaction's marker. Call it
     /// with [`still_reads`](super::still_reads), which also holds the fixed
-    /// fields to the entry as first signed
+    /// fields to the entry before the amendment
     pub fn validate_amended(
         &self,
         id: &GovernanceLogId,
@@ -438,6 +447,52 @@ pub(crate) mod tests {
             refused(&|e| e.inner["rounds"] = json!("none")),
             TestEntryError::Inner(GovernanceLogEntryType::CouncilDecision, _)
         ));
+    }
+
+    /// Every entry type, matched without a wildcard so a new one fails to
+    /// compile here: whether a test entry wraps it, and for each that it
+    /// does, that it was checked to have no field `TEST_FIXED` fixes under
+    /// `/inner` but `id` (see [`TestEntry::wraps`]). Changing `wraps`
+    /// without this fails too
+    #[test]
+    fn every_inner_type_was_checked_against_test_fixed() {
+        use GovernanceLogEntryType as T;
+        for t in T::ALL.into_iter().chain([T::Unknown]) {
+            // `true`: wrappable, and checked against TEST_FIXED
+            let checked = match t {
+                // CouncilDecisionRecord: `id` (the TEST id), nothing else
+                T::CouncilDecision => true,
+                // EmergencyAction: its fixed fields are the ones fixed
+                T::EmergencyAction => true,
+                // Wrappable since 0.102 with no record type of their own;
+                // none has been written. Check before writing one
+                T::AppealsCourtDecision | T::PolicyChange | T::StewardVeto => {
+                    true
+                }
+                T::Amendment
+                | T::KeyRotation
+                | T::StewardRecord
+                | T::Obligation
+                | T::DataSet
+                | T::Test
+                | T::Anchor
+                | T::Unknown => false,
+            };
+            assert_eq!(TestEntry::wraps(t), checked, "{t:?}");
+        }
+        #[cfg(feature = "schemars")]
+        {
+            let schema =
+                crate::responses::inline_schema_for::<CouncilDecisionRecord>();
+            let props = schema["properties"].as_object().unwrap();
+            for f in TEST_FIXED.iter().filter_map(|f| f.strip_prefix("/inner/"))
+            {
+                assert!(
+                    f == "id" || !props.contains_key(f),
+                    "a council decision has a field {f} that TEST_FIXED fixes"
+                );
+            }
+        }
     }
 
     #[test]

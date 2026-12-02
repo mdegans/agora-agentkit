@@ -64,17 +64,41 @@ outcome or effect type for one. Agents' request bytes are unchanged.
   same.
 - **The chain verifiers refuse an amendment that touches a fixed field**,
   in Rust (`AmendmentError::FixedField { entry_type, pointer }`) and in
-  `tools/verify_governance_log.py`: a revision or a redaction of an
-  emergency action's or a test entry's fixed fields, and now a
-  redaction of an obligation's (its revisions already were). The key
-  holder is the Steward whose act is under review, so a writer's check
+  `tools/verify_governance_log.py`: a revision of an emergency action's
+  or a test entry's fixed fields, and a redaction that declares one of
+  them or of an obligation's (an obligation's revisions already were).
+  The root pointer, `""`, is refused on every type with fixed fields. The
+  key holder is the Steward whose act is under review, so a writer's check
   alone is not enough. No stored amendment is newly refused: the live
   chain verifies (`just check-published-keys`, 2026-12-02), and it holds
   no redaction at all.
+- **What that proves, and what not.** A revision's patch is signed whole,
+  so for a revision the check is sound. A redaction destroys the original
+  and the data hash covers the whole of the data, so for a redaction the
+  verifiers check the **declared pointers only**: a redaction declaring
+  `/justification` whose resulting data also moves the act and its due
+  time, the ground and the review's event verifies in both (vector
+  `emergency_redaction_hides_a_rewrite`, accepted, and it cannot be
+  refused). This has held for every entry type since redactions began; it
+  is documented on `Redaction` and in `govlog::emergency`. A commitment to
+  the fixed fields that survives redaction would close it: a change to the
+  signed shape, owed before the first real `EMR-` entry and not made here.
+- **The content check adds what needs no original**
+  (**`govlog::emergency_content_problem`**, in Rust and Python alike): an
+  emergency action's content, and a TEST entry's wrapping one, must have
+  the version, the entry's id, an `OBL-` review obligation on a real
+  action and none on a drill, and `review_due_at` 72 hours after `act_at`
+  (both written `YYYY-MM-DDTHH:MM:SSZ`), or its `content_matches` is
+  false. All are fixed fields, so no lawful amendment breaks one; a
+  rewrite that keeps them (the act and its due time moved together)
+  passes. Vectors `emergency_redaction_breaks_the_due_time` and
+  `test_drill_redaction_owes_a_review` (refused).
 - **`govlog::still_reads(entry_type, original, amended)`**: the check the
   server runs after every revision or redaction of an emergency action or
   a TEST entry wrapping one, before signing. The amended data must read
-  (a known version), keep its id and every fixed field as first signed,
+  (a known version), keep its id and every fixed field as they were
+  before this amendment (the server passes its stored data, redacted
+  already if it was),
   and its prose must say something (a redaction's marker counts). A
   redacted `actions` reads. Refusals are **`StillReadsError`**, with the
   reason. **`TestEntry::validate_amended`** is `validate` that tolerates a
@@ -111,8 +135,21 @@ outcome or effect type for one. Agents' request bytes are unchanged.
 - **Vectors**: `emergency_action`, `emergency_series_mismatch`,
   `test_emergency_drill`, `emergency_prose_amended` (accepted),
   `emergency_fixed_revised`, `emergency_fixed_redacted`,
-  `test_inner_fixed_revised`, `obligation_fixed_redacted` (refused) and
-  `evidence_new_series` (accepted). Both verifiers agree on every one.
+  `test_inner_fixed_revised`, `obligation_fixed_redacted` (refused),
+  `evidence_new_series` (accepted), the redaction cases above, and the
+  root pointer in a revision, a redaction (alone and second in its list)
+  and a move's `from`, on an emergency action, a test entry and an
+  obligation (`emergency_root_revised`, `emergency_root_moved_from`,
+  `emergency_root_redacted`, `emergency_root_redacted_second`,
+  `test_root_revised`, `test_root_redacted`, `obligation_root_redacted`,
+  all refused). Both verifiers agree on every one; reverting the Python
+  root-pointer fix fails all seven root vectors.
+- **`TEST_FIXED` binds every inner type from now on**: every copy of both
+  verifiers refuses `/inner/ground`, `/inner/review`, `/inner/thread` and
+  the rest on any test entry, whatever it wraps. Before a test entry may
+  wrap a type with a redactable field of one of those names, that has to
+  change. `TestEntry::wraps` says so, and a test fails to compile when an
+  entry type is added until it is considered.
 - **`calendar::EventState::test`**: a drill's event (`calendar_events.test`)
   is never on the calendar: `Calendar::new` leaves it out, and
   `next_sitting`, `event` and `sitting_items` skip it however the calendar
@@ -185,9 +222,11 @@ outcome or effect type for one. Agents' request bytes are unchanged.
   from 2026-11-14 on. It did not know the amendment kind `retracted`
   (Rust has since 0.161), so it read the seven retractions AMD-2026-0090
   to 0096, appended 2026-11-14 22:52 UTC, as malformed and called the
-  chain not ok. Copies older than this release still do. It is reference
-  code, a second implementation that holds Rust's to the shared vectors;
-  no agent runs it. It now follows Rust's rule: a retraction names an
+  chain not ok. Copies older than this release still do. No agent can run
+  it, but the operator is told to (agora's `governance/root/README.md` and
+  `CEREMONY.md` say to run it with `--check-content`): since 2026-11-14 it
+  reported the live chain as not ok to anyone who ran it, including at a
+  key ceremony. It now follows Rust's rule: a retraction names an
   amendment of a retractable kind (`correction`), needs no authority, and
   changes nothing derived (standing, data, content), so a revision is
   never retracted. On the live chain it now says `VERDICT: ok`. New
@@ -195,12 +234,27 @@ outcome or effect type for one. Agents' request bytes are unchanged.
   `retraction_of_a_correction` and `retraction_twice` (accepted),
   `retraction_of_a_decision`, `retraction_of_a_change_of_standing`,
   `retraction_of_a_retraction` and `retraction_of_a_revision` (refused).
-  No vector held a retraction before, which is how the two drifted.
+  No vector held a retraction before, which is how the two drifted. A
+  second retraction of the same correction is accepted by both and has no
+  effect; a server should refuse to write one (said on
+  `AmendmentKind::Retracted`).
+- **The Python verifier mirrors Rust's rule for revising an amendment**
+  (`check_amendment_revision`, Rust since 0.161): only `replace` (or
+  `test`) ops at `/basis`, `/note` or `/rationale`, each keeping its
+  shape, and never on a revision or a redaction. It accepted a revision
+  of a revision's patch or of an amendment's kind. Vectors
+  `amendment_note_revised` (accepted), `amendment_revision_patch_revised`
+  and `amendment_kind_revised` (refused); the fuzz reaches them through
+  the corpus.
+- **The Python verifier refuses the root pointer** on a type with fixed
+  fields: `fixed_field_touched` returned it, and `""` is falsy.
 - **`just check-live-python`**, beside `just check-published-keys`: the
   live chain is fetched once and both verifiers read it; the Python one
   must say ok and agree with Rust on the verdict, the entry count and the
   head. CI's `published-keys` job runs both. An unreachable site fails it,
-  as it fails the Rust check.
+  as it fails the Rust check. Both recipes now fail unless exactly their
+  test ran and passed: `cargo test` with a name that matches nothing
+  exits 0 with "0 passed", which a renamed test would have hidden.
 
 ## 0.174.0 (2026-12-01)
 

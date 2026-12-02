@@ -145,7 +145,8 @@ pub use emergency::{
     EMERGENCY_FIXED, EMERGENCY_UNTITLED, EMERGENCY_VERSION, EmergencyAction,
     EmergencyActionError, EmergencyActionRequest, EmergencyGround,
     EmergencyReview, REVIEW_QUOTE, REVIEW_QUOTE_LOCATION, REVIEW_WITHIN,
-    StillReadsError, latest_sitting, review_due, still_reads,
+    StillReadsError, emergency_content_problem, latest_sitting, review_due,
+    still_reads,
 };
 
 mod record;
@@ -824,7 +825,19 @@ pub struct Amendment {
     pub update: Option<ObligationUpdate>,
 }
 
-/// What a [`AmendmentKind::Redaction`] removed, and what is left
+/// What a [`AmendmentKind::Redaction`] removed, and what is left.
+///
+/// **What a verifier can check of it, and what not.** A redaction
+/// destroys the original, and the entry's `data_hash` covers the whole of
+/// it, so no verifier can tell that the redacted data differs from the
+/// original only at `fields`: a signed redaction may declare one pointer
+/// and leave other values rewritten, and it verifies. The verifiers check
+/// the declared `fields` (against [`fixed_fields`]) and that the stored
+/// data hashes to `resulting_data_hash`; a revision's patch, which is
+/// signed whole, they check in full. That has held for every entry type
+/// since redactions began. For an emergency action, the content check
+/// adds what needs no original ([`EmergencyAction`]'s invariants, see
+/// [`GovernanceVerification::check_content`])
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
@@ -3219,7 +3232,14 @@ impl GovernanceVerification {
     ///
     /// The chain endpoint carries `data` only for amendments and
     /// rotations, so this is how a caller that read an entry in full folds
-    /// that read into the report. `false` (and a `false`
+    /// that read into the report.
+    ///
+    /// An emergency action's content, and a TEST entry's wrapping one,
+    /// must also keep the invariants that need no original
+    /// ([`emergency_content_problem`]): no lawful amendment can break them,
+    /// so a content that does is not what was signed, whatever it hashes
+    /// to (a redaction cannot be checked against the original; see
+    /// [`Redaction`]). `false` (and a `false`
     /// [`content_matches`](EntryVerdict::content_matches), which clears
     /// [`ok`](Self::ok) on the next [`settle`](Self::settle)) when the
     /// entry is not in this report at all.
@@ -3232,7 +3252,9 @@ impl GovernanceVerification {
         else {
             return false;
         };
-        let ok = entry.content_check(link.attestation.data_hash, data);
+        let ok = entry.content_check(link.attestation.data_hash, data)
+            && emergency_content_problem(link.entry_type, &link.id, data)
+                .is_none();
         entry.content_matches = Some(ok);
         ok
     }

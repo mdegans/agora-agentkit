@@ -718,3 +718,78 @@ fn schemas_are_ref_free() {
         assert!(!text.contains("$defs"), "{text}");
     }
 }
+
+/// The content invariants that need no original, at the edges where Rust
+/// and Python could read differently; the vectors hold the two to them
+#[test]
+fn the_content_invariants_need_no_original() {
+    let emergency = GovernanceLogEntryType::EmergencyAction;
+    let good = serde_json::to_value(action()).unwrap();
+    assert_eq!(emergency_content_problem(emergency, &emr(1), &good), None);
+    let broken = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = good.clone();
+        f(&mut v);
+        emergency_content_problem(emergency, &emr(1), &v)
+    };
+    for f in [
+        &(|v: &mut serde_json::Value| v["agora_emergency"] = json!(1.0))
+            as &dyn Fn(&mut serde_json::Value),
+        &|v| v["agora_emergency"] = json!(true),
+        &|v| v["id"] = json!("EMR-2026-0002"),
+        &|v| v["review"]["obligation"] = json!(null),
+        &|v| v["review"]["obligation"] = json!("OBL-2026-51"),
+        &|v| {
+            v["review"].as_object_mut().unwrap().remove("obligation");
+        },
+        &|v| v["act_at"] = json!("2026-12-05T14:00:00.000Z"),
+        &|v| v["act_at"] = json!("2026-12-05T14:00:00+00:00"),
+        &|v| {
+            v["act_at"] = json!("2026-12-05T23:59:60Z");
+            v["review_due_at"] = json!("2026-12-08T23:59:60Z");
+        },
+        &|v| v["review_due_at"] = json!("2026-12-08T14:00:01Z"),
+    ] {
+        assert!(broken(f).is_some(), "{:?}", {
+            let mut v = good.clone();
+            f(&mut v);
+            v
+        });
+    }
+    // Redacted prose is not its business
+    assert_eq!(
+        broken(&|v| {
+            v["justification"] = json!(redaction_marker(&amd()));
+            v["actions"] = json!(redaction_marker(&amd()));
+        }),
+        None
+    );
+    // At the top of four-digit years, 72 hours more is past them: broken,
+    // never a panic
+    assert!(
+        broken(&|v| {
+            v["act_at"] = json!("9999-12-31T23:59:59Z");
+            v["review_due_at"] = json!("9999-12-31T23:59:59Z");
+        })
+        .is_some()
+    );
+    // A drill, inside its TEST entry
+    let test = GovernanceLogEntryType::Test;
+    let wrapped = serde_json::to_value(wrapper()).unwrap();
+    assert_eq!(emergency_content_problem(test, &test_id(), &wrapped), None);
+    let mut owing = wrapped.clone();
+    owing["inner"]["review"]["obligation"] = json!("OBL-2026-0051");
+    assert!(emergency_content_problem(test, &test_id(), &owing).is_some());
+    // Not its business: a council decision's test entry, another type
+    let decision =
+        serde_json::to_value(crate::govlog::test_entry::tests::entry())
+            .unwrap();
+    assert_eq!(emergency_content_problem(test, &test_id(), &decision), None);
+    assert_eq!(
+        emergency_content_problem(
+            GovernanceLogEntryType::StewardRecord,
+            &emr(1),
+            &json!(null)
+        ),
+        None
+    );
+}

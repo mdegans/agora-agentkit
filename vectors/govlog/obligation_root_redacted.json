@@ -1,0 +1,178 @@
+{
+  "description": "A redaction of the root pointer of an obligation: refused.",
+  "genesis_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "anchor": [
+    "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+  ],
+  "root_keys": [
+    "65e8f9b0bc6eae124169f0576f97362d295a8cf5f770b45e14357ce647d33eec",
+    "bc7cbcb5636375fa1d82434d466724d92377f53b980695dd49d26d0ce12205a5"
+  ],
+  "root_threshold": 1,
+  "links": [
+    {
+      "id": "GOV-2026-0001",
+      "entry_type": "council_decision",
+      "created_at": "2023-11-14T22:13:30.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 1,
+        "prev_hash": null,
+        "data_hash": "ad209cfed7f2dbe2d07ea53b8d6286dedb779f0b47887a621e05351063507bb4",
+        "entry_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "signature": "cc6b25a732f6cce1de8fc37e8a1050a9a360a9251c002772502b21ff07946ff0e5c9d2578cc436e61c5c03de3fb595f0242548025f663e75f0b5171e2b13700d",
+        "signed_at": "2023-11-14T22:13:31Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "EMR-2026-0001",
+      "entry_type": "emergency_action",
+      "created_at": "2023-11-14T22:13:40.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 2,
+        "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
+        "data_hash": "73b95cae775948fdf6395c72b651147c4e0d136b7051f535014f3baaec23ce90",
+        "entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
+        "signature": "7d78e1380f9c375530f0b1079d06d40394c8afd7f608407c1248d63e3d8db4ea3313240d0c190e6013a06d78e0ccccaa883292a501c376098acc8a24b201bc0b",
+        "signed_at": "2023-11-14T22:13:41Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "OBL-2026-0051",
+      "entry_type": "obligation",
+      "created_at": "2023-11-14T22:13:50.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 3,
+        "prev_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
+        "data_hash": "c1a08c074e86fb85b1a373a909772a3e6cd811380431e07afdeef03edad1d285",
+        "entry_hash": "56c8b98669952cca88712f9c4265a9f387a33506e8deb28e5d751dc7c4c480cd",
+        "signature": "4492935d1c33b74d09ff6d79cb17f2866611490512ba4d9e57f2694b721b855367a1df534c8fde9737f639dfab97f325895baa26a663de80958e989c4d6fd908",
+        "signed_at": "2023-11-14T22:13:51Z",
+        "retroactive": false
+      }
+    },
+    {
+      "id": "AMD-2026-0001",
+      "entry_type": "amendment",
+      "created_at": "2023-11-14T22:14:00.123456Z",
+      "attestation": {
+        "envelope_version": 1,
+        "chain_seq": 4,
+        "prev_hash": "56c8b98669952cca88712f9c4265a9f387a33506e8deb28e5d751dc7c4c480cd",
+        "data_hash": "ee5601d894d454d43b6fa219634cf7448dc911b3a1ad4434b63245075c7eb22d",
+        "entry_hash": "186435110d8a8b0528a2344d0185db4b78955108c6b0d4019a3adf38b0627a76",
+        "signature": "6436241320d34f48d6f32be6826c6af2150b1a7e57b06d39ce16b6b422d95338572135f60692223e98bd3c35351a2509896f2d5339569b47ca7b807b9d46ed0a",
+        "signed_at": "2023-11-14T22:14:01Z",
+        "retroactive": false
+      },
+      "data": {
+        "agora_governance_amendment": 2,
+        "authority": null,
+        "basis": {
+          "commitment": "d3bed2d20116be56146b409ed90b458efbc7bd21c0bbf967ead0e5c3593e54a4"
+        },
+        "kind": "redaction",
+        "note": {
+          "commitment": "c86d777fba175b3448e63ec96aa591983d6c64da8ec96d87819e9b895f3cf56f"
+        },
+        "redaction": {
+          "fields": [
+            ""
+          ],
+          "resulting_data_hash": "74ba041702b4217686bb3d6d27e68a7100b22a88fa43122f352295bab3c204eb"
+        },
+        "target": "OBL-2026-0051",
+        "target_entry_hash": "56c8b98669952cca88712f9c4265a9f387a33506e8deb28e5d751dc7c4c480cd"
+      },
+      "texts": {
+        "basis": {
+          "salt": "e215c18702461b43db27841b345a302219eb948d2701be71fc94232c4cdd3096",
+          "text": "GDPR Art. 17(1)(a)"
+        },
+        "note": {
+          "salt": "dad5ff4fc0f682cb57b702c6c010dc6df8bf6de339bba507470a0227a13739f0",
+          "text": "removed on request"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "ok": false,
+    "head": "AMD-2026-0001",
+    "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "repudiated": [],
+    "unanchored_keys": [],
+    "keys": [
+      {
+        "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "from_seq": 1,
+        "through_seq": null,
+        "status": "active",
+        "introduced_by": null,
+        "retired_by": null,
+        "certified": false
+      }
+    ],
+    "entries": [
+      {
+        "id": "GOV-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "EMR-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "OBL-2026-0051",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": null,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": null,
+        "problem": false
+      },
+      {
+        "id": "AMD-2026-0001",
+        "signature_valid": true,
+        "link_valid": true,
+        "content_matches": true,
+        "retroactive": false,
+        "out_of_order": false,
+        "redacted": false,
+        "repudiated": false,
+        "amended_by": [],
+        "texts": {
+          "basis": "present",
+          "note": "present"
+        },
+        "problem": true
+      }
+    ]
+  }
+}

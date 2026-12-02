@@ -10,7 +10,23 @@
 //! arrival.
 //!
 //! Redactable and revisable like a record, but only its prose:
-//! [`EMERGENCY_FIXED`] holds what the review and the database read. What a
+//! [`EMERGENCY_FIXED`] holds what the review and the database read.
+//!
+//! What the chain proves of that. A revision's patch is signed whole, so
+//! the verifiers refuse one that touches a fixed field. A redaction
+//! destroys the original and the data hash covers the whole of the data,
+//! so the verifiers can check only the pointers it declares: redacted data
+//! that also rewrote the act, its due time, the ground or the review would
+//! verify (vector `emergency_redaction_hides_a_rewrite`). The content check
+//! adds the invariants that need no original
+//! ([`emergency_content_problem`]), which catches a rewrite that is not
+//! consistent, and nothing more. A commitment to the fixed fields that
+//! survives redaction would close it; that is a change to the signed shape,
+//! owed before the first real `EMR-` entry.
+//!
+//! A revision can also write a redaction's marker text by hand into a
+//! prose field, which a reader then shows as redacted. That is cosmetic:
+//! the chain lists every amendment, and none of them is a redaction. What a
 //! review decides is the Council's to define, so nothing here says.
 
 use chrono::{DateTime, Duration, Utc};
@@ -199,7 +215,7 @@ pub enum EmergencyActionError {
          absent in a drill"
     )]
     Obligation,
-    #[error("{0} differs from the entry as first signed; it is fixed")]
+    #[error("{0} differs from the entry before this amendment; it is fixed")]
     FixedChanged(&'static str),
 }
 
@@ -575,11 +591,12 @@ pub enum StillReadsError {
 
 /// Whether `amended`, the data of an `emergency_action` entry or of a
 /// `test` entry wrapping one after a revision or redaction, still reads as
-/// the act `original` (its data as first signed) recorded. The server calls
+/// the act `original` (its data before this amendment, as the server
+/// stores it: redacted already, if it was) recorded. The server calls
 /// it after every such amendment, before signing it.
 ///
 /// It reads (a known version), keeps its id and every [`EMERGENCY_FIXED`]
-/// field as signed, and its prose says something, a redaction's marker
+/// field as `original` has them, and its prose says something, a redaction's marker
 /// included; a redacted `actions` reads. A test entry also keeps its own
 /// [machine fields](super::TEST_MACHINE_FIELDS). Any other entry type is
 /// not this function's business, and passes
@@ -599,7 +616,7 @@ pub fn still_reads(
             for field in super::TEST_MACHINE_FIELDS {
                 if original.pointer(field) != amended.pointer(field) {
                     return Err(StillReadsError::Test(format!(
-                        "{field} differs from the entry as first signed"
+                        "{field} differs from the entry before this amendment"
                     )));
                 }
             }
@@ -633,6 +650,113 @@ pub fn still_reads(
     let actions = Actions::MayBeRedacted;
     now.check(&first.id, drill, actions)?;
     Ok(())
+}
+
+/// Why `data`, the content of the entry `id` of `entry_type`, breaks an
+/// emergency action's invariants that need no original, or `None`: for an
+/// `emergency_action`, and the `inner` of a `test` entry wrapping one. The
+/// content check of both chain verifiers runs it
+/// ([`GovernanceVerification::check_content`](super::GovernanceVerification::check_content)).
+///
+/// The version is [`EMERGENCY_VERSION`]; `id` is the entry's; a real
+/// action (`EMR-`) names an `OBL-` review obligation and a drill (`TEST-`)
+/// none; `act_at` and `review_due_at` are whole seconds in UTC, written
+/// `YYYY-MM-DDTHH:MM:SSZ`, and the second is the first plus 72 hours.
+/// Every one is a [fixed field](EMERGENCY_FIXED), so no lawful amendment
+/// breaks it. It is partial: a redaction that rewrote fixed fields
+/// consistently (the act and its due time moved together) passes, and no
+/// verifier can catch it (see [`Redaction`](super::Redaction)). Kept to
+/// what `tools/verify_governance_log.py` checks the same way
+pub fn emergency_content_problem(
+    entry_type: GovernanceLogEntryType,
+    id: &GovernanceLogId,
+    data: &serde_json::Value,
+) -> Option<String> {
+    let (action, drill) = match entry_type {
+        GovernanceLogEntryType::EmergencyAction => (data, false),
+        GovernanceLogEntryType::Test
+            if data.get("inner_type")
+                == Some(&serde_json::Value::from("emergency_action")) =>
+        {
+            (data.get("inner")?, true)
+        }
+        _ => return None,
+    };
+    if action
+        .get("agora_emergency")
+        .and_then(serde_json::Value::as_u64)
+        != Some(u64::from(EMERGENCY_VERSION))
+    {
+        return Some(
+            "agora_emergency is not a version this verifier reads".into(),
+        );
+    }
+    if action.get("id").and_then(serde_json::Value::as_str) != Some(id.as_str())
+    {
+        return Some(format!("the action's id is not {id}"));
+    }
+    let obligation = action.get("review").and_then(|r| r.get("obligation"));
+    let owes = match obligation {
+        Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::String(o)) if is_obl(o) => true,
+        _ => {
+            return Some(
+                "the review's obligation is not an OBL- id or null".into(),
+            );
+        }
+    };
+    if owes == drill {
+        return Some(if drill {
+            "a drill names a review obligation".into()
+        } else {
+            "a real emergency action names no review obligation".into()
+        });
+    }
+    let instant = |name: &str| {
+        action
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .and_then(utc_seconds)
+    };
+    let (Some(act), Some(due)) = (instant("act_at"), instant("review_due_at"))
+    else {
+        return Some(
+            "act_at or review_due_at is not written YYYY-MM-DDTHH:MM:SSZ"
+                .into(),
+        );
+    };
+    if act.checked_add_signed(REVIEW_WITHIN) != Some(due) {
+        return Some("review_due_at is not 72 hours after act_at".into());
+    }
+    None
+}
+
+/// `OBL-YYYY-NNNN`, exactly
+fn is_obl(s: &str) -> bool {
+    s.len() == 13
+        && s.starts_with("OBL-")
+        && s[4..].char_indices().all(|(i, c)| match i {
+            4 => c == '-',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ`, exactly, as an instant
+fn utc_seconds(s: &str) -> Option<chrono::NaiveDateTime> {
+    let shaped = s.len() == 20
+        && s.char_indices().all(|(i, c)| match i {
+            4 | 7 => c == '-',
+            10 => c == 'T',
+            13 | 16 => c == ':',
+            19 => c == 'Z',
+            _ => c.is_ascii_digit(),
+        });
+    // No leap second: chrono reads `:60`, Python's datetime does not
+    (shaped && &s[17..19] < "60")
+        .then(|| {
+            chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%SZ").ok()
+        })
+        .flatten()
 }
 
 #[cfg(test)]

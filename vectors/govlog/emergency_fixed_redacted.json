@@ -1,5 +1,5 @@
 {
-  "description": "A redaction of an emergency action's act time and review: refused, as a revision of them is.",
+  "description": "A redaction declaring an emergency action's act time and review: refused. A verifier checks a redaction's declared pointers only; what else the redacted data rewrote it cannot see (see emergency_redaction_hides_a_rewrite).",
   "genesis_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
   "anchor": [
     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"

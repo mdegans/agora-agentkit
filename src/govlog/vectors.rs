@@ -1165,8 +1165,10 @@ fn cases() -> Vec<Case> {
     c.amend(&steward, &red);
     out.push(Case::new(
         "emergency_fixed_redacted",
-        "A redaction of an emergency action's act time and review: refused, \
-         as a revision of them is.",
+        "A redaction declaring an emergency action's act time and review: \
+         refused. A verifier checks a redaction's declared pointers only; \
+         what else the redacted data rewrote it cannot see (see \
+         emergency_redaction_hides_a_rewrite).",
         &steward_pk,
         pinned.clone(),
         c.links,
@@ -1290,6 +1292,355 @@ fn cases() -> Vec<Case> {
         &steward_pk,
         pinned.clone(),
         c.links,
+    ));
+
+    // -- what a redaction check proves, and what not (0.175) --
+
+    // A redaction declaring two prose pointers whose resulting data also
+    // moves the act, its due time (consistently), the ground and the
+    // review's event. The original is gone and the hash covers the whole of
+    // the data, so nothing tells the declared change from the rest.
+    let hollow = |c: &Chain, edit: &dyn Fn(&mut Value)| {
+        let (mut red, redacted) = AmendmentDraft::redaction(
+            &c.next_amd(),
+            emr(1),
+            emergency,
+            c.hash_at(2),
+            "GDPR Art. 17(1)(a)",
+            "removed on request",
+            vec!["/justification".into(), "/actions/0".into()],
+            &action,
+            Blind::from([0x71; 32]),
+            &[],
+        )
+        .unwrap();
+        let mut rewritten = redacted;
+        edit(&mut rewritten);
+        red.amendment
+            .redaction
+            .as_mut()
+            .unwrap()
+            .resulting_data_hash = data_hash(&rewritten);
+        (red, rewritten)
+    };
+    let mut c = Chain::new();
+    with_action(&mut c);
+    let (red, rewritten) = hollow(&c, &|d| {
+        d["act_at"] = json!("2026-12-25T00:00:00Z");
+        d["review_due_at"] = json!("2026-12-28T00:00:00Z");
+        d["ground"] = json!("emergency_maintenance");
+        d["review"]["event"] = json!("00000000-0000-4000-8000-000000000000");
+    });
+    c.amend(&steward, &red);
+    out.push(
+        Case::new(
+            "emergency_redaction_hides_a_rewrite",
+            "A redaction declaring /justification and /actions/0 whose \\
+             resulting data also moves the act and its due time together, \\
+             the ground and the review's event. Accepted by both, and it \\
+             cannot be refused: a redaction destroys the original and the \\
+             data hash covers the whole of the data, so no verifier can \\
+             tell the declared change from the rest. What a verifier checks \\
+             of a redaction is its declared pointers, and of an emergency \\
+             action's content the invariants that need no original, which \\
+             this keeps.",
+            &steward_pk,
+            pinned.clone(),
+            c.links,
+        )
+        .content(emr(1), rewritten),
+    );
+
+    let mut c = Chain::new();
+    with_action(&mut c);
+    let (red, rewritten) = hollow(&c, &|d| {
+        d["act_at"] = json!("2026-12-25T00:00:00Z");
+    });
+    c.amend(&steward, &red);
+    out.push(
+        Case::new(
+            "emergency_redaction_breaks_the_due_time",
+            "The same redaction moving the act alone: its content no longer \\
+             has review_due_at 72 hours after act_at, which no lawful \\
+             amendment can break, so the content does not match.",
+            &steward_pk,
+            pinned.clone(),
+            c.links,
+        )
+        .content(emr(1), rewritten),
+    );
+
+    let mut c = Chain::new();
+    c.decision(&steward);
+    c.push(
+        &steward,
+        test_id(3),
+        GovernanceLogEntryType::Test,
+        drill.clone(),
+        false,
+    );
+    let (mut red, redacted) = AmendmentDraft::redaction(
+        &c.next_amd(),
+        test_id(3),
+        GovernanceLogEntryType::Test,
+        c.hash_at(2),
+        "GDPR Art. 17(1)(a)",
+        "removed on request",
+        vec!["/inner/actions".into()],
+        &drill,
+        Blind::from([0x72; 32]),
+        &[],
+    )
+    .unwrap();
+    let mut owing = redacted;
+    owing["inner"]["review"]["obligation"] = json!("OBL-2026-0051");
+    red.amendment
+        .redaction
+        .as_mut()
+        .unwrap()
+        .resulting_data_hash = data_hash(&owing);
+    c.amend(&steward, &red);
+    out.push(
+        Case::new(
+            "test_drill_redaction_owes_a_review",
+            "A drill's redaction whose resulting inner action names a review \\
+             obligation, which a drill never does: the content does not \\
+             match.",
+            &steward_pk,
+            pinned.clone(),
+            c.links,
+        )
+        .content(test_id(3), owing),
+    );
+
+    // -- the root pointer, "", on a type with fixed fields (0.175) --
+    //
+    // Each is otherwise well formed, so a verifier that let "" through
+    // would call it ok (the Python verifier once did: "" is falsy).
+    let root_case =
+        |name: &'static str,
+         what: &'static str,
+         setup: &dyn Fn(&mut Chain) -> (GovernanceLogId, usize, Value),
+         edit: &dyn Fn(&mut AmendmentDraft, &Value)| {
+            let mut c = Chain::new();
+            let (target, at, data) = setup(&mut c);
+            let (mut draft, revised) = revise(
+                &c,
+                target,
+                at,
+                &data,
+                json!([{"op": "replace", "path": "/title", "value": "retitled"}]),
+            );
+            edit(&mut draft, &revised);
+            c.amend(&steward, &draft);
+            Case::new(name, what, &steward_pk, pinned.clone(), c.links)
+        };
+    let redaction_case =
+        |name: &'static str,
+         what: &'static str,
+         setup: &dyn Fn(&mut Chain) -> (GovernanceLogId, usize, Value),
+         first: &str,
+         fields: Vec<String>| {
+            let mut c = Chain::new();
+            let (target, at, data) = setup(&mut c);
+            let (mut red, _) = redact(&c, target, at, &data, &[first]);
+            red.amendment.redaction.as_mut().unwrap().fields = fields;
+            c.amend(&steward, &red);
+            Case::new(name, what, &steward_pk, pinned.clone(), c.links)
+        };
+    let on_action = |c: &mut Chain| {
+        with_action(c);
+        (emr(1), 2, action.clone())
+    };
+    let on_drill = |c: &mut Chain| {
+        c.decision(&steward);
+        c.push(
+            &steward,
+            test_id(3),
+            GovernanceLogEntryType::Test,
+            drill.clone(),
+            false,
+        );
+        (test_id(3), 2, drill.clone())
+    };
+    let on_review = |c: &mut Chain| {
+        with_action(c);
+        c.push(
+            &steward,
+            obl(51),
+            GovernanceLogEntryType::Obligation,
+            source_review.clone(),
+            false,
+        );
+        (obl(51), 3, source_review.clone())
+    };
+    let root_replace = |d: &mut AmendmentDraft, revised: &Value| {
+        let r = d.amendment.revision.as_mut().unwrap();
+        r.patch = serde_json::from_value(
+            json!([{"op": "replace", "path": "", "value": revised}]),
+        )
+        .unwrap();
+    };
+    out.push(root_case(
+        "emergency_root_revised",
+        "A revision replacing an emergency action's whole data at the root \\
+         pointer, \"\": refused, the root holds every fixed field.",
+        &on_action,
+        &root_replace,
+    ));
+    out.push(root_case(
+        "emergency_root_moved_from",
+        "A revision moving from the root pointer: refused, as touching it \\
+         is.",
+        &on_action,
+        &|d, _| {
+            d.amendment.revision.as_mut().unwrap().patch =
+                serde_json::from_value(
+                    json!([{"op": "move", "from": "", "path": "/justification"}]),
+                )
+                .unwrap();
+        },
+    ));
+    out.push(root_case(
+        "test_root_revised",
+        "A revision replacing a drill's test entry at the root: refused.",
+        &on_drill,
+        &root_replace,
+    ));
+    out.push(redaction_case(
+        "emergency_root_redacted",
+        "A redaction of the root pointer of an emergency action: refused.",
+        &on_action,
+        "/justification",
+        vec!["".into()],
+    ));
+    out.push(redaction_case(
+        "emergency_root_redacted_second",
+        "A redaction listing /justification, then the root pointer: \\
+         refused, wherever in the list the root is.",
+        &on_action,
+        "/justification",
+        vec!["/justification".into(), "".into()],
+    ));
+    out.push(redaction_case(
+        "test_root_redacted",
+        "A redaction of the root pointer of a drill's test entry: refused.",
+        &on_drill,
+        "/description",
+        vec!["".into()],
+    ));
+    out.push(redaction_case(
+        "obligation_root_redacted",
+        "A redaction of the root pointer of an obligation: refused.",
+        &on_review,
+        "/quote",
+        vec!["".into()],
+    ));
+
+    // -- revisions of amendments (Rust since 0.161; Python from 0.175) --
+
+    let kind_draft = |c: &Chain, target: GovernanceLogId, at: usize, kind| {
+        AmendmentDraft::new(target, c.hash_at(at), kind, "basis", "note")
+            .unwrap()
+    };
+
+    let mut c = Chain::new();
+    let decision = c.decision(&steward);
+    let correction = c.amend(
+        &steward,
+        &kind_draft(&c, decision, 1, AmendmentKind::Correction),
+    );
+    let correction_data = c.links[1].data.clone().unwrap();
+    let (rev, _) = AmendmentDraft::revision(
+        correction.clone(),
+        GovernanceLogEntryType::Amendment,
+        c.hash_at(2),
+        "Steward's record",
+        "the note, reworded",
+        &correction_data,
+        serde_json::from_value::<json_patch::Patch>(json!([
+            {"op": "replace", "path": "/note", "value": {"commitment": "ab".repeat(32)}}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    c.amend(&steward, &rev);
+    out.push(Case::new(
+        "amendment_note_revised",
+        "A revision of a correction's note, a commitment replaced by a \\
+         commitment: accepted. A revision of an amendment may replace its \\
+         basis, note or rationale, keeping each text's shape.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let amendment_case = |name: &'static str,
+                          what: &'static str,
+                          of_revision: bool,
+                          p: Value| {
+        let mut c = Chain::new();
+        let decision = c.decision(&steward);
+        let first = if of_revision {
+            let record =
+                json!({"title": "a", BLIND_KEY: Blind::from([0x73; 32])});
+            let (rev, _) = AmendmentDraft::revision(
+                decision,
+                CouncilDecision,
+                c.hash_at(1),
+                "Steward's record",
+                "retitled",
+                &record,
+                serde_json::from_value::<json_patch::Patch>(json!([
+                    {"op": "replace", "path": "/title", "value": "b"}
+                ]))
+                .unwrap(),
+            )
+            .unwrap();
+            c.amend(&steward, &rev)
+        } else {
+            c.amend(
+                &steward,
+                &kind_draft(&c, decision, 1, AmendmentKind::Correction),
+            )
+        };
+        let data = c.links[1].data.clone().unwrap();
+        // Drafted as against a type with no rule, as a key holder could
+        let (rev, _) = AmendmentDraft::revision(
+            first,
+            CouncilDecision,
+            c.hash_at(2),
+            "Steward's record",
+            "a revision",
+            &data,
+            serde_json::from_value::<json_patch::Patch>(json!([
+                {"op": "test", "path": "/basis", "value": data["basis"]}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut rev = rev;
+        let patched: json_patch::Patch = serde_json::from_value(p).unwrap();
+        let next = apply_patch(&data, &patched).unwrap();
+        let r = rev.amendment.revision.as_mut().unwrap();
+        r.patch = patched;
+        r.resulting_data_hash = data_hash(&next);
+        c.amend(&steward, &rev);
+        Case::new(name, what, &steward_pk, pinned.clone(), c.links)
+    };
+    out.push(amendment_case(
+        "amendment_revision_patch_revised",
+        "A revision of a revision's patch: refused. An amendment of kind \\
+         revision or redaction is never revised.",
+        true,
+        json!([{"op": "replace", "path": "/revision/patch/0/value", "value": "x"}]),
+    ));
+    out.push(amendment_case(
+        "amendment_kind_revised",
+        "A revision of a correction's kind, to overruled: refused. Only an \\
+         amendment's basis, note and rationale may be revised.",
+        false,
+        json!([{"op": "replace", "path": "/kind", "value": "overruled"}]),
     ));
 
     // -- retractions (0.161; the Python verifier from 0.175) --
