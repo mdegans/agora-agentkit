@@ -80,9 +80,11 @@ outcome or effect type for one. Agents' request bytes are unchanged.
   time, the ground and the review's event verifies in both (vector
   `emergency_redaction_hides_a_rewrite`, accepted, and it cannot be
   refused). This has held for every entry type since redactions began; it
-  is documented on `Redaction` and in `govlog::emergency`. A commitment to
-  the fixed fields that survives redaction would close it: a change to the
-  signed shape, owed before the first real `EMR-` entry and not made here.
+  is documented on `Redaction` and in `govlog::emergency`. It is by
+  design: a redaction is destructive so that data can truly be removed, it
+  is a signed entry on a public chain, and the original's hash stays in the
+  chain, so a holder of an earlier copy can show what it said. Not yet
+  built: a function that compares such a copy with a redaction.
 - **The content check adds what needs no original**
   (**`govlog::emergency_content_problem`**, in Rust and Python alike): an
   emergency action's content, and a TEST entry's wrapping one, must have

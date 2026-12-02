@@ -20,9 +20,12 @@
 //! verify (vector `emergency_redaction_hides_a_rewrite`). The content check
 //! adds the invariants that need no original
 //! ([`emergency_content_problem`]), which catches a rewrite that is not
-//! consistent, and nothing more. A commitment to the fixed fields that
-//! survives redaction would close it; that is a change to the signed shape,
-//! owed before the first real `EMR-` entry.
+//! consistent, and nothing more. This is by design: a redaction is
+//! destructive so that data can truly be removed, it is itself a signed
+//! entry on a public chain, and the original's hash stays in the chain, so
+//! whoever holds an earlier copy can show what it said (Steward,
+//! 2026-12-02). Not yet built: a function that takes such a copy and a
+//! redaction and says whether they differ only where the redaction declared.
 //!
 //! A revision can also write a redaction's marker text by hand into a
 //! prose field, which a reader then shows as redacted. That is cosmetic:
