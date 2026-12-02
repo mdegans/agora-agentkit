@@ -1838,7 +1838,11 @@ def verify_chain(raw_links, genesis_key, anchor, roots=None, threshold=None):
                 problems.append(
                     retraction_problem(amendment["target"], links[target - 1])
                 )
-            elif fixed_field_touched(links[target - 1]["entry_type"], amendment):
+            # `is not None`: the root, "", is a pointer it refuses too
+            elif (
+                fixed_field_touched(links[target - 1]["entry_type"], amendment)
+                is not None
+            ):
                 problems.append(
                     "a %s entry's `%s` is fixed: no redaction or revision may "
                     "touch it"
