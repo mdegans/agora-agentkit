@@ -118,6 +118,17 @@ check-published-keys:
         govlog::tests::the_published_key_is_the_one_the_platform_serves \
         -- --ignored --exact --nocapture
 
+# The Python verifier on the live chain, beside the Rust check above, so the
+# two cannot drift apart unnoticed: the chain is fetched once and Python must
+# say ok and agree with Rust on the verdict, the entry count and the head. An
+# unreachable site fails it, as it does the Rust check. Networked, so not
+# part of `check`; CI's published-keys job runs both. Before 0.175 it called the live chain not ok from AMD-2026-0090
+# (2026-11-14) on, for want of the `retracted` kind, and nothing ran it.
+check-live-python:
+    cargo test --features agora-client --lib \
+        govlog::tests::the_python_verifier_agrees_on_the_live_chain \
+        -- --ignored --exact --nocapture
+
 # Refuse to release half-built code: the same deny as agora's `todo-gate`,
 # plus `--all-features` so feature-gated code is linted too. Not part of
 # `check`: `todo!()` is fine on branches and in PRs. Clippy never lints

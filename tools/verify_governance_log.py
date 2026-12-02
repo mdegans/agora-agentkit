@@ -138,7 +138,12 @@ AMENDMENT_KINDS = {
     "lapsed",
     "rescheduled",
     "withdrawn",
+    "retracted",
 }
+#: The amendment kinds a `retracted` one may name (`AmendmentKind::RETRACTABLE`):
+#: those that change nothing derived, so retracting one only hides it. A
+#: retraction names an `amendment` entry, and changes nothing either
+RETRACTABLE = ("correction",)
 #: The amendment kinds valid only on an `obligation`, each carrying an
 #: `update` of its own kind
 OBLIGATION_KINDS = ("planned", "discharged", "lapsed", "rescheduled", "withdrawn")
@@ -169,6 +174,27 @@ FIXED_FIELDS = {
     "emergency_action": EMERGENCY_FIXED,
     "test": TEST_FIXED,
 }
+
+
+def retraction_problem(target_id, target):
+    """Why a `retracted` amendment may not name `target`, as Rust's
+    `retraction_target` says: it must be an amendment, of a retractable
+    kind. Its data was hashed against its attestation when the walk
+    reached it"""
+    if target["entry_type"] != "amendment":
+        return "kind `retracted` is only valid on an amendment, and %s is not one" % (
+            target_id
+        )
+    data = target.get("data")
+    kind = data.get("kind") if isinstance(data, dict) else None
+    if not isinstance(kind, str) or kind not in AMENDMENT_KINDS:
+        kind = "unknown"
+    if kind not in RETRACTABLE:
+        return (
+            "%s is an amendment of kind `%s`, which cannot be retracted; only a "
+            "`correction` can" % (target_id, kind)
+        )
+    return None
 
 
 def fixed_field_touched(entry_type, amendment):
@@ -1805,6 +1831,12 @@ def verify_chain(raw_links, genesis_key, anchor, roots=None, threshold=None):
                 problems.append(
                     "a revision of an obligation may not touch `%s`"
                     % revision_touches(amendment["patch"], OBLIGATION_FIXED)
+                )
+            elif amendment["kind"] == "retracted" and retraction_problem(
+                amendment["target"], links[target - 1]
+            ):
+                problems.append(
+                    retraction_problem(amendment["target"], links[target - 1])
                 )
             elif fixed_field_touched(links[target - 1]["entry_type"], amendment):
                 problems.append(

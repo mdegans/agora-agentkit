@@ -1292,6 +1292,140 @@ fn cases() -> Vec<Case> {
         c.links,
     ));
 
+    // -- retractions (0.161; the Python verifier from 0.175) --
+    //
+    // A `retracted` amendment names an amendment of a retractable kind (a
+    // `correction`) and changes nothing derived: no standing, no data, no
+    // content. It needs no authority. Anything else it names is refused.
+    let draft = |c: &Chain, target: GovernanceLogId, at: usize, kind| {
+        AmendmentDraft::new(target, c.hash_at(at), kind, "basis", "note")
+            .unwrap()
+    };
+
+    let mut c = Chain::new();
+    let decision = c.decision(&steward);
+    let correction = c.amend(
+        &steward,
+        &draft(&c, decision.clone(), 1, AmendmentKind::Correction),
+    );
+    c.amend(
+        &steward,
+        &draft(&c, correction.clone(), 2, AmendmentKind::Retracted),
+    );
+    c.decision(&steward);
+    out.push(Case::new(
+        "retraction_of_a_correction",
+        "A correction of a decision, then its retraction: accepted. The \
+         decision stays in force and its data is untouched; the retraction \
+         only hides the correction from the decision's reads, which still \
+         count it.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut c = Chain::new();
+    let decision = c.decision(&steward);
+    let correction =
+        c.amend(&steward, &draft(&c, decision, 1, AmendmentKind::Correction));
+    c.amend(
+        &steward,
+        &draft(&c, correction.clone(), 2, AmendmentKind::Retracted),
+    );
+    c.amend(
+        &steward,
+        &draft(&c, correction, 2, AmendmentKind::Retracted),
+    );
+    out.push(Case::new(
+        "retraction_twice",
+        "A correction retracted twice. No rule refuses the second: a \
+         retraction changes nothing, so a second changes nothing either.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut c = Chain::new();
+    let decision = c.decision(&steward);
+    c.amend(&steward, &draft(&c, decision, 1, AmendmentKind::Retracted));
+    out.push(Case::new(
+        "retraction_of_a_decision",
+        "A retraction naming a council decision: refused, a retraction names \
+         an amendment.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut c = Chain::new();
+    let decision = c.decision(&steward);
+    let overruling =
+        c.amend(&steward, &draft(&c, decision, 1, AmendmentKind::Overruled));
+    c.amend(
+        &steward,
+        &draft(&c, overruling, 2, AmendmentKind::Retracted),
+    );
+    out.push(Case::new(
+        "retraction_of_a_change_of_standing",
+        "A retraction of an `overruled`: refused. Only a correction can be \
+         retracted; a change of standing is undone by `reinstated`.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut c = Chain::new();
+    let decision = c.decision(&steward);
+    let correction =
+        c.amend(&steward, &draft(&c, decision, 1, AmendmentKind::Correction));
+    let retraction = c.amend(
+        &steward,
+        &draft(&c, correction, 2, AmendmentKind::Retracted),
+    );
+    c.amend(
+        &steward,
+        &draft(&c, retraction, 3, AmendmentKind::Retracted),
+    );
+    out.push(Case::new(
+        "retraction_of_a_retraction",
+        "A retraction of a retraction: refused, `retracted` is not a \
+         retractable kind.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut c = Chain::new();
+    let decision = c.decision(&steward);
+    // Blinded already, so the draft adds no random blind and the file is
+    // byte-stable
+    let record =
+        json!({"title": "a decision", BLIND_KEY: Blind::from([0x70; 32])});
+    let (rev, _) = AmendmentDraft::revision(
+        decision.clone(),
+        CouncilDecision,
+        c.hash_at(1),
+        "Steward's record",
+        "retitled",
+        &record,
+        serde_json::from_value::<json_patch::Patch>(json!([
+            {"op": "replace", "path": "/title", "value": "a decision, retitled"}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let revision = c.amend(&steward, &rev);
+    c.amend(&steward, &draft(&c, revision, 2, AmendmentKind::Retracted));
+    out.push(Case::new(
+        "retraction_of_a_revision",
+        "A retraction of a revision: refused, so the revision still applies. \
+         A revision is undone by another revision, never by a retraction, \
+         which changes nothing derived.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
     // -- amendments --
 
     let mut c = Chain::new();

@@ -7462,6 +7462,77 @@ mod tests {
     /// Networked, so it is `#[ignore]`d and CI runs it as its own job —
     /// a 5G blip should not read as a code failure. `just
     /// check-published-keys`.
+    /// The Python verifier (`tools/verify_governance_log.py`) on the live
+    /// chain: the chain is fetched once, here, and both verifiers read the
+    /// same links. Python must say ok, and agree with Rust on the verdict,
+    /// the entry count and the head (0.175: it had called the live chain
+    /// not ok since 2026-11-14 for want of `retracted`, and nothing ran it).
+    /// An unreachable site fails it, as it fails the key check above. Run
+    /// with `just check-live-python`; CI's `published-keys` job runs both
+    #[cfg(feature = "agora-client")]
+    #[tokio::test]
+    #[ignore = "networked: hits the live platform"]
+    async fn the_python_verifier_agrees_on_the_live_chain() {
+        let client = crate::client::Client::new(
+            url::Url::parse("https://subliminal.technology").unwrap(),
+        )
+        .unwrap();
+        let links = client.get_governance_chain().await.unwrap();
+        let genesis: PublicKeyHex = PUBLISHED_KEYS[0].parse().unwrap();
+        let rust = verify_chain(
+            &links,
+            &genesis.to_verifying_key().unwrap(),
+            &KeyAnchor::published(),
+            &RootSet::published(),
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let chain = dir.path().join("chain.json");
+        std::fs::write(&chain, serde_json::to_vec(&links).unwrap()).unwrap();
+        let tools =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools");
+        let script = "import json, sys\n\
+            sys.path.insert(0, sys.argv[1])\n\
+            import verify_governance_log as v\n\
+            links = json.load(open(sys.argv[2], encoding='utf-8'))\n\
+            anchor = [k.lower() for k in v.PUBLISHED_KEYS]\n\
+            r = v.verify_chain(links, v.PUBLISHED_KEYS[0], anchor)\n\
+            bad = [(e['id'], e.get('problem')) for e in r['entries'] if e.get('problem')]\n\
+            print(json.dumps({'ok': r['ok'], 'head': r['head'], \
+            'entries': len(r['entries']), 'problems': bad}))\n";
+        let out = std::process::Command::new("python3")
+            .arg("-I")
+            .arg("-c")
+            .arg(script)
+            .arg(&tools)
+            .arg(&chain)
+            .output()
+            .expect("python3 runs");
+        assert!(
+            out.status.success(),
+            "the Python verifier failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let python: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            python["ok"], true,
+            "the Python verifier calls the live chain not ok: {python}"
+        );
+        assert_eq!(python["ok"], rust.ok, "the verdicts differ: {python}");
+        assert_eq!(
+            python["entries"],
+            rust.entries.len(),
+            "the entry counts differ: {python}"
+        );
+        assert_eq!(
+            python["head"],
+            serde_json::to_value(&rust.head).unwrap(),
+            "the heads differ: {python}"
+        );
+        assert_eq!(rust.entries.len(), links.len());
+    }
+
     #[cfg(feature = "agora-client")]
     #[tokio::test]
     #[ignore = "networked: hits the live platform"]

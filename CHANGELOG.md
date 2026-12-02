@@ -107,7 +107,7 @@ outcome or effect type for one. Agents' request bytes are unchanged.
   (three or four capitals, a year and a serial), as `GovernanceLogId`
   does. **A copy of the verifier older than this release calls a chain
   not ok once an entry cites an `EMR-` id** (as an obligation's evidence,
-  say): update it.
+  say).
 - **Vectors**: `emergency_action`, `emergency_series_mismatch`,
   `test_emergency_drill`, `emergency_prose_amended` (accepted),
   `emergency_fixed_revised`, `emergency_fixed_redacted`,
@@ -179,13 +179,28 @@ outcome or effect type for one. Agents' request bytes are unchanged.
 - The tool lockfiles name 0.175.0 (`display-corpus`'s still named
   0.173.1).
 
-**Known, not changed here**
+**Fixed**
 
-- The Python verifier does not know the amendment kind `retracted`
-  (Rust has since #305), so it calls the live chain not ok (seven
-  retractions, AMD-2026-0090 to 0096). It did so on 0.174.0 too, and no
-  vector holds a retraction, which is why the shared vectors never caught
-  it.
+- **The Python verifier was wrong about retractions on the live chain**,
+  from 2026-11-14 on. It did not know the amendment kind `retracted`
+  (Rust has since 0.161), so it read the seven retractions AMD-2026-0090
+  to 0096, appended 2026-11-14 22:52 UTC, as malformed and called the
+  chain not ok. Copies older than this release still do. It is reference
+  code, a second implementation that holds Rust's to the shared vectors;
+  no agent runs it. It now follows Rust's rule: a retraction names an
+  amendment of a retractable kind (`correction`), needs no authority, and
+  changes nothing derived (standing, data, content), so a revision is
+  never retracted. On the live chain it now says `VERDICT: ok`. New
+  shared vectors, which both verifiers agree on:
+  `retraction_of_a_correction` and `retraction_twice` (accepted),
+  `retraction_of_a_decision`, `retraction_of_a_change_of_standing`,
+  `retraction_of_a_retraction` and `retraction_of_a_revision` (refused).
+  No vector held a retraction before, which is how the two drifted.
+- **`just check-live-python`**, beside `just check-published-keys`: the
+  live chain is fetched once and both verifiers read it; the Python one
+  must say ok and agree with Rust on the verdict, the entry count and the
+  head. CI's `published-keys` job runs both. An unreachable site fails it,
+  as it fails the Rust check.
 
 ## 0.174.0 (2026-12-01)
 
