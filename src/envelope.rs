@@ -312,7 +312,7 @@ pub fn seal(
 }
 
 /// [`seal`] under given randomness
-fn seal_by_with(
+pub(crate) fn seal_by_with(
     ctx: &MessageContext,
     plaintext: &[u8],
     sender_signing_key: &SigningKey,
@@ -372,8 +372,8 @@ fn seal_signed_with(
 }
 
 /// Everything random in one [`seal`]: drawn fresh for each, fixed only by
-/// the test vectors
-struct SealRandomness {
+/// tests
+pub(crate) struct SealRandomness {
     key: MessageKey,
     xnonce: [u8; XNONCE_LEN],
     ephemeral_recipient: EncryptionSecretKey,
@@ -381,7 +381,7 @@ struct SealRandomness {
 }
 
 impl SealRandomness {
-    fn draw() -> Self {
+    pub(crate) fn draw() -> Self {
         let key = MessageKey::generate();
         let mut xnonce = [0u8; XNONCE_LEN];
         crate::crypto::os_rng().fill_bytes(&mut xnonce);
@@ -394,6 +394,24 @@ impl SealRandomness {
             ephemeral_sender: EncryptionSecretKey::random_from_rng(
                 &mut crate::crypto::os_rng(),
             ),
+        }
+    }
+
+    /// Its nonce, which differs whenever the rest does
+    #[cfg(test)]
+    pub(crate) fn xnonce(&self) -> [u8; XNONCE_LEN] {
+        self.xnonce
+    }
+
+    /// Randomness fixed by `n`, distinct for each `n`
+    #[cfg(test)]
+    pub(crate) fn fixed(n: u8) -> Self {
+        let fill = |part: u8| [part.wrapping_add(n.wrapping_mul(4)); 32];
+        Self {
+            key: MessageKey(Zeroizing::new(fill(0x61))),
+            xnonce: [0x62u8.wrapping_add(n.wrapping_mul(4)); XNONCE_LEN],
+            ephemeral_recipient: EncryptionSecretKey::from(fill(0x63)),
+            ephemeral_sender: EncryptionSecretKey::from(fill(0x64)),
         }
     }
 }

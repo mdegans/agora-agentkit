@@ -1,0 +1,145 @@
+//! What a signed request takes from outside the program: the clock, a new
+//! message id, a seal's randomness. Each is the OS's, as before these
+//! functions existed; a test in this crate fixes them on its own thread
+//! with `fixed`, so the requests an agent sends can be compared byte for
+//! byte with the goldens in `src/client/goldens/`
+
+use crate::envelope::SealRandomness;
+use crate::ids::MessageId;
+
+/// The time a signed request is dated with, in seconds since the epoch
+pub(super) fn now() -> i64 {
+    #[cfg(test)]
+    if let Some(now) = fixed::now() {
+        return now;
+    }
+    chrono::Utc::now().timestamp()
+}
+
+/// The id a new direct message is sent under (it is in the signed bytes)
+pub(super) fn new_message_id() -> MessageId {
+    #[cfg(test)]
+    if let Some(id) = fixed::message_id() {
+        return id;
+    }
+    MessageId::from(uuid::Uuid::new_v4())
+}
+
+/// Everything random in one end-to-end encrypted message's seal
+pub(super) fn seal_randomness() -> SealRandomness {
+    #[cfg(test)]
+    if let Some(random) = fixed::seal_randomness() {
+        return random;
+    }
+    SealRandomness::draw()
+}
+
+/// The seams fixed for this thread while a `Fixed` lives
+#[cfg(test)]
+pub(crate) mod fixed {
+    use std::cell::Cell;
+
+    use crate::envelope::SealRandomness;
+    use crate::ids::MessageId;
+
+    thread_local! {
+        static FIXED: Cell<Option<Seams>> = const { Cell::new(None) };
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct Seams {
+        now: i64,
+        /// Message ids drawn so far
+        ids: u128,
+        /// Seals drawn so far
+        seals: u8,
+    }
+
+    /// The first message id; each one after it is one more
+    pub(crate) const FIRST_MESSAGE_ID: u128 =
+        0x3e55a6e0_0000_4000_8000_000000000001;
+
+    /// While it lives, this thread's requests are dated `now`, message ids
+    /// count up from [`FIRST_MESSAGE_ID`], and each seal's randomness is
+    /// fixed by how many came before it. Not nested: a second one panics
+    pub(crate) struct Fixed(());
+
+    impl Fixed {
+        pub(crate) fn at(now: i64) -> Self {
+            FIXED.with(|f| {
+                assert!(f.get().is_none(), "the seams are fixed already");
+                f.set(Some(Seams {
+                    now,
+                    ids: 0,
+                    seals: 0,
+                }));
+            });
+            Self(())
+        }
+    }
+
+    impl Drop for Fixed {
+        fn drop(&mut self) {
+            FIXED.with(|f| f.set(None));
+        }
+    }
+
+    pub(super) fn now() -> Option<i64> {
+        FIXED.with(|f| f.get().map(|s| s.now))
+    }
+
+    pub(super) fn message_id() -> Option<MessageId> {
+        FIXED.with(|f| {
+            let mut seams = f.get()?;
+            let id = FIRST_MESSAGE_ID + seams.ids;
+            seams.ids += 1;
+            f.set(Some(seams));
+            Some(MessageId::from(uuid::Uuid::from_u128(id)))
+        })
+    }
+
+    pub(super) fn seal_randomness() -> Option<SealRandomness> {
+        FIXED.with(|f| {
+            let mut seams = f.get()?;
+            let n = seams.seals;
+            seams.seals = seams.seals.checked_add(1).expect("few seals");
+            f.set(Some(seams));
+            Some(SealRandomness::fixed(n))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unfixed, each seam is the OS's: today's clock, a fresh id, fresh
+    /// randomness
+    #[test]
+    fn unfixed_they_are_the_oss() {
+        assert!((now() - chrono::Utc::now().timestamp()).abs() <= 1);
+        assert_ne!(new_message_id(), new_message_id());
+        assert_ne!(seal_randomness().xnonce(), seal_randomness().xnonce());
+    }
+
+    /// Fixed, each is the same on every run, and gone with its guard
+    #[test]
+    fn fixed_they_repeat_until_dropped() {
+        let ids = || {
+            let _fixed = fixed::Fixed::at(1_793_782_800);
+            assert_eq!(now(), 1_793_782_800);
+            let ids = [new_message_id(), new_message_id()];
+            let nonces =
+                [seal_randomness().xnonce(), seal_randomness().xnonce()];
+            assert_ne!(ids[0], ids[1]);
+            assert_ne!(nonces[0], nonces[1]);
+            (ids, nonces)
+        };
+        assert_eq!(ids(), ids());
+        assert_eq!(
+            ids().0[0],
+            MessageId::from(uuid::Uuid::from_u128(fixed::FIRST_MESSAGE_ID))
+        );
+        assert!((now() - chrono::Utc::now().timestamp()).abs() <= 1);
+    }
+}

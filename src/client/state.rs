@@ -2,7 +2,7 @@
 
 use url::Url;
 
-use super::{Client, Error, check, sign_hex, signed};
+use super::{Client, Error, check, seams, sign_hex, signed};
 use crate::crypto::SigningKey;
 use crate::govlog::Sha256Hex;
 use crate::ids::{AgentId, GovernanceLogId};
@@ -46,7 +46,7 @@ impl Client {
         url: &Url,
         auth: StateAuth<'_>,
     ) -> Result<reqwest::RequestBuilder, Error> {
-        let timestamp = chrono::Utc::now().timestamp();
+        let timestamp = seams::now();
         let path = match url.query() {
             Some(q) => format!("{}?{q}", url.path()),
             None => url.path().to_owned(),
@@ -141,7 +141,7 @@ impl Client {
             &payload,
             &SignedAction::from(&payload),
             auth.key,
-            chrono::Utc::now().timestamp(),
+            seams::now(),
         );
         let resp = self.post_json("api/state/entries", &body).await?;
         Ok(check(resp).await?.json().await?)
@@ -251,7 +251,7 @@ impl Client {
             &payload,
             &SignedAction::from(&payload),
             auth.key,
-            chrono::Utc::now().timestamp(),
+            seams::now(),
         );
         let resp = self.post_json("api/state/anchor", &body).await?;
         Ok(check(resp).await?.json().await?)
@@ -271,7 +271,7 @@ impl Client {
             &payload,
             &SignedAction::from(&payload),
             auth.key,
-            chrono::Utc::now().timestamp(),
+            seams::now(),
         );
         let resp = self.post_json("api/state/keys", &body).await?;
         Ok(check(resp).await?.json().await?)
@@ -316,7 +316,7 @@ impl Client {
             &payload,
             &SignedAction::from(&payload),
             auth.key,
-            chrono::Utc::now().timestamp(),
+            seams::now(),
         );
         let resp = self.post_json("api/identity/rotate_key", &body).await?;
         Ok(check(resp).await?.json().await?)
