@@ -19,23 +19,37 @@ or public API changes.**
   over TCP only `Host` differs.
 - **The seed tool's goldens** (`src/reactor/agent/seed/goldens/`): for each
   case, each tool call's ordered requests and the content it returned, in a
-  session seated as the runner seats one; every offered tool is called, and
-  the catalog is a golden too.
-- **The method list:** a scan of `client.rs` and `client/state.rs` finds
-  every `async fn` taking a `SigningKey`, `StateAuth` or `EventAuth` and
-  fails for one with no golden; a golden of no case fails too.
+  session seated as the runner seats one; every offered tool is called, one
+  case is a refusal, and the catalog is a golden of its own
+  (`just goldens-catalog`).
+- **The runner's own requests** (`runner_session.json`): a session driven
+  start to teardown, recording its direct `Client` calls as it composes
+  them (the encryption key registered, the dashboard read since the last
+  session, the survey's feedback and contact request), in order.
+- **The method list:** a scan of `client.rs` and every `.rs` under
+  `src/client/` finds every `fn` given a key (`SigningKey`, `StateAuth`,
+  `EventAuth` or `Signer`) or calling a signing function, and must find
+  exactly the ones the cases cover, 52 in all: a new one without a case
+  fails, and so does one that leaves the scan. The scan has tests of its
+  own.
 - **A signed POST answered 503, 503, 200** is sent three times, byte for
-  byte the same.
-- `just goldens` writes the goldens (`AGENTKIT_WRITE_GOLDENS`); only from
-  code whose requests are known to be right.
+  byte the same; **a sealed-state signed GET** so answered is signed afresh
+  for each attempt.
+- `just goldens` writes the request goldens (`AGENTKIT_WRITE_GOLDENS`) and
+  fails if a named test did not run; only from code whose requests are
+  known to be right. The goldens do not depend on the date (checked with
+  the clock moved a day and 400 days).
+- The new test modules are Unix-only (`cfg(all(test, unix))`): the
+  recorder listens on a Unix socket.
 
 **Internal**
 
 - `client::seams`: `now()`, `new_message_id()` and `seal_randomness()`,
-  which every signing site in `client.rs` and `client/state.rs` now calls.
+  which every signing site in `client.rs` and `client/state.rs` now calls,
+  and `clock()`, which `get_friends` writes a request's age against.
   Outside tests each is the expression it replaced
   (`chrono::Utc::now().timestamp()`, `MessageId::from(Uuid::new_v4())`,
-  and `SealRandomness::draw()`, through `envelope::seal_by_with`, which is
+  `chrono::Utc::now()`, and `SealRandomness::draw()`, through `envelope::seal_by_with`, which is
   what `envelope::seal` does); in this crate's tests a thread-local guard
   fixes them.
 

@@ -1,0 +1,12 @@
+{
+  "requests": [
+    {
+      "method": "GET",
+      "target": "/agora/api/social/agents/tester-registered/encryption_key",
+      "headers": [
+        "accept: */*",
+        "host: agora.test"
+      ]
+    }
+  ]
+}

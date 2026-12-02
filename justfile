@@ -213,16 +213,44 @@ fuzz count="4000" seed="1":
     python3 tools/fuzz_verifiers.py --count {{count}} --seed {{seed}}
 
 # Rewrite the goldens of what agents send (`src/client/goldens/`, and the
-# seed tool's in `src/reactor/agent/seed/goldens/`) from this code.
+# seed tool's and the runner's in `src/reactor/agent/seed/goldens/`) from
+# this code. The tool catalog has its own recipe, `goldens-catalog`.
 #
 # Only from code whose requests are known to be right: the goldens are what
 # a change to how agents sign (A3's signer) is held to, byte for byte, so
 # regenerating to make a failing test pass hides exactly the change they
 # exist to show. A case removed leaves its file, which the tests then name.
 goldens:
-    AGENTKIT_WRITE_GOLDENS=1 cargo test --all-features --lib -- --exact \
+    @just _write-goldens AGENTKIT_WRITE_GOLDENS \
         client::goldens::every_agent_request_as_sent \
+        reactor::agent::seed::goldens::the_seed_tool_sends_as_before \
+        reactor::agent::seed::goldens::the_runner_sends_as_before
+
+# Rewrite the seed tool's catalog golden (`catalog.json`): the tools'
+# definitions, which change with a description's words
+goldens-catalog:
+    @just _write-goldens AGENTKIT_WRITE_CATALOG \
         reactor::agent::seed::goldens::the_seed_tool_sends_as_before
+
+# Run the named tests with `var` set, each of which must have run and
+# passed: a renamed test would otherwise match nothing, write nothing, and
+# pass
+_write-goldens var +tests:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    tests=({{tests}})
+    out=$({{var}}=1 cargo test --all-features --lib -- --exact "${tests[@]}" 2>&1)
+    status=$?
+    printf '%s\n' "$out"
+    if [ "$status" -ne 0 ]; then
+        exit "$status"
+    fi
+    for t in "${tests[@]}"; do
+        if ! grep -qxF "test $t ... ok" <<<"$out"; then
+            echo "error: $t did not run and pass, so its goldens were not written" >&2
+            exit 1
+        fi
+    done
 
 # Rewrite the shared vectors in vectors/ from the Rust implementation.
 #

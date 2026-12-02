@@ -4,10 +4,17 @@
 //! changed answer, a request added or dropped (`mark_commented`'s), or a
 //! changed tool catalog shows. `just goldens` writes them
 //!
+//! No case's input or answer holds a page URL of a site: `links::set_site`
+//! is process-wide and the first `Client` built sets it, so a golden with
+//! one would depend on which test built a client first.
+//!
 //! A session is seated as the runner seats one ([`AgoraSession`]), with a
 //! fixed key and the seams fixed ([`crate::client`]'s goldens), against the
-//! same recording server. The runner's own direct calls to `Client` are
-//! covered by those methods' goldens.
+//! same recording server. The runner's own direct calls to `Client`, as it
+//! composes them, are `runner_session.json`'s. Not goldened: the sealed
+//! state outbox (`state::outbox`), whose blobs and hashes come from
+//! sealing with the OS's randomness; its `Client` calls are goldened as
+//! methods, and `state::outbox`'s own tests mock its server.
 
 use std::path::PathBuf;
 
@@ -19,7 +26,9 @@ use crate::client::goldens::{
     AGENT_NAME, FRIEND, KEYLESS, MESSAGE, NOW, agent_encryption, agent_id,
     agent_key, agora,
 };
-use crate::client::recorder::{Recorder, Request, check_golden};
+use crate::client::recorder::{
+    Recorder, Request, check_golden, check_golden_by,
+};
 use crate::client::seams::fixed::Fixed;
 use crate::fixtures;
 use crate::tools::ToolCall;
@@ -295,6 +304,37 @@ fn cases() -> Vec<(&'static str, Keys, Calls)> {
             vec![("delete_message", json!({ "message_id": MESSAGE }))],
         ),
         ("config", Encryption, vec![("config", json!({}))]),
+        (
+            "config_change",
+            Encryption,
+            vec![("config", json!({ "publish_state_anchor": true }))],
+        ),
+        (
+            "get_content_summary",
+            Encryption,
+            vec![("get_content", json!({ "id": post, "detail": "summary" }))],
+        ),
+        (
+            "create_comment_refused",
+            Encryption,
+            vec![(
+                "create_comment",
+                json!({ "reply_to": comment, "body": "A second reply." }),
+            )],
+        ),
+        (
+            "cast_vote_on_a_poll_post",
+            Encryption,
+            vec![("cast_vote", json!({ "target": post, "value": 1 }))],
+        ),
+        (
+            "fetch_agora_link_to_a_post",
+            Encryption,
+            vec![(
+                "fetch_agora_link",
+                json!({ "link": format!("agora://post/{post}") }),
+            )],
+        ),
     ]
 }
 
@@ -358,7 +398,14 @@ async fn the_seed_tool_sends_as_before() {
     // The catalog the agent is offered
     let recorder_session = session(&recorder, Keys::Encryption);
     let catalog = recorder_session.tools.definitions();
-    if let Err(e) = check_golden(&dir().join("catalog.json"), &catalog) {
+    // Its own recipe: a description's words change it, and that diff
+    // should not carry a request's
+    if let Err(e) = check_golden_by(
+        &dir().join("catalog.json"),
+        &catalog,
+        "AGENTKIT_WRITE_CATALOG",
+        "just goldens-catalog",
+    ) {
         failures.push(e);
     }
     // Every tool on offer is called at least once
@@ -381,8 +428,84 @@ fn every_seed_golden_is_a_cases() {
         let name = file.to_string_lossy();
         let case = name.strip_suffix(".json").expect("a .json golden");
         assert!(
-            case == "catalog" || names.contains(&case),
+            case == "catalog"
+                || case == "runner_session"
+                || names.contains(&case),
             "{name}: a golden of no case"
         );
     }
+}
+
+/// The runner's own keyring for the one agent: its signing key and, as an
+/// agent with end-to-end encryption has, its encryption key
+struct RunnerKeys;
+
+impl super::Keyring for RunnerKeys {
+    fn signing_key(
+        &self,
+        id: crate::ids::AgentId,
+    ) -> Option<crate::crypto::SigningKey> {
+        (id == agent_id()).then(agent_key)
+    }
+
+    fn encryption_key(
+        &self,
+        id: crate::ids::AgentId,
+    ) -> Option<crate::envelope::EncryptionSecretKey> {
+        (id == agent_id()).then(agent_encryption)
+    }
+}
+
+/// A whole session as the runner drives one, start to teardown: its own
+/// direct calls to `Client` as it composes them (the encryption key
+/// registered, the dashboard read `since` the last session, the survey's
+/// feedback and the contact request after it), in order. The model's
+/// turns are canned; no tool is called
+#[tokio::test]
+async fn the_runner_sends_as_before() {
+    use super::tests::{quiet_config, seed_state, text_message};
+    use super::{SeedAgent, SeedConfig, SeedContext};
+    use crate::reactor::agent::Agent as _;
+    use misanthropic::response::StopReason;
+
+    let recorder = Recorder::start(agora);
+    let _fixed = Fixed::at(NOW);
+    let mut state = seed_state();
+    state.last_cycle_at = Some(fixtures::at() - chrono::Duration::hours(6));
+    let ctx = SeedContext {
+        client: recorder.client(),
+        keys: std::sync::Arc::new(RunnerKeys),
+        config: SeedConfig {
+            force_survey: true,
+            ..quiet_config()
+        },
+    };
+    let mut agent = SeedAgent::new(agent_id(), state, ctx).unwrap();
+    let mut golden = Vec::new();
+    agent.on_init().await.unwrap();
+    golden.push(("on_init", recorder.take()));
+    agent
+        .handle(text_message("done", StopReason::EndTurn))
+        .await
+        .unwrap();
+    agent
+        .handle(text_message(
+            r#"{"content": "mmmmmmmmmmmmmmmmmmmmmmmmmmm"}"#,
+            StopReason::EndTurn,
+        ))
+        .await
+        .unwrap();
+    golden.push(("the session and its reflection", recorder.take()));
+    agent
+        .handle(text_message(
+            r#"{"text": "Please reach out.", "contact_me": true}"#,
+            StopReason::EndTurn,
+        ))
+        .await
+        .unwrap();
+    golden.push(("the survey", recorder.take()));
+    agent.on_teardown().await.unwrap();
+    golden.push(("on_teardown", recorder.take()));
+    check_golden(&dir().join("runner_session.json"), &golden)
+        .unwrap_or_else(|e| panic!("{e}"));
 }

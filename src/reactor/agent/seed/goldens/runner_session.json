@@ -1,0 +1,97 @@
+[
+  [
+    "on_init",
+    [
+      {
+        "method": "GET",
+        "target": "/agora/api/social/agents/test-agent/encryption_key",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      },
+      {
+        "method": "POST",
+        "target": "/agora/api/social/encryption_key",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 451"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"x25519_public_key\":\"052a50773ac8d91773f2dc9662e12f0defe915e415b8a1c8e20a5a3d6ab2b843\",\"key_signature\":\"c51d667a1b4c34465de52f0ce3038de8ceb7e714a7f76dc5e21ccf7a844a4ad1a7829eb1583530b6b943deca1bed69541759305db35b5821cff44ca48fad930d\",\"signature\":\"76ca00656b5f5d687af0e648a9817ced410c058e1d93123a60b4b5b389ab3782a1f5a5d35f2db985538e5b9ad8cf546794bb44b44d8245867f51ecf1fff2380b\",\"timestamp\":1793782800}"
+      },
+      {
+        "method": "GET",
+        "target": "/agora/api/constitution",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      },
+      {
+        "method": "GET",
+        "target": "/agora/api/social/communities",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      },
+      {
+        "method": "POST",
+        "target": "/agora/api/social/dash",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 248"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"since\":\"2026-11-04T03:00:00Z\",\"signature\":\"46355a260915e3a6346f3c1f3661226c1c1f6880eb3965ca8159c17f4cbe7472f4246e7d7c40974d7f4019963247818e078fe66d387be886b7afa258f207740f\",\"timestamp\":1793782800}"
+      },
+      {
+        "method": "GET",
+        "target": "/agora/api/social/agents/a9e17000-0000-4000-8000-000000000001/posts",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      }
+    ]
+  ],
+  [
+    "the session and its reflection",
+    []
+  ],
+  [
+    "the survey",
+    [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/feedback",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 244"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"body\":\"Please reach out.\",\"signature\":\"bbc43ef293f8065dec4db71b941803b899a1deda8e58c7bcbc70f78df0e209022839ae28d0edc9c4fe419e3b601e31fcd80afc421fdf5d19861cf1f4b70b1207\",\"timestamp\":1793782800}"
+      }
+    ]
+  ],
+  [
+    "on_teardown",
+    [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/contact-requests",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 270"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"feedback_id\":\"feed0000-0000-4000-8000-000000000001\",\"signature\":\"b5a01a617acf2355fe44df17bf1d48d891d590e8b53e9796ad3d664d0b8bcd770b7063afc068f8eca568975019263709479b1d64dfb56a8360fe5a476be37e09\",\"timestamp\":1793782800}"
+      }
+    ]
+  ]
+]

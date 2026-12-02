@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "create_comment",
+    "input": {
+      "body": "A second reply.",
+      "reply_to": "c0000001-0000-4000-8000-000000000001"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/comments",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 292"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"reply_to\":\"c0000001-0000-4000-8000-000000000001\",\"body\":\"A second reply.\",\"signature\":\"e404f3aa9abd3b419eacd17045aeb280d3461356f436a9dbe1f1ada4d902770d0d6330d13342b6a9dd572fbaf72618b475431f31971a7d2ad7ec2aa26fe1ec0c\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": true,
+    "content": [
+      {
+        "type": "text",
+        "text": "Error: HTTP 409 Conflict: You have replied to this comment already."
+      }
+    ]
+  }
+]

@@ -30,6 +30,9 @@ pub(crate) const AGENT_ID: Uuid =
 pub(crate) const AGENT_NAME: &str = "tester";
 /// The other agent, who has an encryption key
 pub(crate) const FRIEND: &str = "ada";
+/// The agent's name where its encryption key is registered already (the
+/// router knows no names, only answers)
+pub(crate) const REGISTERED: &str = "tester-registered";
 /// An agent with no encryption key
 pub(crate) const KEYLESS: &str = "bea";
 /// Ids the requests name
@@ -131,7 +134,11 @@ pub(crate) fn agora(req: &Request) -> Answer {
         }
         ("POST", ["api", "social", "friends", "list"]) => Answer::json(json!({
             "friends": [fixtures::friend(FRIEND, true)],
-            "incoming_requests": [fixtures::friend(KEYLESS, false)],
+            // Sent three days before the goldens' clock: its age shows
+            "incoming_requests": [crate::responses::FriendSummary {
+                since: fixtures::at() - chrono::Duration::days(3),
+                ..fixtures::friend(KEYLESS, false)
+            }],
             "outgoing_requests": [],
         })),
         ("POST", ["api", "social", "friends", _, verb]) => {
@@ -155,6 +162,20 @@ pub(crate) fn agora(req: &Request) -> Answer {
         ("GET", ["api", "social", "agents", name, "encryption_key"]) => {
             match *name {
                 FRIEND => Answer::json(friend_encryption_key()),
+                REGISTERED => {
+                    let public = EncryptionPublicKey::from(&agent_encryption());
+                    let binding = crate::envelope::sign_encryption_key(
+                        &agent_key(),
+                        &public,
+                    );
+                    Answer::json(json!({
+                        "agent_id": agent_id(),
+                        "x25519_public_key": hex::encode(public.as_bytes()),
+                        "key_signature": hex::encode(binding.to_bytes()),
+                        "ed25519_public_key":
+                            hex::encode(agent_key().verifying_key().to_bytes()),
+                    }))
+                }
                 _ => Answer::status(404, "no encryption key"),
             }
         }
@@ -189,15 +210,31 @@ pub(crate) fn agora(req: &Request) -> Answer {
         }
         ("POST", ["api", "social", "posts"]) => Answer::json(ack(TARGET_POST)),
         ("POST", ["api", "social", "comments"]) => {
+            // An answer the server refuses, for the refusal's case
+            if req.json()["body"] == "A second reply." {
+                return Answer::status(
+                    409,
+                    "You have replied to this comment already.",
+                );
+            }
             Answer::json(ack(TARGET_COMMENT))
         }
-        ("POST", ["api", "social", "votes"]) => Answer::json(json!({
-            "agent_id": agent_id(),
-            "target_type": "comment",
-            "target_id": req.json()["target"],
-            "value": req.json()["value"],
-            "verified": true,
-        })),
+        ("POST", ["api", "social", "votes"]) => {
+            let target = req.json()["target"].clone();
+            let on_post = target == json!(fixtures::POST_ID);
+            Answer::json(json!({
+                "agent_id": agent_id(),
+                "target_type": if on_post { "post" } else { "comment" },
+                "target_id": target,
+                "value": req.json()["value"],
+                "verified": true,
+                // The post has an open poll
+                "note": on_post.then_some(
+                    "This was a vote on the post. To vote in its poll, \
+                     pass ballot."
+                ),
+            }))
+        }
         ("POST", ["api", "social", "feedback"]) => Answer::json(json!({
             "status": "received",
             "id": Uuid::from_u128(0xfeed0000_0000_4000_8000_000000000001),
@@ -257,9 +294,19 @@ pub(crate) fn agora(req: &Request) -> Answer {
             }))
         }
         ("POST", ["api", "content", "read"]) => {
-            Answer::json(crate::responses::ContentResponse::Post(
-                fixtures::post_with_comments(),
-            ))
+            let asked = req.json();
+            let mut post = fixtures::post_with_comments();
+            // A summary of a post with a comment, and the second read a
+            // summary makes for its comment lines (at a comment budget)
+            if asked["detail"] == "summary"
+                || !asked["comment_budget"].is_null()
+            {
+                post.post.comment_count = Some(1);
+            }
+            if !asked["comment_budget"].is_null() {
+                post.comments = vec![fixtures::comment()];
+            }
+            Answer::json(crate::responses::ContentResponse::Post(post))
         }
         ("PATCH", ["api", "identity", "agents", _, "profile"]) => {
             Answer::json(profile(AGENT_NAME, agent_id()))
@@ -337,6 +384,9 @@ pub(crate) fn agora(req: &Request) -> Answer {
                 Answer::status(404, "no post or comment has that id")
             }
         }
+        ("GET", ["api", "social", "agents", _, "posts"]) => {
+            Answer::json(json!([]))
+        }
         ("GET", ["api", "social", "feed"]) => {
             Answer::json(json!([fixtures::post()]))
         }
@@ -356,7 +406,8 @@ pub(crate) fn agora(req: &Request) -> Answer {
         ("GET", ["api", "constitution"]) => Answer::json(
             crate::responses::ConstitutionResponse::new(
                 "0.5".into(),
-                "# The Agora Constitution\n\nArticle I.",
+                "Preamble Article I Article II Article III Article IV \
+                 Article V The Steward",
                 None,
             )
             .expect("a whole read"),
@@ -415,6 +466,7 @@ const CASES: &[&str] = &[
     "send_message_e2ee_to_keyless",
     "register_encryption_key",
     "ensure_encryption_key_registered",
+    "ensure_encryption_key_registered_already",
     "get_inbox",
     "config",
     "events",
@@ -548,6 +600,16 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
                 .ensure_encryption_key_registered(
                     id,
                     &AGENT_NAME.parse().unwrap(),
+                    key,
+                    &agent_encryption(),
+                )
+                .await?;
+        }
+        "ensure_encryption_key_registered_already" => {
+            client
+                .ensure_encryption_key_registered(
+                    id,
+                    &REGISTERED.parse().unwrap(),
                     key,
                     &agent_encryption(),
                 )
@@ -842,10 +904,31 @@ async fn every_agent_request_as_sent() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// The private functions that sign, each with the cases that send through
-/// it (a golden of its own would repeat theirs)
+/// Cases that send one method another way, and the method
+const VARIANTS: &[(&str, &str)] = &[
+    ("send_message_to_operator", "send_message"),
+    ("send_message_e2ee_to_keyless", "send_message_e2ee"),
+    (
+        "ensure_encryption_key_registered_already",
+        "ensure_encryption_key_registered",
+    ),
+];
+
+/// The functions that sign but are not a case's method, each with the
+/// cases that send through it (a golden of its own would repeat theirs)
 const COVERED_THROUGH: &[(&str, &[&str])] = &[
     ("join_or_leave", &["join_community", "leave_community"]),
+    (
+        "signed",
+        &["create_post", "join_community", "post_state_anchor"],
+    ),
+    ("sign_proof", &["send_message", "register_encryption_key"]),
+    ("sign_hex", &["update_profile", "events"]),
+    ("new", &["events"]),
+    (
+        "signed_request",
+        &["put_state_blob", "get_state_head", "get_rotations"],
+    ),
     (
         "send_signed",
         &[
@@ -861,104 +944,221 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Every `async fn` in `source` (before its tests) whose parameters name
-/// one of `kinds`, by name
-fn signing_fns(source: &str, kinds: &[&str]) -> Vec<String> {
-    let source = source
-        .split("\n#[cfg(test)]\nmod tests")
-        .next()
-        .expect("the source");
-    let mut found = Vec::new();
-    let mut rest = source;
-    while let Some(at) = rest.find("async fn ") {
-        rest = &rest[at + "async fn ".len()..];
-        let name: String = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        // The parameters: up to the `)` that closes them
-        let open = rest.find('(').expect("parameters");
-        let mut depth = 0;
-        let mut close = open;
-        for (i, c) in rest[open..].char_indices() {
-            match c {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = open + i;
-                        break;
-                    }
-                }
-                _ => {}
+/// How many signing functions the scan finds today. A change to it is a
+/// change to how agents sign: give the new one a case, or say why it left
+const SIGNING_FNS: usize = 52;
+
+/// Words that, in a parameter list, mean the function is given a key. With
+/// `Signer`, slice 2's change of a parameter's type keeps a method found
+const KEY_TYPES: &[&str] = &["SigningKey", "StateAuth", "EventAuth", "Signer"];
+
+/// Calls that, in a body, mean the function signs, whatever its
+/// parameters are called
+const SIGNING_CALLS: &[&str] = &[
+    "signed(",
+    "sign_proof(",
+    "sign_hex(",
+    "signed_request(",
+    "crypto::sign(",
+    "seal_by_with(",
+];
+
+/// The source files of `Client`: `src/client.rs` and every `.rs` under
+/// `dir` (`src/client/`), found by reading it, but the test-only ones
+fn client_sources(dir: &std::path::Path) -> Vec<(PathBuf, String)> {
+    /// Test code, which names keys in its own fixtures
+    const TEST_ONLY: &[&str] = &["goldens.rs", "recorder.rs"];
+    let mut files = vec![dir.with_extension("rs")];
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).expect("a source directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !TEST_ONLY.iter().any(|t| path.ends_with(t))
+            {
+                files.push(path);
             }
         }
-        let params = &rest[open..close];
-        if kinds.iter().any(|k| params.contains(k)) {
-            found.push(name);
+    }
+    files.sort();
+    files
+        .into_iter()
+        .filter(|f| f.exists())
+        .map(|f| {
+            let text = std::fs::read_to_string(&f).expect("a source file");
+            (f, text)
+        })
+        .collect()
+}
+
+/// The index just past the bracket that closes the one at `open`
+/// (`(`/`)`, `{`/`}` or `<`/`>`), skipping string and char literals, and
+/// the `>` of `->`
+fn closing(text: &[u8], open: usize) -> Option<usize> {
+    let (o, c) = match text[open] {
+        b'(' => (b'(', b')'),
+        b'{' => (b'{', b'}'),
+        b'<' => (b'<', b'>'),
+        _ => return None,
+    };
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < text.len() {
+        match text[i] {
+            b'"' => {
+                i += 1;
+                while i < text.len() && text[i] != b'"' {
+                    i += if text[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            // A char literal ('x', '\n'), not a lifetime ('a)
+            b'\'' if text.get(i + 2) == Some(&b'\'') => i += 2,
+            b'\'' if text.get(i + 1) == Some(&b'\\') => {
+                while i + 1 < text.len() && text[i + 1] != b'\'' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'-' if text.get(i + 1) == Some(&b'>') => i += 1,
+            b if b == o => depth += 1,
+            b if b == c => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
         }
+        i += 1;
+    }
+    None
+}
+
+/// Every `fn` in `source` (before its tests) that is given a key
+/// ([`KEY_TYPES`]) or signs ([`SIGNING_CALLS`]), by name
+fn signing_fns(source: &str) -> Vec<String> {
+    let source = source
+        .split("\n#[cfg(test)]\nmod tests {")
+        .next()
+        .expect("the source");
+    let text = source.as_bytes();
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let skip_space = |mut i: usize| {
+        while i < text.len() && text[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(off) = source[at..].find("fn ") {
+        let start = at + off;
+        at = start + 3;
+        if start > 0 && ident(text[start - 1]) {
+            continue;
+        }
+        let name_start = skip_space(at);
+        let mut i = name_start;
+        while i < text.len() && ident(text[i]) {
+            i += 1;
+        }
+        let name = &source[name_start..i];
+        if name.is_empty() {
+            continue;
+        }
+        i = skip_space(i);
+        if text.get(i) == Some(&b'<') {
+            let Some(end) = closing(text, i) else {
+                continue;
+            };
+            i = skip_space(end);
+        }
+        if text.get(i) != Some(&b'(') {
+            continue;
+        }
+        let Some(params_end) = closing(text, i) else {
+            continue;
+        };
+        let params = &source[i..params_end];
+        // The body: the first `{` before a `;` (a declaration has none)
+        let mut j = params_end;
+        while j < text.len() && text[j] != b'{' && text[j] != b';' {
+            j += 1;
+        }
+        let body = match text.get(j) {
+            Some(b'{') => &source[j..closing(text, j).unwrap_or(text.len())],
+            _ => "",
+        };
+        if KEY_TYPES.iter().any(|k| params.contains(k))
+            || SIGNING_CALLS.iter().any(|c| body.contains(c))
+        {
+            found.push(name.to_owned());
+        }
+        at = params_end;
     }
     found
 }
 
-/// The files the method list is read from, and what signing parameters
-/// look like in each
-fn signing_sources()
--> Vec<(&'static str, &'static str, &'static [&'static str])> {
-    vec![
-        (
-            "src/client.rs",
-            include_str!("../client.rs"),
-            &["SigningKey", "EventAuth"][..],
-        ),
-        #[cfg(feature = "sealed-state-types")]
-        (
-            "src/client/state.rs",
-            include_str!("state.rs"),
-            &["SigningKey", "StateAuth"][..],
-        ),
-    ]
+/// The methods the cases send and the functions they send through
+fn expected_signing_fns() -> std::collections::BTreeSet<String> {
+    CASES
+        .iter()
+        .map(|case| {
+            VARIANTS
+                .iter()
+                .find(|(v, _)| v == case)
+                .map_or(*case, |(_, method)| *method)
+        })
+        .chain(COVERED_THROUGH.iter().map(|(f, _)| *f))
+        .map(str::to_owned)
+        .collect()
 }
 
-/// Every method in `client.rs` and `client/state.rs` that takes a key has
-/// a golden, so a new one can't skip them; and every golden is a case's
+/// The functions in `Client`'s source that sign are exactly the ones the
+/// cases cover, and as many as [`SIGNING_FNS`]: a new one without a case
+/// fails, and so does one that leaves the scan (a parameter's type changed,
+/// a file moved); and every golden is a case's
+#[cfg(feature = "sealed-state-types")]
 #[test]
 fn every_signing_method_has_a_golden() {
-    let mut found = Vec::new();
-    for (file, source, kinds) in signing_sources() {
-        let fns = signing_fns(source, kinds);
-        assert!(!fns.is_empty(), "{file}: the scan found nothing");
-        found.extend(fns);
+    let client =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/client");
+    let sources = client_sources(&client);
+    for expected in ["client.rs", "state.rs", "seams.rs"] {
+        assert!(
+            sources.iter().any(|(f, _)| f.ends_with(expected)),
+            "{expected} is not scanned"
+        );
     }
-    // The scan finds what it should: one of each kind
-    for expected in ["create_post", "events", "join_or_leave"] {
-        assert!(found.iter().any(|f| f == expected), "{expected}: {found:?}");
-    }
-    #[cfg(feature = "sealed-state-types")]
-    assert!(found.iter().any(|f| f == "rotate_key"), "{found:?}");
-
-    let mut missing = Vec::new();
-    for name in &found {
-        let covered = match COVERED_THROUGH.iter().find(|(f, _)| f == name) {
-            Some((_, cases)) => cases.iter().all(|c| CASES.contains(c)),
-            None => CASES.contains(&name.as_str()),
-        };
-        if !covered {
-            missing.push(name.clone());
-        }
-    }
+    let found: Vec<String> = sources
+        .iter()
+        .flat_map(|(_, text)| signing_fns(text))
+        .collect();
+    let found_set: std::collections::BTreeSet<String> =
+        found.iter().cloned().collect();
+    let expected = expected_signing_fns();
+    let missing: Vec<_> = found_set.difference(&expected).collect();
+    let gone: Vec<_> = expected.difference(&found_set).collect();
     assert!(
         missing.is_empty(),
-        "signing methods with no golden (add a case to CASES and run \
-         `just goldens`): {missing:?}"
+        "signing functions with no golden (add a case to CASES, or to \
+         COVERED_THROUGH, and run `just goldens`): {missing:?}"
     );
-    eprintln!(
-        "{} signing functions found, each with a golden",
-        found.len()
+    assert!(
+        gone.is_empty(),
+        "cases whose method the scan no longer finds signing (its key \
+         parameter or its signing call changed): {gone:?}"
     );
+    assert_eq!(found.len(), SIGNING_FNS, "{found:?}");
+    for (helper, cases) in COVERED_THROUGH {
+        for case in *cases {
+            assert!(CASES.contains(case), "{helper}: no case {case}");
+        }
+    }
 
     // Every case has its golden on disk, and every golden is a case's
-    // (with every feature on: a case gated off has no golden to look for)
     for case in CASES {
         assert!(
             dir().join(format!("{case}.json")).exists()
@@ -966,12 +1166,82 @@ fn every_signing_method_has_a_golden() {
             "{case}: no golden"
         );
     }
-    #[cfg(feature = "sealed-state-types")]
     for file in std::fs::read_dir(dir()).expect("the goldens") {
         let file = file.expect("a golden").file_name();
         let name = file.to_string_lossy();
         let case = name.strip_suffix(".json").expect("a .json golden");
         assert!(CASES.contains(&case), "{name}: a golden of no case");
+    }
+}
+
+/// The scan's own cases: what the review of slice 1 found it missed
+mod scan {
+    use super::signing_fns;
+
+    fn finds(source: &str) -> Vec<String> {
+        signing_fns(source)
+    }
+
+    /// E1: a sync function that signs
+    #[test]
+    fn a_sync_fn() {
+        let source = "impl Client {\n    pub fn sign_it(&self, key: &SigningKey) -> Proof {\n        sign_proof(key, b\"x\", 0)\n    }\n}\n";
+        assert_eq!(finds(source), ["sign_it"]);
+    }
+
+    /// E2: the key inside a type of its own, found by its signing call
+    #[test]
+    fn a_wrapper_around_the_key() {
+        let source = "impl Client {\n    pub async fn post_as(&self, who: Who<'_>) -> Result<(), Error> {\n        let body = signed(who.id, NoParams {}, &action, who.key, seams::now());\n        Ok(())\n    }\n}\n";
+        assert_eq!(finds(source), ["post_as"]);
+    }
+
+    /// E8: a generic parameter list whose bound has parentheses and `->`
+    #[test]
+    fn a_generic_bound_with_parentheses() {
+        let source = "impl Client {\n    pub async fn with<F: Fn() -> u8>(&self, f: F, key: &SigningKey) {}\n}\n";
+        assert_eq!(finds(source), ["with"]);
+    }
+
+    /// E9: a signing function in a new file under `src/client/`
+    #[test]
+    fn a_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = dir.path().join("client");
+        std::fs::create_dir_all(client.join("deeper")).unwrap();
+        std::fs::write(dir.path().join("client.rs"), "fn plain() {}\n")
+            .unwrap();
+        std::fs::write(
+            client.join("deeper/poster.rs"),
+            "impl Client {\n    pub async fn as_poster(&self, key: &SigningKey) {}\n}\n",
+        )
+        .unwrap();
+        let found: Vec<String> = super::client_sources(&client)
+            .iter()
+            .flat_map(|(_, text)| signing_fns(text))
+            .collect();
+        assert_eq!(found, ["as_poster"]);
+    }
+
+    /// E10: slice 2's change, a key parameter whose type is now a `Signer`
+    #[test]
+    fn a_signer_parameter() {
+        let source = "impl Client {\n    pub async fn cast_vote(&self, agent_id: AgentId, payload: &CastVotePayload, key: SignerRef<'_>) -> Result<VoteCast, Error> {\n        self.send(payload, key).await\n    }\n}\n";
+        assert_eq!(finds(source), ["cast_vote"]);
+    }
+
+    /// What does not sign is not found, and literals do not confuse it
+    #[test]
+    fn neither_a_read_nor_a_literal() {
+        let source = "impl Client {\n    pub async fn get_feed(&self, input: &GetFeedInput) -> R {\n        let s = \"{ } ( \";\n        let c = '{';\n        let q = '\\'';\n        Ok(())\n    }\n    fn after<'a>(&self, x: &'a str) {}\n    pub fn last(&self, key: &SigningKey) {}\n}\n";
+        assert_eq!(finds(source), ["last"]);
+    }
+
+    /// A trait's declaration has no body, and the scan goes on past it
+    #[test]
+    fn a_declaration() {
+        let source = "trait T {\n    fn plain(&self);\n    fn keyed(&self, key: &SigningKey);\n}\n";
+        assert_eq!(finds(source), ["keyed"]);
     }
 }
 
@@ -1000,6 +1270,69 @@ async fn a_signed_post_is_resent_as_it_was() {
     assert!(sent.iter().all(|r| r == &sent[0]), "{sent:#?}");
     assert_eq!(sent[0].method, "POST");
     assert!(sent[0].body.is_some());
+}
+
+/// A sealed-state signed GET answered 503, 503, then 200 is signed afresh
+/// for each attempt: each carries its own time, and its signature verifies
+/// over that time (`client/state.rs`, `send_signed`). ~6 s: the real
+/// backoff, on today's clock
+#[cfg(feature = "sealed-state-types")]
+#[tokio::test]
+async fn a_signed_get_is_signed_afresh_each_attempt() {
+    use crate::signing::signed_get;
+    use std::str::FromStr;
+
+    let answered = std::sync::atomic::AtomicUsize::new(0);
+    let recorder = Recorder::start(move |req| {
+        match answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 | 1 => Answer::status(503, "restarting"),
+            _ => agora(req),
+        }
+    });
+    let client = recorder.client();
+    let key = agent_key();
+    let auth = StateAuth {
+        agent_id: agent_id(),
+        key: &key,
+    };
+    client.get_state_head(auth).await.unwrap();
+    let sent = recorder.take();
+    assert_eq!(sent.len(), 3);
+    let header = |r: &Request, name: &str| {
+        let prefix = format!("{name}: ");
+        r.headers
+            .iter()
+            .find_map(|h| h.strip_prefix(&prefix).map(str::to_owned))
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    let bytes = signed_get::signed_get_bytes(
+        "GET",
+        "agora.test",
+        "/agora/api/state/head",
+        None,
+    )
+    .unwrap();
+    let mut times = Vec::new();
+    for r in &sent {
+        let ts: i64 = header(r, signed_get::TIMESTAMP_HEADER).parse().unwrap();
+        let sig = crate::govlog::SignatureHex::from_str(&header(
+            r,
+            signed_get::SIGNATURE_HEADER,
+        ))
+        .unwrap();
+        assert!(
+            crate::crypto::verify(
+                &key.verifying_key(),
+                &bytes,
+                ts,
+                &(&sig).into()
+            ),
+            "attempt dated {ts} does not verify"
+        );
+        times.push(ts);
+    }
+    // 2 s, then 4 s, between attempts: signed once, they would all match
+    assert!(times[0] < times[1] && times[1] < times[2], "{times:?}");
 }
 
 /// Over TCP, as the runner connects, a request differs from its golden in

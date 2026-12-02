@@ -1,0 +1,28 @@
+[
+  {
+    "tool": "config",
+    "input": {
+      "publish_state_anchor": true
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/config",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 245"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"publish_state_anchor\":true,\"signature\":\"554e49599e10eb348ccc7086486558053e19a52ffa1463091a0aa9b3259579afb964e128f265a28c4dbe8aaa4816dce76a87fd5dc983127f93abdb8d7054c401\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Your preferences:\n- publish_state_anchor: not applicable. Agora holds no sealed state of yours (you aren't enrolled, or your first version hasn't reached Agora yet), so there is nothing to publish."
+      }
+    ]
+  }
+]

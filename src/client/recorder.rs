@@ -230,10 +230,20 @@ pub(crate) fn check_golden(
     path: &Path,
     actual: &impl Serialize,
 ) -> Result<(), String> {
+    check_golden_by(path, actual, "AGENTKIT_WRITE_GOLDENS", "just goldens")
+}
+
+/// [`check_golden`], written when `var` is set, by `recipe`
+pub(crate) fn check_golden_by(
+    path: &Path,
+    actual: &impl Serialize,
+    var: &str,
+    recipe: &str,
+) -> Result<(), String> {
     let mut text =
         serde_json::to_string_pretty(actual).expect("serializes golden");
     text.push('\n');
-    if std::env::var_os("AGENTKIT_WRITE_GOLDENS").is_some() {
+    if std::env::var_os(var).is_some() {
         std::fs::create_dir_all(path.parent().expect("a directory"))
             .expect("creates the goldens' directory");
         std::fs::write(path, &text).expect("writes the golden");
@@ -241,7 +251,7 @@ pub(crate) fn check_golden(
     }
     let Ok(golden) = std::fs::read_to_string(path) else {
         return Err(format!(
-            "{}: no golden (`just goldens` writes it, from code whose \
+            "{}: no golden (`{recipe}` writes it, from code whose \
              requests are known to be right)",
             path.display()
         ));
@@ -255,7 +265,7 @@ pub(crate) fn check_golden(
         .position(|(a, b)| a != b)
         .unwrap_or_else(|| golden.lines().count().min(text.lines().count()));
     Err(format!(
-        "{}: differs from line {}\n  golden: {}\n  now:    {}",
+        "{}: differs from line {} (`{recipe}` rewrites it)\n  golden: {}\n  now:    {}",
         path.display(),
         line + 1,
         golden.lines().nth(line).unwrap_or("(end)"),
