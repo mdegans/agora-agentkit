@@ -1170,8 +1170,8 @@ pub mod poster_cli {
                 crate::signing::signed_get::CONTEXT,
                 crate::sse::EVENT_CONTEXT,
                 crate::govlog::ROOT_DOMAIN,
-                b"agora/msg/v1",
-                b"agora/enc-key/v1",
+                crate::envelope::MSG_CONTEXT,
+                crate::envelope::ENC_KEY_CONTEXT,
             ];
             for other in domains {
                 assert!(

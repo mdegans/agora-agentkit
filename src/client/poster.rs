@@ -22,7 +22,9 @@ use std::time::Duration;
 use serde::Serialize;
 use url::Url;
 
-use super::{Client, Error, SEND_ATTEMPTS, check, seams};
+use super::{
+    Client, Error, LostMessage, SEND_ATTEMPTS, check, path_and_query, seams,
+};
 use crate::errors::{ApiErrorBody, RefusalCode};
 use crate::ids::AgentId;
 use crate::operator::{
@@ -48,6 +50,18 @@ fn backoff(attempt: u32) -> Duration {
     const UNIT: Duration = Duration::from_millis(1);
     UNIT * (1u32 << attempt)
 }
+
+/// How long a poster's request waits for its whole answer once sent. The
+/// gate answers in milliseconds, and the touch and PIN come before the send,
+/// not during it; a server that took the request and says nothing for a
+/// minute is not going to, and would hold the poster's turn (and every other
+/// process's) for good. A write timed out is [`Error::AnswerLost`]; a read
+/// is proved again, as for any lost answer. Well inside the gate's ±300 s,
+/// so a read's last attempt is still in time
+#[cfg(not(test))]
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// One proved request's send
 enum Sent {
@@ -107,14 +121,6 @@ impl Refusal {
             },
             None => Self::Other,
         }
-    }
-}
-
-/// `url`'s path and query, as the request line carries them
-fn path_and_query(url: &Url) -> String {
-    match url.query() {
-        Some(q) => format!("{}?{q}", url.path()),
-        None => url.path().to_owned(),
     }
 }
 
@@ -274,7 +280,7 @@ impl Client {
                 Sent::Lost(e) => {
                     return Err(Error::AnswerLost {
                         route,
-                        message: message.cloned().map(Box::new),
+                        message: message.cloned().map(LostMessage::from),
                         cause: Box::new(e),
                     });
                 }
@@ -366,7 +372,9 @@ impl Client {
                         .await?;
                 }
                 Refusal::Unverified => return Err(Error::PosterUnverified),
-                Refusal::AddressUnusable => return Err(Error::AddressUnusable),
+                Refusal::AddressUnusable => {
+                    return Err(Error::OpenAddressUnusable);
+                }
                 _ => return Err(refused),
             }
         }
@@ -439,19 +447,23 @@ impl Client {
                 .http
                 .post(url.clone())
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .timeout(REQUEST_TIMEOUT)
                 .body(body.clone())
                 .send()
                 .await;
             match sent {
                 Ok(resp) if resp.status().is_server_error() => {
                     let status = resp.status();
-                    let retry_after = None;
                     return Sent::Lost(Error::Status {
                         status,
+                        // A body that can't be read leaves the status,
+                        // which is what decides: the answer was lost
                         body: resp.text().await.unwrap_or_default(),
-                        retry_after,
+                        retry_after: None,
                     });
                 }
+                // Never left this process: nothing was sent
+                Err(e) if e.is_builder() => return Sent::Unsent(e.into()),
                 Ok(resp) => return Sent::Answered(resp),
                 Err(e) if e.is_connect() => {
                     tracing::warn!(
@@ -492,8 +504,14 @@ impl Client {
 
 /// `key`'s turn: its lock, and its lock file's
 async fn hold(key: &PosterKey) -> Result<crate::signer::PosterTurn<'_>, Error> {
-    key.hold().await.map_err(|error| Error::PosterLock {
-        path: key.lock_file().map(ToOwned::to_owned).unwrap_or_default(),
-        error,
+    use crate::signer::TurnRefused;
+    // Only a lock file refuses a turn, so there is a path
+    let path = || key.lock_file().map(ToOwned::to_owned).unwrap_or_default();
+    key.hold().await.map_err(|refused| match refused {
+        TurnRefused::Io(error) => Error::PosterLock {
+            path: path(),
+            error,
+        },
+        TurnRefused::Busy => Error::PosterBusy { path: path() },
     })
 }

@@ -84,6 +84,9 @@ struct GateState {
     /// that pass the gate (their assertions spent)
     then: VecDeque<(PosterRoute, Answer)>,
     passed: Vec<PosterRoute>,
+    /// The messages written, by id: one sent again under its id is
+    /// answered as it was and not written again, as the server does
+    messages: Vec<MessageId>,
 }
 
 /// agora's gate, as far as a client can tell
@@ -188,6 +191,7 @@ impl Gate {
             lasts: chrono::Duration::hours(12),
             then: VecDeque::new(),
             passed: Vec::new(),
+            messages: Vec::new(),
         })))
     }
 
@@ -212,6 +216,11 @@ impl Gate {
         self
     }
 
+    /// The messages written, each once
+    pub fn messages(&self) -> Vec<MessageId> {
+        self.state().messages.clone()
+    }
+
     /// The routes of the requests that passed, in order
     pub fn passed(&self) -> Vec<PosterRoute> {
         self.state().passed.clone()
@@ -227,6 +236,16 @@ impl Gate {
             Err(refused) => refused,
             Ok(route) => {
                 state.passed.push(route);
+                // Written before the answer, which may then be lost
+                if route == PosterRoute::Message {
+                    let id: MessageId = serde_json::from_value(
+                        req.json()["message_id"].clone(),
+                    )
+                    .expect("a message id");
+                    if !state.messages.contains(&id) {
+                        state.messages.push(id);
+                    }
+                }
                 if state.then.front().is_some_and(|(r, _)| *r == route) {
                     return state.then.pop_front().expect("one").1;
                 }
@@ -329,13 +348,9 @@ fn route_answer(
             let mut message =
                 fixtures::message(9, FRIEND, "Hello from ada.", true);
             message.id = MessageId::from(MESSAGE);
-            // As the poster's inbox lists one: no text and no envelope
-            let e2ee = crate::responses::MessageSummary {
-                ciphertext: None,
-                wrapped_key: None,
-                sender_public_key: None,
-                ..fixtures::e2ee_message(11, FRIEND)
-            };
+            // As the poster's inbox lists one: no text, and its envelope
+            // (agora `messages/service.rs`, `peek_inbox`)
+            let e2ee = fixtures::e2ee_message(11, FRIEND);
             Answer::json(crate::responses::InboxResponse {
                 warning: Some(
                     "1 message was end-to-end encrypted before this account \
@@ -795,13 +810,16 @@ async fn a_lost_message_is_proved_again_under_its_id() {
     assert_eq!(setup.recorder.take().len(), 1);
     let again = setup
         .client
-        .poster_send_message_again(&setup.key, message)
+        .poster_send_message_again(&setup.key, message.payload())
         .await
         .unwrap();
-    assert_eq!(again.id, message.message_id);
+    assert_eq!(again.id, message.payload().message_id);
     let sent = setup.recorder.take();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].json()["message_id"], json!(message.message_id));
+    assert_eq!(
+        sent[0].json()["message_id"],
+        json!(message.payload().message_id)
+    );
     // Two touches, two proofs
     assert_eq!(setup.prompt.touches(), 2);
 }
@@ -927,14 +945,27 @@ async fn an_unusable_address_asks_no_pin() {
     assert!(e.to_string().contains("use another network"), "{e}");
     assert_eq!(setup.sent(), [PosterRoute::Post]);
     assert!(setup.prompt.asked().is_empty());
-    // An open from it: the PIN was asked for the open itself, and the
-    // refusal is the same words
+    assert_eq!(
+        e.to_string(),
+        "this connection's address can't hold a check window: use another \
+         network. Nothing was done, and no PIN was asked"
+    );
+    // An open from it: the PIN was asked and a touch given for the open
+    // itself, and its words say so
     let e = setup
         .client
         .poster_open_window(&setup.key, None)
         .await
         .unwrap_err();
-    assert!(matches!(e, Error::AddressUnusable), "{e:?}");
+    assert!(matches!(e, Error::OpenAddressUnusable), "{e:?}");
+    assert_eq!(
+        e.to_string(),
+        "this connection's address can't hold a check window, so none was \
+         opened: the PIN and the touch went for nothing. Use another network"
+    );
+    assert_eq!(setup.prompt.asked().len(), 1);
+    // The post's touch, then the open's
+    assert_eq!(setup.prompt.touches(), 2);
     assert_eq!(setup.sent(), [PosterRoute::OpenCheckWindow]);
 }
 
@@ -1159,7 +1190,7 @@ async fn a_lapsed_window_is_opened_first() {
         .await
         .unwrap();
     assert_eq!(window.expires_at, window.now);
-    assert_eq!(setup.key.window(), Some(window));
+    assert_eq!(setup.key.window().map(|w| w.status), Some(window));
     setup.gate.lasts(chrono::Duration::hours(12));
     setup
         .client
@@ -1368,7 +1399,7 @@ async fn the_lock_file_makes_another_process_wait() {
             setup.device.clone(),
         )
         .unwrap()
-        .with_lock_file(&path),
+        .with_lock_file(&path, setup.prompt.clone()),
     );
     // The key's first request makes the file, 0600, and lets it go
     setup
@@ -1433,4 +1464,261 @@ fn nothing_secret_is_printed() {
     let signer = Signer::<_, &PosterKey>::Agent(&agent);
     assert_eq!(format!("{signer:?}"), "Agent([REDACTED])");
     assert!(!format!("{prompt:?}").contains(PIN));
+}
+
+/// A poster's key at `site` on a fresh soft device, and the device
+fn key_at(site: &Url) -> (PosterKey, Arc<SoftDevice>) {
+    let prompt = Arc::new(CannedPrompt::new([PIN; 4]));
+    let device = Arc::new(SoftDevice::new(
+        SoftSecurityKey::es256(7),
+        credential(),
+        PIN,
+        prompt,
+    ));
+    let key =
+        PosterKey::new(poster_id(), credential(), site.clone(), device.clone())
+            .unwrap();
+    (key, device)
+}
+
+/// An open whose answer is lost is said to be lost, sent once
+#[tokio::test]
+async fn an_opens_lost_answer_is_answer_lost() {
+    let (site, connections, server) = hang_up().await;
+    let (key, device) = key_at(&site);
+    let client = Client::new(site).unwrap();
+    let e = client.poster_open_window(&key, None).await.unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            Error::AnswerLost {
+                route: PosterRoute::OpenCheckWindow,
+                message: None,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(e.to_string().contains("opening a check window"), "{e}");
+    server.abort();
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(device.asked().len(), 1);
+}
+
+/// A server that reads each request and then says nothing, keeping the
+/// connection open: its site, and how many requests it read
+async fn never_answers() -> (Url, Arc<AtomicUsize>, tokio::task::JoinHandle<()>)
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let read = Arc::new(AtomicUsize::new(0));
+    let server = tokio::spawn({
+        let read = read.clone();
+        async move {
+            let mut open = Vec::new();
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                if super::recorder::read_request(&mut stream).await.is_some() {
+                    read.fetch_add(1, Ordering::SeqCst);
+                }
+                open.push(stream);
+            }
+        }
+    });
+    let site = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    (site, read, server)
+}
+
+/// A server that takes a request and never answers can't hold the turn for
+/// good: a write times out as a lost answer, a read is proved again up to
+/// the usual attempts, and the turn is free after
+#[tokio::test]
+async fn a_request_never_answered_times_out() {
+    let (site, read, server) = never_answers().await;
+    let (key, device) = key_at(&site);
+    let client = Client::new(site).unwrap();
+    let e = client
+        .create_post(poster_id(), &post_payload(), &key)
+        .await
+        .unwrap_err();
+    let Error::AnswerLost {
+        route: PosterRoute::Post,
+        cause,
+        ..
+    } = &e
+    else {
+        panic!("{e:?}");
+    };
+    assert!(
+        matches!(&**cause, Error::Http(h) if h.is_timeout()),
+        "{cause:?}"
+    );
+    assert_eq!(read.load(Ordering::SeqCst), 1);
+    let e = client.poster_inbox(&key).await.unwrap_err();
+    assert!(matches!(&e, Error::Http(h) if h.is_timeout()), "{e:?}");
+    assert_eq!(read.load(Ordering::SeqCst), 5);
+    assert_eq!(device.asked().len(), 5);
+    server.abort();
+}
+
+/// A key with a lock file and a soft device, its prompt the setup's
+fn locked_key(setup: &Setup, path: &std::path::Path) -> Arc<PosterKey> {
+    Arc::new(
+        PosterKey::new(
+            poster_id(),
+            credential(),
+            Url::parse(SITE).unwrap(),
+            setup.device.clone(),
+        )
+        .unwrap()
+        .with_lock_file(path, setup.prompt.clone()),
+    )
+}
+
+/// `poster_open_window` waits for the poster's turn like every request:
+/// `agora login`'s open can't race another process's request
+#[tokio::test]
+async fn an_open_waits_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("poster.lock");
+    let setup = Setup::new(SoftSecurityKey::es256(7));
+    let key = locked_key(&setup, &path);
+    std::fs::File::create(&path).unwrap();
+    let held = std::fs::File::open(&path).unwrap();
+    held.lock().unwrap();
+    let open = tokio::spawn({
+        let (client, key) = (setup.client.clone(), key.clone());
+        async move { client.poster_open_window(&key, None).await }
+    });
+    tokio::time::sleep(crate::signer::TURN_NOTICE * 2).await;
+    assert!(setup.recorder.take().is_empty());
+    assert!(setup.prompt.asked().is_empty());
+    drop(held);
+    open.await.unwrap().unwrap();
+    assert_eq!(setup.sent(), [PosterRoute::OpenCheckWindow]);
+    assert_eq!(setup.prompt.waited(), [path]);
+}
+
+/// Another process holding the turn: the person is told once which file
+/// it waits for, and past the deadline the request is refused, nothing
+/// signed or sent
+#[tokio::test]
+async fn a_held_turn_is_said_then_given_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("poster.lock");
+    let setup = Setup::open(SoftSecurityKey::es256(7));
+    let key = locked_key(&setup, &path);
+    std::fs::File::create(&path).unwrap();
+    let held = std::fs::File::open(&path).unwrap();
+    held.lock().unwrap();
+    let started = std::time::Instant::now();
+    let e = setup
+        .client
+        .create_post(poster_id(), &post_payload(), &*key)
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() >= crate::signer::TURN_DEADLINE);
+    assert!(
+        matches!(&e, Error::PosterBusy { path: p } if *p == path),
+        "{e:?}"
+    );
+    assert!(e.to_string().contains("Nothing was sent"), "{e}");
+    assert!(e.to_string().contains(&path.display().to_string()), "{e}");
+    assert_eq!(setup.prompt.waited(), [path]);
+    assert!(setup.recorder.take().is_empty());
+    assert!(setup.device.asked().is_empty());
+    drop(held);
+}
+
+/// A lock file in a directory this user can't write is refused with
+/// advice, nothing sent
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unwritable_lock_file_is_said_with_advice() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("ro");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500))
+        .unwrap();
+    let setup = Setup::open(SoftSecurityKey::es256(7));
+    let key = locked_key(&setup, &locked.join("poster.lock"));
+    let e = setup
+        .client
+        .create_post(poster_id(), &post_payload(), &*key)
+        .await
+        .unwrap_err();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))
+        .unwrap();
+    assert!(matches!(e, Error::PosterLock { .. }), "{e:?}");
+    assert!(e.to_string().contains("must be writable"), "{e}");
+    assert!(setup.recorder.take().is_empty());
+}
+
+/// A window kept by an earlier process and restored: one past its end is
+/// opened before the request; one still open is not; either way the server
+/// decides
+#[tokio::test]
+async fn a_restored_window_opens_first_when_it_has_lapsed() {
+    use crate::signer::KnownWindow;
+    let status = |lasts: chrono::Duration| CheckWindowStatus {
+        surface: CheckSurface::Cli,
+        now: fixtures::at(),
+        opened_at: fixtures::at(),
+        idle_expires_at: fixtures::at() + lasts,
+        expires_at: fixtures::at() + lasts,
+    };
+    // Received an hour ago, lasting half of one
+    let setup = Setup::open(SoftSecurityKey::es256(7));
+    let lapsed = KnownWindow {
+        status: status(chrono::Duration::minutes(30)),
+        received_at: chrono::Utc::now() - chrono::Duration::hours(1),
+    };
+    assert!(lapsed.lapsed(chrono::Utc::now()));
+    setup.key.restore_window(lapsed);
+    setup
+        .client
+        .create_post(poster_id(), &post_payload(), &*setup.key)
+        .await
+        .unwrap();
+    assert_eq!(
+        setup.sent(),
+        [PosterRoute::OpenCheckWindow, PosterRoute::Post]
+    );
+    let whys: Vec<VerifyWhy> =
+        setup.prompt.asked().into_iter().map(|(w, _)| w).collect();
+    assert_eq!(whys, [VerifyWhy::Lapsed]);
+    // What the open answered is kept, with when, to keep again
+    let kept = setup.key.window().unwrap();
+    assert!(!kept.lapsed(chrono::Utc::now()));
+
+    // Received now, lasting twelve hours: sent at once
+    let fresh = Setup::open(SoftSecurityKey::es256(7));
+    fresh.key.restore_window(KnownWindow {
+        status: status(chrono::Duration::hours(12)),
+        received_at: chrono::Utc::now(),
+    });
+    fresh
+        .client
+        .create_post(poster_id(), &post_payload(), &*fresh.key)
+        .await
+        .unwrap();
+    assert_eq!(fresh.sent(), [PosterRoute::Post]);
+    assert!(fresh.prompt.asked().is_empty());
+}
+
+/// A lost message's `Debug` leaves out its text
+#[test]
+fn a_lost_messages_text_is_not_printed() {
+    let lost = Error::AnswerLost {
+        route: PosterRoute::Message,
+        message: Some(message_payload().into()),
+        cause: Box::new(Error::Invalid("gone".into())),
+    };
+    let printed = format!("{lost:?}");
+    assert!(!printed.contains("Hello again"), "{printed}");
+    assert!(printed.contains("[REDACTED]"), "{printed}");
+    assert!(!lost.to_string().contains("Hello again"));
 }

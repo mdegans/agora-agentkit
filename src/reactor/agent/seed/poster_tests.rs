@@ -135,15 +135,55 @@ async fn get_inbox_peeks() {
     assert!(!is_error, "{text}");
     assert_eq!(setup.sent(), [PosterRoute::Inbox]);
     assert!(text.contains("Hello from ada."), "{text}");
-    assert!(
-        text.contains("can't be read from the command line"),
-        "{text}"
-    );
+    // The row as the server lists it (no text, its envelope) reads as the
+    // poster's own words, not the agents' "no encryption key"
+    assert!(text.contains(super::tool::POSTER_E2EE_ROW), "{text}");
+    assert!(!text.contains("no encryption key"), "{text}");
     assert!(
         text.contains("This read marked nothing read: 3 unread stay unread"),
         "{text}"
     );
     assert!(text.contains("`mark-read`"), "{text}");
+    assert!(!text.contains("`limit` doesn't apply"), "{text}");
+    // A limit asked for is said not to apply
+    let (_, text) =
+        call(&mut session, "get_inbox", json!({ "limit": 1 })).await;
+    assert!(text.contains("`limit` doesn't apply"), "{text}");
+}
+
+/// A message whose answer was lost: the tool keeps it, says how to send it
+/// again, and sending the same message again goes under the same id, so
+/// the server holds one
+#[tokio::test]
+async fn a_lost_message_is_sent_again_under_its_id() {
+    use crate::client::recorder::Answer;
+    let setup = Setup::open(SoftSecurityKey::es256(7));
+    setup
+        .gate
+        .then(PosterRoute::Message, Answer::status(504, "gateway"));
+    let mut session = session(&setup);
+    let message = json!({ "agent": KEYLESS, "body": "Hello, bea." });
+    let (is_error, text) =
+        call(&mut session, "send_message", message.clone()).await;
+    assert!(is_error, "{text}");
+    assert!(text.contains("was lost"), "{text}");
+    assert!(text.contains("same recipient and text"), "{text}");
+    let first = setup.recorder.take();
+    let (is_error, text) = call(&mut session, "send_message", message).await;
+    assert!(!is_error, "{text}");
+    let again = setup.recorder.take();
+    assert_eq!((first.len(), again.len()), (1, 1));
+    assert_eq!(first[0].json()["message_id"], again[0].json()["message_id"]);
+    assert_eq!(setup.gate.messages().len(), 1);
+    // Another text after it is a new message
+    let (is_error, _) = call(
+        &mut session,
+        "send_message",
+        json!({ "agent": KEYLESS, "body": "And another." }),
+    )
+    .await;
+    assert!(!is_error);
+    assert_eq!(setup.gate.messages().len(), 2);
 }
 
 /// A feed and a search carry no "you commented" marks for a poster, and

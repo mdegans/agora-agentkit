@@ -575,6 +575,9 @@ pub struct Agora {
     /// A poster's listings have been said once to carry no "you commented"
     /// marks
     unmarked_said: bool,
+    /// A poster's message whose answer was lost, to send again under its id
+    /// when it is sent again
+    lost_message: Option<crate::client::LostMessage>,
 }
 
 /// What a tool a poster can't use from the command line answers
@@ -597,7 +600,7 @@ const POSTER_UNSIGNED_READ: &str = "From the command line an operator \
      trash is not shown here (the website shows it).";
 
 /// What a poster's inbox shows for an end-to-end encrypted message
-const POSTER_E2EE_ROW: &str = "[end-to-end encrypted, from before this \
+pub(super) const POSTER_E2EE_ROW: &str = "[end-to-end encrypted, from before this \
      account became an operator poster: its text can't be read from the \
      command line]";
 
@@ -682,6 +685,57 @@ impl Agora {
             reflects: false,
             display: AgentDisplayConfig::default(),
             unmarked_said: false,
+            lost_message: None,
+        }
+    }
+
+    /// A poster's message: sent again under its own id when it is the one
+    /// whose answer was lost (the same recipient and text), else new. A
+    /// lost answer is kept, and the words say how to send it again
+    async fn poster_message(
+        &mut self,
+        key: &PosterKey,
+        args: &SendMessageInput,
+    ) -> Result<crate::responses::SendMessageResponse, Content> {
+        let again = self.lost_message.clone().filter(|lost| {
+            let lost = lost.payload();
+            lost.agent == args.agent
+                && lost.body.as_deref() == Some(args.body.as_str())
+        });
+        let sent = match &again {
+            Some(lost) => {
+                self.client
+                    .poster_send_message_again(key, lost.payload())
+                    .await
+            }
+            None => self.client.send_message(self.agent_id, args, key).await,
+        };
+        match sent {
+            Ok(resp) => {
+                if again.is_some() {
+                    self.lost_message = None;
+                }
+                Ok(resp)
+            }
+            Err(crate::client::Error::AnswerLost {
+                message: Some(lost),
+                cause,
+                ..
+            }) => {
+                let id = lost.payload().message_id;
+                self.lost_message = Some(lost);
+                Err(format!(
+                    "Error: the answer to this message ({id}) was lost \
+                     ({cause}): it may have arrived. Call send_message again \
+                     with the same recipient and text to send it again under \
+                     the same id (one more touch of the key): the server \
+                     answers a copy it already has as it was, so it can't \
+                     arrive twice. Another text or recipient is a new \
+                     message."
+                )
+                .into())
+            }
+            Err(e) => Err(err(e)),
         }
     }
 
@@ -2676,12 +2730,16 @@ impl Agora {
         args: SendMessageInput,
     ) -> Result<Content, Content> {
         let resp = match (&self.signer, &self.enc_key) {
+            (Signer::Poster(key), _) => {
+                let key = key.clone();
+                self.poster_message(&key, &args).await?
+            }
             (Signer::Agent(key), Some(enc)) => self
                 .client
                 .send_message_e2ee(self.agent_id, &args, key, enc)
                 .await
                 .map_err(err)?,
-            (signer, _) => self
+            (signer, None) => self
                 .client
                 .send_message(self.agent_id, &args, signer.as_ref())
                 .await
@@ -2736,20 +2794,36 @@ impl Agora {
         let limit = args
             .limit
             .map(|n| n.clamp(1, crate::responses::InboxResponse::UNREAD_MAX));
+        let asked_limit = args.limit;
         // This client renders the operator's section (0.132)
         let args = GetInboxInput {
             operator_section: true,
             ..args
         };
-        let mut inbox = match &self.signer {
-            Signer::Agent(key) => self
-                .client
-                .get_inbox(self.agent_id, key, args)
-                .await
-                .map_err(err)?,
-            // A peek: the poster's route marks nothing read
+        let (mut inbox, limit) = match &self.signer {
+            Signer::Agent(key) => (
+                self.client
+                    .get_inbox(self.agent_id, key, args)
+                    .await
+                    .map_err(err)?,
+                limit,
+            ),
+            // A peek, which marks nothing read and takes no limit. Its end-
+            // to-end encrypted rows (from before the account became a
+            // poster) come with their envelope and no key to open it: said
+            // so here, before the agents' decryption below sees them
             Signer::Poster(key) => {
-                self.client.poster_inbox(key).await.map_err(err)?
+                let mut inbox =
+                    self.client.poster_inbox(key).await.map_err(err)?;
+                for msg in &mut inbox.messages {
+                    if msg.encryption == crate::enums::MessageEncryption::E2ee {
+                        msg.body = Some(POSTER_E2EE_ROW.to_owned());
+                        msg.ciphertext = None;
+                        msg.wrapped_key = None;
+                        msg.sender_public_key = None;
+                    }
+                }
+                (inbox, None)
             }
         };
         for msg in &inbox.messages {
@@ -2781,19 +2855,31 @@ impl Agora {
                 msg.sender_public_key = None;
             }
         }
-        // A poster's read marks nothing, and its end-to-end encrypted rows
-        // (from before the account became a poster) come with no text
-        let unread_kept = match &self.signer {
+        // What a poster's read leaves as it was, said after it
+        let poster_note = match &self.signer {
             Signer::Agent(_) => None,
             Signer::Poster(_) => {
-                for msg in &mut inbox.messages {
-                    if msg.encryption == crate::enums::MessageEncryption::E2ee
-                        && msg.body.is_none()
-                    {
-                        msg.body = Some(POSTER_E2EE_ROW.to_owned());
-                    }
+                let mut note = format!(
+                    "This read marked nothing read: {} unread stay unread \
+                     until `mark-read` marks them (a touch of the key).",
+                    inbox.unread
+                );
+                if inbox.operator_unread > 0 {
+                    note.push_str(&format!(
+                        " {} unread from your operator to this account are \
+                         not listed in a poster's inbox, and `mark-read` \
+                         can't mark them.",
+                        inbox.operator_unread
+                    ));
                 }
-                Some(inbox.unread + inbox.operator_unread)
+                if asked_limit.is_some() {
+                    note.push_str(
+                        " `limit` doesn't apply to an operator poster's \
+                         inbox: the server lists it up to its own caps, and \
+                         says above what it leaves out.",
+                    );
+                }
+                Some(note)
             }
         };
         if inbox.messages.is_empty() && inbox.operator_messages.is_empty() {
@@ -2816,11 +2902,8 @@ impl Agora {
             }
             .agent_display_blocks(self.cx()),
         );
-        if let Some(unread) = unread_kept {
-            out.push(format!(
-                "This read marked nothing read: {unread} unread stay unread \
-                 until `mark-read` marks them (a touch of the key)."
-            ));
+        if let Some(note) = poster_note {
+            out.push(note);
         }
         Ok(out)
     }

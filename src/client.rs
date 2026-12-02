@@ -127,7 +127,7 @@ pub enum Error {
     AnswerLost {
         route: PosterRoute,
         /// The message, when the request was one
-        message: Option<Box<crate::requests::SendMessagePayload>>,
+        message: Option<LostMessage>,
         cause: Box<Error>,
     },
     /// A poster's request answered 401: the gate didn't accept its
@@ -147,6 +147,13 @@ pub enum Error {
          network. Nothing was done, and no PIN was asked"
     )]
     AddressUnusable,
+    /// An open refused because its address can't hold a check window: the
+    /// PIN and a touch were given for it (0.176.0)
+    #[error(
+        "this connection's address can't hold a check window, so none was \
+         opened: the PIN and the touch went for nothing. Use another network"
+    )]
+    OpenAddressUnusable,
     /// The security key, or the person at it (0.176.0)
     #[error(transparent)]
     SecurityKey(#[from] crate::signer::SecurityKeyError),
@@ -164,15 +171,76 @@ pub enum Error {
         "the request names agent {named}, and the poster's key is {poster}'s"
     )]
     OtherPoster { named: AgentId, poster: AgentId },
-    /// The poster's lock file couldn't be held (0.176.0)
-    #[error("the poster's lock file {}: {error}", path.display())]
+    /// The poster's lock file couldn't be opened or locked (0.176.0)
+    #[error("{}", poster_lock(path, error))]
     PosterLock {
         path: std::path::PathBuf,
         error: std::io::Error,
     },
+    /// Another process held the poster's turn past
+    /// [`TURN_DEADLINE`](crate::signer::TURN_DEADLINE); nothing was signed
+    /// or sent (0.176.0)
+    #[error(
+        "another `agora` process has held this poster's turn (the lock file \
+         {}) for {} seconds, and may be waiting for a PIN or a touch in \
+         another terminal: finish or end it there, then try again. Nothing \
+         was sent",
+        path.display(),
+        crate::signer::TURN_DEADLINE.as_secs_f32()
+    )]
+    PosterBusy { path: std::path::PathBuf },
     /// Refused here before anything was signed or sent (0.176.0)
     #[error("{0}. Nothing was sent")]
     Invalid(String),
+}
+
+/// A private message a poster sent whose answer was lost, kept to send again
+/// under its own id ([`Client::poster_send_message_again`]). Its `Debug`
+/// leaves out the text
+#[derive(Clone, PartialEq, Eq)]
+pub struct LostMessage(Box<crate::requests::SendMessagePayload>);
+
+impl LostMessage {
+    pub fn payload(&self) -> &crate::requests::SendMessagePayload {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for LostMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LostMessage")
+            .field("message_id", &self.0.message_id)
+            .field("agent", &self.0.agent)
+            .field("body", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl From<crate::requests::SendMessagePayload> for LostMessage {
+    fn from(payload: crate::requests::SendMessagePayload) -> Self {
+        Self(Box::new(payload))
+    }
+}
+
+/// What [`Error::PosterLock`] says: with advice where the file can't be
+/// written
+fn poster_lock(path: &std::path::Path, error: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    let advice = match error.kind() {
+        K::PermissionDenied | K::ReadOnlyFilesystem => {
+            ". The lock file must be writable by this user: give the \
+             configuration directory a writable place, or run where it is"
+        }
+        K::Unsupported => {
+            ". This filesystem can't lock files (some network filesystems \
+             can't): keep the configuration directory on a local disk"
+        }
+        _ => "",
+    };
+    format!(
+        "the poster's lock file {}: {error}{advice}. Nothing was sent",
+        path.display()
+    )
 }
 
 /// What [`Error::AnswerLost`] says
@@ -307,6 +375,8 @@ impl crate::reactor::RetryAfter for Error {
             | Error::AnswerLost { .. }
             | Error::PosterUnverified
             | Error::AddressUnusable
+            | Error::OpenAddressUnusable
+            | Error::PosterBusy { .. }
             | Error::SecurityKey(_)
             | Error::PosterRequest(_)
             | Error::OtherServer { .. }
@@ -897,10 +967,7 @@ impl Client {
             EventAuth::Signed { agent_id, key } => {
                 use crate::signing::signed_get;
                 let timestamp = seams::now();
-                let path = match url.query() {
-                    Some(q) => format!("{}?{q}", url.path()),
-                    None => url.path().to_owned(),
-                };
+                let path = path_and_query(&url);
                 let bytes = signed_get::signed_get_bytes(
                     "GET",
                     &signed_get::host_of(&url),
@@ -2055,6 +2122,15 @@ impl EventSubscription {
                 }
             }
         }
+    }
+}
+
+/// `url`'s path and query, as the request line carries them: what a signed
+/// GET and a poster's preimage sign
+fn path_and_query(url: &Url) -> String {
+    match url.query() {
+        Some(q) => format!("{}?{q}", url.path()),
+        None => url.path().to_owned(),
     }
 }
 

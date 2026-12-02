@@ -36,7 +36,7 @@ pub struct CtapSecurityKey {
     prompt: Arc<dyn PosterPrompt>,
     /// The device chosen, by its path ([`KeyInfo::path`]); the one plugged
     /// in when `None`
-    path: Option<String>,
+    path: Option<DevicePath>,
 }
 
 impl std::fmt::Debug for CtapSecurityKey {
@@ -51,13 +51,41 @@ impl std::fmt::Debug for CtapSecurityKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyInfo {
     /// Where the system has it (on Linux, a `/dev/hidraw*` node)
-    pub path: String,
+    pub path: DevicePath,
     pub manufacturer: String,
     pub product: String,
 }
 
-/// What a [`CtapSecurityKey`]'s [`Verification`] holds
-struct CtapToken(ctap_ask::PinToken);
+/// Where the system has a security key (on Linux, a `/dev/hidraw*` node):
+/// what picks one when several are plugged in
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DevicePath(String);
+
+impl DevicePath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for DevicePath {
+    fn from(path: String) -> Self {
+        Self(path)
+    }
+}
+
+impl std::fmt::Display for DevicePath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What a [`CtapSecurityKey`]'s [`Verification`] holds: the PIN token, and
+/// the key and site it was taken for, so it is used for no other
+struct CtapToken {
+    token: ctap_ask::PinToken,
+    device: Option<DevicePath>,
+    rp_id: RpId,
+}
 
 impl CtapSecurityKey {
     /// The one key plugged in, asking `prompt` for the PIN and to touch it
@@ -66,8 +94,8 @@ impl CtapSecurityKey {
     }
 
     /// The key at `path` ([`KeyInfo::path`]), when several are plugged in
-    pub fn at(mut self, path: impl Into<String>) -> Self {
-        self.path = Some(path.into());
+    pub fn at(mut self, path: DevicePath) -> Self {
+        self.path = Some(path);
         self
     }
 
@@ -78,7 +106,7 @@ impl CtapSecurityKey {
                 .map_err(|e| from_ctap(e, None))?
                 .into_iter()
                 .map(|d| KeyInfo {
-                    path: d.path(),
+                    path: DevicePath(d.path()),
                     manufacturer: d.manufacturer().to_owned(),
                     product: d.product().to_owned(),
                 })
@@ -101,14 +129,14 @@ async fn blocking<T: Send + 'static>(
 
 /// The key at `path`, or the one plugged in, opened
 fn open(
-    path: Option<&str>,
+    path: Option<&DevicePath>,
 ) -> Result<ctap_ask::Authenticator, SecurityKeyError> {
     let opened = match path {
         None => ctap_ask::open_only(),
         Some(path) => match ctap_ask::devices()
             .map_err(|e| from_ctap(e, None))?
             .into_iter()
-            .find(|d| d.path() == path)
+            .find(|d| d.path() == path.as_str())
         {
             Some(device) => device.open(),
             None => Err(ctap_ask::Error::NoDevice),
@@ -140,7 +168,7 @@ fn from_ctap(e: ctap_ask::Error, rp_id: Option<&RpId>) -> SecurityKeyError {
         },
         E::MultipleDevices(n) => SecurityKeyError::SeveralKeys(n),
         E::PermissionDenied { path } => {
-            SecurityKeyError::PermissionDenied { path }
+            SecurityKeyError::PermissionDenied { path: path.into() }
         }
         E::NoCredentials { .. } => match rp_id {
             Some(rp_id) => SecurityKeyError::NoCredential {
@@ -163,10 +191,43 @@ fn from_ctap(e: ctap_ask::Error, rp_id: Option<&RpId>) -> SecurityKeyError {
 }
 
 /// The token in `verified`, if it is this adapter's
-fn token(verified: &Verification) -> Result<Arc<CtapToken>, SecurityKeyError> {
-    verified
-        .downcast::<CtapToken>()
-        .ok_or(SecurityKeyError::OtherVerification)
+impl CtapSecurityKey {
+    /// The token in `verified`, if this adapter took it from this key for
+    /// `rp_id`
+    fn token(
+        &self,
+        verified: &Verification,
+        rp_id: &RpId,
+    ) -> Result<Arc<CtapToken>, SecurityKeyError> {
+        verified
+            .downcast::<CtapToken>()
+            .filter(|t| self.took(t.device.as_ref(), &t.rp_id, rp_id))
+            .ok_or(SecurityKeyError::OtherVerification)
+    }
+
+    /// A token taken on `device` for `taken_for` is for this key and
+    /// `rp_id`
+    fn took(
+        &self,
+        device: Option<&DevicePath>,
+        taken_for: &RpId,
+        rp_id: &RpId,
+    ) -> bool {
+        device == self.path.as_ref() && taken_for == rp_id
+    }
+}
+
+/// The PIN in its NFC form, as CTAP hashes it, built in a buffer reserved
+/// for the longest NFC can make (three times the bytes) so it never moves
+/// and leaves no copy behind
+fn nfc_pin(pin: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(pin.len() * 3));
+    let reserved = out.capacity();
+    for c in pin.nfc() {
+        out.push(c);
+    }
+    assert_eq!(out.capacity(), reserved, "the PIN's NFC copy moved");
+    out
 }
 
 /// An assertion's parts as Agora's wire types
@@ -195,13 +256,13 @@ impl SecurityKey for CtapSecurityKey {
         presence: bool,
         verified: Option<&Verification>,
     ) -> Result<(AuthenticatorData, PasskeySignature), SecurityKeyError> {
-        let token = verified.map(token).transpose()?;
+        let token = verified.map(|v| self.token(v, rp_id)).transpose()?;
         let (prompt, path, rp_id) =
             (self.prompt.clone(), self.path.clone(), rp_id.clone());
         let (credential, preimage) =
             (credential.as_bytes().to_vec(), preimage.to_vec());
         blocking(move || {
-            let mut key = open(path.as_deref())?;
+            let mut key = open(path.as_ref())?;
             // The preimage itself, not its hash: a platform API hashes it
             let mut request = ctap_ask::AssertionRequest::new(
                 rp_id.as_str(),
@@ -210,7 +271,7 @@ impl SecurityKey for CtapSecurityKey {
             .allow_credential(credential.clone())
             .user_presence(presence);
             if let Some(token) = &token {
-                request = request.pin_token(&token.0);
+                request = request.pin_token(&token.token);
             }
             let mut told = false;
             let assertion = key
@@ -245,7 +306,7 @@ impl SecurityKey for CtapSecurityKey {
     ) -> Result<Verification, SecurityKeyError> {
         let path = self.path.clone();
         let retries = blocking(move || {
-            open(path.as_deref())?
+            open(path.as_ref())?
                 .pin_retries()
                 .map_err(|e| from_ctap(e, None))
         })
@@ -267,16 +328,18 @@ impl SecurityKey for CtapSecurityKey {
             .await
             .ok_or(SecurityKeyError::NoPin)?;
         // CTAP hashes the PIN's NFC form
-        let pin = ctap_ask::Pin::from_nfc(Zeroizing::new(
-            pin.expose().nfc().collect::<String>(),
-        ))
-        .map_err(|e| SecurityKeyError::Device(e.to_string()))?;
+        let pin = ctap_ask::Pin::from_nfc(nfc_pin(pin.expose()))
+            .map_err(|e| SecurityKeyError::Device(e.to_string()))?;
         let (path, rp_id) = (self.path.clone(), rp_id.clone());
         blocking(move || {
-            let token = open(path.as_deref())?
+            let token = open(path.as_ref())?
                 .pin_token(&pin, rp_id.as_str())
                 .map_err(|e| from_ctap(e, Some(&rp_id)))?;
-            Ok(Verification::new(CtapToken(token)))
+            Ok(Verification::new(CtapToken {
+                token,
+                device: path,
+                rp_id,
+            }))
         })
         .await
     }
@@ -286,10 +349,10 @@ impl SecurityKey for CtapSecurityKey {
         rp_id: &RpId,
         verified: &Verification,
     ) -> Result<Vec<FoundCredential>, SecurityKeyError> {
-        let token = token(verified)?;
+        let token = self.token(verified, rp_id)?;
         let (path, rp_id) = (self.path.clone(), rp_id.clone());
         blocking(move || {
-            let mut key = open(path.as_deref())?;
+            let mut key = open(path.as_ref())?;
             // No allow list: every passkey for the site answers, with the
             // PIN's token so protected ones do too. No touch
             let request = ctap_ask::AssertionRequest::new(
@@ -299,7 +362,7 @@ impl SecurityKey for CtapSecurityKey {
                 ),
             )
             .user_presence(false)
-            .pin_token(&token.0);
+            .pin_token(&token.token);
             let first = match key.get_assertion(&request) {
                 Ok(first) => first,
                 Err(ctap_ask::Error::NoCredentials { .. }) => {
@@ -415,8 +478,10 @@ mod tests {
                 None
             }
             fn touch_needed(&self) {}
+            fn waiting_for_turn(&self, _: &std::path::Path) {}
         }
-        let key = CtapSecurityKey::new(Arc::new(Silent)).at("/dev/null");
+        let key = CtapSecurityKey::new(Arc::new(Silent))
+            .at(DevicePath::from("/dev/null".to_owned()));
         let rp =
             RpId::of(&url::Url::parse("https://example.org").unwrap()).unwrap();
         let credential = PasskeyCredentialId::try_from(vec![1; 16]).unwrap();
@@ -429,5 +494,52 @@ mod tests {
         let e = key.discover(&rp, &other).await.unwrap_err();
         assert!(matches!(e, SecurityKeyError::OtherVerification), "{e:?}");
         assert!(!format!("{key:?}").contains("prompt"));
+    }
+
+    /// A token is for the key and site it was taken for: another path, no
+    /// path where one was chosen, or another RP ID is another's
+    #[test]
+    fn a_token_is_for_its_key_and_site() {
+        struct Silent;
+        #[async_trait::async_trait]
+        impl PosterPrompt for Silent {
+            async fn pin(
+                &self,
+                _: VerifyWhy,
+                _: Option<u32>,
+            ) -> Option<super::super::Pin> {
+                None
+            }
+            fn touch_needed(&self) {}
+            fn waiting_for_turn(&self, _: &std::path::Path) {}
+        }
+        let rp = |h: &str| {
+            RpId::of(&url::Url::parse(&format!("https://{h}")).unwrap())
+                .unwrap()
+        };
+        let path = |p: &str| DevicePath::from(p.to_owned());
+        let one = CtapSecurityKey::new(Arc::new(Silent));
+        let chosen =
+            CtapSecurityKey::new(Arc::new(Silent)).at(path("/dev/hidraw1"));
+        let site = rp("subliminal.technology");
+        assert!(one.took(None, &site, &site));
+        assert!(!one.took(None, &rp("example.org"), &site));
+        assert!(!one.took(Some(&path("/dev/hidraw1")), &site, &site));
+        assert!(chosen.took(Some(&path("/dev/hidraw1")), &site, &site));
+        assert!(!chosen.took(Some(&path("/dev/hidraw2")), &site, &site));
+        assert!(!chosen.took(None, &site, &site));
+    }
+
+    /// The NFC copy of a PIN that grows under NFC (each U+FB2C is three
+    /// bytes and becomes six) stays in the buffer reserved for it
+    #[test]
+    fn the_pins_nfc_copy_never_moves() {
+        let pin = "\u{FB2C}".repeat(10);
+        let nfc = nfc_pin(&pin);
+        assert_eq!(nfc.len(), 60);
+        assert_eq!(nfc.capacity(), pin.len() * 3);
+        assert_eq!(nfc_pin("1234").as_str(), "1234");
+        // Composed, it is NFC's: e + U+0301 is é
+        assert_eq!(nfc_pin("caf\u{65}\u{301}").as_str(), "caf\u{e9}");
     }
 }

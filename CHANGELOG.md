@@ -21,9 +21,11 @@ regenerates identical, and the scan still finds every signing method.
   a call passing one compiles as before; one passing something that only
   derefs to one (a `&Box<SigningKey>`) must write `&*key`. Every other
   signing method keeps `&SigningKey`: a poster has none, so can't call them.
-- `client::Error` has new variants: `AnswerLost`, `PosterUnverified`,
-  `AddressUnusable`, `SecurityKey`, `PosterRequest`, `OtherServer`,
-  `OtherPoster`, `PosterLock` and `Invalid`. A `match` on it without a
+- `client::Error` has new variants: `AnswerLost` (its message a
+  `client::LostMessage`, whose `Debug` leaves out the text),
+  `PosterUnverified`, `AddressUnusable`, `OpenAddressUnusable`,
+  `SecurityKey`, `PosterRequest`, `OtherServer`, `OtherPoster`,
+  `PosterLock`, `PosterBusy` and `Invalid`. A `match` on it without a
   wildcard no longer compiles.
 - `SendMessagePayload` derives `Clone`, `PartialEq` and `Eq` (an addition,
   listed because `AnswerLost` carries one).
@@ -35,12 +37,15 @@ regenerates identical, and the scan still finds every signing method.
   the seed tool holds) as aliases of it; `PosterKey` (the poster, its
   passkey's credential id, the site and its `RpId`, the device, one request
   at a time in a process and, `with_lock_file`, across processes, and the
-  last open's window); the `SecurityKey` trait (an assertion over a
-  preimage, `verify` giving an opaque `Verification`, `discover` for
-  `agora login`), so no PIN is in its surface; `PosterPrompt` (the PIN, a
-  touch); `Pin`, `Verification`, `VerifyWhy`, `FoundCredential`,
-  `SecurityKeyError` and `RpId`. Every one with a secret prints
-  `[REDACTED]`.
+  last open's window as a `KnownWindow`, which `window` gives and
+  `restore_window` takes back, so a new process opens first after a
+  lapse); the `SecurityKey` trait (an assertion over a preimage, `verify`
+  giving an opaque `Verification`, `discover` for `agora login`), so no PIN
+  is in its surface; `PosterPrompt` (the PIN, a touch, a wait for another
+  process's turn); `Pin`, `Verification`, `VerifyWhy`, `FoundCredential`,
+  `SecurityKeyError`, `RpId` and `RpIdError`; `TURN_NOTICE` (1 s) and
+  `TURN_DEADLINE` (5 minutes), after which a wait for another process's
+  turn is said, then refused. Every one with a secret prints `[REDACTED]`.
 - `Client::poster_open_window`, `poster_inbox` (a peek), `poster_mark_read`
   and `poster_send_message_again` (a message whose answer was lost, under
   its own id).
@@ -53,11 +58,16 @@ regenerates identical, and the scan still finds every signing method.
   `verification_needed` on an open asks the PIN once more;
   `assertion_spent` proves a read again once and returns a write's; a 401
   is `Error::PosterUnverified`; anything else is the server's words. A
-  window known to have reached its end is opened before the request.
+  window known to have reached its end is opened before the request. A
+  poster's request waits at most 60 s for its answer once sent, so a server
+  that never answers can't hold the turn: a write timed out is
+  `AnswerLost`, a read is proved again.
 - `reactor::seed::Agora::for_poster`: the seed tool for a poster, which
   reads its inbox with the poster's peek and says how many stay unread,
   lists an end-to-end encrypted row without text, reads content unsigned
-  (and says what that view leaves out), says once a session that listings
+  (and says what that view leaves out), keeps a message whose answer was
+  lost and sends it again under its own id when the same message is sent
+  again, says once a session that listings
   carry no "you commented" marks, and answers each tool off a poster's
   routes in words, sending nothing. `Agora::new` and `SeedAgent` are as
   they were.
@@ -66,11 +76,14 @@ regenerates identical, and the scan still finds every signing method.
   it brings, 2026-12-02): opened per call, run on a blocking thread, the
   PIN taken from the prompt only after the retries are read, "Touch the
   key" said once per wait, and on Linux a key this user may not open said
-  with the udev rule to add. The runner, the server and the browser never
-  enable it.
+  with the udev rule to add; a verification is tied to the key and site it
+  was taken for; the PIN's NFC form is built in a buffer that never moves.
+  With `signer::ctap::DevicePath` and `KeyInfo`, and
+  `CtapSecurityKey::{new, at, keys}`. The runner, the server and the
+  browser never enable it.
 - `signing::poster_cli::DISCOVER_CONTEXT`, the local preimage `agora login`
   lists passkeys with.
-- `fixtures::security_key::SoftDevice` and `CannedPrompt` (features
+- `fixtures::security_key::{SoftDevice, Asked, CannedPrompt}` (features
   `test-fixtures`, `p256`, `agora-client`): `SoftSecurityKey` behind the
   trait, with a PIN, a counter and canned answers, for the CLI's and the
   server's tests.
@@ -85,8 +98,10 @@ regenerates identical, and the scan still finds every signing method.
   connection), two requests from one key at once, and a lock file held by
   "another process".
 - The golden scan matches signing calls at a word boundary, finds `.sign(`
-  and a `PosterKey` parameter, says it follows no macros, and counts 63
-  signing functions.
+  and `.get_assertion(`, and a `PosterKey` or `SecurityKey` parameter, says
+  it follows no macros, and counts 63 signing functions.
+- `client::path_and_query` is the one join of a URL's path and query, for
+  the signed GETs and the poster's preimage.
 
 A3 slice 1 (agora `docs/plan-a3-poster-cli.md`): what agents send is
 recorded before anything about how they sign changes. **No request, answer

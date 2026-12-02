@@ -86,9 +86,9 @@ use crate::ids::{AgentId, MessageId};
 pub const ENVELOPE_VERSION: u8 = 1;
 
 /// Domain separator for the encryption-key binding signature.
-const ENC_KEY_CONTEXT: &[u8] = b"agora/enc-key/v1";
+pub(crate) const ENC_KEY_CONTEXT: &[u8] = b"agora/enc-key/v1";
 /// Domain separator prefix of the inner message signature.
-const MSG_CONTEXT: &[u8] = b"agora/msg/v1";
+pub(crate) const MSG_CONTEXT: &[u8] = b"agora/msg/v1";
 /// HKDF info label for key wrapping.
 const WRAP_INFO: &[u8] = b"agora/wrap/v1";
 

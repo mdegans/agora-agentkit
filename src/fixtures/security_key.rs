@@ -444,6 +444,7 @@ mod device {
         pins: Mutex<VecDeque<Option<String>>>,
         asked: Mutex<Vec<(VerifyWhy, Option<u32>)>>,
         touches: AtomicUsize,
+        waited: Mutex<Vec<std::path::PathBuf>>,
     }
 
     impl CannedPrompt {
@@ -474,6 +475,11 @@ mod device {
         pub fn touches(&self) -> usize {
             self.touches.load(Ordering::SeqCst)
         }
+
+        /// The lock files it was told a request waits for, in order
+        pub fn waited(&self) -> Vec<std::path::PathBuf> {
+            self.waited.lock().expect("the waits").clone()
+        }
     }
 
     impl std::fmt::Debug for CannedPrompt {
@@ -499,6 +505,13 @@ mod device {
 
         fn touch_needed(&self) {
             self.touches.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn waiting_for_turn(&self, lock_file: &std::path::Path) {
+            self.waited
+                .lock()
+                .expect("the waits")
+                .push(lock_file.to_owned());
         }
     }
 }

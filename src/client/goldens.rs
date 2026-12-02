@@ -1006,13 +1006,14 @@ const SIGNING_FNS: usize = 63;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;
-/// `PosterKey` is a poster's own routes'
+/// `PosterKey` is a poster's own routes'; `SecurityKey` a device's
 const KEY_TYPES: &[&str] = &[
     "SigningKey",
     "StateAuth",
     "EventAuth",
     "Signer",
     "PosterKey",
+    "SecurityKey",
 ];
 
 /// Calls that, in a body, mean the function signs, whatever its
@@ -1027,6 +1028,7 @@ const SIGNING_CALLS: &[&str] = &[
     "crypto::sign(",
     "seal_by_with(",
     ".sign(",
+    ".get_assertion(",
 ];
 
 /// Whether `body` calls one of [`SIGNING_CALLS`]: a call that begins with
@@ -1345,6 +1347,13 @@ mod scan {
     fn a_poster_key_parameter() {
         let source = "impl Client {\n    pub async fn poster_inbox(&self, key: &PosterKey) -> R {\n        self.by_poster(key).await\n    }\n}\n";
         assert_eq!(finds(source), ["poster_inbox"]);
+    }
+
+    /// A device asked for an assertion, by its parameter or by the call
+    #[test]
+    fn a_security_key() {
+        let source = "impl Client {\n    async fn by_device(&self, device: &dyn SecurityKey) {\n        device.get_assertion(a, b, c, true, None).await;\n    }\n    async fn through(&self, d: D) {\n        d.0.get_assertion(a, b, c, false, None).await;\n    }\n}\n";
+        assert_eq!(finds(source), ["by_device", "through"]);
     }
 
     /// A trait's declaration has no body, and the scan goes on past it

@@ -14,8 +14,11 @@
 //! [`Client`]: crate::client::Client
 
 use std::any::Any;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
 
 use url::Url;
 use zeroize::Zeroizing;
@@ -272,11 +275,12 @@ pub enum SecurityKeyError {
     NoKey { hint: &'static str },
     /// One is plugged in and this user may not open it
     #[error(
-        "permission denied opening the security key at {path}. On Linux, add \
+        "permission denied opening the security key at {}. On Linux, add \
          a udev rule that tags it `TAG+=\"uaccess\"` (FIDO's usual rule), then \
-         unplug and replug it. Never run this as root"
+         unplug and replug it. Never run this as root",
+        path.display()
     )]
-    PermissionDenied { path: String },
+    PermissionDenied { path: PathBuf },
     /// More than one is plugged in
     #[error(
         "{0} security keys are plugged in: unplug all but the one with the \
@@ -364,7 +368,8 @@ pub trait SecurityKey: Send + Sync {
 }
 
 /// What the command line asks the person, and tells them. A device that
-/// needs a PIN or a touch holds one
+/// needs a PIN or a touch holds one; a [`PosterKey`] with a lock file holds
+/// one to say it waits for another process
 #[async_trait::async_trait]
 pub trait PosterPrompt: Send + Sync {
     /// The PIN, `why` it is asked, with the attempts left when the key
@@ -377,6 +382,37 @@ pub trait PosterPrompt: Send + Sync {
 
     /// The key waits for a touch: say so once
     fn touch_needed(&self);
+
+    /// Another process has held this poster's turn for a while (the lock
+    /// file at `lock_file`): say so once, before waiting on
+    fn waiting_for_turn(&self, lock_file: &Path);
+}
+
+/// The last window opened for a poster, as the server answered it, and when
+/// the answer arrived by this computer's clock
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownWindow {
+    pub status: CheckWindowStatus,
+    pub received_at: DateTime<Utc>,
+}
+
+impl KnownWindow {
+    /// The window has passed its absolute end: its `expires_at` against the
+    /// server's `now` when it answered, plus the time since by this
+    /// computer's clock. An idle end can't be known ahead
+    pub fn lapsed(&self, now: DateTime<Utc>) -> bool {
+        let since = (now - self.received_at).max(chrono::Duration::zero());
+        self.status.now + since >= self.status.expires_at
+    }
+}
+
+/// Why a poster's turn wasn't had
+#[derive(Debug)]
+pub(crate) enum TurnRefused {
+    /// The lock file couldn't be opened or locked
+    Io(std::io::Error),
+    /// Another process held it past [`TURN_DEADLINE`]
+    Busy,
 }
 
 /// An operator poster's key: its operator's passkey on a security key. No
@@ -393,9 +429,9 @@ pub struct PosterKey {
     rp_id: RpId,
     device: Arc<dyn SecurityKey>,
     lock: futures::lock::Mutex<()>,
-    lock_file: Option<PathBuf>,
-    /// The last open's answer, and when it came
-    window: std::sync::Mutex<Option<(CheckWindowStatus, std::time::Instant)>>,
+    /// The lock file, and the prompt told when another process holds it
+    lock_file: Option<(PathBuf, Arc<dyn PosterPrompt>)>,
+    window: std::sync::Mutex<Option<KnownWindow>>,
 }
 
 impl std::fmt::Debug for PosterKey {
@@ -432,9 +468,18 @@ impl PosterKey {
     }
 
     /// Hold the lock file at `path` (made `0600`, never deleted) for each
-    /// request, so another process with the same poster waits its turn
-    pub fn with_lock_file(mut self, path: impl Into<PathBuf>) -> Self {
-        self.lock_file = Some(path.into());
+    /// request, so another process with the same poster waits its turn.
+    /// After [`TURN_NOTICE`] of waiting `prompt` is told
+    /// ([`PosterPrompt::waiting_for_turn`]); after [`TURN_DEADLINE`] the
+    /// request is refused ([`Error::PosterBusy`]), sending nothing
+    ///
+    /// [`Error::PosterBusy`]: crate::client::Error::PosterBusy
+    pub fn with_lock_file(
+        mut self,
+        path: impl Into<PathBuf>,
+        prompt: Arc<dyn PosterPrompt>,
+    ) -> Self {
+        self.lock_file = Some((path.into(), prompt));
         self
     }
 
@@ -459,39 +504,46 @@ impl PosterKey {
         &*self.device
     }
 
-    /// The window the last open in this process opened, as the server
-    /// answered it
-    pub fn window(&self) -> Option<CheckWindowStatus> {
-        self.window
-            .lock()
-            .expect("the window's lock")
-            .as_ref()
-            .map(|(status, _)| *status)
+    /// The window the last open opened, as the server answered it and when:
+    /// for a caller to keep, and give a later process
+    /// ([`Self::restore_window`])
+    pub fn window(&self) -> Option<KnownWindow> {
+        *self.window.lock().expect("the window's lock")
+    }
+
+    /// Take `window` as the last one opened, as a new process does with what
+    /// an earlier one kept ([`Self::window`]), so a request after its end
+    /// opens a new one first: the PIN and two touches for a write, not
+    /// three.
+    ///
+    /// It is trusted as given, and only for that decision: the server
+    /// decides every request. A wrong one costs at most an extra open (a
+    /// window it says lapsed that hadn't) or an extra `check_needed` and
+    /// open (one it says open that had ended), never a wrong request
+    pub fn restore_window(&self, window: KnownWindow) {
+        *self.window.lock().expect("the window's lock") = Some(window);
     }
 
     pub(crate) fn set_window(&self, status: Option<CheckWindowStatus>) {
         *self.window.lock().expect("the window's lock") =
-            status.map(|s| (s, std::time::Instant::now()));
+            status.map(|status| KnownWindow {
+                status,
+                received_at: Utc::now(),
+            });
     }
 
-    /// The last window opened has passed its absolute end, by the server's
-    /// clock as it was when it answered. An idle end can't be known ahead
+    /// The last window opened has passed its absolute end
+    /// ([`KnownWindow::lapsed`])
     pub(crate) fn window_lapsed(&self) -> bool {
-        let window = self.window.lock().expect("the window's lock");
-        let Some((status, at)) = window.as_ref() else {
-            return false;
-        };
-        let elapsed = chrono::Duration::from_std(at.elapsed())
-            .unwrap_or(chrono::Duration::MAX);
-        status.now + elapsed >= status.expires_at
+        self.window().is_some_and(|w| w.lapsed(Utc::now()))
     }
 
     /// Wait for this poster's turn, in this process and across processes
-    pub(crate) async fn hold(&self) -> Result<PosterTurn<'_>, std::io::Error> {
+    pub(crate) async fn hold(&self) -> Result<PosterTurn<'_>, TurnRefused> {
         let guard = self.lock.lock().await;
         let file = match &self.lock_file {
             None => None,
-            Some(path) => Some(lock_file(path).await?),
+            Some((path, prompt)) => Some(lock_file(path, &**prompt).await?),
         };
         Ok(PosterTurn {
             _guard: guard,
@@ -500,8 +552,8 @@ impl PosterKey {
     }
 
     /// Where its lock file is, if it has one
-    pub fn lock_file(&self) -> Option<&std::path::Path> {
-        self.lock_file.as_deref()
+    pub fn lock_file(&self) -> Option<&Path> {
+        self.lock_file.as_ref().map(|(path, _)| path.as_path())
     }
 }
 
@@ -513,13 +565,31 @@ pub(crate) struct PosterTurn<'a> {
 }
 
 /// How often a lock file held by another process is tried again
-const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+const LOCK_RETRY: Duration = Duration::from_millis(50);
+
+/// How long a request waits for another process's turn before the person
+/// is told it waits
+#[cfg(not(test))]
+pub const TURN_NOTICE: Duration = Duration::from_secs(1);
+#[cfg(test)]
+pub const TURN_NOTICE: Duration = Duration::from_millis(100);
+
+/// How long a request waits for another process's turn before it is
+/// refused. A turn can last as long as a person takes over a PIN prompt or
+/// a touch in another terminal; five minutes is past any that is being
+/// answered
+#[cfg(not(test))]
+pub const TURN_DEADLINE: Duration = Duration::from_secs(300);
+#[cfg(test)]
+pub const TURN_DEADLINE: Duration = Duration::from_millis(600);
 
 /// `path` opened (made `0600` if new) and exclusively locked, waiting while
-/// another process holds it
+/// another process holds it: `prompt` told after [`TURN_NOTICE`], refused
+/// after [`TURN_DEADLINE`]
 async fn lock_file(
-    path: &std::path::Path,
-) -> Result<std::fs::File, std::io::Error> {
+    path: &Path,
+    prompt: &dyn PosterPrompt,
+) -> Result<std::fs::File, TurnRefused> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -527,14 +597,26 @@ async fn lock_file(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = options.open(path)?;
+    let file = options.open(path).map_err(TurnRefused::Io)?;
+    let started = tokio::time::Instant::now();
+    let mut told = false;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(std::fs::TryLockError::WouldBlock) => {
+                let waited = started.elapsed();
+                if waited >= TURN_DEADLINE {
+                    return Err(TurnRefused::Busy);
+                }
+                if waited >= TURN_NOTICE && !told {
+                    told = true;
+                    prompt.waiting_for_turn(path);
+                }
                 tokio::time::sleep(LOCK_RETRY).await;
             }
-            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(TurnRefused::Io(e));
+            }
         }
     }
 }
