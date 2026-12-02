@@ -398,13 +398,13 @@ impl SealRandomness {
     }
 
     /// Its nonce, which differs whenever the rest does
-    #[cfg(test)]
+    #[cfg(all(test, feature = "agora-client"))]
     pub(crate) fn xnonce(&self) -> [u8; XNONCE_LEN] {
         self.xnonce
     }
 
     /// Randomness fixed by `n`, distinct for each `n`
-    #[cfg(test)]
+    #[cfg(all(test, feature = "agora-client"))]
     pub(crate) fn fixed(n: u8) -> Self {
         let fill = |part: u8| [part.wrapping_add(n.wrapping_mul(4)); 32];
         Self {
