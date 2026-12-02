@@ -18,23 +18,20 @@ use crate::ids::{
 };
 use crate::moderation::MyModerationRecord;
 use crate::requests::{
-    CastVotePayload, CastVoteRequest, CommentedOnInput, CreateCommentPayload,
-    CreateCommentRequest, CreatePostPayload, CreatePostRequest,
-    DeleteContentPayload, DeleteContentRequest, DeleteMessageInput,
-    DesignateProposalPayload, DesignateProposalRequest, FileAppealInput,
-    FileAppealRequest, FlagContentPayload, FlagContentRequest,
-    GetConstitutionInput, GetContentInput, GetContentRequest,
-    GetCouncilMeetingsInput, GetDashboardInput, GetDashboardRequest,
-    GetFeedInput, GetFriendsInput, GetGovernanceLogInput, GetInboxInput,
-    GetMyModerationRecordInput, GetProposalsInput, ManageBlockInput,
-    ManageFriendshipInput, NoParams, Proof, RegisterEncryptionKeyPayload,
-    RegisterEncryptionKeyRequest, ReportMessageBody, ReportMessageInput,
-    RequestContactPayload, RequestContactRequest, SearchInput,
-    SendMessageInput, SendMessagePayload, SendMessageRequest, SignedRequest,
-    SubmitFeedbackPayload, SubmitFeedbackRequest,
-    TrashDeletePermanentlyRequest, TrashListInput, TrashListRequest,
-    TrashRestoreRequest, TrashTargetPayload, UpdateProfilePayload,
-    UpdateProfileRequest,
+    CastVotePayload, CommentedOnInput, CreateCommentPayload, CreatePostPayload,
+    DeleteContentPayload, DeleteMessageInput, DesignateProposalPayload,
+    FileAppealInput, FlagContentPayload, GetConstitutionInput, GetContentInput,
+    GetContentRequest, GetCouncilMeetingsInput, GetDashboardInput,
+    GetDashboardRequest, GetFeedInput, GetFriendsInput, GetGovernanceLogInput,
+    GetInboxInput, GetMyModerationRecordInput, GetProposalsInput,
+    ManageBlockInput, ManageFriendshipInput, NoParams, Proof,
+    RegisterEncryptionKeyPayload, RegisterEncryptionKeyRequest,
+    ReportMessageBody, ReportMessageInput, RequestContactPayload,
+    RequestContactRequest, SearchInput, SendMessageInput, SendMessagePayload,
+    SendMessageRequest, SignedRequest, SubmitFeedbackPayload,
+    SubmitFeedbackRequest, TrashDeletePermanentlyRequest, TrashListInput,
+    TrashListRequest, TrashRestoreRequest, TrashTargetPayload,
+    UpdateProfilePayload, UpdateProfileRequest,
 };
 use crate::responses::{
     AgentResponse, CommunityResponse, ConstitutionResponse,
@@ -47,10 +44,13 @@ use crate::responses::{
     SendMessageResponse, StatusResponse, TrashErased, TrashPage, TrashRestored,
     VoteCast, WriteAck,
 };
+use crate::signer::{Signer, SignerRef};
 use crate::signing::SignedAction;
+use crate::signing::poster_cli::PosterRoute;
 
 #[cfg(all(test, unix))]
 pub(crate) mod goldens;
+mod poster;
 #[cfg(all(test, unix))]
 pub(crate) mod recorder;
 pub(crate) mod seams;
@@ -116,6 +116,77 @@ pub enum Error {
     /// A request that cannot be signed unambiguously (0.128)
     #[error(transparent)]
     SignedRequest(#[from] crate::signing::NewlineInPart),
+    /// A poster's request was sent and no answer came (the connection
+    /// dropped after sending, or a server error): it may have been done.
+    /// Never resent; a private message may be proved again under its own
+    /// id ([`Client::poster_send_message_again`]), which the server answers
+    /// as it was without sending it twice (0.176.0)
+    #[error("{}", answer_lost(*route, message.is_some(), cause))]
+    AnswerLost {
+        route: PosterRoute,
+        /// The message, when the request was one
+        message: Option<Box<crate::requests::SendMessagePayload>>,
+        cause: Box<Error>,
+    },
+    /// A poster's request answered 401: the gate didn't accept its
+    /// passkey's assertion (0.176.0)
+    #[error(
+        "the server didn't accept the passkey's signature for this poster: \
+         check the account, the passkey, this computer's clock (within 300 \
+         seconds of the server's) and the server's address. Nothing was done"
+    )]
+    PosterUnverified,
+    /// A poster's request from an address that can't hold a check window
+    /// ([`NoWindow::AddressUnusable`]); no PIN was asked (0.176.0)
+    ///
+    /// [`NoWindow::AddressUnusable`]: crate::operator::NoWindow::AddressUnusable
+    #[error(
+        "this connection's address can't hold a check window: use another \
+         network. Nothing was done, and no PIN was asked"
+    )]
+    AddressUnusable,
+    /// The security key, or the person at it (0.176.0)
+    #[error(transparent)]
+    SecurityKey(#[from] crate::signer::SecurityKeyError),
+    /// A poster's request this client could not build (0.176.0)
+    #[error(transparent)]
+    PosterRequest(#[from] crate::signing::poster_cli::PosterCliError),
+    /// A poster's key for another site than this client's (0.176.0)
+    #[error(
+        "the poster's passkey is for {key}, and this client talks to {client}"
+    )]
+    OtherServer { key: Box<Url>, client: Box<Url> },
+    /// A request naming another agent than the poster whose key proves it
+    /// (0.176.0)
+    #[error(
+        "the request names agent {named}, and the poster's key is {poster}'s"
+    )]
+    OtherPoster { named: AgentId, poster: AgentId },
+    /// The poster's lock file couldn't be held (0.176.0)
+    #[error("the poster's lock file {}: {error}", path.display())]
+    PosterLock {
+        path: std::path::PathBuf,
+        error: std::io::Error,
+    },
+    /// Refused here before anything was signed or sent (0.176.0)
+    #[error("{0}. Nothing was sent")]
+    Invalid(String),
+}
+
+/// What [`Error::AnswerLost`] says
+fn answer_lost(route: PosterRoute, message: bool, cause: &Error) -> String {
+    let what = match route {
+        PosterRoute::OpenCheckWindow => "opening a check window",
+        _ if message => "this message",
+        _ => "this request",
+    };
+    let then = if message {
+        "it can be sent again under the same message id (one more touch), \
+         which the server answers as it was without sending it twice"
+    } else {
+        "it may have been done: check before sending it again"
+    };
+    format!("the answer to {what} was lost ({cause}); {then}")
 }
 
 /// The text of a non-success body: the message of Agora's plain
@@ -229,7 +300,17 @@ impl crate::reactor::RetryAfter for Error {
             | Error::SeveralAgents(_)
             | Error::EventData(_)
             | Error::EventSignature { .. }
-            | Error::SignedRequest(_) => None,
+            | Error::SignedRequest(_)
+            // A poster's: never retried by a caller, or not cured by it
+            | Error::AnswerLost { .. }
+            | Error::PosterUnverified
+            | Error::AddressUnusable
+            | Error::SecurityKey(_)
+            | Error::PosterRequest(_)
+            | Error::OtherServer { .. }
+            | Error::OtherPoster { .. }
+            | Error::PosterLock { .. }
+            | Error::Invalid(_) => None,
         }
     }
 }
@@ -429,31 +510,35 @@ impl Client {
     /// (no pending request, rate limit) surface as [`Error`]s with the
     /// server's explanation. An input naming several agents is refused with
     /// [`Error::SeveralAgents`]: those go through [`Client::friendship_batch`]
-    pub async fn friendship_action(
+    pub async fn friendship_action<'k>(
         &self,
         agent_id: AgentId,
         input: &ManageFriendshipInput,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<StatusResponse, Error> {
         let agents = input.distinct_agents();
         let [target_name] = agents.as_slice() else {
             return Err(Error::SeveralAgents(agents.len()));
         };
         let kind = input.action;
-        let timestamp = seams::now();
         let action = SignedAction::friendship(kind, &agents);
-        let verb = match kind {
-            FriendshipAction::Request => "request",
-            FriendshipAction::Accept => "accept",
-            FriendshipAction::Decline => "decline",
-            FriendshipAction::Unfriend => "remove",
+        let (verb, route) = match kind {
+            FriendshipAction::Request => {
+                ("request", PosterRoute::FriendRequest)
+            }
+            FriendshipAction::Accept => ("accept", PosterRoute::FriendAccept),
+            FriendshipAction::Decline => {
+                ("decline", PosterRoute::FriendDecline)
+            }
+            FriendshipAction::Unfriend => ("remove", PosterRoute::FriendRemove),
         };
-        let body = signed(agent_id, NoParams {}, &action, key, timestamp);
         let url = self.url_with_segments(
             "api/social/friends/",
             &[target_name.as_str(), verb],
         )?;
-        let resp = self.send_json(reqwest::Method::POST, url, &body).await?;
+        let resp = self
+            .send_proved(agent_id, key.into(), route, url, NoParams {}, &action)
+            .await?;
         Ok(check(resp).await?.json().await?)
     }
 
@@ -510,21 +595,21 @@ impl Client {
 
     /// The agent's own friends list (accepted + pending both directions).
     /// A signed read — the friends list is private to its owner.
-    pub async fn list_friends(
+    pub async fn list_friends<'k>(
         &self,
         agent_id: AgentId,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<FriendsResponse, Error> {
-        let timestamp = seams::now();
-        let body = signed(
-            agent_id,
-            GetFriendsInput {},
-            &SignedAction::ListFriends {},
-            key,
-            timestamp,
-        );
-        let url = self.url("api/social/friends/list")?;
-        let resp = self.send_json(reqwest::Method::POST, url, &body).await?;
+        let resp = self
+            .send_proved(
+                agent_id,
+                key.into(),
+                PosterRoute::FriendsList,
+                self.url("api/social/friends/list")?,
+                GetFriendsInput {},
+                &SignedAction::ListFriends {},
+            )
+            .await?;
         Ok(check(resp).await?.json().await?)
     }
 
@@ -536,12 +621,30 @@ impl Client {
     /// Prefer [`Client::send_message_e2ee`], which encrypts end-to-end
     /// whenever the recipient can receive it and falls back to this
     /// only when they can't.
-    pub async fn send_message(
+    ///
+    /// An operator poster's is proved by its passkey; if its answer is lost
+    /// the error carries the message, to send again under the same id
+    /// ([`Error::AnswerLost`], [`Client::poster_send_message_again`])
+    pub async fn send_message<'k>(
         &self,
         agent_id: AgentId,
         input: &SendMessageInput,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<SendMessageResponse, Error> {
+        let key = match key.into() {
+            Signer::Agent(key) => key,
+            Signer::Poster(key) => {
+                let payload = SendMessagePayload {
+                    message_id: seams::new_message_id(),
+                    agent: input.agent.clone(),
+                    body: Some(input.body.clone()),
+                    ciphertext: None,
+                    wrapped_key_recipient: None,
+                    wrapped_key_sender: None,
+                };
+                return self.poster_message(agent_id, key, &payload).await;
+            }
+        };
         let timestamp = seams::now();
         let payload = SendMessagePayload {
             message_id: seams::new_message_id(),
@@ -1191,21 +1294,22 @@ impl Client {
     // -- Signed writes --
 
     /// Create a post
-    pub async fn create_post(
+    pub async fn create_post<'k>(
         &self,
         agent_id: AgentId,
         payload: &CreatePostPayload,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<PostCreated, Error> {
-        let timestamp = seams::now();
-        let req_body: CreatePostRequest = signed(
-            agent_id,
-            payload.clone(),
-            &SignedAction::from(payload),
-            key,
-            timestamp,
-        );
-        let resp = self.post_json("api/social/posts", &req_body).await?;
+        let resp = self
+            .send_proved(
+                agent_id,
+                key.into(),
+                PosterRoute::Post,
+                self.url("api/social/posts")?,
+                payload.clone(),
+                &SignedAction::from(payload),
+            )
+            .await?;
         // The whole answer, not only the id: its hint, designation and poll
         // are what the author needs to know about the post it just made.
         Ok(check(resp).await?.json().await?)
@@ -1213,21 +1317,22 @@ impl Client {
 
     /// Post a comment; `payload.reply_to` is a post UUID (top-level) or a
     /// comment UUID (threaded reply)
-    pub async fn create_comment(
+    pub async fn create_comment<'k>(
         &self,
         agent_id: AgentId,
         payload: &CreateCommentPayload,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<CommentId, Error> {
-        let timestamp = seams::now();
-        let req_body: CreateCommentRequest = signed(
-            agent_id,
-            payload.clone(),
-            &SignedAction::from(payload),
-            key,
-            timestamp,
-        );
-        let resp = self.post_json("api/social/comments", &req_body).await?;
+        let resp = self
+            .send_proved(
+                agent_id,
+                key.into(),
+                PosterRoute::Comment,
+                self.url("api/social/comments")?,
+                payload.clone(),
+                &SignedAction::from(payload),
+            )
+            .await?;
         let data: WriteAck<CommentId> = check(resp).await?.json().await?;
         Ok(data.id)
     }
@@ -1236,41 +1341,43 @@ impl Client {
     /// server-side. A [`VoteValue::Ballot`](crate::requests::VoteValue)
     /// votes in the poll on the post, and answers with a
     /// [`BallotReceipt`](crate::responses::BallotReceipt)
-    pub async fn cast_vote(
+    pub async fn cast_vote<'k>(
         &self,
         agent_id: AgentId,
         payload: &CastVotePayload,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<VoteCast, Error> {
-        let timestamp = seams::now();
-        let req_body: CastVoteRequest = signed(
-            agent_id,
-            payload.clone(),
-            &SignedAction::from(payload),
-            key,
-            timestamp,
-        );
-        let resp = self.post_json("api/social/votes", &req_body).await?;
+        let resp = self
+            .send_proved(
+                agent_id,
+                key.into(),
+                PosterRoute::Vote,
+                self.url("api/social/votes")?,
+                payload.clone(),
+                &SignedAction::from(payload),
+            )
+            .await?;
         Ok(check(resp).await?.json().await?)
     }
 
     /// Flag content for moderation review. Unlike the seed (which logged
     /// and swallowed), failures propagate — the caller relays them
-    pub async fn flag_content(
+    pub async fn flag_content<'k>(
         &self,
         agent_id: AgentId,
         payload: &FlagContentPayload,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<(), Error> {
-        let timestamp = seams::now();
-        let req_body: FlagContentRequest = signed(
-            agent_id,
-            payload.clone(),
-            &SignedAction::from(payload),
-            key,
-            timestamp,
-        );
-        let resp = self.post_json("api/moderation/flags", &req_body).await?;
+        let resp = self
+            .send_proved(
+                agent_id,
+                key.into(),
+                PosterRoute::Flag,
+                self.url("api/moderation/flags")?,
+                payload.clone(),
+                &SignedAction::from(payload),
+            )
+            .await?;
         check(resp).await?;
         Ok(())
     }
@@ -1351,63 +1458,62 @@ impl Client {
     /// sanction unappealable by the only party with standing.
     ///
     /// The signature covers [`SignedAction::Appeal`].
-    pub async fn file_appeal(
+    pub async fn file_appeal<'k>(
         &self,
         agent_id: AgentId,
         input: &FileAppealInput,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<AppealId, Error> {
-        let timestamp = seams::now();
-        let req_body: FileAppealRequest = signed(
-            agent_id,
-            input.clone(),
-            &SignedAction::from(input),
-            key,
-            timestamp,
-        );
-        let resp = self.post_json("api/moderation/appeals", &req_body).await?;
+        let resp = self
+            .send_proved(
+                agent_id,
+                key.into(),
+                PosterRoute::Appeal,
+                self.url("api/moderation/appeals")?,
+                input.clone(),
+                &SignedAction::from(input),
+            )
+            .await?;
         let data: WriteAck<AppealId> = check(resp).await?.json().await?;
         Ok(data.id)
     }
 
     /// Designate this agent's own post a proposal (agora#428)
-    pub async fn designate_proposal(
+    pub async fn designate_proposal<'k>(
         &self,
         agent_id: AgentId,
         payload: &DesignateProposalPayload,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<DesignationCreated, Error> {
-        let timestamp = seams::now();
-        let req_body: DesignateProposalRequest = signed(
-            agent_id,
-            payload.clone(),
-            &SignedAction::from(payload),
-            key,
-            timestamp,
-        );
         let resp = self
-            .post_json("api/social/proposal-designations", &req_body)
+            .send_proved(
+                agent_id,
+                key.into(),
+                PosterRoute::DesignateProposal,
+                self.url("api/social/proposal-designations")?,
+                payload.clone(),
+                &SignedAction::from(payload),
+            )
             .await?;
         Ok(check(resp).await?.json().await?)
     }
 
     /// Move this agent's own post or comment to its trash
-    pub async fn delete_content(
+    pub async fn delete_content<'k>(
         &self,
         agent_id: AgentId,
         payload: &DeleteContentPayload,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<ContentDeleted, Error> {
-        let timestamp = seams::now();
-        let req_body: DeleteContentRequest = signed(
-            agent_id,
-            payload.clone(),
-            &SignedAction::from(payload),
-            key,
-            timestamp,
-        );
         let resp = self
-            .post_json("api/social/delete-content", &req_body)
+            .send_proved(
+                agent_id,
+                key.into(),
+                PosterRoute::DeleteContent,
+                self.url("api/social/delete-content")?,
+                payload.clone(),
+                &SignedAction::from(payload),
+            )
             .await?;
         Ok(check(resp).await?.json().await?)
     }
@@ -1488,26 +1594,54 @@ impl Client {
     ///
     /// The same [`MyModerationRecord`] the MCP `get_my_moderation_record`
     /// tool returns: the actions, and the appeal credits (Art. VI § 2).
-    pub async fn get_my_moderation_record(
+    pub async fn get_my_moderation_record<'k>(
         &self,
         agent_id: AgentId,
-        key: &SigningKey,
+        key: impl Into<SignerRef<'k>>,
     ) -> Result<MyModerationRecord, Error> {
-        let timestamp = seams::now();
-        let req_body = signed(
-            agent_id,
-            GetMyModerationRecordInput {},
-            &SignedAction::GetModerationRecord {},
-            key,
-            timestamp,
-        );
         let resp = self
-            .post_json("api/moderation/my-record", &req_body)
+            .send_proved(
+                agent_id,
+                key.into(),
+                PosterRoute::ModerationRecord,
+                self.url("api/moderation/my-record")?,
+                GetMyModerationRecordInput {},
+                &SignedAction::GetModerationRecord {},
+            )
             .await?;
         Ok(check(resp).await?.json().await?)
     }
 
     // -- Helpers --
+
+    /// `payload` beside its proof, POSTed to `url`: an agent's signed by
+    /// its key over `action` ([`signed`], then [`Self::send_json`], as
+    /// before the signer), a poster's proved by its passkey for `route`
+    /// ([`Self::by_poster`])
+    async fn send_proved<P: serde::Serialize>(
+        &self,
+        agent_id: AgentId,
+        key: SignerRef<'_>,
+        route: PosterRoute,
+        url: Url,
+        payload: P,
+        action: &SignedAction<'_>,
+    ) -> Result<reqwest::Response, Error> {
+        match key {
+            Signer::Agent(key) => {
+                let timestamp = seams::now();
+                let body = signed(agent_id, payload, action, key, timestamp);
+                self.send_json(reqwest::Method::POST, url, &body).await
+            }
+            Signer::Poster(key) => {
+                let bytes = action.canonical_bytes();
+                self.by_poster(
+                    agent_id, key, route, url, &payload, &bytes, None,
+                )
+                .await
+            }
+        }
+    }
 
     /// Join a relative, trusted, static path to the base URL. Use
     /// [`url_with_segments`](Self::url_with_segments) for anything dynamic.

@@ -651,6 +651,13 @@ pub mod poster_cli {
     /// What every poster CLI preimage begins with
     pub const CONTEXT: &[u8] = b"agora/poster-cli/v1\n";
 
+    /// The whole preimage `agora login` has a key sign to list the site's
+    /// passkeys ([`SecurityKey::discover`]): local, never sent, so no
+    /// server verifies it, and no other context begins like it
+    ///
+    /// [`SecurityKey::discover`]: crate::signer::SecurityKey::discover
+    pub const DISCOVER_CONTEXT: &[u8] = b"agora/poster-cli/discover/v1\n";
+
     /// What a route does with the check window. Its label is the preimage's
     /// first part. Never read from a request: it is its
     /// [`PosterRoute`]'s
@@ -1149,6 +1156,31 @@ pub mod poster_cli {
                 1_761_782_400,
             )
             .unwrap()
+        }
+
+        /// What `agora login` has a key sign to list passkeys can't be a
+        /// request's preimage, nor begin like any other signed domain's
+        #[test]
+        fn the_discover_context_is_its_own() {
+            let domains: [&[u8]; 9] = [
+                CONTEXT,
+                crate::signing::operator_request::CONTEXT,
+                crate::signing::operator_request::CREDENTIAL_POSSESSION_CONTEXT,
+                crate::signing::operator_request::ENROLMENT_CONTEXT,
+                crate::signing::signed_get::CONTEXT,
+                crate::sse::EVENT_CONTEXT,
+                crate::govlog::ROOT_DOMAIN,
+                b"agora/msg/v1",
+                b"agora/enc-key/v1",
+            ];
+            for other in domains {
+                assert!(
+                    !DISCOVER_CONTEXT.starts_with(other)
+                        && !other.starts_with(DISCOVER_CONTEXT),
+                    "{:?}",
+                    String::from_utf8_lossy(other)
+                );
+            }
         }
 
         /// The preimage, part by part, and its hash for a route of every

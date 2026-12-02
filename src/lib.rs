@@ -76,6 +76,8 @@ pub(crate) mod schemars_helpers;
 pub mod secrets;
 pub mod serde_forgiving;
 pub(crate) mod serde_helpers;
+#[cfg(feature = "agora-client")]
+pub mod signer;
 pub mod signing;
 pub mod sse;
 pub mod state;

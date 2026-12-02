@@ -517,6 +517,30 @@ const CASES: &[&str] = &[
     "rotate_key",
 ];
 
+/// An operator poster's cases, each with a golden in
+/// `src/client/poster_goldens/` (`poster_goldens`): its own methods, then
+/// each method of a route its command line covers, sent with its
+/// `PosterKey`. The open is first: the rest are sent inside its window
+// Read by the poster goldens (feature `p256`) and the scan
+#[cfg_attr(not(feature = "p256"), allow(dead_code))]
+pub(crate) const POSTER_CASES: &[&str] = &[
+    "poster_open_window",
+    "poster_inbox",
+    "poster_mark_read",
+    "poster_send_message_again",
+    "list_friends",
+    "get_my_moderation_record",
+    "create_post",
+    "create_comment",
+    "cast_vote",
+    "flag_content",
+    "file_appeal",
+    "designate_proposal",
+    "delete_content",
+    "friendship_action",
+    "send_message",
+];
+
 /// Run case `name` on `client`: the method, with fixed arguments
 async fn run(name: &str, client: &Client) -> Result<(), Error> {
     let id = agent_id();
@@ -944,12 +968,41 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
             "get_rotations",
         ],
     ),
+    // An agent's arm: the methods that send through it for a poster are
+    // in `POSTER_COVERED_THROUGH` too
+    (
+        "send_proved",
+        &["create_post", "list_friends", "friendship_action"],
+    ),
+];
+
+/// The functions only a poster's requests go through, each with poster
+/// cases ([`POSTER_CASES`]) that send through it
+#[cfg(feature = "sealed-state-types")]
+const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
+    (
+        "by_poster",
+        &[
+            "poster_inbox",
+            "create_post",
+            "friendship_action",
+            "send_message",
+        ],
+    ),
+    ("prove", &["poster_open_window", "create_post"]),
+    ("open_window", &["poster_open_window"]),
+    ("poster_ready", &["poster_open_window", "create_post"]),
+    ("hold", &["poster_open_window", "create_post"]),
+    (
+        "poster_message",
+        &["send_message", "poster_send_message_again"],
+    ),
 ];
 
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 52;
+const SIGNING_FNS: usize = 63;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;
@@ -993,7 +1046,8 @@ fn calls_a_signer(body: &str) -> bool {
 /// `dir` (`src/client/`), found by reading it, but the test-only ones
 fn client_sources(dir: &std::path::Path) -> Vec<(PathBuf, String)> {
     /// Test code, which names keys in its own fixtures
-    const TEST_ONLY: &[&str] = &["goldens.rs", "recorder.rs"];
+    const TEST_ONLY: &[&str] =
+        &["goldens.rs", "recorder.rs", "poster_goldens.rs"];
     let mut files = vec![dir.with_extension("rs")];
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
@@ -1143,6 +1197,8 @@ fn expected_signing_fns() -> std::collections::BTreeSet<String> {
                 .map_or(*case, |(_, method)| *method)
         })
         .chain(COVERED_THROUGH.iter().map(|(f, _)| *f))
+        .chain(POSTER_CASES.iter().copied())
+        .chain(POSTER_COVERED_THROUGH.iter().map(|(f, _)| *f))
         .map(str::to_owned)
         .collect()
 }
@@ -1186,6 +1242,14 @@ fn every_signing_method_has_a_golden() {
     for (helper, cases) in COVERED_THROUGH {
         for case in *cases {
             assert!(CASES.contains(case), "{helper}: no case {case}");
+        }
+    }
+    for (helper, cases) in POSTER_COVERED_THROUGH {
+        for case in *cases {
+            assert!(
+                POSTER_CASES.contains(case),
+                "{helper}: no poster case {case}"
+            );
         }
     }
 

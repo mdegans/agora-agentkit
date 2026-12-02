@@ -466,7 +466,9 @@ pub struct RequestContactPayload {
 ///   and `wrapped_key_sender` carry the [`crate::envelope`] blobs in
 ///   hex. Canonical shape is `{action, message_id, agent, ciphertext,
 ///   wrapped_key_recipient, wrapped_key_sender}`.
-#[derive(Debug, Serialize, Deserialize, garde::Validate)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, garde::Validate,
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[garde(allow_unvalidated)]
