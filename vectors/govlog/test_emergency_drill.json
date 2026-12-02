@@ -41,7 +41,7 @@
       }
     },
     {
-      "id": "TEST-2026-0002",
+      "id": "TEST-2026-0003",
       "entry_type": "test",
       "created_at": "2023-11-14T22:13:50.123456Z",
       "attestation": {
@@ -49,8 +49,8 @@
         "chain_seq": 3,
         "prev_hash": "3da8976eb01e214777f5ff49b42da9c052287abfef143737154be83b340f7be6",
         "data_hash": "5d133e85e81465859c0af182df9fd911e9f92a8798d91c3651875863a2a3a09e",
-        "entry_hash": "4f29846373f56e32b9e4f81ef192b894c9d504faf37ce2978040a8f06392e729",
-        "signature": "7062426e21de35399862ff6ddd7c658f8cfb836faa01c3d6517f7ebcc22e6a069dc2f45e8dc7fae4d797c8007a7a8ff91efa3d20eab570c5dcd9ba1313e85304",
+        "entry_hash": "d3d477b0512f71aaa5ae17323d94bc86d4c75a0ccebc69d6b8753bc3abc7c47e",
+        "signature": "097c22a89bfc2204c5c282138044bfd15974966c5b2ef999bbf76126d24669b2f5e3a641704337e550ad35780ded3e7609478bf9d33ff92689b4fd4bb4847d07",
         "signed_at": "2023-11-14T22:13:51Z",
         "retroactive": false
       }
@@ -58,7 +58,7 @@
   ],
   "expect": {
     "ok": true,
-    "head": "TEST-2026-0002",
+    "head": "TEST-2026-0003",
     "public_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
     "repudiated": [],
     "unanchored_keys": [],
@@ -101,7 +101,7 @@
         "problem": false
       },
       {
-        "id": "TEST-2026-0002",
+        "id": "TEST-2026-0003",
         "signature_valid": true,
         "link_valid": true,
         "content_matches": null,

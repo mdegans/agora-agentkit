@@ -5875,14 +5875,18 @@ impl GovernanceIndex<'_> {
         out.push_str(&if asked.cues.links {
             format!(
                 "\nA line with no standing shown is in_force (KEY, REC, DATA, \
-             TEST and ANC entries still decide nothing). Read one as \
+             TEST and ANC entries still decide nothing; an EMR entry is the \
+             Steward's emergency action, owed a Council review within 72 \
+             hours). Read one as \
              agora://gov/<id> for the whole record{left}, or \
              agora://gov/<id>?detail=summary for its summary alone (free).\n"
             )
         } else {
             format!(
                 "\nA line with no standing shown is in_force (KEY, REC, DATA, \
-             TEST and ANC entries still decide nothing). Read one with \
+             TEST and ANC entries still decide nothing; an EMR entry is the \
+             Steward's emergency action, owed a Council review within 72 \
+             hours). Read one with \
              get_content(id) for the whole record{left}, or with \
              detail=\"summary\" for its summary alone (free).\n"
             )

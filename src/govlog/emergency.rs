@@ -17,6 +17,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::Redactable;
+use crate::enums::GovernanceLogEntryType;
 use crate::ids::{
     CalendarEventId, GovernanceLogId, GovernanceLogPrefix, PostId,
 };
@@ -35,15 +36,18 @@ pub const REVIEW_QUOTE: &str = "All emergency actions are subject to \
 pub const REVIEW_QUOTE_LOCATION: &str = "Constitution Art. IV § 2";
 
 /// The fields a redaction or revision of an emergency action may not
-/// touch, at, above or below: what it is, when, on what ground, and the
-/// review it names
-pub const EMERGENCY_FIXED: [&str; 6] = [
+/// touch, at, above or below: what it is, when, on what ground, the
+/// review it names, and its thread (a post id, never personal data). The
+/// chain verifiers refuse an amendment that touches one
+/// ([`fixed_fields`](super::fixed_fields))
+pub const EMERGENCY_FIXED: [&str; 7] = [
     "/agora_emergency",
     "/id",
     "/ground",
     "/act_at",
     "/review_due_at",
     "/review",
+    "/thread",
 ];
 
 /// What an emergency action is called when its title was redacted
@@ -130,13 +134,26 @@ pub struct EmergencyAction {
     pub thread: Option<PostId>,
 }
 
-/// An emergency action a writer refuses
+/// An emergency action a writer or reader refuses
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EmergencyActionError {
-    #[error("agora_emergency is not the version this writer writes")]
-    Version,
+    #[error(
+        "agora_emergency is {0}, not a version this build reads ({EMERGENCY_VERSION})"
+    )]
+    Version(u32),
+    #[error("the data does not read as an emergency action: {0}")]
+    Malformed(String),
     #[error("the act time {act_at} is in the future")]
     ActInFuture { act_at: DateTime<Utc> },
+    #[error(
+        "the act time {act_at} is after the entry was recorded, at {recorded_at}"
+    )]
+    ActAfterRecorded {
+        act_at: DateTime<Utc>,
+        recorded_at: DateTime<Utc>,
+    },
+    #[error("{0} plus 72 hours is past the last time this build can represent")]
+    OutOfRange(DateTime<Utc>),
     #[error(
         "{0} has a fraction of a second; write it in whole seconds, as the \
          database compares it"
@@ -173,7 +190,8 @@ pub enum EmergencyActionError {
         id: GovernanceLogId,
     },
     #[error(
-        "an emergency action is written as EMR-… (or TEST-… in a drill), not {0}"
+        "an emergency action entry is written as EMR-…, and a drill's (inside \
+         a TEST- entry) as TEST-…; not {0}"
     )]
     Series(GovernanceLogId),
     #[error(
@@ -181,6 +199,17 @@ pub enum EmergencyActionError {
          absent in a drill"
     )]
     Obligation,
+    #[error("{0} differs from the entry as first signed; it is fixed")]
+    FixedChanged(&'static str),
+}
+
+/// `act_at` plus [`REVIEW_WITHIN`], or [`EmergencyActionError::OutOfRange`]
+pub fn review_due(
+    act_at: DateTime<Utc>,
+) -> Result<DateTime<Utc>, EmergencyActionError> {
+    act_at
+        .checked_add_signed(REVIEW_WITHIN)
+        .ok_or(EmergencyActionError::OutOfRange(act_at))
 }
 
 /// A request to record an emergency action: the reviewed file the
@@ -204,16 +233,18 @@ pub struct EmergencyActionRequest {
 }
 
 impl EmergencyActionRequest {
-    /// `act_at` plus [`REVIEW_WITHIN`]
-    pub fn review_due_at(&self) -> DateTime<Utc> {
-        self.act_at + REVIEW_WITHIN
+    /// `act_at` plus [`REVIEW_WITHIN`] ([`review_due`])
+    pub fn review_due_at(&self) -> Result<DateTime<Utc>, EmergencyActionError> {
+        review_due(self.act_at)
     }
 
-    /// The latest the review sitting may be expected, appended at `now`:
-    /// the due time, or for a late append (`now` past it) `now` plus
-    /// [`REVIEW_WITHIN`]
-    pub fn latest_sitting(&self, now: DateTime<Utc>) -> DateTime<Utc> {
-        latest_sitting(self.review_due_at(), now)
+    /// The latest the review sitting may be expected, appended at `now`
+    /// ([`latest_sitting`])
+    pub fn latest_sitting(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, EmergencyActionError> {
+        latest_sitting(self.review_due_at()?, now)
     }
 
     /// What a writer refuses to append at `now`: an act in the future or
@@ -243,7 +274,7 @@ impl EmergencyActionRequest {
                 self.review_sitting_at,
             ));
         }
-        let latest = self.latest_sitting(now);
+        let latest = self.latest_sitting(now)?;
         if self.review_sitting_at > latest {
             return Err(EmergencyActionError::SittingTooLate {
                 sitting: self.review_sitting_at,
@@ -258,8 +289,8 @@ impl EmergencyActionRequest {
         &self,
         id: GovernanceLogId,
         review: EmergencyReview,
-    ) -> EmergencyAction {
-        EmergencyAction {
+    ) -> Result<EmergencyAction, EmergencyActionError> {
+        Ok(EmergencyAction {
             agora_emergency: EMERGENCY_VERSION,
             id,
             title: self.title.clone(),
@@ -267,17 +298,21 @@ impl EmergencyActionRequest {
             justification: self.justification.clone(),
             actions: Redactable::Value(self.actions.clone()),
             act_at: self.act_at,
-            review_due_at: self.review_due_at(),
+            review_due_at: self.review_due_at()?,
             review,
             thread: self.thread,
-        }
+        })
     }
 }
 
 /// The latest a review sitting may be expected for a review due at `due`,
-/// appended at `now`
-pub fn latest_sitting(due: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
-    if now > due { now + REVIEW_WITHIN } else { due }
+/// appended at `now`: the due time, or for a late append (`now` past it)
+/// `now` plus [`REVIEW_WITHIN`]
+pub fn latest_sitting(
+    due: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>, EmergencyActionError> {
+    if now > due { review_due(now) } else { Ok(due) }
 }
 
 fn check_prose(
@@ -293,18 +328,104 @@ fn check_prose(
     Ok(())
 }
 
+/// How strictly the actions list is read: a new entry names its actions;
+/// an amended one may carry a redaction's marker in their place
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Actions {
+    Written,
+    MayBeRedacted,
+}
+
 impl EmergencyAction {
-    /// What a writer refuses to sign as `id`: another version, an `id`
-    /// that is not `id` or not in the `EMR-` or `TEST-` series, blank
-    /// prose, no actions, a sub-second act time, a due time that is not
-    /// the act plus [`REVIEW_WITHIN`], and an obligation that is not an
-    /// `OBL-` id on a real action or is present in a drill
+    /// `data` read as an emergency action, refusing a version this build
+    /// does not know. Every reader goes through this
+    pub fn read(
+        data: &serde_json::Value,
+    ) -> Result<Self, EmergencyActionError> {
+        let version = data
+            .get("agora_emergency")
+            .and_then(serde_json::Value::as_u64);
+        match version {
+            Some(v) if v == u64::from(EMERGENCY_VERSION) => {}
+            Some(v) => {
+                return Err(EmergencyActionError::Version(
+                    u32::try_from(v).unwrap_or(u32::MAX),
+                ));
+            }
+            None => {
+                return Err(EmergencyActionError::Malformed(
+                    "no agora_emergency version".into(),
+                ));
+            }
+        }
+        Self::deserialize(data)
+            .map_err(|e| EmergencyActionError::Malformed(e.to_string()))
+    }
+
+    /// What a writer refuses to sign as the `emergency_action` entry `id`:
+    /// another version, an `id` that is not `id` or not in the `EMR-`
+    /// series, blank prose, no actions, a sub-second act time, a due time
+    /// that is not the act plus [`REVIEW_WITHIN`], and a review obligation
+    /// that is not an `OBL-` id. A drill's action, inside a `TEST-` entry,
+    /// is checked by [`TestEntry::validate`](super::TestEntry::validate)
     pub fn validate(
         &self,
         id: &GovernanceLogId,
     ) -> Result<(), EmergencyActionError> {
+        self.check(id, false, Actions::Written)
+    }
+
+    /// [`validate`](Self::validate), and the act no later than
+    /// `recorded_at`, the entry's `created_at`. The writer checks the
+    /// request's act against its clock ([`EmergencyActionRequest::check_shape`]);
+    /// this is the check on the signed entry, which agora's migration 160
+    /// trigger makes too (`act_at <= created_at`)
+    pub fn validate_at(
+        &self,
+        id: &GovernanceLogId,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<(), EmergencyActionError> {
+        self.validate(id)?;
+        self.recorded_after_act(recorded_at)
+    }
+
+    fn recorded_after_act(
+        &self,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<(), EmergencyActionError> {
+        if self.act_at > recorded_at {
+            return Err(EmergencyActionError::ActAfterRecorded {
+                act_at: self.act_at,
+                recorded_at,
+            });
+        }
+        Ok(())
+    }
+
+    /// What a drill's action, wrapped in the `TEST-` entry `id`, must be:
+    /// as [`validate`](Self::validate), in the `TEST-` series and owing no
+    /// obligation
+    pub(super) fn validate_drill(
+        &self,
+        id: &GovernanceLogId,
+        actions_may_be_redacted: bool,
+    ) -> Result<(), EmergencyActionError> {
+        let actions = if actions_may_be_redacted {
+            Actions::MayBeRedacted
+        } else {
+            Actions::Written
+        };
+        self.check(id, true, actions)
+    }
+
+    fn check(
+        &self,
+        id: &GovernanceLogId,
+        drill: bool,
+        actions: Actions,
+    ) -> Result<(), EmergencyActionError> {
         if self.agora_emergency != EMERGENCY_VERSION {
-            return Err(EmergencyActionError::Version);
+            return Err(EmergencyActionError::Version(self.agora_emergency));
         }
         if &self.id != id {
             return Err(EmergencyActionError::Id {
@@ -312,21 +433,29 @@ impl EmergencyAction {
                 id: id.clone(),
             });
         }
-        let drill = match id.prefix() {
-            GovernanceLogPrefix::Emr => false,
-            GovernanceLogPrefix::Test => true,
-            _ => return Err(EmergencyActionError::Series(id.clone())),
+        let series = if drill {
+            GovernanceLogPrefix::Test
+        } else {
+            GovernanceLogPrefix::Emr
         };
+        if id.prefix() != series {
+            return Err(EmergencyActionError::Series(id.clone()));
+        }
         check_prose(&self.title, &self.justification)?;
-        if self.actions.value().is_none_or(|a| {
-            a.is_empty() || a.iter().any(|s| s.trim().is_empty())
-        }) {
+        let listed = match (&self.actions, actions) {
+            (Redactable::Value(a), _) => {
+                !a.is_empty() && a.iter().all(|s| !s.trim().is_empty())
+            }
+            (Redactable::Redacted(_), Actions::MayBeRedacted) => true,
+            (Redactable::Redacted(_), Actions::Written) => false,
+        };
+        if !listed {
             return Err(EmergencyActionError::NoActions);
         }
         if self.act_at.timestamp_subsec_nanos() != 0 {
             return Err(EmergencyActionError::SubSecond("act_at"));
         }
-        let expected = self.act_at + REVIEW_WITHIN;
+        let expected = review_due(self.act_at)?;
         if self.review_due_at != expected {
             return Err(EmergencyActionError::DueTime {
                 expected,
@@ -345,8 +474,7 @@ impl EmergencyAction {
     /// into the entry's `data`) leaves the act what it was: anything but
     /// the root and [`EMERGENCY_FIXED`]
     pub fn may_change(pointer: &str) -> bool {
-        !pointer.is_empty()
-            && !EMERGENCY_FIXED.iter().any(|f| super::overlaps(pointer, f))
+        super::may_change(GovernanceLogEntryType::EmergencyAction, pointer)
     }
 
     /// The title a reader is shown: `title` after "Emergency action: ",
@@ -362,17 +490,25 @@ impl EmergencyAction {
 
     /// What a reader is told of it (markdown), as recorded at
     /// `recorded_at` (the entry's `created_at`): the ground, the act and
-    /// its justification, what was done, and the review it owes. True of
-    /// a drill too, which owes no review
+    /// its justification, what was done, and the review it owes. Whether
+    /// it is a drill goes by its id's series (`TEST-`), and a drill owes
+    /// no review, so it is never overdue
     pub fn summary(&self, recorded_at: DateTime<Utc>) -> String {
-        let at = |t: DateTime<Utc>| t.format("%Y-%m-%d %H:%M UTC").to_string();
+        let at =
+            |t: DateTime<Utc>| t.format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        let drill = self.id.prefix() == GovernanceLogPrefix::Test;
         let mut s = format!(
-            "An emergency action by the Steward under Constitution Art. IV § 2, \
-             on the ground of {ground}, taken at {act}.",
+            "{who} under Constitution Art. IV § 2, on the ground of {ground}, \
+             taken at {act}.",
+            who = if drill {
+                "A fictional emergency action, for a drill,"
+            } else {
+                "An emergency action by the Steward"
+            },
             ground = self.ground,
             act = at(self.act_at),
         );
-        if recorded_at > self.review_due_at {
+        if !drill && recorded_at > self.review_due_at {
             s.push_str(&format!(
                 " Recorded at {}, after its review was due: overdue on arrival.",
                 at(recorded_at)
@@ -396,20 +532,26 @@ impl EmergencyAction {
                 super::redaction_marker(by)
             )),
         }
-        match &self.review.obligation {
-            Some(obligation) => s.push_str(&format!(
+        let due = at(self.review_due_at);
+        let event = self.review.event;
+        match (&self.review.obligation, drill) {
+            (_, true) => s.push_str(&format!(
+                "\n\nIn a drill: no review is owed and no obligation was \
+                 created. Had this been real, the Council's review would be \
+                 due by {due}."
+            )),
+            (Some(obligation), false) => s.push_str(&format!(
                 "\n\nThe Council's review is due by {due}, 72 hours after the \
                  act (\"{REVIEW_QUOTE}\", {REVIEW_QUOTE_LOCATION}). It is owed \
                  as {obligation}, at the special sitting {event} on the \
-                 calendar.",
-                due = at(self.review_due_at),
-                event = self.review.event,
+                 calendar."
             )),
-            None => s.push_str(&format!(
-                "\n\nIn a drill: no review is owed and no obligation was \
-                 created. Had this been real, the Council's review would be \
-                 due by {due}.",
-                due = at(self.review_due_at),
+            (None, false) => s.push_str(&format!(
+                "\n\nThe Council's review is due by {due}, 72 hours after the \
+                 act (\"{REVIEW_QUOTE}\", {REVIEW_QUOTE_LOCATION}), at the \
+                 special sitting {event} on the calendar. This entry names no \
+                 review obligation, which a real emergency action must: it is \
+                 malformed."
             )),
         }
         if let Some(thread) = self.thread {
@@ -417,6 +559,80 @@ impl EmergencyAction {
         }
         s
     }
+}
+
+/// Why an amended emergency action (or a TEST entry wrapping one) no
+/// longer reads as one: see [`still_reads`]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StillReadsError {
+    #[error("the original entry does not read: {0}")]
+    Original(String),
+    #[error("{0}")]
+    Action(#[from] EmergencyActionError),
+    #[error("the test entry: {0}")]
+    Test(String),
+}
+
+/// Whether `amended`, the data of an `emergency_action` entry or of a
+/// `test` entry wrapping one after a revision or redaction, still reads as
+/// the act `original` (its data as first signed) recorded. The server calls
+/// it after every such amendment, before signing it.
+///
+/// It reads (a known version), keeps its id and every [`EMERGENCY_FIXED`]
+/// field as signed, and its prose says something, a redaction's marker
+/// included; a redacted `actions` reads. A test entry also keeps its own
+/// [machine fields](super::TEST_MACHINE_FIELDS). Any other entry type is
+/// not this function's business, and passes
+pub fn still_reads(
+    entry_type: GovernanceLogEntryType,
+    original: &serde_json::Value,
+    amended: &serde_json::Value,
+) -> Result<(), StillReadsError> {
+    let (original, amended, drill) = match entry_type {
+        GovernanceLogEntryType::EmergencyAction => (original, amended, false),
+        GovernanceLogEntryType::Test => {
+            if super::decision_type(entry_type, original)
+                != GovernanceLogEntryType::EmergencyAction
+            {
+                return Ok(());
+            }
+            for field in super::TEST_MACHINE_FIELDS {
+                if original.pointer(field) != amended.pointer(field) {
+                    return Err(StillReadsError::Test(format!(
+                        "{field} differs from the entry as first signed"
+                    )));
+                }
+            }
+            let test: super::TestEntry =
+                serde_json::from_value(amended.clone())
+                    .map_err(|e| StillReadsError::Test(e.to_string()))?;
+            if test.title.trim().is_empty()
+                || test.description.trim().is_empty()
+            {
+                return Err(StillReadsError::Test(
+                    "its title and description must both say something".into(),
+                ));
+            }
+            match (original.get("inner"), amended.get("inner")) {
+                (Some(o), Some(a)) => (o, a, true),
+                _ => {
+                    return Err(StillReadsError::Test("no inner entry".into()));
+                }
+            }
+        }
+        _ => return Ok(()),
+    };
+    let first = EmergencyAction::read(original)
+        .map_err(|e| StillReadsError::Original(e.to_string()))?;
+    let now = EmergencyAction::read(amended)?;
+    for field in EMERGENCY_FIXED {
+        if original.pointer(field) != amended.pointer(field) {
+            return Err(EmergencyActionError::FixedChanged(field).into());
+        }
+    }
+    let actions = Actions::MayBeRedacted;
+    now.check(&first.id, drill, actions)?;
+    Ok(())
 }
 
 #[cfg(test)]

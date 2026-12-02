@@ -1,11 +1,12 @@
-use chrono::TimeZone;
+use chrono::{TimeZone, Timelike};
 use serde_json::json;
 
 use super::*;
 use crate::enums::GovernanceLogEntryType;
 use crate::govlog::{
-    AmendmentDraft, TEST_LABEL, TestEntry, TestEntryError, fixed_field_touched,
-    json_patch, may_change,
+    AmendmentDraft, Blind, RedactError, ReviseError, Sha256Hex, TEST_FIXED,
+    TEST_LABEL, TestEntry, TestEntryError, fixed_field_touched, fixed_fields,
+    json_patch, may_change, redaction_marker,
 };
 
 pub(crate) fn emr(n: u32) -> GovernanceLogId {
@@ -47,24 +48,28 @@ pub(crate) fn request() -> EmergencyActionRequest {
 
 /// A real action, `EMR-2026-0001`, owing `OBL-2026-0051`
 pub(crate) fn action() -> EmergencyAction {
-    request().action(
-        emr(1),
-        EmergencyReview {
-            obligation: Some(obl(51)),
-            event: event(),
-        },
-    )
+    request()
+        .action(
+            emr(1),
+            EmergencyReview {
+                obligation: Some(obl(51)),
+                event: event(),
+            },
+        )
+        .unwrap()
 }
 
 /// The same act as a drill under `TEST-2026-0003`, owing nothing
 pub(crate) fn drill() -> EmergencyAction {
-    request().action(
-        test_id(),
-        EmergencyReview {
-            obligation: None,
-            event: event(),
-        },
-    )
+    request()
+        .action(
+            test_id(),
+            EmergencyReview {
+                obligation: None,
+                event: event(),
+            },
+        )
+        .unwrap()
 }
 
 #[test]
@@ -92,7 +97,7 @@ fn the_signed_shape() {
     // A drill names its obligation as null, not by leaving it out
     let d = serde_json::to_value(drill()).unwrap();
     assert_eq!(d["review"]["obligation"], json!(null));
-    drill().validate(&test_id()).unwrap();
+    wrapper().validate(&test_id()).unwrap();
 }
 
 #[test]
@@ -144,7 +149,7 @@ fn a_request_is_refused_as_the_plan_says() {
     let mut r = request();
     r.review_sitting_at = late + REVIEW_WITHIN;
     r.check_shape(late).unwrap();
-    assert_eq!(r.latest_sitting(late), late + REVIEW_WITHIN);
+    assert_eq!(r.latest_sitting(late), Ok(late + REVIEW_WITHIN));
     assert_eq!(
         refused(
             &|r| r.review_sitting_at =
@@ -167,7 +172,7 @@ fn a_writer_refuses_data_that_is_not_an_emergency_action() {
         a.validate(id).unwrap_err()
     };
     let id = emr(1);
-    assert_eq!(refused(&|a| a.agora_emergency = 2, &id), Version);
+    assert_eq!(refused(&|a| a.agora_emergency = 2, &id), Version(2));
     assert_eq!(
         refused(&|_| {}, &emr(2)),
         Id {
@@ -177,6 +182,13 @@ fn a_writer_refuses_data_that_is_not_an_emergency_action() {
     );
     let gov: GovernanceLogId = "GOV-2026-0023".parse().unwrap();
     assert_eq!(refused(&|a| a.id = gov.clone(), &gov), Series(gov.clone()));
+    // A bare entry under a TEST- id is refused: a drill is only ever the
+    // inner of a TEST entry, checked by TestEntry::validate
+    assert_eq!(
+        refused(&|a| a.id = test_id(), &test_id()),
+        Series(test_id())
+    );
+    assert_eq!(drill().validate(&test_id()), Err(Series(test_id())));
     assert_eq!(
         refused(&|a| a.review_due_at += Duration::hours(1), &id),
         DueTime {
@@ -197,15 +209,86 @@ fn a_writer_refuses_data_that_is_not_an_emergency_action() {
         refused(&|a| a.actions = Redactable::Redacted(amd()), &id),
         NoActions
     );
-    // The review's obligation: an OBL- id on a real action, none in a drill
+    // The review's obligation: an OBL- id on a real action
     assert_eq!(refused(&|a| a.review.obligation = None, &id), Obligation);
     assert_eq!(
         refused(&|a| a.review.obligation = Some(emr(9)), &id),
         Obligation
     );
-    let mut d = drill();
-    d.review.obligation = Some(obl(51));
-    assert_eq!(d.validate(&test_id()).unwrap_err(), Obligation);
+}
+
+/// The signed entry's act is no later than its recording, checked
+/// against `created_at` since `validate` has no clock
+#[test]
+fn the_act_is_no_later_than_its_record() {
+    let a = action();
+    a.validate_at(&emr(1), act()).unwrap();
+    a.validate_at(&emr(1), act() + Duration::days(9)).unwrap();
+    assert_eq!(
+        a.validate_at(&emr(1), act() - Duration::seconds(1)),
+        Err(EmergencyActionError::ActAfterRecorded {
+            act_at: act(),
+            recorded_at: act() - Duration::seconds(1)
+        })
+    );
+}
+
+/// Near the top of chrono's range, 72 hours more is an error, not a panic
+#[test]
+fn the_due_time_never_overflows() {
+    let last = DateTime::<Utc>::MAX_UTC.with_nanosecond(0).unwrap();
+    let mut r = request();
+    r.act_at = last;
+    r.review_sitting_at = last;
+    assert_eq!(
+        r.review_due_at(),
+        Err(EmergencyActionError::OutOfRange(last))
+    );
+    assert_eq!(
+        r.check_shape(last),
+        Err(EmergencyActionError::OutOfRange(last))
+    );
+    assert!(r.action(emr(1), action().review).is_err());
+    assert_eq!(
+        latest_sitting(act(), last),
+        Err(EmergencyActionError::OutOfRange(last))
+    );
+    let mut a = action();
+    a.act_at = last;
+    assert_eq!(
+        a.validate(&emr(1)),
+        Err(EmergencyActionError::OutOfRange(last))
+    );
+    review_due(act()).unwrap();
+}
+
+/// A reader refuses a version it does not know rather than guess
+#[test]
+fn a_reader_refuses_an_unknown_version() {
+    let mut value = serde_json::to_value(action()).unwrap();
+    assert_eq!(EmergencyAction::read(&value).unwrap(), action());
+    value["agora_emergency"] = json!(2);
+    assert_eq!(
+        EmergencyAction::read(&value),
+        Err(EmergencyActionError::Version(2))
+    );
+    value.as_object_mut().unwrap().remove("agora_emergency");
+    assert!(matches!(
+        EmergencyAction::read(&value),
+        Err(EmergencyActionError::Malformed(_))
+    ));
+    let mut w = wrapper();
+    w.inner["agora_emergency"] = json!(2);
+    assert_eq!(
+        w.validate(&test_id()),
+        Err(TestEntryError::Emergency(EmergencyActionError::Version(2)))
+    );
+    assert!(
+        w.summary(act())
+            .contains("no longer reads as an emergency action"),
+        "{}",
+        w.summary(act())
+    );
 }
 
 fn amd() -> GovernanceLogId {
@@ -215,8 +298,8 @@ fn amd() -> GovernanceLogId {
 #[test]
 fn a_redacted_action_still_reads() {
     let mut value = serde_json::to_value(action()).unwrap();
-    value["actions"] = json!(crate::govlog::redaction_marker(&amd()));
-    value["justification"] = json!(crate::govlog::redaction_marker(&amd()));
+    value["actions"] = json!(redaction_marker(&amd()));
+    value["justification"] = json!(redaction_marker(&amd()));
     let a: EmergencyAction = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(a.actions, Redactable::Redacted(amd()));
     assert_eq!(serde_json::to_value(&a).unwrap(), value);
@@ -228,13 +311,7 @@ fn a_redacted_action_still_reads() {
 
 #[test]
 fn fixed_fields_are_refused_top_level_and_under_inner() {
-    for ok in [
-        "/title",
-        "/justification",
-        "/actions",
-        "/actions/1",
-        "/thread",
-    ] {
+    for ok in ["/title", "/justification", "/actions", "/actions/1"] {
         assert!(EmergencyAction::may_change(ok), "{ok}");
     }
     for no in [
@@ -247,97 +324,251 @@ fn fixed_fields_are_refused_top_level_and_under_inner() {
         "/review",
         "/review/event",
         "/review/obligation",
+        "/thread",
     ] {
         assert!(!EmergencyAction::may_change(no), "{no}");
     }
-    let emergency = GovernanceLogEntryType::EmergencyAction;
-    for no in ["/inner/act_at", "/inner/review/event", "/inner/ground"] {
-        assert!(!TestEntry::may_change(emergency, no), "{no}");
-        // A council decision's inner has no such fields fixed
-        assert!(
-            TestEntry::may_change(GovernanceLogEntryType::CouncilDecision, no),
-            "{no}"
-        );
+    // Under a TEST entry, whatever its inner type: the verifiers never see
+    // the data that says it
+    for no in [
+        "/inner/act_at",
+        "/inner/review/event",
+        "/inner/ground",
+        "/inner/thread",
+        "/inner",
+        "/post",
+        "",
+    ] {
+        assert!(!TestEntry::may_change(no), "{no}");
     }
-    assert!(TestEntry::may_change(emergency, "/inner/justification"));
-    assert!(!TestEntry::may_change(emergency, "/inner"));
-    assert!(!TestEntry::may_change(emergency, "/post"));
+    assert!(TestEntry::may_change("/inner/justification"));
+    assert!(TestEntry::may_change("/inner/summary/text"));
+    // TEST_FIXED is the machine fields and the emergency fields under /inner
+    let want: Vec<String> = crate::govlog::TEST_MACHINE_FIELDS
+        .iter()
+        .map(|f| f.to_string())
+        .chain(EMERGENCY_FIXED.iter().map(|f| format!("/inner{f}")))
+        .collect();
+    assert_eq!(TEST_FIXED.to_vec(), want);
 
-    // By the entry's type and data, as a server's refusals ask
-    let wrapped = serde_json::to_value(wrapper()).unwrap();
-    let action = serde_json::to_value(action()).unwrap();
-    let test = GovernanceLogEntryType::Test;
-    assert!(!may_change(emergency, &action, "/act_at"));
-    assert!(may_change(emergency, &action, "/title"));
-    assert!(!may_change(test, &wrapped, "/inner/review_due_at"));
-    assert!(may_change(test, &wrapped, "/inner/title"));
-    assert!(may_change(
-        GovernanceLogEntryType::StewardRecord,
-        &action,
-        "/act_at"
-    ));
+    // One table for every type
+    use GovernanceLogEntryType as T;
+    assert_eq!(fixed_fields(T::EmergencyAction), &EMERGENCY_FIXED);
+    assert_eq!(fixed_fields(T::Test), &TEST_FIXED);
+    assert_eq!(
+        fixed_fields(T::Obligation),
+        &crate::govlog::OBLIGATION_FIXED
+    );
+    assert!(fixed_fields(T::CouncilDecision).is_empty());
+    assert!(!may_change(T::Obligation, "/source"));
+    assert!(!may_change(T::Obligation, "/until/date"));
+    assert!(may_change(T::Obligation, "/quote"));
+    assert!(may_change(T::StewardRecord, "/act_at"));
+    assert!(may_change(T::StewardRecord, ""));
+}
+
+fn patch(p: serde_json::Value) -> json_patch::Patch {
+    serde_json::from_value(p).unwrap()
 }
 
 #[test]
-fn a_revision_of_a_fixed_field_is_found() {
-    let revise = |entry_type, data: &serde_json::Value, patch| {
-        let (draft, _) = AmendmentDraft::revision(
+fn a_draft_touching_a_fixed_field_is_refused() {
+    let emergency = GovernanceLogEntryType::EmergencyAction;
+    let action = serde_json::to_value(action()).unwrap();
+    let revise = |entry_type, data: &serde_json::Value, p| {
+        AmendmentDraft::revision(
             emr(1),
             entry_type,
-            crate::govlog::Sha256Hex::from([0x11; 32]),
+            Sha256Hex::from([0x11; 32]),
             "Steward's record",
             "a revision",
             data,
-            serde_json::from_value::<json_patch::Patch>(patch).unwrap(),
+            patch(p),
         )
-        .unwrap();
-        let revision = draft.amendment.revision.unwrap();
-        fixed_field_touched(entry_type, data, &revision)
+        .map(|(d, _)| d)
     };
-    let emergency = GovernanceLogEntryType::EmergencyAction;
-    let action = serde_json::to_value(action()).unwrap();
+    let draft = revise(
+        emergency,
+        &action,
+        json!([{"op": "replace", "path": "/title", "value": "Signups held"}]),
+    )
+    .unwrap();
     assert_eq!(
-        revise(
+        fixed_field_touched(
             emergency,
-            &action,
-            json!([{"op": "replace", "path": "/title", "value": "Signups held"}])
+            draft.amendment.revision.as_ref().unwrap()
         ),
         None
     );
-    assert_eq!(
-        revise(
-            emergency,
-            &action,
-            json!([{"op": "replace", "path": "/act_at", "value": "2026-12-06T00:00:00Z"}])
+    for (p, field) in [
+        (
+            json!([{"op": "replace", "path": "/act_at", "value": "2026-12-06T00:00:00Z"}]),
+            "/act_at",
         ),
-        Some("/act_at".into())
-    );
-    assert_eq!(
-        revise(
-            emergency,
-            &action,
-            json!([{"op": "copy", "from": "/review/event", "path": "/thread"}])
+        (
+            json!([{"op": "copy", "from": "/review/event", "path": "/title"}]),
+            "/review/event",
         ),
-        Some("/review/event".into())
-    );
-    let test = GovernanceLogEntryType::Test;
+        (json!([{"op": "remove", "path": "/thread"}]), "/thread"),
+    ] {
+        assert_eq!(
+            revise(emergency, &action, p).unwrap_err(),
+            ReviseError::FixedField(field.into())
+        );
+    }
     let wrapped = serde_json::to_value(wrapper()).unwrap();
+    let test = GovernanceLogEntryType::Test;
     assert_eq!(
         revise(
             test,
             &wrapped,
-            json!([{"op": "replace", "path": "/inner/review_due_at", "value": "2026-12-09T14:00:00Z"}])
-        ),
-        Some("/inner/review_due_at".into())
+            json!([{"op": "replace", "path": "/inner/review_due_at", "value": "x"}])
+        )
+        .unwrap_err(),
+        ReviseError::FixedField("/inner/review_due_at".into())
+    );
+    revise(
+        test,
+        &wrapped,
+        json!([{"op": "replace", "path": "/inner/title", "value": "Drill"}]),
+    )
+    .unwrap();
+
+    let redact = |entry_type, data: &serde_json::Value, fields: &[&str]| {
+        AmendmentDraft::redaction(
+            &amd(),
+            emr(1),
+            entry_type,
+            Sha256Hex::from([0x11; 32]),
+            "basis",
+            "note",
+            fields.iter().map(|f| f.to_string()).collect(),
+            data,
+            Blind::from([0x22; 32]),
+            &[],
+        )
+        .map(|(_, d)| d)
+    };
+    for fields in [&["/act_at"][..], &["/title", "/review"], &["/thread"]] {
+        assert!(
+            matches!(
+                redact(emergency, &action, fields),
+                Err(RedactError::FixedField(_))
+            ),
+            "{fields:?}"
+        );
+    }
+    redact(emergency, &action, &["/justification", "/actions"]).unwrap();
+    assert!(matches!(
+        redact(test, &wrapped, &["/inner/act_at"]),
+        Err(RedactError::FixedField(_))
+    ));
+    redact(test, &wrapped, &["/inner/actions"]).unwrap();
+}
+
+/// What the server runs after an amendment of an emergency action or of a
+/// TEST entry wrapping one: refused when it no longer reads, tolerant of a
+/// redaction's markers
+#[test]
+fn an_amended_action_still_reads_or_says_why() {
+    let emergency = GovernanceLogEntryType::EmergencyAction;
+    let original = serde_json::to_value(action()).unwrap();
+    let marker = json!(redaction_marker(&amd()));
+    let amended = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = original.clone();
+        f(&mut v);
+        v
+    };
+    // Redacted prose and a redacted list read
+    let redacted = amended(&|v| {
+        v["actions"] = marker.clone();
+        v["justification"] = marker.clone();
+        v["title"] = marker.clone();
+    });
+    still_reads(emergency, &original, &redacted).unwrap();
+    still_reads(
+        emergency,
+        &original,
+        &amended(&|v| v["actions"][1] = marker.clone()),
+    )
+    .unwrap();
+    // What no longer reads, or no longer validates
+    use EmergencyActionError::*;
+    let refused = |f: &dyn Fn(&mut serde_json::Value)| {
+        still_reads(emergency, &original, &amended(f)).unwrap_err()
+    };
+    assert!(matches!(
+        refused(&|v| {
+            v.as_object_mut().unwrap().remove("title");
+        }),
+        StillReadsError::Action(Malformed(_))
+    ));
+    assert!(matches!(
+        refused(&|v| v["actions"] = json!({})),
+        StillReadsError::Action(Malformed(_))
+    ));
+    assert_eq!(
+        refused(&|v| v["actions"] = json!([])),
+        StillReadsError::Action(NoActions)
     );
     assert_eq!(
-        revise(
-            test,
-            &wrapped,
-            json!([{"op": "replace", "path": "/inner/title", "value": "Drill"}])
-        ),
-        None
+        refused(&|v| v["justification"] = json!("  ")),
+        StillReadsError::Action(BlankJustification)
     );
+    assert_eq!(
+        refused(&|v| v["act_at"] = json!("2026-12-05T15:00:00Z")),
+        StillReadsError::Action(FixedChanged("/act_at"))
+    );
+    assert_eq!(
+        refused(&|v| {
+            v.as_object_mut().unwrap().remove("thread");
+        }),
+        StillReadsError::Action(FixedChanged("/thread"))
+    );
+    assert_eq!(
+        refused(&|v| v["agora_emergency"] = json!(2)),
+        StillReadsError::Action(Version(2))
+    );
+
+    // A drill whose actions were redacted can still be revised and read
+    let test = GovernanceLogEntryType::Test;
+    let original = serde_json::to_value(wrapper()).unwrap();
+    let mut redacted = original.clone();
+    redacted["inner"]["actions"] = marker.clone();
+    still_reads(test, &original, &redacted).unwrap();
+    let w: TestEntry = serde_json::from_value(redacted.clone()).unwrap();
+    assert_eq!(
+        w.validate(&test_id()),
+        Err(TestEntryError::Emergency(NoActions)),
+        "a new drill names its actions"
+    );
+    w.validate_amended(&test_id()).unwrap();
+    let mut revised = redacted.clone();
+    revised["inner"]["title"] = json!("A drill, retitled");
+    still_reads(test, &original, &revised).unwrap();
+    let mut moved = redacted.clone();
+    moved["post"] = json!("00000000-0000-4000-8000-0000000000ee");
+    assert!(matches!(
+        still_reads(test, &original, &moved),
+        Err(StillReadsError::Test(_))
+    ));
+    let mut blank = redacted;
+    blank["inner"]["actions"] = json!([" "]);
+    assert_eq!(
+        still_reads(test, &original, &blank),
+        Err(StillReadsError::Action(NoActions))
+    );
+    // Not its business: anything else passes
+    still_reads(
+        GovernanceLogEntryType::StewardRecord,
+        &json!({}),
+        &json!(null),
+    )
+    .unwrap();
+    let decision =
+        serde_json::to_value(crate::govlog::test_entry::tests::entry())
+            .unwrap();
+    still_reads(test, &decision, &json!({})).unwrap();
 }
 
 /// The drill's TEST entry, wrapping [`drill`]
@@ -410,10 +641,10 @@ fn titles_and_summaries_say_what_is_true() {
     for want in [
         "Art. IV § 2",
         "active exploitation",
-        "taken at 2026-12-05 14:00 UTC",
-        "Recorded at 2026-12-05 16:00 UTC.",
+        "taken at 2026-12-05 14:00:00 UTC",
+        "Recorded at 2026-12-05 16:00:00 UTC.",
         "- Paused new registrations",
-        "due by 2026-12-08 14:00 UTC",
+        "due by 2026-12-08 14:00:00 UTC",
         REVIEW_QUOTE,
         "OBL-2026-0051",
         "Discussed in the thread",
@@ -424,6 +655,22 @@ fn titles_and_summaries_say_what_is_true() {
     assert!(late.contains("overdue on arrival"), "{late}");
     let prompt = action().summary(act());
     assert!(!prompt.contains("Recorded at"), "{prompt}");
+    // Seconds are kept, never dropped
+    let mut odd = action();
+    odd.act_at += Duration::seconds(7);
+    assert!(odd.summary(odd.act_at).contains("14:00:07 UTC"));
+    // A drill recorded long after its fictional act is never overdue
+    let late_drill = drill().summary(act() + Duration::hours(80));
+    assert!(!late_drill.contains("overdue"), "{late_drill}");
+    assert!(late_drill.contains("no review is owed"), "{late_drill}");
+    assert!(late_drill.starts_with("A fictional emergency action"));
+    // An EMR- entry naming no obligation is said to be malformed, not a
+    // drill
+    let mut bare = action();
+    bare.review.obligation = None;
+    let bare = bare.summary(act());
+    assert!(bare.contains("malformed"), "{bare}");
+    assert!(!bare.contains("drill"), "{bare}");
 
     let drill = wrapper().summary(act());
     assert!(drill.starts_with(&format!("**{TEST_LABEL}.**")), "{drill}");

@@ -145,6 +145,51 @@ OBLIGATION_KINDS = ("planned", "discharged", "lapsed", "rescheduled", "withdrawn
 #: The fields of an obligation a revision may not touch: what it is, who
 #: owes it and when change only through the obligation kinds
 OBLIGATION_FIXED = ("/until", "/owed_by", "/kind", "/source", "/agora_obligation")
+#: An emergency action's fields no redaction or revision may touch
+#: (`govlog::EMERGENCY_FIXED`, 0.175)
+EMERGENCY_FIXED = (
+    "/agora_emergency",
+    "/id",
+    "/ground",
+    "/act_at",
+    "/review_due_at",
+    "/review",
+    "/thread",
+)
+#: A test entry's: its machine fields, and an emergency action's under
+#: `/inner` whatever the inner type, since a verifier never sees the data
+#: that says it (`govlog::TEST_FIXED`)
+TEST_FIXED = ("/agora_test", "/post", "/inner_type") + tuple(
+    "/inner" + f for f in EMERGENCY_FIXED
+)
+#: `govlog::fixed_fields`: what no amendment of an entry of the type may
+#: touch, at, above or below
+FIXED_FIELDS = {
+    "obligation": OBLIGATION_FIXED,
+    "emergency_action": EMERGENCY_FIXED,
+    "test": TEST_FIXED,
+}
+
+
+def fixed_field_touched(entry_type, amendment):
+    """The first pointer a revision's patch or a redaction's fields touch
+    that is fixed for `entry_type`, as `govlog::may_change` reads it: the
+    root, or a fixed field at, above or below"""
+    fixed = FIXED_FIELDS.get(entry_type)
+    if not fixed:
+        return None
+    pointers = []
+    if amendment["kind"] == "revision":
+        for op in amendment["patch"]:
+            pointers.append(op["path"])
+            if op.get("from") is not None:
+                pointers.append(op["from"])
+    elif amendment["kind"] == "redaction":
+        pointers.extend(amendment["redaction"]["fields"])
+    for pointer in pointers:
+        if pointer == "" or any(_overlaps(pointer, f) for f in fixed):
+            return pointer
+    return None
 
 
 def _overlaps(a, b):
@@ -835,7 +880,9 @@ def _lenient_id(obj, name, where):
         and re.fullmatch(r"[0-9]{4}", parts[1])
         and re.fullmatch(r"[0-9]{1,4}", parts[2])
     )
-    if not ok and not re.fullmatch(r"(%s)-[0-9]{4}-[0-9]{4}" % "|".join(_PREFIXES), value):
+    # A canonical id of a series this verifier does not know reads too, as
+    # `GovernanceLogId` reads one off the wire (0.175)
+    if not ok and not re.fullmatch(r"[A-Z]{3,4}-[0-9]{4}-[0-9]{4}", value):
         raise InputError("%s.%s is not a governance log id" % (where, name))
     return value
 
@@ -1758,6 +1805,17 @@ def verify_chain(raw_links, genesis_key, anchor, roots=None, threshold=None):
                 problems.append(
                     "a revision of an obligation may not touch `%s`"
                     % revision_touches(amendment["patch"], OBLIGATION_FIXED)
+                )
+            elif fixed_field_touched(links[target - 1]["entry_type"], amendment):
+                problems.append(
+                    "a %s entry's `%s` is fixed: no redaction or revision may "
+                    "touch it"
+                    % (
+                        links[target - 1]["entry_type"],
+                        fixed_field_touched(
+                            links[target - 1]["entry_type"], amendment
+                        ),
+                    )
                 )
             else:
                 amendments.append((seq, link["id"], amendment, target))

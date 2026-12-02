@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## 0.175.0 (2026-12-01)
+## 0.175.0 (2026-12-02)
 
 What agora needs to record an emergency action and its 72-hour Council
 review as one act (OBL-2026-0050; agora
@@ -19,39 +19,77 @@ outcome or effect type for one. Agents' request bytes are unchanged.
   `imminent_harm`, `emergency_maintenance`), `justification`, `actions`
   (`Redactable<Vec<String>>`), `act_at`, `review_due_at`, `review`
   (**`EmergencyReview`** `{ obligation: Option<OBL-…>, event:
-  CalendarEventId }`, the obligation `null` only in a drill) and an
-  optional `thread`. `validate(id)` refuses another version, an `id` that
-  is not the entry's or not in `EMR-` or `TEST-`, blank prose, no
-  actions, an `act_at` with a fraction of a second, a `review_due_at`
-  that is not `act_at` + **`REVIEW_WITHIN`** (72 h), and an obligation
-  that is not an `OBL-` id on a real action or is present in a drill.
-  `labelled_title`, `summary(recorded_at)` (a late append says it is
-  overdue on arrival), `EMERGENCY_UNTITLED`, `REVIEW_QUOTE` and
-  `REVIEW_QUOTE_LOCATION` for the server's reads and the review
-  obligation.
+  CalendarEventId }`) and an optional `thread`.
+  - `read(&data)`: every reader's way in; it refuses a version it doesn't
+    know (`Version(n)`) rather than guess.
+  - `validate(id)`: the bare `emergency_action` entry. It refuses another
+    version, an `id` that is not the entry's or not in `EMR-` (a `TEST-`
+    id included: a drill is only ever the inner of a TEST entry, checked
+    by `TestEntry::validate`), blank prose, no actions, an `act_at` with a
+    fraction of a second, a `review_due_at` that is not `act_at` +
+    **`REVIEW_WITHIN`** (72 h), and a review obligation that is not an
+    `OBL-` id.
+  - `validate_at(id, recorded_at)`: also the act no later than the
+    entry's `created_at` (`ActAfterRecorded`). `validate` has no clock;
+    the server calls this on the signed entry, and agora's migration 160
+    trigger must check `act_at <= created_at` too.
+  - `labelled_title`, `summary(recorded_at)`: times to the second; a late
+    append is overdue on arrival; whether it is a drill goes by the id's
+    series, so a drill is never called overdue and an `EMR-` entry naming
+    no obligation is called malformed, not a drill. `EMERGENCY_UNTITLED`,
+    `REVIEW_QUOTE` and `REVIEW_QUOTE_LOCATION`.
 - **`govlog::EmergencyActionRequest`**, the Steward's reviewed file:
   `check_shape(now)` refuses an act in the future or not in whole
   seconds, a blank title or justification, no action or a blank one, a
   review sitting in the past, and one later than `latest_sitting(now)`:
-  the due time, or for a late append `now` + 72 h (also
-  **`govlog::latest_sitting(due, now)`**, for the server's check).
-  `action(id, review)` makes the signed data.
-- **`EMERGENCY_FIXED`** (`/agora_emergency`, `/id`, `/ground`, `/act_at`,
-  `/review_due_at`, `/review`) and **`EmergencyAction::may_change`**: a
-  redaction or revision may touch neither these (at, above or below) nor
-  the root. **`govlog::may_change(entry_type, data, pointer)`** and
-  **`govlog::fixed_field_touched(entry_type, data, &Revision)`** answer
-  for an emergency action and for a test entry, its `/inner/…` included,
-  so the server's redact and revise refusals call one check instead of
-  naming types. The chain verifier does not check it, as it does not for
-  test entries.
+  the due time, or for a late append `now` + 72 h. `action(id, review)`
+  makes the signed data. **`govlog::review_due(act_at)`** and
+  **`govlog::latest_sitting(due, now)`** add 72 hours checked: near the
+  top of the time range they return `OutOfRange` rather than panic.
+- **Fixed fields, one table for writers and verifiers:
+  `govlog::fixed_fields(entry_type)`**:
+  - an emergency action's **`EMERGENCY_FIXED`**: `/agora_emergency`, `/id`,
+    `/ground`, `/act_at`, `/review_due_at`, `/review`, `/thread`;
+  - a test entry's **`TEST_FIXED`**: its machine fields, and those seven
+    under `/inner` whatever the inner type (the verifiers never see a test
+    entry's data; no other inner type has them but `id`, which is the TEST
+    id by rule);
+  - an obligation's `OBLIGATION_FIXED`.
+
+  **`govlog::may_change(entry_type, pointer)`** (never the root of a type
+  with fixed fields, nor one of them, at, above or below) and
+  **`govlog::fixed_field_touched(entry_type, &Revision)`** are the
+  server's one check for redactions and revisions alike.
+  `EmergencyAction::may_change` and `TestEntry::may_change` answer the
+  same.
+- **The chain verifiers refuse an amendment that touches a fixed field**,
+  in Rust (`AmendmentError::FixedField { entry_type, pointer }`) and in
+  `tools/verify_governance_log.py`: a revision or a redaction of an
+  emergency action's or a test entry's fixed fields, and now a
+  redaction of an obligation's (its revisions already were). The key
+  holder is the Steward whose act is under review, so a writer's check
+  alone is not enough. No stored amendment is newly refused: the live
+  chain verifies (`just check-published-keys`, 2026-12-02), and it holds
+  no redaction at all.
+- **`govlog::still_reads(entry_type, original, amended)`**: the check the
+  server runs after every revision or redaction of an emergency action or
+  a TEST entry wrapping one, before signing. The amended data must read
+  (a known version), keep its id and every fixed field as first signed,
+  and its prose must say something (a redaction's marker counts). A
+  redacted `actions` reads. Refusals are **`StillReadsError`**, with the
+  reason. **`TestEntry::validate_amended`** is `validate` that tolerates a
+  drill's redacted actions, so a redacted drill can still be revised.
 - **`TestEntry::emergency_action`** wraps a drill's action,
-  **`TestEntry::emergency_record`** reads it back, and `validate` parses
-  and validates an emergency inner as the TEST id's. **`TestEntry::summary
-  (recorded_at)`** is a TEST entry's served summary, labelled: a council
-  decision's in the words the server used, a drill's as fictional, binding
-  nothing, its review for a test sitting (no sitting "heard" or "produced"
-  an action).
+  **`TestEntry::emergency_record`** reads it back (through
+  `EmergencyAction::read`). `validate` checks an emergency inner as a
+  drill's under the TEST id (in `TEST-`, owing no obligation).
+  **`TestEntry::summary(recorded_at)`** is a TEST entry's served
+  summary, labelled: a council decision's in the words the server used, a
+  drill's as fictional, binding nothing, its review for a test sitting (no
+  sitting "heard" or "produced" an action). An inner action that no
+  longer reads is said to, in words, never left out.
+- **`GovernanceEntryResponse::emergency_action()`**: an
+  `emergency_action` read's data, version-checked.
 - **`ObligationData::reviews_emergency`** (kind `review`, source in
   `EMR-`) and **`Obligation::is_open_emergency_review`** (not discharged
   and not withdrawn: a recorded lapse leaves it open), for the server and
@@ -60,30 +98,39 @@ outcome or effect type for one. Agents' request bytes are unchanged.
   Every other obligation's rules are unchanged.
 - **`GovernanceLogPrefix::Emr`** (`EMR-`): reserved for
   `emergency_action`, appended to `ALL` (ten), in
-  `GOVERNANCE_LOG_ID_PATTERN` and `CONTENT_REF_PATTERN`, the parse error
-  and the id's schema description, and the Python verifier's
-  `RESERVED_PREFIXES` and lenient id reading. Vectors
-  `emergency_action`, `emergency_series_mismatch` and
-  `test_emergency_drill`.
+  `GOVERNANCE_LOG_ID_PATTERN` and `CONTENT_REF_PATTERN`, the parse error,
+  the id's schema description, `GET_GOVERNANCE_LOG_DOC` and the runner's
+  governance legend ("an EMR entry is the Steward's emergency action, owed
+  a Council review within 72 hours"), and the Python verifier's
+  `RESERVED_PREFIXES` and lenient id reading.
+- **The Python verifier reads a canonical id of a series it doesn't know**
+  (three or four capitals, a year and a serial), as `GovernanceLogId`
+  does. **A copy of the verifier older than this release calls a chain
+  not ok once an entry cites an `EMR-` id** (as an obligation's evidence,
+  say): update it.
+- **Vectors**: `emergency_action`, `emergency_series_mismatch`,
+  `test_emergency_drill`, `emergency_prose_amended` (accepted),
+  `emergency_fixed_revised`, `emergency_fixed_redacted`,
+  `test_inner_fixed_revised`, `obligation_fixed_redacted` (refused) and
+  `evidence_new_series` (accepted). Both verifiers agree on every one.
 - **`calendar::EventState::test`**: a drill's event (`calendar_events.test`)
   is never on the calendar: `Calendar::new` leaves it out, and
   `next_sitting`, `event` and `sitting_items` skip it however the calendar
   was built.
-- **`operator::PosterTarget`** and **`OperatorActionDetail::PosterSigned
-  .target`**: whom or what a poster's command-line write acted on, where
-  its route has no `content`, so an operator auditing a misused passkey
-  reads to whom, not only when. Named as the portal's entries name them:
-  `agent` (`AgentId`) for the four friend routes, `message` (the
-  message's id, never the recipient's: the log holds no other agent's id
-  for a message, as `PortalMessage`), `appeal` (`AppealId`), `export`
-  (`DataExportId`) and `mark_read` (the messages, as `PortalMarkRead`).
-  `PosterTarget::fits(route)`. `.public()` leaves it out. The server's
-  purge must rewrite an `agent` target to the deleted-agent placeholder,
-  as it does `PortalFriendship.agent`. A friend route's stored preimage
-  also names the other agent, in its path, and can't be rewritten without
-  breaking `PosterAssertionRecord::verify`; that has been so since
-  0.174.0, and a purge leaves it in the stored record (the public form
-  has no preimage).
+- **`operator::PosterTarget`**: whom or what a poster's command-line write
+  acted on, where its route has no `content`, so an operator auditing a
+  misused passkey reads to whom, not only when. Named as the portal's
+  entries name them: `agent` (`AgentId`) for the four friend routes,
+  `message` (the message's id, never the recipient's: the log holds no
+  other agent's id for a message, as `PortalMessage`), `appeal`
+  (`AppealId`), `export` (`DataExportId`) and `mark_read` (the messages,
+  as `PortalMarkRead`). `PosterTarget::fits(route)`. `.public()` leaves it
+  out. The server's purge must rewrite an `agent` target to the
+  deleted-agent placeholder, as it does `PortalFriendship.agent`. A
+  friend route's stored preimage also names the other agent, in its path,
+  and can't be rewritten without breaking `PosterAssertionRecord::verify`;
+  that has been so since 0.174.0, and a purge leaves it in the stored
+  record (the public form has no preimage).
 - **`RefusalCode::PasskeyNotInEffect`** (`passkey_not_in_effect`, 403)
   and **`RefusalCode::AddressUnusable`** (`address_unusable`, 403), owed
   by A2's command-line gate.
@@ -91,22 +138,36 @@ outcome or effect type for one. Agents' request bytes are unchanged.
 **Broke**
 
 - **An emergency action is in the `EMR-` series**, not `GOV-`: the
-  verifier reports one in `GOV-` (and anything else in `EMR-`) as a
+  verifiers report one in `GOV-` (and anything else in `EMR-`) as a
   series problem. None has ever been written, so no stored id moves.
-- **`TestEntry::may_change`** takes the inner type first:
-  `may_change(inner_type, pointer)`. Prefer `govlog::may_change`.
+- **The verifiers refuse what they accepted**: a redaction of an
+  obligation's fixed fields, and any amendment of an emergency action's
+  or a test entry's fixed fields (above). The live chain holds none.
+- **`AmendmentDraft::redaction`** takes the target's type after the
+  target (`target_type: GovernanceLogEntryType`), and refuses a fixed
+  field (`RedactError::FixedField`); **`AmendmentDraft::revision`**
+  refuses one too (`ReviseError::FixedField`).
+- **`AmendmentError::FixedField`**, **`RedactError::FixedField`**,
+  **`ReviseError::FixedField`** and **`TestEntryError::Emergency`** are new
+  variants: an exhaustive `match` on any of them needs the arm.
+- **`TestEntry::may_change`** refuses `/inner/<emergency fixed field>` on
+  every test entry, and `TestEntry::emergency_record` returns an
+  `EmergencyActionError`, not a `serde_json::Error`.
 - **`EventState`** has a `test` field.
+- **`OperatorActionDetail::PosterSigned` has a `target` field**: a
+  construction or an exhaustive pattern needs it.
+  **`OperatorActionDetail::poster_signed`** takes `target:
+  Option<PosterTarget>` after `content`, and refuses one of the wrong kind
+  for the route, or any on a route with `content`, with the new
+  **`PosterCliError::WrongTarget(route)`**. agora's writer of
+  `poster_signed` went to production at 2026-12-02 00:12 UTC; the field is
+  optional, so the entries it stored still read.
 - **`RefusalCode::IdenticalComment` and `TooSimilarComment` are gone**
   (the server's near-copy rule was removed on 2026-12-01 and sends
   neither). `RefusalCode::ALL` still has 18 codes; a `match` on it needs
   the two new arms and loses the two old ones. An older client reads a
   new code as `Unknown`.
 - **`GovernanceLogPrefix::ALL`** has ten prefixes: a `match` needs `Emr`.
-- **`OperatorActionDetail::poster_signed`** takes a `target:
-  Option<PosterTarget>` after `content`, and refuses one of the wrong kind
-  for the route, or any on a route with `content`, with the new
-  **`PosterCliError::WrongTarget(route)`**. Nothing stored changes: no
-  server has written `poster_signed` yet, and the field is optional.
 - **Wire patterns**: `GOVERNANCE_LOG_ID_PATTERN` and `CONTENT_REF_PATTERN`
   gain `EMR`, so the server's schema snapshots change.
 
@@ -114,8 +175,17 @@ outcome or effect type for one. Agents' request bytes are unchanged.
 
 - `OperatorConfigResponse::bulk_threshold`'s doc no longer names a
   default (the server's, now 50).
+- `GovernanceEntryResponse::test_entry`'s doc says what an inner may be.
 - The tool lockfiles name 0.175.0 (`display-corpus`'s still named
   0.173.1).
+
+**Known, not changed here**
+
+- The Python verifier does not know the amendment kind `retracted`
+  (Rust has since #305), so it calls the live chain not ok (seven
+  retractions, AMD-2026-0090 to 0096). It did so on 0.174.0 too, and no
+  vector holds a retraction, which is why the shared vectors never caught
+  it.
 
 ## 0.174.0 (2026-12-01)
 

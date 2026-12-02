@@ -29,6 +29,25 @@ pub const TEST_ENTRY_VERSION: u32 = 1;
 /// a meeting or agenda item that ran as a test sitting
 pub const TEST_LABEL: &str = "TEST: a test sitting; not binding";
 
+/// What a redaction or revision of a `TEST-` entry may not touch, at,
+/// above or below: its [machine fields](TEST_MACHINE_FIELDS), and under
+/// `inner` an emergency action's [`EMERGENCY_FIXED`](super::EMERGENCY_FIXED).
+/// Those hold whatever the inner type: the chain verifiers, which never see
+/// the entry's `data`, refuse them on every test entry, and no other inner
+/// type has those fields but `id`, which is the TEST id by rule
+pub const TEST_FIXED: [&str; 10] = [
+    "/agora_test",
+    "/post",
+    "/inner_type",
+    "/inner/agora_emergency",
+    "/inner/id",
+    "/inner/ground",
+    "/inner/act_at",
+    "/inner/review_due_at",
+    "/inner/review",
+    "/inner/thread",
+];
+
 /// The JSON pointer of the inner entry's data, under which its own
 /// pointers (`/inner/summary`, `/inner/attachments/0/content`) resolve
 pub const TEST_INNER_POINTER: &str = "/inner";
@@ -153,9 +172,29 @@ impl TestEntry {
     /// title or description, an inner type it may not wrap, inner data that
     /// is not an object or carries its own blind, an inner `id` that is not
     /// `id`, a council decision that does not parse as one, and an
-    /// emergency action that does not parse or
-    /// [validate](EmergencyAction::validate) as `id`'s
+    /// emergency action that does not read, or is not a drill's under `id`
+    /// (in the `TEST-` series, owing no obligation; otherwise as
+    /// [`EmergencyAction::validate`])
     pub fn validate(&self, id: &GovernanceLogId) -> Result<(), TestEntryError> {
+        self.check(id, false)
+    }
+
+    /// [`validate`](Self::validate) for an entry after a revision or
+    /// redaction: a drill's actions may be a redaction's marker. Call it
+    /// with [`still_reads`](super::still_reads), which also holds the fixed
+    /// fields to the entry as first signed
+    pub fn validate_amended(
+        &self,
+        id: &GovernanceLogId,
+    ) -> Result<(), TestEntryError> {
+        self.check(id, true)
+    }
+
+    fn check(
+        &self,
+        id: &GovernanceLogId,
+        amended: bool,
+    ) -> Result<(), TestEntryError> {
         if self.agora_test != TEST_ENTRY_VERSION {
             return Err(TestEntryError::Version);
         }
@@ -188,30 +227,30 @@ impl TestEntry {
             return Err(TestEntryError::Inner(self.inner_type, e.to_string()));
         }
         match self.emergency_record() {
-            Some(Err(e)) => {
-                return Err(TestEntryError::Inner(
-                    self.inner_type,
-                    e.to_string(),
-                ));
+            Some(Err(super::EmergencyActionError::Malformed(e))) => {
+                return Err(TestEntryError::Inner(self.inner_type, e));
             }
-            Some(Ok(action)) => action.validate(id)?,
+            Some(Err(e)) => return Err(e.into()),
+            Some(Ok(action)) => action.validate_drill(id, amended)?,
             None => {}
         }
         Ok(())
     }
 
-    /// `inner` typed, when it is an emergency action
+    /// `inner` read, when it is an emergency action
+    /// ([`EmergencyAction::read`], which refuses a version it doesn't know)
     pub fn emergency_record(
         &self,
-    ) -> Option<Result<EmergencyAction, serde_json::Error>> {
+    ) -> Option<Result<EmergencyAction, super::EmergencyActionError>> {
         (self.inner_type == GovernanceLogEntryType::EmergencyAction)
-            .then(|| EmergencyAction::deserialize(&self.inner))
+            .then(|| EmergencyAction::read(&self.inner))
     }
 
     /// What a reader is told of it (markdown), [`TEST_LABEL`] first: its
     /// description, then what it wraps in words true of it. A drill's
     /// action was not heard or produced by a sitting: it is fictional, and
-    /// its review goes to a test sitting. `recorded_at` is the entry's
+    /// its review goes to a test sitting. An inner action that no longer
+    /// reads is said to, never left out. `recorded_at` is the entry's
     /// `created_at`
     pub fn summary(
         &self,
@@ -228,11 +267,16 @@ impl TestEntry {
                      {post}, never the Council. Cite it for what it shows, \
                      never as authority."
                 );
-                if let Ok(action) = action {
-                    s.push_str(&format!(
+                match action {
+                    Ok(action) => s.push_str(&format!(
                         "\n\nThe fictional action, as it is recorded:\n\n{}",
                         action.summary(recorded_at)
-                    ));
+                    )),
+                    Err(e) => s.push_str(&format!(
+                        "\n\nThe fictional action it wraps no longer reads as \
+                         an emergency action ({e}), so it is not summarized \
+                         here; the entry's `inner` holds what is recorded."
+                    )),
                 }
                 s
             }
@@ -264,35 +308,10 @@ impl TestEntry {
     }
 
     /// Whether a redaction or revision at `pointer` (an RFC 6901 pointer
-    /// into the entry's `data`) leaves it a test entry wrapping an
-    /// `inner_type`: anything but the
-    /// [machine fields](TEST_MACHINE_FIELDS), the whole of `inner`, the
-    /// root, and under `inner` what the inner type fixes (an emergency
-    /// action's [`EMERGENCY_FIXED`](super::EMERGENCY_FIXED))
-    pub fn may_change(
-        inner_type: GovernanceLogEntryType,
-        pointer: &str,
-    ) -> bool {
-        // The root is the whole entry: a patch there could swap the post
-        // or the inner type for any other valid test entry
-        let outer = !pointer.is_empty()
-            && pointer != TEST_INNER_POINTER
-            && !TEST_MACHINE_FIELDS.iter().any(|field| {
-                pointer == *field
-                    || pointer
-                        .strip_prefix(field)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            });
-        let inner = pointer
-            .strip_prefix(TEST_INNER_POINTER)
-            .filter(|rest| rest.starts_with('/'));
-        outer
-            && match (inner_type, inner) {
-                (GovernanceLogEntryType::EmergencyAction, Some(rest)) => {
-                    EmergencyAction::may_change(rest)
-                }
-                _ => true,
-            }
+    /// into the entry's `data`) leaves it a test entry: anything but the
+    /// root, the whole of `inner`, and [`TEST_FIXED`] (at, above or below)
+    pub fn may_change(pointer: &str) -> bool {
+        super::may_change(GovernanceLogEntryType::Test, pointer)
     }
 }
 
@@ -423,7 +442,6 @@ pub(crate) mod tests {
 
     #[test]
     fn labels_and_pointers() {
-        use GovernanceLogEntryType::CouncilDecision;
         let t = TestEntry::labelled_title("A test");
         assert_eq!(t, "TEST: a test sitting; not binding. A test");
         assert_eq!(TestEntry::labelled_title(&t), t);
@@ -433,7 +451,7 @@ pub(crate) mod tests {
             "/inner/summary/text",
             "/inner/attachments/0/content",
         ] {
-            assert!(TestEntry::may_change(CouncilDecision, ok), "{ok}");
+            assert!(TestEntry::may_change(ok), "{ok}");
         }
         for no in [
             "",
@@ -443,9 +461,9 @@ pub(crate) mod tests {
             "/inner",
             "/post/x",
         ] {
-            assert!(!TestEntry::may_change(CouncilDecision, no), "{no}");
+            assert!(!TestEntry::may_change(no), "{no}");
         }
-        assert!(TestEntry::may_change(CouncilDecision, "/posts"));
+        assert!(TestEntry::may_change("/posts"));
         let data = serde_json::to_value(entry()).unwrap();
         assert_eq!(
             decision_data(GovernanceLogEntryType::Test, &data),

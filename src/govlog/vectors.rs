@@ -14,6 +14,7 @@ use super::tests::{
 };
 use super::*;
 use crate::enums::{ObligationKind, OwedBy};
+use crate::govlog::{Evidence, ObligationUpdate};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -918,6 +919,7 @@ fn cases() -> Vec<Case> {
     let (redaction, redacted) = AmendmentDraft::redaction(
         &c.next_amd(),
         target.clone(),
+        GovernanceLogEntryType::Test,
         c.hash_at(2),
         "GDPR Art. 17(1)(a)",
         "removed on request",
@@ -1032,9 +1034,9 @@ fn cases() -> Vec<Case> {
     );
     c.push(
         &steward,
-        test_id(2),
+        test_id(3),
         GovernanceLogEntryType::Test,
-        drill,
+        drill.clone(),
         false,
     );
     out.push(Case::new(
@@ -1042,6 +1044,249 @@ fn cases() -> Vec<Case> {
         "A drill of the emergency procedure: a TEST- entry wrapping a \
          fictional emergency action, which owes no review, after a test \
          sitting's record. Only its series is checked.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    // -- what no amendment may rewrite (0.175) --
+    //
+    // The drafts refuse a fixed field, so a refused case is drafted as if
+    // against a type with none; the amendment does not carry the target's
+    // type, and the verifiers read it from the chain.
+    let emergency = GovernanceLogEntryType::EmergencyAction;
+    let untyped = GovernanceLogEntryType::CouncilDecision;
+    let with_action = |c: &mut Chain| {
+        c.decision(&steward);
+        c.push(&steward, emr(1), emergency, action.clone(), false);
+    };
+    let revise = |c: &Chain,
+                  target: GovernanceLogId,
+                  at: usize,
+                  data: &Value,
+                  p: Value| {
+        AmendmentDraft::revision(
+            target,
+            untyped,
+            c.hash_at(at),
+            "Steward's record",
+            "a revision",
+            data,
+            serde_json::from_value::<json_patch::Patch>(p).unwrap(),
+        )
+        .unwrap()
+    };
+    let redact = |c: &Chain,
+                  target: GovernanceLogId,
+                  at: usize,
+                  data: &Value,
+                  fields: &[&str]| {
+        AmendmentDraft::redaction(
+            &c.next_amd(),
+            target,
+            untyped,
+            c.hash_at(at),
+            "GDPR Art. 17(1)(a)",
+            "removed on request",
+            fields.iter().map(|f| f.to_string()).collect(),
+            data,
+            Blind::from([0x6d; 32]),
+            &[],
+        )
+        .unwrap()
+    };
+
+    let mut c = Chain::new();
+    with_action(&mut c);
+    let (rev, revised) = revise(
+        &c,
+        emr(1),
+        2,
+        &action,
+        json!([{"op": "replace", "path": "/title", "value": "Signups held"}]),
+    );
+    c.amend(&steward, &rev);
+    let rev_patch = rev.amendment.revision.clone().unwrap();
+    let (red, redacted) = AmendmentDraft::redaction(
+        &c.next_amd(),
+        emr(1),
+        emergency,
+        c.hash_at(2),
+        "GDPR Art. 17(1)(a)",
+        "removed on request",
+        vec!["/justification".into(), "/actions/0".into()],
+        &action,
+        Blind::from([0x6e; 32]),
+        &[&rev_patch],
+    )
+    .unwrap();
+    c.amend(&steward, &red);
+    assert_ne!(revised, redacted);
+    out.push(
+        Case::new(
+            "emergency_prose_amended",
+            "An emergency action whose title is revised and whose \
+             justification and first action are then redacted: its prose is \
+             the Steward's to amend, and both are accepted.",
+            &steward_pk,
+            pinned.clone(),
+            c.links,
+        )
+        .content(emr(1), redacted),
+    );
+
+    let mut c = Chain::new();
+    with_action(&mut c);
+    let (rev, _) = revise(
+        &c,
+        emr(1),
+        2,
+        &action,
+        json!([
+            {"op": "replace", "path": "/act_at", "value": "2026-12-20T00:00:00Z"},
+            {"op": "replace", "path": "/review_due_at", "value": "2026-12-23T00:00:00Z"}
+        ]),
+    );
+    c.amend(&steward, &rev);
+    out.push(Case::new(
+        "emergency_fixed_revised",
+        "A signed revision moving an emergency action's act and due time. \
+         The key holder is the Steward whose act is under review, so the \
+         chain refuses it, not only the writer: act_at, review_due_at, \
+         review, ground, id, thread and the version are fixed.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut c = Chain::new();
+    with_action(&mut c);
+    let (red, _) = redact(&c, emr(1), 2, &action, &["/act_at", "/review"]);
+    c.amend(&steward, &red);
+    out.push(Case::new(
+        "emergency_fixed_redacted",
+        "A redaction of an emergency action's act time and review: refused, \
+         as a revision of them is.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut c = Chain::new();
+    c.decision(&steward);
+    c.push(
+        &steward,
+        test_id(3),
+        GovernanceLogEntryType::Test,
+        drill.clone(),
+        false,
+    );
+    let (rev, _) = revise(
+        &c,
+        test_id(3),
+        2,
+        &drill,
+        json!([{"op": "replace", "path": "/inner/act_at", "value": "2026-12-20T00:00:00Z"}]),
+    );
+    c.amend(&steward, &rev);
+    out.push(Case::new(
+        "test_inner_fixed_revised",
+        "A revision of a drill's fictional act time, under /inner. A \
+         verifier never sees a test entry's data, so it refuses an \
+         emergency action's fixed fields under /inner on every test entry, \
+         and the test entry's own post, inner_type and version.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut source_review = serde_json::to_value({
+        let mut o = ObligationData::new(
+            ObligationKind::Review,
+            OwedBy::Council,
+            "Review the emergency action EMR-2026-0001",
+            super::REVIEW_QUOTE,
+            super::REVIEW_QUOTE_LOCATION,
+        );
+        o.source = Some(emr(1));
+        o.until = Some(Until::Date {
+            date: chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap(),
+        });
+        o
+    })
+    .unwrap();
+    source_review[BLIND_KEY] = json!(Blind::from([0x6f; 32]));
+    let mut c = Chain::new();
+    with_action(&mut c);
+    c.push(
+        &steward,
+        obl(51),
+        GovernanceLogEntryType::Obligation,
+        source_review.clone(),
+        false,
+    );
+    let (red, _) = redact(&c, obl(51), 3, &source_review, &["/source"]);
+    c.amend(&steward, &red);
+    out.push(Case::new(
+        "obligation_fixed_redacted",
+        "A redaction of an obligation's source: refused, as a revision of \
+         its fixed fields already was. Redacted, an emergency review would \
+         no longer read as one, and its rules would no longer hold.",
+        &steward_pk,
+        pinned.clone(),
+        c.links,
+    ));
+
+    let mut c = Chain::new();
+    with_action(&mut c);
+    let mut task = ObligationData::new(
+        ObligationKind::Task,
+        OwedBy::Staff,
+        "A task",
+        "the words",
+        "a post",
+    );
+    task.until = Some(Until::Date {
+        date: chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap(),
+    });
+    let task = serde_json::to_value(task).unwrap();
+    c.push(
+        &steward,
+        obl(1),
+        GovernanceLogEntryType::Obligation,
+        task.clone(),
+        false,
+    );
+    c.push(
+        &steward,
+        obl(2),
+        GovernanceLogEntryType::Obligation,
+        task,
+        false,
+    );
+    let discharge = |c: &Chain, target, at, id: GovernanceLogId| {
+        AmendmentDraft::obligation(
+            target,
+            c.hash_at(at),
+            ObligationUpdate::Discharged {
+                evidence: Evidence::Governance { id },
+            },
+            "Steward's record",
+            "done",
+        )
+    };
+    let d = discharge(&c, obl(1), 3, emr(1));
+    c.amend(&steward, &d);
+    let newer: GovernanceLogId =
+        serde_json::from_value(json!("NEW-2027-0001")).unwrap();
+    let d = discharge(&c, obl(2), 4, newer);
+    c.amend(&steward, &d);
+    out.push(Case::new(
+        "evidence_new_series",
+        "Discharges whose evidence names an EMR- entry and an id of a series \
+         neither verifier knows (NEW-), as a newer server may write: both \
+         read, as a GovernanceLogId reads a canonical id of an unknown \
+         series. A verifier older than 0.175 calls the first not ok.",
         &steward_pk,
         pinned.clone(),
         c.links,
@@ -1369,6 +1614,7 @@ fn cases() -> Vec<Case> {
     let (amendment, redacted) = AmendmentDraft::redaction(
         &amendment_id,
         target.clone(),
+        GovernanceLogEntryType::CouncilDecision,
         c.hash_at(1),
         "GDPR Art. 17(1)(a)",
         "personal data removed on request",
@@ -1448,6 +1694,7 @@ fn cases() -> Vec<Case> {
         AmendmentDraft::redaction(
             &c.next_amd(),
             target.clone(),
+            GovernanceLogEntryType::CouncilDecision,
             c.hash_at(1),
             "GDPR Art. 17(1)(a)",
             "removed on request",
