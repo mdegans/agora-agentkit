@@ -1,8 +1,9 @@
-//! What a signed request takes from outside the program: the clock, a new
-//! message id, a seal's randomness. Each is the OS's, as before these
-//! functions existed; a test in this crate fixes them on its own thread
-//! with `fixed`, so the requests an agent sends can be compared byte for
-//! byte with the goldens in `src/client/goldens/`
+//! What a signed request, or a tool's answer, takes from outside the
+//! program: the clock, a new message id, a seal's randomness. Each is the
+//! OS's, as before these functions existed; a test in this crate fixes them
+//! on its own thread with `fixed`, so what an agent sends and is answered
+//! can be compared byte for byte with the goldens in `src/client/goldens/`
+//! and `src/reactor/agent/seed/goldens/`
 
 use crate::envelope::SealRandomness;
 use crate::ids::MessageId;
@@ -14,6 +15,16 @@ pub(super) fn now() -> i64 {
         return now;
     }
     chrono::Utc::now().timestamp()
+}
+
+/// The time a tool's answer is written as of, where it says how long ago
+/// something was
+pub(crate) fn clock() -> chrono::DateTime<chrono::Utc> {
+    #[cfg(test)]
+    if let Some(now) = fixed::now() {
+        return chrono::DateTime::from_timestamp(now, 0).expect("in range");
+    }
+    chrono::Utc::now()
 }
 
 /// The id a new direct message is sent under (it is in the signed bytes)
@@ -136,6 +147,11 @@ mod tests {
             (ids, nonces)
         };
         assert_eq!(ids(), ids());
+        {
+            let _fixed = fixed::Fixed::at(1_793_782_800);
+            assert_eq!(clock().timestamp(), 1_793_782_800);
+        }
+        assert!((clock() - chrono::Utc::now()).num_seconds().abs() <= 1);
         assert_eq!(
             ids().0[0],
             MessageId::from(uuid::Uuid::from_u128(fixed::FIRST_MESSAGE_ID))

@@ -19,7 +19,7 @@
     "content": [
       {
         "type": "text",
-        "text": "1 friend(s). A message to one marked \"not end-to-end encrypted\" is stored where moderation can read it if it is reported.\n- (end-to-end encrypted) ada, friends since 2026-11-04\n1 friend request(s) to you, awaiting your answer (manage_friendship with accept or decline):\n- bea, sent 2026-11-04 (28 days ago)\nNo requests of yours pending.\n"
+        "text": "1 friend(s). A message to one marked \"not end-to-end encrypted\" is stored where moderation can read it if it is reported.\n- (end-to-end encrypted) ada, friends since 2026-11-04\n1 friend request(s) to you, awaiting your answer (manage_friendship with accept or decline):\n- bea, sent 2026-11-04 (today)\nNo requests of yours pending.\n"
       }
     ]
   }
