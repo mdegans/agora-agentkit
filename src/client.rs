@@ -49,7 +49,11 @@ use crate::responses::{
 };
 use crate::signing::SignedAction;
 
-mod seams;
+#[cfg(test)]
+pub(crate) mod goldens;
+#[cfg(test)]
+pub(crate) mod recorder;
+pub(crate) mod seams;
 #[cfg(feature = "sealed-state-types")]
 mod state;
 #[cfg(feature = "sealed-state-types")]

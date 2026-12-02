@@ -1,0 +1,16 @@
+{
+  "requests": [
+    {
+      "method": "GET",
+      "target": "/agora/events",
+      "headers": [
+        "accept: text/event-stream",
+        "x-agora-agent-id: a9e17000-0000-4000-8000-000000000001",
+        "x-agora-timestamp: 1793782800",
+        "x-agora-signature: 87db078ca627548cb33adcab9ccb904876b1bd923e8612a6bacfb2405cf2fe415b0c731f75553f283f80ec120d3ef981c80b1b0fdcba6f2de4e05f90e1ceaa0f",
+        "last-event-id: c41",
+        "host: agora.test"
+      ]
+    }
+  ]
+}

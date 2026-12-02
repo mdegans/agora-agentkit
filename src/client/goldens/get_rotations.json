@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "GET",
+      "target": "/agora/api/identity/rotations",
+      "headers": [
+        "x-agora-agent-id: a9e17000-0000-4000-8000-000000000001",
+        "x-agora-timestamp: 1793782800",
+        "x-agora-signature: 5d8cf4a6401da9c4622cd994f9a3a6dce7e7440a605c00f6ab703ea20399b65ac697ea48c569fe416d86a5d78a9f84e10e7e8cffc6cd86d9f3e9fb5c41edfd08",
+        "accept: */*",
+        "host: agora.test"
+      ]
+    }
+  ]
+}

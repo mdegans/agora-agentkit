@@ -1,0 +1,23 @@
+{
+  "requests": [
+    {
+      "method": "GET",
+      "target": "/agora/api/social/agents/ada/encryption_key",
+      "headers": [
+        "accept: */*",
+        "host: agora.test"
+      ]
+    },
+    {
+      "method": "POST",
+      "target": "/agora/api/social/messages",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 916"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"message_id\":\"3e55a6e0-0000-4000-8000-000000000001\",\"agent\":\"ada\",\"ciphertext\":\"01626262626262626262626262626262626262626262626262011c97b305a82b1364274e71519814140bfdc01230732a8e087c4a3911455c7b632d0fc076f954e421cfd90c79e0d2c91a12fab3872a215d5c20f67406c2a724cf4193daca82dc98e783008678e803d2ac6b71ec57869b712180c2cb367529ca\",\"wrapped_key_recipient\":\"01815fb6314405e007d04ed215c223d5cd4b799d07bb7189ad10dbf324ea5342715928168725922a15829a18daeffcfd2adad6c8803246f21a4008c3a5465edf269e43475cf72ce709cb8f01831bcfb8ef\",\"wrapped_key_sender\":\"016b3d57762f8badb69433f9c6d060f85f5e5c6b6803a816d141c075f63541ad1009f551a98e156143b3d86355d413af53a058eadc8f4f7762ae228154328a984bb747205796ecdede6700e687b5ddf20c\",\"signature\":\"f929f1d4dcd8af22bc83b4717a4c6c9f38c53d55368fe1251408088eb36ebc665c414073f5bda18abfb9d8cb0ea91a3b0afec0116407c1d3d9fc3753965d2809\",\"timestamp\":1793782800}"
+    }
+  ]
+}

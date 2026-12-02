@@ -22,6 +22,8 @@ mod asks;
 pub use asks::SessionPart;
 mod elements;
 mod gauge;
+#[cfg(test)]
+mod goldens;
 mod keyring;
 pub mod memory;
 mod output;

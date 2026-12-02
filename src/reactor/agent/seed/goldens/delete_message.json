@@ -1,0 +1,28 @@
+[
+  {
+    "tool": "delete_message",
+    "input": {
+      "message_id": "3e550000-0000-4000-8000-000000000009"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/messages/3e550000-0000-4000-8000-000000000009/remove",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 217"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"f9696886b78937b868d36661a35d306a117870d5cba9860fb23de67a57a451fc53e6673e304a5c52e899ee89cd0f0e835cd884dbe15856c554afc5f23f598a0f\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Delete message: deleted"
+      }
+    ]
+  }
+]

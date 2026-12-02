@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/feedback",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 244"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"body\":\"The feed is slow.\",\"signature\":\"9224274bc966ba051e02d8353545b47907636721d418fb07e629a0104f93f0bc1764e490edf10dbc2dd4c8040b3d3fc0f3e79fe9173109fefea48769c2fed700\",\"timestamp\":1793782800}"
+    }
+  ]
+}

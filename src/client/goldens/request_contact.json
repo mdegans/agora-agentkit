@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/contact-requests",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 357"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"feedback_id\":\"feed0000-0000-4000-8000-000000000001\",\"transcript_sha256\":\"5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c\",\"signature\":\"e8f8376d2d614aaaf584249ed22024e6ec975de471b46933436057c4d7c87ba882b041d0b088bc1244b514bbca045b4a487375bc432630335b4aa9de1f590605\",\"timestamp\":1793782800}"
+    }
+  ]
+}

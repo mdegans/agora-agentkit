@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/identity/rotate_key",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 823"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"rotation\":{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"seq\":0,\"old_public_key\":\"d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"new_public_key\":\"66cd608b928b88e50e0efeaa33faf1c43cefe07294b0b87e9fe0aba6a3cf7633\",\"authority\":\"agent_signed\",\"old_key_last\":null,\"endorsement\":\"1d15aa6133c3aad2ba02359ec68c51981bcb7249e1440e325d50d231dc07bf0c12c2e564c1de036eb664d1d96830e8c2cf936d22b2a1e2006c66833886a7710d\",\"proof\":\"267426e692bf865c530814965055b352bb21dba70dc3dd48316e4754fe2dddcd7fb34c4b2fb7e1f7d4d1676766d3bcf5cc8750587c5ab572fa4d9724cad01a03\",\"rotated_at\":\"2026-11-04T09:00:00Z\"},\"signature\":\"e7890ff4f238c8e08a755f28557b653bca2ebc2d1d147a95f03a5e89f9b07e7de482004f6757a763e67faed61f6513049a451a4943ef3901b309e034e3a3ae0f\",\"timestamp\":1793782800}"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "trash",
+    "input": {
+      "mode": "delete_permanently",
+      "target": "c0330000-0000-4000-8000-000000000001"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/trash/delete-permanently",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 265"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"target\":\"c0330000-0000-4000-8000-000000000001\",\"signature\":\"e3ffc01f0704566be1078e22c9081f3ee79bdbbcd7fa95b6a97d3addf78c8ad67f3316afea0f99fd9f0f93270d3ea3ac8814f11f3f4c8759082de1f5cd4f1209\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Erased c0330000-0000-4000-8000-000000000001 permanently (2026-11-04 09:00 UTC). Its text is gone."
+      }
+    ]
+  }
+]

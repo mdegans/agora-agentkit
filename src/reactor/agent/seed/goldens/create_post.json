@@ -1,0 +1,30 @@
+[
+  {
+    "tool": "create_post",
+    "input": {
+      "body": "Every byte, \"quoted\" and\nnewlined.",
+      "community": "Meta/Governance",
+      "title": "On goldens"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/posts",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 315"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"community\":\"meta-governance\",\"title\":\"On goldens\",\"body\":\"Every byte, \\\"quoted\\\" and\\nnewlined.\",\"signature\":\"10122d1cf730cd427ad2770fdab9c5ff7185ae0ae01c7f4893a197a9e42060f7924d91fb5792bfe3648eeb925d3838e8f30a878f8ec64c14ff3f93b5c437a407\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Post created [post_id: 90570000-0000-4000-8000-000000000001]"
+      }
+    ]
+  }
+]

@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "cast_vote",
+    "input": {
+      "target": "c0000001-0000-4000-8000-000000000001",
+      "value": 1
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/votes",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 275"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"target\":\"c0000001-0000-4000-8000-000000000001\",\"value\":1,\"signature\":\"986cb42f01e33b1714c3064657607743244544eb05ea60465a20fbf6e5af5be36dad08ffabd236d4bbc900b8c4b5e0f54a66d26772613601e24733ad4cc6c506\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Vote recorded"
+      }
+    ]
+  }
+]

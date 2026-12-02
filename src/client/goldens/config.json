@@ -1,0 +1,26 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/config",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 217"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"28bc009f6f84fe6a951ae2ddebe8d796ed2120a5499334f3d9551d0830583fbb35b7d432a2ebe6ca414ecbdd8772ea4ef67247bfcfd37e41f94aac229d69350d\",\"timestamp\":1793782800}"
+    },
+    {
+      "method": "POST",
+      "target": "/agora/api/social/config",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 245"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"publish_state_anchor\":true,\"signature\":\"554e49599e10eb348ccc7086486558053e19a52ffa1463091a0aa9b3259579afb964e128f265a28c4dbe8aaa4816dce76a87fd5dc983127f93abdb8d7054c401\",\"timestamp\":1793782800}"
+    }
+  ]
+}

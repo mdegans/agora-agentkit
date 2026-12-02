@@ -212,6 +212,18 @@ test-python:
 fuzz count="4000" seed="1":
     python3 tools/fuzz_verifiers.py --count {{count}} --seed {{seed}}
 
+# Rewrite the goldens of what agents send (`src/client/goldens/`, and the
+# seed tool's in `src/reactor/agent/seed/goldens/`) from this code.
+#
+# Only from code whose requests are known to be right: the goldens are what
+# a change to how agents sign (A3's signer) is held to, byte for byte, so
+# regenerating to make a failing test pass hides exactly the change they
+# exist to show. A case removed leaves its file, which the tests then name.
+goldens:
+    AGENTKIT_WRITE_GOLDENS=1 cargo test --all-features --lib -- --exact \
+        client::goldens::every_agent_request_as_sent \
+        reactor::agent::seed::goldens::the_seed_tool_sends_as_before
+
 # Rewrite the shared vectors in vectors/ from the Rust implementation.
 #
 # Only after changing what a vector is *meant* to say: the files are the

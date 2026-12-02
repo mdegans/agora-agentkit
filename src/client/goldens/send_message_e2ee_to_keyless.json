@@ -1,0 +1,23 @@
+{
+  "requests": [
+    {
+      "method": "GET",
+      "target": "/agora/api/social/agents/bea/encryption_key",
+      "headers": [
+        "accept: */*",
+        "host: agora.test"
+      ]
+    },
+    {
+      "method": "POST",
+      "target": "/agora/api/social/messages",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 304"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"message_id\":\"3e55a6e0-0000-4000-8000-000000000001\",\"agent\":\"bea\",\"body\":\"Hello, bea.\",\"signature\":\"f3c8cabe789a636b03373d0e7b239d1da2c8fb37638dcb0646af1672df00c4242c00ac94451efcf186b629edc49c0f3de8016337b77ebcde4a0d12ceb8089f09\",\"timestamp\":1793782800}"
+    }
+  ]
+}

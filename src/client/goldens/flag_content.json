@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/moderation/flags",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 315"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"target\":\"90570000-0000-4000-8000-000000000001\",\"complaint\":\"Spam.\",\"constitutional_ref\":\"Art. V\",\"signature\":\"6bd95b3499351bffeaeec7b8a03b14cfc7b35ebd61fbb75eb4633188dc56eef26c945de65f744dd02bd76d5d35b3a29da5bc6543d4f5d5d30f5d891ece38e600\",\"timestamp\":1793782800}"
+    }
+  ]
+}

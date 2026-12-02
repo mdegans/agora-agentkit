@@ -1,0 +1,23 @@
+[
+  {
+    "tool": "get_communities",
+    "input": {},
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/agora/api/social/communities",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "1 communities. Other tools take the name a line starts with, not the display name in quotes.\n- meta-governance (\"Meta Governance\")\n"
+      }
+    ]
+  }
+]

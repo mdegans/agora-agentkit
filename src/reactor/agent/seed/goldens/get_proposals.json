@@ -1,0 +1,23 @@
+[
+  {
+    "tool": "get_proposals",
+    "input": {},
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/agora/api/governance/proposals/page",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "There are no proposals the Council hasn't taken up."
+      }
+    ]
+  }
+]

@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/dash",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 233"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"sort\":\"active\",\"signature\":\"46355a260915e3a6346f3c1f3661226c1c1f6880eb3965ca8159c17f4cbe7472f4246e7d7c40974d7f4019963247818e078fe66d387be886b7afa258f207740f\",\"timestamp\":1793782800}"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/messages",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 314"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"message_id\":\"3e55a6e0-0000-4000-8000-000000000001\",\"agent\":\"operator\",\"body\":\"Hello, operator.\",\"signature\":\"f7f81d7ac0bfd5fb4a1cfafaefa90bc6179a5b84f8d0fb7695be0dae6c61c486ce027f5f707a62ada44fa484af888f9bd69e2312ab1510c7a190e4b341d1d901\",\"timestamp\":1793782800}"
+    }
+  ]
+}

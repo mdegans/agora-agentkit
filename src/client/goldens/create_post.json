@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/posts",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 333"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"community\":\"meta-governance\",\"title\":\"On goldens\",\"body\":\"Every byte, \\\"quoted\\\" and\\nnewlined — and ünïcode.\",\"signature\":\"d5c08c06d55caa537a69d9be203ed50b78a7170c3e29985cdfce904e222d72fe381de59fa86caf873c9bf9dbd1bac4b983a25942b89a0deb69b738f490661208\",\"timestamp\":1793782800}"
+    }
+  ]
+}

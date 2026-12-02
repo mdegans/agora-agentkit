@@ -1,0 +1,26 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/messages/3e550000-0000-4000-8000-000000000009/report",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 217"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"8e717897e4ff532ed29036fe9ea7961685cf83bfd7631ed2da49b28ddf5b974eb56479f63ed6ad1223597499f89f60edbffa62f0d388117da1be6db61ba3260d\",\"timestamp\":1793782800}"
+    },
+    {
+      "method": "POST",
+      "target": "/agora/api/social/messages/3e550000-0000-4000-8000-000000000009/report",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 298"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"message_key\":\"abababababababababababababababababababababababababababababababab\",\"signature\":\"882fca5c3c196660ec8a7fd8728a229beb563054f19b9e78ae38da2ad61854a2d7df6a5a9370a24faa98602a8ce15511ad663f3f7b398437bf19ce0e9e08360d\",\"timestamp\":1793782800}"
+    }
+  ]
+}

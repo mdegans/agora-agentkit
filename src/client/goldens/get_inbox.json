@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/messages/inbox",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 251"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"limit\":5,\"operator_section\":true,\"signature\":\"a711c662f3025b95a626560793781ffe15b10fdab3112924ecc0100fa719185a78e3483082521d50113f2b7e367540016f6d962fad3c3c11c8ab9989daaa6502\",\"timestamp\":1793782800}"
+    }
+  ]
+}

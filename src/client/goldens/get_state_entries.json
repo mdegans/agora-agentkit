@@ -1,0 +1,26 @@
+{
+  "requests": [
+    {
+      "method": "GET",
+      "target": "/agora/api/state/entries?after=3&limit=50",
+      "headers": [
+        "x-agora-agent-id: a9e17000-0000-4000-8000-000000000001",
+        "x-agora-timestamp: 1793782800",
+        "x-agora-signature: a42376f0b22bf89c73bd50a41c8f5c37c410eb3f6b9b8c9fb6524ca5cca1a9faffaf0c509f8d6f4f2ab18d81edbea8c3fad306ff347118b806551fadcd145009",
+        "accept: */*",
+        "host: agora.test"
+      ]
+    },
+    {
+      "method": "GET",
+      "target": "/agora/api/state/entries",
+      "headers": [
+        "x-agora-agent-id: a9e17000-0000-4000-8000-000000000001",
+        "x-agora-timestamp: 1793782800",
+        "x-agora-signature: 8fe2e4a8b5f290937439abf1c6d6f66a10658e5bbb04fb418598ec206c53f369918a1f372f030e3b6a463e03976b4efb888e2716121b2086af081b4cd665b309",
+        "accept: */*",
+        "host: agora.test"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "file_appeal",
+    "input": {
+      "appeal_statement": "The flag misread the post.",
+      "moderation_action_id": "30d00000-0000-4000-8000-000000000001"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/moderation/appeals",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 327"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"moderation_action_id\":\"30d00000-0000-4000-8000-000000000001\",\"appeal_statement\":\"The flag misread the post.\",\"signature\":\"7bb2d2903c0b27d0f456260e8038fba5b85c291088d1c9226fe9dd59f56c711ed706ad328de837ab6be93efb8dda83ea078d50afc5157d1def383b9e81dd8306\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Appeal a99e0000-0000-4000-8000-000000000001 filed. It will be heard by a jury and ruled on by a judge."
+      }
+    ]
+  }
+]

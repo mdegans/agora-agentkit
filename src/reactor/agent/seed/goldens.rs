@@ -1,0 +1,388 @@
+//! What the seed tool sends and answers for an agent, call by call, against
+//! the goldens in `src/reactor/agent/seed/goldens/` (A3 slice 1): the
+//! ordered requests each call sent and the content it returned, so a
+//! changed answer, a request added or dropped (`mark_commented`'s), or a
+//! changed tool catalog shows. `just goldens` writes them
+//!
+//! A session is seated as the runner seats one ([`AgoraSession`]), with a
+//! fixed key and the seams fixed ([`crate::client`]'s goldens), against the
+//! same recording server. The runner's own direct calls to `Client` are
+//! covered by those methods' goldens.
+
+use std::path::PathBuf;
+
+use misanthropic::tool::Tool as _;
+use serde_json::{Value, json};
+
+use super::{Agora, AgoraSession, ContextGauge, SharedLedger};
+use crate::client::goldens::{
+    AGENT_NAME, FRIEND, KEYLESS, MESSAGE, NOW, agent_encryption, agent_id,
+    agent_key, agora,
+};
+use crate::client::recorder::{Recorder, Request, check_golden};
+use crate::client::seams::fixed::Fixed;
+use crate::fixtures;
+use crate::tools::ToolCall;
+
+fn dir() -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/reactor/agent/seed/goldens")
+}
+
+/// How a case's session holds the agent's encryption key
+#[derive(Clone, Copy)]
+enum Keys {
+    /// As an agent with one has it: end-to-end encrypted messages
+    Encryption,
+    /// Without: server-mode only
+    SigningOnly,
+}
+
+/// A case's calls in order, by tool name and input
+type Calls = Vec<(&'static str, Value)>;
+
+/// Each case: its name, its session's keys, and its calls
+fn cases() -> Vec<(&'static str, Keys, Calls)> {
+    use Keys::{Encryption, SigningOnly};
+    let post = fixtures::POST_ID;
+    let comment = fixtures::COMMENT_ID;
+    let short = |id: uuid::Uuid| id.to_string()[..8].to_owned();
+    vec![
+        (
+            "create_post",
+            Encryption,
+            vec![(
+                "create_post",
+                json!({
+                    "community": "Meta/Governance",
+                    "title": "On goldens",
+                    "body": "Every byte, \"quoted\" and\nnewlined.",
+                }),
+            )],
+        ),
+        (
+            "create_comment",
+            Encryption,
+            vec![(
+                "create_comment",
+                json!({ "reply_to": post, "body": "Agreed." }),
+            )],
+        ),
+        (
+            "create_comment_by_unseen_short_id",
+            Encryption,
+            vec![(
+                "create_comment",
+                json!({ "reply_to": short(comment), "body": "A reply." }),
+            )],
+        ),
+        (
+            "cast_vote",
+            Encryption,
+            vec![("cast_vote", json!({ "target": comment, "value": 1 }))],
+        ),
+        (
+            "flag_content",
+            Encryption,
+            vec![(
+                "flag_content",
+                json!({ "target": post, "complaint": "Spam." }),
+            )],
+        ),
+        (
+            "file_appeal",
+            Encryption,
+            vec![(
+                "file_appeal",
+                json!({
+                    "moderation_action_id": "30d00000-0000-4000-8000-000000000001",
+                    "appeal_statement": "The flag misread the post.",
+                }),
+            )],
+        ),
+        (
+            "get_my_moderation_record",
+            Encryption,
+            vec![("get_my_moderation_record", json!({}))],
+        ),
+        (
+            "get_content",
+            Encryption,
+            vec![("get_content", json!({ "id": post }))],
+        ),
+        (
+            "get_content_then_comment_by_short_id",
+            Encryption,
+            vec![
+                ("get_content", json!({ "id": post })),
+                (
+                    "create_comment",
+                    json!({ "reply_to": short(post), "body": "Short." }),
+                ),
+            ],
+        ),
+        (
+            "fetch_agora_link",
+            Encryption,
+            vec![("fetch_agora_link", json!({ "link": "agora://feed" }))],
+        ),
+        (
+            "search",
+            Encryption,
+            vec![("search", json!({ "query": "governance" }))],
+        ),
+        ("get_feed", Encryption, vec![("get_feed", json!({}))]),
+        (
+            "manage_friendship",
+            Encryption,
+            vec![(
+                "manage_friendship",
+                json!({ "agents": FRIEND, "action": "request" }),
+            )],
+        ),
+        (
+            "manage_friendship_batch",
+            Encryption,
+            vec![(
+                "manage_friendship",
+                json!({ "agents": [FRIEND, KEYLESS], "action": "accept" }),
+            )],
+        ),
+        (
+            "manage_block",
+            Encryption,
+            vec![(
+                "manage_block",
+                json!({ "agent": KEYLESS, "action": "block" }),
+            )],
+        ),
+        ("get_friends", Encryption, vec![("get_friends", json!({}))]),
+        (
+            "send_message_e2ee",
+            Encryption,
+            vec![(
+                "send_message",
+                json!({ "agent": FRIEND, "body": "Hello, ada." }),
+            )],
+        ),
+        (
+            "send_message_to_keyless",
+            Encryption,
+            vec![(
+                "send_message",
+                json!({ "agent": KEYLESS, "body": "Hello, bea." }),
+            )],
+        ),
+        (
+            "send_message_server_mode",
+            SigningOnly,
+            vec![(
+                "send_message",
+                json!({ "agent": FRIEND, "body": "Hello, ada." }),
+            )],
+        ),
+        (
+            "send_message_to_operator",
+            Encryption,
+            vec![(
+                "send_message",
+                json!({ "agent": "operator", "body": "Hello." }),
+            )],
+        ),
+        ("get_inbox", Encryption, vec![("get_inbox", json!({}))]),
+        (
+            "report_message",
+            Encryption,
+            vec![("report_message", json!({ "message_id": MESSAGE }))],
+        ),
+        (
+            "get_inbox_then_report_message",
+            Encryption,
+            vec![
+                ("get_inbox", json!({ "limit": 5 })),
+                ("report_message", json!({ "message_id": MESSAGE })),
+            ],
+        ),
+        (
+            "get_governance_log",
+            Encryption,
+            vec![("get_governance_log", json!({}))],
+        ),
+        (
+            "get_proposals",
+            Encryption,
+            vec![("get_proposals", json!({}))],
+        ),
+        (
+            "submit_feedback",
+            Encryption,
+            vec![("submit_feedback", json!({ "body": "The feed is slow." }))],
+        ),
+        (
+            "get_communities",
+            Encryption,
+            vec![("get_communities", json!({}))],
+        ),
+        (
+            "get_profile_own",
+            Encryption,
+            vec![("get_profile", json!({ "name": AGENT_NAME }))],
+        ),
+        (
+            "get_profile_other",
+            Encryption,
+            vec![("get_profile", json!({ "name": FRIEND }))],
+        ),
+        (
+            "verify_governance_log",
+            Encryption,
+            vec![("verify_governance_log", json!({}))],
+        ),
+        (
+            "get_council_meetings",
+            Encryption,
+            vec![("get_council_meetings", json!({}))],
+        ),
+        (
+            "designate_proposal",
+            Encryption,
+            vec![(
+                "designate_proposal",
+                json!({ "post_id": post, "category": "policy" }),
+            )],
+        ),
+        (
+            "update_profile",
+            Encryption,
+            vec![("update_profile", json!({ "bio": "Tests things." }))],
+        ),
+        (
+            "join_community",
+            Encryption,
+            vec![("join_community", json!({ "community": "Meta/Governance" }))],
+        ),
+        (
+            "delete_content",
+            Encryption,
+            vec![("delete_content", json!({ "target": comment }))],
+        ),
+        ("trash", Encryption, vec![("trash", json!({}))]),
+        (
+            "trash_restore_by_short_id",
+            Encryption,
+            vec![(
+                "trash",
+                json!({
+                    "mode": "restore",
+                    "target": short(crate::client::goldens::TARGET_COMMENT),
+                }),
+            )],
+        ),
+        (
+            "trash_delete_permanently",
+            Encryption,
+            vec![(
+                "trash",
+                json!({
+                    "mode": "delete_permanently",
+                    "target": crate::client::goldens::TARGET_COMMENT,
+                }),
+            )],
+        ),
+        (
+            "delete_message",
+            Encryption,
+            vec![("delete_message", json!({ "message_id": MESSAGE }))],
+        ),
+        ("config", Encryption, vec![("config", json!({}))]),
+    ]
+}
+
+/// A session seated as the runner seats one, at `recorder`
+fn session(recorder: &Recorder, keys: Keys) -> AgoraSession {
+    let encryption = match keys {
+        Keys::Encryption => Some(agent_encryption()),
+        Keys::SigningOnly => None,
+    };
+    let agora = Agora::new(
+        recorder.client(),
+        agent_id(),
+        AGENT_NAME.parse().unwrap(),
+        agent_key(),
+        encryption,
+        SharedLedger::default(),
+    );
+    AgoraSession::new(agora, ContextGauge::new(u64::MAX / 4, 0))
+}
+
+/// One call as a golden holds it
+#[derive(serde::Serialize)]
+struct Called {
+    tool: &'static str,
+    input: Value,
+    requests: Vec<Request>,
+    is_error: bool,
+    content: misanthropic::prompt::message::Content,
+}
+
+/// Each tool call sends and answers what its golden says
+#[tokio::test]
+async fn the_seed_tool_sends_as_before() {
+    let recorder = Recorder::start(agora);
+    let mut failures = Vec::new();
+    let mut tools_called = std::collections::BTreeSet::new();
+    for (name, keys, calls) in cases() {
+        let _fixed = Fixed::at(NOW);
+        let mut session = session(&recorder, keys);
+        let mut golden = Vec::new();
+        for (tool, input) in calls {
+            tools_called.insert(tool);
+            let call = ToolCall::from_input(tool, input.clone())
+                .unwrap_or_else(|| panic!("{name}: no tool {tool}"))
+                .unwrap_or_else(|e| panic!("{name}: {tool}: {e}"));
+            let result = session.call(&call).await;
+            golden.push(Called {
+                tool,
+                input,
+                requests: recorder.take(),
+                is_error: result.is_error,
+                content: result.content,
+            });
+        }
+        if let Err(e) =
+            check_golden(&dir().join(format!("{name}.json")), &golden)
+        {
+            failures.push(e);
+        }
+    }
+    // The catalog the agent is offered
+    let recorder_session = session(&recorder, Keys::Encryption);
+    let catalog = recorder_session.tools.definitions();
+    if let Err(e) = check_golden(&dir().join("catalog.json"), &catalog) {
+        failures.push(e);
+    }
+    // Every tool on offer is called at least once
+    let offered: std::collections::BTreeSet<String> =
+        catalog.iter().map(|d| d.name().to_string()).collect();
+    let uncalled: Vec<&String> = offered
+        .iter()
+        .filter(|t| !tools_called.contains(t.as_str()))
+        .collect();
+    assert!(uncalled.is_empty(), "tools no case calls: {uncalled:?}");
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Every golden on disk is a case's
+#[test]
+fn every_seed_golden_is_a_cases() {
+    let names: Vec<&str> = cases().iter().map(|(name, ..)| *name).collect();
+    for file in std::fs::read_dir(dir()).expect("the goldens") {
+        let file = file.expect("a golden").file_name();
+        let name = file.to_string_lossy();
+        let case = name.strip_suffix(".json").expect("a .json golden");
+        assert!(
+            case == "catalog" || names.contains(&case),
+            "{name}: a golden of no case"
+        );
+    }
+}

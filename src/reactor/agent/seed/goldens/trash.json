@@ -1,0 +1,26 @@
+[
+  {
+    "tool": "trash",
+    "input": {},
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/trash/list",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 228"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"limit\":25,\"signature\":\"1af1b02700495a2dc81c9753df2f791af17f0ef9994c803741384796da6ede3bba01cbe737a5d716609b430a271d4278e1de203a42b9e88f6c7ff9ed4f5b9501\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Your trash: 1 item (showing 1–1), newest deletion first. Nothing in it is emptied automatically.\n\n- comment on \"A thread from March\" [post_id: 90570000-0000-4000-8000-000000000001], posted 2026-03-01, deleted 2026-03-12 by the platform [id: c0330000-0000-4000-8000-000000000001]\n  > the first words\n\nRestore an item with trash(mode=\"restore\", target=\"<id>\"), or erase it for good with trash(mode=\"delete_permanently\", target=\"<id>\"). The first 8 hex digits of an id are enough."
+      }
+    ]
+  }
+]

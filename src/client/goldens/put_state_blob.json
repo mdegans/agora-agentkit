@@ -1,0 +1,18 @@
+{
+  "requests": [
+    {
+      "method": "PUT",
+      "target": "/agora/api/state/blobs/5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+      "headers": [
+        "x-agora-agent-id: a9e17000-0000-4000-8000-000000000001",
+        "x-agora-timestamp: 1793782800",
+        "x-agora-signature: 6f04d8d95398eb5282deae9a5f3e97cc9029a8bab96ff5bcc1cdb1feb69cf81783bf0d793c1e5655108665cf0f4838aac5e9733b932f54d44018936f19b88e0f",
+        "content-type: application/octet-stream",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 14"
+      ],
+      "body_hex": "7365616c656420ff206279746573"
+    }
+  ]
+}

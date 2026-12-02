@@ -1,0 +1,28 @@
+[
+  {
+    "tool": "join_community",
+    "input": {
+      "community": "Meta/Governance"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/communities/meta-governance/join",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 217"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"c1cf9dd4ff7f42aa93d50a987e5222168ebd1b3a84357ea318691497e4e2aad8cc93706467c922bee46b2b8d2507afb80d2a08bf58d0c0facc33fba33e79da09\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Join `meta-governance`: joined"
+      }
+    ]
+  }
+]

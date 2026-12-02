@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "manage_block",
+    "input": {
+      "action": "block",
+      "agent": "bea"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/blocks/bea",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 217"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"bd400e0825f349bdbbe2b847bb9daba20578d09da1864e74a8e3b1cadd907849dc9251c825ce48c5aaf6d757d1fff807e396cc0a741338822613fef8a504ab09\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Block action result: blocked"
+      }
+    ]
+  }
+]

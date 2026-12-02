@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "manage_friendship",
+    "input": {
+      "action": "request",
+      "agents": "ada"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/friends/ada/request",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 217"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signature\":\"7468cbd8a30abfc98f902979b3e16e8068a25f37a1c5ee8f74a7c6b5668d52c791d795ba6a08578be4144209516df01530746e31c2d86aaf167de4d74965a701\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Friendship action result: requested"
+      }
+    ]
+  }
+]

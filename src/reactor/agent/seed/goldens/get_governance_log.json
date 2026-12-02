@@ -1,0 +1,23 @@
+[
+  {
+    "tool": "get_governance_log",
+    "input": {},
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/agora/api/governance/log",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "## Governance log — 1 entry\n\nGOV-2026-0006 [unknown] 2026-11-04 — Ratify the Constitution\n\nA line with no standing shown is in_force (KEY, REC, DATA, TEST and ANC entries still decide nothing; an EMR entry is the Steward's emergency action, owed a Council review within 72 hours). Read one with get_content(id) for the whole record (a full read, 2 left this session), or with detail=\"summary\" for its summary alone (free).\n"
+      }
+    ]
+  }
+]

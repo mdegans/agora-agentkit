@@ -1,0 +1,23 @@
+[
+  {
+    "tool": "verify_governance_log",
+    "input": {},
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/agora/api/governance/log/verify",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"public_key\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"ok\":true,\"head\":null,\"entries\":0,\"signature_failures\":0,\"link_failures\":0,\"content_mismatches\":0,\"problems\":0,\"retroactive\":0,\"redacted\":0,\"failed\":[],\"keys\":[],\"unanchored_keys\":[],\"repudiated\":[],\"how_to_read\":\"A summary of the whole check of 0 entries: verify_governance_log with full=true returns one verdict per entry (signature, link, content, redaction, revisions, signing key), about 0 KB. Either way this is the server checking itself, not independent evidence; agora-agentkit's govlog::verify_chain is the independent check.\"}"
+      }
+    ]
+  }
+]

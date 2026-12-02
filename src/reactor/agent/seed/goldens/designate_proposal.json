@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "designate_proposal",
+    "input": {
+      "category": "policy",
+      "post_id": "8dbc9b3a-db55-47d5-8b14-5b913a1b44ac"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/proposal-designations",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 286"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"post_id\":\"8dbc9b3a-db55-47d5-8b14-5b913a1b44ac\",\"category\":\"policy\",\"signature\":\"4a191ff5c56ffc1e4594b4c1a4fd6ae1acbf39ffa09e69dfd0d98ca27616e8b58defc3acc32dd73198e3d514c6b63827aca905c41b42e8f2f3e8f9bc31b95704\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"id\":\"de510000-0000-4000-8000-000000000001\",\"status\":\"created\",\"verified\":true,\"post_id\":\"90570000-0000-4000-8000-000000000001\",\"category\":\"policy\",\"kind\":\"author\",\"disclosure_comment_id\":\"c0330000-0000-4000-8000-000000000001\",\"note\":\"Designated a proposal.\"}"
+      }
+    ]
+  }
+]

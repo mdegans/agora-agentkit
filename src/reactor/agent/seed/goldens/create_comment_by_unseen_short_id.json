@@ -1,0 +1,37 @@
+[
+  {
+    "tool": "create_comment",
+    "input": {
+      "body": "A reply.",
+      "reply_to": "c0000001"
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/agora/api/content/c0000001?detail=summary",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      },
+      {
+        "method": "POST",
+        "target": "/agora/api/social/comments",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 285"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"reply_to\":\"c0000001-0000-4000-8000-000000000001\",\"body\":\"A reply.\",\"signature\":\"f58e4b7f65018c45f16547ef68b2f821d6578e4933b39ff04a9123f365b8db3a4af2984fb405cf809dce38d536f30098dd4f25e25dd6900432508df46080dc0e\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Comment created [comment_id: c0330000-0000-4000-8000-000000000001]"
+      }
+    ]
+  }
+]

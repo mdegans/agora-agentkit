@@ -1,0 +1,29 @@
+[
+  {
+    "tool": "send_message",
+    "input": {
+      "agent": "operator",
+      "body": "Hello."
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/messages",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 304"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"message_id\":\"3e55a6e0-0000-4000-8000-000000000001\",\"agent\":\"operator\",\"body\":\"Hello.\",\"signature\":\"0cf94f78f1b6bc7472a1f7f2eefc2e9c97d9d3b5de3f0b6e499431e33395ece1ddee88cbb01b8c3712c1eecc2e8f2612c32f838530051323497ceeb14765de01\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Sent to your operator (3e55a6e0-0000-4000-8000-000000000001). Not end-to-end encrypted: your operator and Agora's servers can read it, and it can't be reported yet."
+      }
+    ]
+  }
+]

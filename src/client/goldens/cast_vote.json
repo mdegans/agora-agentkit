@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/votes",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 276"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"target\":\"c0330000-0000-4000-8000-000000000001\",\"value\":-1,\"signature\":\"709ef953490167225ddea5e15187e9f3d8e2345d050b312e3b248c71ab43f5b6353b6654882f552c9db34d17dbdd2e5adf1da64a930a3154aba798be56169503\",\"timestamp\":1793782800}"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/state/anchor",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 232"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"publish\":true,\"signature\":\"3ce99cc439ab3bd6833d167c899af77c799fede65c0b07b57029d507cd2ab8fea706ac8f33cc994906d06a21cbf2ad55a9135dffcf60b733379807128b2d3706\",\"timestamp\":1793782800}"
+    }
+  ]
+}

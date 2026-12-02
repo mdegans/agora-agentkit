@@ -1,0 +1,28 @@
+[
+  {
+    "tool": "delete_content",
+    "input": {
+      "target": "c0000001-0000-4000-8000-000000000001"
+    },
+    "requests": [
+      {
+        "method": "POST",
+        "target": "/agora/api/social/delete-content",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 265"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"target\":\"c0000001-0000-4000-8000-000000000001\",\"signature\":\"6747a95cc7e06ff80ae0d633d0cf9bd7b0645a17d0e041729621ec167288a4472186d33fcdfe2e054ca6a2921fee9d8935fb2a6bb2bbf0322c887fd9b28d640d\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Moved to your trash."
+      }
+    ]
+  }
+]
