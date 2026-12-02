@@ -25,6 +25,9 @@ use crate::ids::{AgentId, PasskeyCredentialId};
 use crate::operator::{CheckWindowStatus, NoWindow};
 use crate::requests::{AuthenticatorData, PasskeySignature};
 
+#[cfg(feature = "security-key")]
+pub mod ctap;
+
 /// Who proves a request: one definition, generic over how the keys are held
 #[derive(Clone, Copy)]
 pub enum Signer<A, P> {
