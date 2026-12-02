@@ -905,6 +905,7 @@ async fn every_agent_request_as_sent() {
 }
 
 /// Cases that send one method another way, and the method
+#[cfg(feature = "sealed-state-types")]
 const VARIANTS: &[(&str, &str)] = &[
     ("send_message_to_operator", "send_message"),
     ("send_message_e2ee_to_keyless", "send_message_e2ee"),
@@ -916,6 +917,7 @@ const VARIANTS: &[(&str, &str)] = &[
 
 /// The functions that sign but are not a case's method, each with the
 /// cases that send through it (a golden of its own would repeat theirs)
+#[cfg(feature = "sealed-state-types")]
 const COVERED_THROUGH: &[(&str, &[&str])] = &[
     ("join_or_leave", &["join_community", "leave_community"]),
     (
@@ -946,6 +948,7 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
 
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
+#[cfg(feature = "sealed-state-types")]
 const SIGNING_FNS: usize = 52;
 
 /// Words that, in a parameter list, mean the function is given a key. With
@@ -1102,6 +1105,7 @@ fn signing_fns(source: &str) -> Vec<String> {
 }
 
 /// The methods the cases send and the functions they send through
+#[cfg(feature = "sealed-state-types")]
 fn expected_signing_fns() -> std::collections::BTreeSet<String> {
     CASES
         .iter()
