@@ -1,0 +1,28 @@
+{
+  "ed25519": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"target\":\"90570000-0000-4000-8000-000000000001\",\"complaint\":\"Spam.\",\"constitutional_ref\":\"Art. V\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763010000000a\",\"signature\":\"7f0300288c94c4cfd7d91c4cb520aed33a860dc343d9ed827fe16c2796d4ed01e06b46fdfc1d8470c2310eb3407b1999598104a3527a392a5bc1e47acf10f703\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 561"
+      ],
+      "method": "POST",
+      "target": "/agora/api/moderation/flags"
+    }
+  ],
+  "es256": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"target\":\"90570000-0000-4000-8000-000000000001\",\"complaint\":\"Spam.\",\"constitutional_ref\":\"Art. V\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763010000000a\",\"signature\":\"3046022100d4f592ac593eb4f46f5fa29c4c6db6e8704767b8ab397dd2317685f0fe8667350221008270ff2199d5dc0a0396fa6d6f0758e329183e78743de9b563d342b85b24ba38\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 577"
+      ],
+      "method": "POST",
+      "target": "/agora/api/moderation/flags"
+    }
+  ]
+}

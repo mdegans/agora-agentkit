@@ -51,6 +51,8 @@ use crate::signing::poster_cli::PosterRoute;
 #[cfg(all(test, unix))]
 pub(crate) mod goldens;
 mod poster;
+#[cfg(all(test, unix, feature = "p256"))]
+pub(crate) mod poster_goldens;
 #[cfg(all(test, unix))]
 pub(crate) mod recorder;
 pub(crate) mod seams;

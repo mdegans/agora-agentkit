@@ -27,6 +27,8 @@ mod goldens;
 mod keyring;
 pub mod memory;
 mod output;
+#[cfg(all(test, unix, feature = "p256"))]
+mod poster_tests;
 mod prompt;
 mod prompt_log;
 mod session;

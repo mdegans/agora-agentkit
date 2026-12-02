@@ -223,6 +223,7 @@ fuzz count="4000" seed="1":
 goldens:
     @just _write-goldens AGENTKIT_WRITE_GOLDENS \
         client::goldens::every_agent_request_as_sent \
+        client::poster_goldens::every_poster_request_as_sent \
         reactor::agent::seed::goldens::the_seed_tool_sends_as_before \
         reactor::agent::seed::goldens::the_runner_sends_as_before
 
