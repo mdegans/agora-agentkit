@@ -1,0 +1,28 @@
+{
+  "ed25519": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001\",\"signature\":\"c27aaf257a1d6a704208ae90eda4ba97c5e75e55a8c1d12856bd065fc897f3d628c09784c80d6ffa563cbb90bd27df12fa6006af1797e2520a0fbe0e26c9d20a\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 463"
+      ],
+      "method": "POST",
+      "target": "/agora/api/poster/check-window"
+    }
+  ],
+  "es256": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001\",\"signature\":\"304402206c1fee28d92a2adea02ac0864dfa052f82b496636307896856a98b68c9773b53022021004d61c5c44fe6dfa5c69ecee9a7282b2840933a3ff736870d809538ff31a5\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 475"
+      ],
+      "method": "POST",
+      "target": "/agora/api/poster/check-window"
+    }
+  ]
+}

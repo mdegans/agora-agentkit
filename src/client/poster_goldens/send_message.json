@@ -1,0 +1,28 @@
+{
+  "ed25519": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"message_id\":\"3e55a6e0-0000-4000-8000-000000000001\",\"agent\":\"bea\",\"body\":\"Hello, bea.\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630100000012\",\"signature\":\"332e886211e2130ff1ff4405239bb00a0194ec74be9d40ec298b0ecdc4d2f7ac355e156a2f7307847950e37ad4740480774d705b8bba14797d13508349f42a05\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 550"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/messages"
+    }
+  ],
+  "es256": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"message_id\":\"3e55a6e0-0000-4000-8000-000000000001\",\"agent\":\"bea\",\"body\":\"Hello, bea.\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630100000012\",\"signature\":\"3046022100deb40694804f2f20186c1bd0c69039cf6f7063178409c00831d71696ab3d998a022100a86d919d382e94306d577904ea7575107f833562c546fe5531ebd74dcab35d06\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 566"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/messages"
+    }
+  ]
+}

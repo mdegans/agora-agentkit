@@ -1,0 +1,28 @@
+{
+  "ed25519": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630000000005\",\"signature\":\"ebb3462901210cb6637e86e10c935509961b8c636b94426009917d459fd9a84984e3040e7ad06d767e069b7ffb463c58f66fe22470add3d3e622e99ec495e40c\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 463"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/friends/list"
+    }
+  ],
+  "es256": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630000000005\",\"signature\":\"3045022100ca371770d26a85a943ad96d4412e3bd8a73ab7fe56e3842389e42944548274bf02204ecd4e1023bf99e75d29c8ab6486fa2d51d02bbefe775e9d07cdc5684423467c\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 477"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/friends/list"
+    }
+  ]
+}

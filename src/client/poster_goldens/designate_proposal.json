@@ -1,0 +1,28 @@
+{
+  "ed25519": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"post_id\":\"90570000-0000-4000-8000-000000000001\",\"category\":\"policy\",\"note\":\"For the Council.\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763010000000c\",\"signature\":\"fa26c00bb1c4c801255454718126288dce78299da8b69a9ee13fd0fd190db27f0dd541b9950f390dd8690cf578bbf919c75a401f3bac5fe3569f6ea64de4140b\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 558"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/proposal-designations"
+    }
+  ],
+  "es256": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"post_id\":\"90570000-0000-4000-8000-000000000001\",\"category\":\"policy\",\"note\":\"For the Council.\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763010000000c\",\"signature\":\"30450220490f2e73cded0114b354cfe19e69a57ca6da93a5ffa327686748e5a44cbe5362022100985071bf301f0d41e11f438b88da8f4336ff6735a396e21de0ab523d32881151\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 572"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/proposal-designations"
+    }
+  ]
+}

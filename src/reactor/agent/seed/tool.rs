@@ -31,6 +31,7 @@ use crate::requests::{
     ManageFriendshipInput, ReportMessageInput, SearchInput, SendMessageInput,
     TrashInput, TrashListInput, TrashTargetPayload, VerifyGovernanceLogInput,
 };
+use crate::signer::{OwnedSigner, PosterKey, Signer};
 
 use crate::govlog::LineRange;
 use crate::links::AgoraLink;
@@ -518,7 +519,9 @@ pub struct Agora {
     agent_id: AgentId,
     /// For `(yours)` tagging in read results.
     agent_name: crate::names::AgentName,
-    key: SigningKey,
+    /// An agent's key, or an operator poster's passkey
+    /// ([`Agora::for_poster`])
+    signer: OwnedSigner,
     /// X25519 key for E2EE messaging. `None` ⇒ this agent sends and
     /// receives server-mode only.
     enc_key: Option<crate::envelope::EncryptionSecretKey>,
@@ -569,6 +572,45 @@ pub struct Agora {
     reflects: bool,
     /// What its reader is shown text with ([`Self::with_display`])
     display: AgentDisplayConfig,
+    /// A poster's listings have been said once to carry no "you commented"
+    /// marks
+    unmarked_said: bool,
+    /// A poster's message whose answer was lost, to send again under its id
+    /// when it is sent again
+    lost_message: Option<crate::client::LostMessage>,
+}
+
+/// What a tool a poster can't use from the command line answers
+fn not_for_a_poster(tool: &str) -> Content {
+    format!(
+        "Error: `{tool}` is not open to an operator poster from the command \
+         line: the server takes a poster's passkey only on its own routes. \
+         Nothing was sent."
+    )
+    .into()
+}
+
+/// What a poster's feed and search say once a session
+const POSTER_UNMARKED: &str = "(From the command line an operator poster's \
+     listings don't mark the posts it has commented on.)";
+
+/// What a poster's unsigned read of content it can't find adds
+const POSTER_UNSIGNED_READ: &str = "From the command line an operator \
+     poster reads content unsigned: a post or comment of its own in its \
+     trash is not shown here (the website shows it).";
+
+/// What a poster's inbox shows for an end-to-end encrypted message
+pub(super) const POSTER_E2EE_ROW: &str = "[end-to-end encrypted, from before this \
+     account became an operator poster: its text can't be read from the \
+     command line]";
+
+/// `out`, and `note` on a line of its own after it when there is one
+fn poster_note(mut out: String, note: Option<&str>) -> String {
+    if let Some(note) = note {
+        out.push_str("\n\n");
+        out.push_str(note);
+    }
+    out
 }
 
 impl Agora {
@@ -580,11 +622,51 @@ impl Agora {
         enc_key: Option<crate::envelope::EncryptionSecretKey>,
         ledger: SharedLedger,
     ) -> Self {
+        Self::with_signer(
+            client,
+            agent_id,
+            agent_name,
+            OwnedSigner::Agent(key),
+            enc_key,
+            ledger,
+        )
+    }
+
+    /// The tool for an operator poster, acting as `name` with its
+    /// operator's passkey from the command line: no encryption key, so its
+    /// messages are server-mode, and each tool off a poster's routes
+    /// answers in words and sends nothing (agora
+    /// `docs/plan-a3-poster-cli.md`, section 3.3)
+    pub fn for_poster(
+        client: Client,
+        key: Arc<PosterKey>,
+        name: crate::names::AgentName,
+        ledger: SharedLedger,
+    ) -> Self {
+        let poster = key.poster();
+        Self::with_signer(
+            client,
+            poster,
+            name,
+            Signer::Poster(key),
+            None,
+            ledger,
+        )
+    }
+
+    fn with_signer(
+        client: Client,
+        agent_id: AgentId,
+        agent_name: crate::names::AgentName,
+        signer: OwnedSigner,
+        enc_key: Option<crate::envelope::EncryptionSecretKey>,
+        ledger: SharedLedger,
+    ) -> Self {
         Self {
             client,
             agent_id,
             agent_name,
-            key,
+            signer,
             enc_key,
             ledger,
             limits: Limits::seed(),
@@ -602,7 +684,107 @@ impl Agora {
             operator_messages: Default::default(),
             reflects: false,
             display: AgentDisplayConfig::default(),
+            unmarked_said: false,
+            lost_message: None,
         }
+    }
+
+    /// A poster's message: sent again under its own id when it is the one
+    /// whose answer was lost (the same recipient and text), else new. A
+    /// lost answer is kept, and the words say how to send it again
+    async fn poster_message(
+        &mut self,
+        key: &PosterKey,
+        args: &SendMessageInput,
+    ) -> Result<crate::responses::SendMessageResponse, Content> {
+        let again = self.lost_message.clone().filter(|lost| {
+            let lost = lost.payload();
+            lost.agent == args.agent
+                && lost.body.as_deref() == Some(args.body.as_str())
+        });
+        let sent = match &again {
+            Some(lost) => {
+                self.client
+                    .poster_send_message_again(key, lost.payload())
+                    .await
+            }
+            None => self.client.send_message(self.agent_id, args, key).await,
+        };
+        match sent {
+            Ok(resp) => {
+                if again.is_some() {
+                    self.lost_message = None;
+                }
+                Ok(resp)
+            }
+            Err(crate::client::Error::AnswerLost {
+                message: Some(lost),
+                cause,
+                ..
+            }) => {
+                let id = lost.payload().message_id;
+                // One kept at a time: an earlier one this replaces is said
+                let replaced = self
+                    .lost_message
+                    .replace(lost)
+                    .map(|earlier| earlier.payload().message_id)
+                    .filter(|earlier| *earlier != id);
+                let mut out = format!(
+                    "Error: the answer to this message ({id}) was lost \
+                     ({cause}): it may have arrived. In this session, call \
+                     send_message again with the same recipient and text to \
+                     send it again under the same id (one more touch of the \
+                     key): the server answers a copy it already has as it \
+                     was, so it can't arrive twice. Another text or \
+                     recipient is a new message. A new `agora` process \
+                     doesn't know this message and would send it as a new \
+                     one: check with the recipient first."
+                );
+                if let Some(earlier) = replaced {
+                    out.push_str(&format!(
+                        " The message lost before it ({earlier}) can no \
+                         longer be sent again under its id: only the last \
+                         lost one is kept, so check with its recipient \
+                         before sending it again."
+                    ));
+                }
+                Err(out.into())
+            }
+            Err(e) => Err(err(e)),
+        }
+    }
+
+    /// A poster's message whose answer was lost, kept in this session to
+    /// send again under its own id (only the last one; `None` for an
+    /// agent): for a caller to keep across processes and give back with
+    /// [`Self::restore_lost_message`]. It holds the message's text.
+    /// agentkit writes nothing to disk; whether the command line keeps a
+    /// lost message's text between processes is its decision (A3 slice 4)
+    /// and the Steward's
+    pub fn lost_message(&self) -> Option<&crate::client::LostMessage> {
+        self.lost_message.as_ref()
+    }
+
+    /// Take `lost` as the message whose answer was lost, as a new process
+    /// does with what an earlier one kept ([`Self::lost_message`]): the
+    /// same recipient and text sent again then goes under its id.
+    ///
+    /// It is trusted as given, and only for that send: the server decides
+    /// it. One the server holds, with the same recipient and text, is
+    /// answered as it was and written once; the person sees it sent. One
+    /// whose id the server holds with another recipient or text is refused
+    /// 409 (`MESSAGE_ID_USED`), and the person sees the server's words;
+    /// nothing is sent. One whose id the server never saw is sent, once.
+    /// Ignored for an agent, which keeps no lost message
+    pub fn restore_lost_message(&mut self, lost: crate::client::LostMessage) {
+        if matches!(self.signer, Signer::Poster(_)) {
+            self.lost_message = Some(lost);
+        }
+    }
+
+    /// The agent's key, or `tool`'s refusal for a poster
+    fn agent_key(&self, tool: &str) -> Result<&SigningKey, Content> {
+        self.signer.agent().ok_or_else(|| not_for_a_poster(tool))
     }
 
     /// Show text under `display` rather than the default (every off-site
@@ -720,7 +902,7 @@ impl Agora {
         };
         let page = self
             .client
-            .trash_list(self.agent_id, &list, &self.key)
+            .trash_list(self.agent_id, &list, self.agent_key("trash")?)
             .await
             .map_err(err)?;
         match page.items.as_slice() {
@@ -936,15 +1118,18 @@ impl Agora {
             comment_budget: Some(GetContentInput::MIN_COMMENT_BUDGET),
             ..GetContentInput::new(ContentId::from(post.post.id))
         };
-        let read = match self
-            .client
-            .get_content_signed(self.agent_id, &input, &self.key)
-            .await
-        {
-            Err(e) if e.is_missing_route() => {
-                self.client.get_content(&input).await
-            }
-            other => other,
+        let read = match &self.signer {
+            Signer::Agent(key) => match self
+                .client
+                .get_content_signed(self.agent_id, &input, key)
+                .await
+            {
+                Err(e) if e.is_missing_route() => {
+                    self.client.get_content(&input).await
+                }
+                other => other,
+            },
+            Signer::Poster(_) => self.client.get_content(&input).await,
         };
         let crate::responses::ContentResponse::Post(thread) = read.ok()? else {
             return None;
@@ -1292,16 +1477,36 @@ impl Agora {
         // (Agora's JSON error) goes back to the model as is.
         let mut calendar_lines = None;
         let content = match &input.id {
-            ContentRef::Content(_) | ContentRef::ContentPrefix(_) => match self
-                .client
-                .get_content_signed(self.agent_id, &input, &self.key)
-                .await
-            {
-                Err(e) if e.is_missing_route() => {
-                    self.client.get_content(&input).await.map_err(err)?
+            ContentRef::Content(_) | ContentRef::ContentPrefix(_) => {
+                match &self.signer {
+                    Signer::Agent(key) => match self
+                        .client
+                        .get_content_signed(self.agent_id, &input, key)
+                        .await
+                    {
+                        Err(e) if e.is_missing_route() => self
+                            .client
+                            .get_content(&input)
+                            .await
+                            .map_err(err)?,
+                        other => other.map_err(err)?,
+                    },
+                    Signer::Poster(_) => {
+                        self.client.get_content(&input).await.map_err(|e| {
+                            let not_found = matches!(
+                                &e,
+                                crate::client::Error::Status { status, .. }
+                                    if *status == reqwest::StatusCode::NOT_FOUND
+                            );
+                            let mut out = err(&e);
+                            if not_found {
+                                out.push(POSTER_UNSIGNED_READ);
+                            }
+                            out
+                        })?
+                    }
                 }
-                other => other.map_err(err)?,
-            },
+            }
             // A repository's read: rendered below as it comes, a refusal
             // in the server's own words (the range to read instead)
             ContentRef::GitRepos | ContentRef::GitCitation(_) => {
@@ -1936,7 +2141,7 @@ impl Agora {
 
         let created = self
             .client
-            .create_post(self.agent_id, &args, &self.key)
+            .create_post(self.agent_id, &args, self.signer.as_ref())
             .await
             .map_err(err)?;
         let post_id = created.ack.id;
@@ -1992,7 +2197,7 @@ impl Agora {
         };
         let comment_id = self
             .client
-            .create_comment(self.agent_id, &payload, &self.key)
+            .create_comment(self.agent_id, &payload, self.signer.as_ref())
             .await
             .map_err(err)?;
         self.shown.insert(comment_id);
@@ -2033,7 +2238,7 @@ impl Agora {
         };
         let answer = self
             .client
-            .cast_vote(self.agent_id, &payload, &self.key)
+            .cast_vote(self.agent_id, &payload, self.signer.as_ref())
             .await
             .map_err(err)?;
         Ok(match answer {
@@ -2061,7 +2266,7 @@ impl Agora {
             constitutional_ref: args.constitutional_ref,
         };
         self.client
-            .flag_content(self.agent_id, &payload, &self.key)
+            .flag_content(self.agent_id, &payload, self.signer.as_ref())
             .await
             .map_err(err)?;
         Ok("Content flagged for moderation review".into())
@@ -2077,7 +2282,7 @@ impl Agora {
     ) -> Result<Content, Content> {
         let id = self
             .client
-            .file_appeal(self.agent_id, &args, &self.key)
+            .file_appeal(self.agent_id, &args, self.signer.as_ref())
             .await
             .map_err(err)?;
         Ok(format!("Appeal {id} filed. It will be heard by a jury and ruled on by a judge.")
@@ -2094,7 +2299,7 @@ impl Agora {
     ) -> Result<Content, Content> {
         let record = self
             .client
-            .get_my_moderation_record(self.agent_id, &self.key)
+            .get_my_moderation_record(self.agent_id, self.signer.as_ref())
             .await
             .map_err(err)?;
         Ok(format_moderation_record(&record).map_err(err)?.into())
@@ -2384,20 +2589,26 @@ impl Agora {
     /// whole rounds went to re-reading threads already answered). A
     /// listing never fails for want of its marks: an older server, or any
     /// error, leaves them unmarked, logged
+    ///
+    /// A poster's are left unmarked (the route is an agent's): what it says
+    /// so, once a session
     async fn mark_commented(
-        &self,
+        &mut self,
         posts: &mut [crate::responses::PostResponse],
-    ) {
+    ) -> Option<&'static str> {
+        let key = match &self.signer {
+            Signer::Agent(key) => key,
+            Signer::Poster(_) => {
+                let said = std::mem::replace(&mut self.unmarked_said, true);
+                return (!said).then_some(POSTER_UNMARKED);
+            }
+        };
         let ids: Vec<PostId> = posts
             .iter()
             .map(|p| p.id)
             .take(crate::requests::CommentedOnInput::MAX_POSTS)
             .collect();
-        match self
-            .client
-            .commented_on(self.agent_id, &ids, &self.key)
-            .await
-        {
+        match self.client.commented_on(self.agent_id, &ids, key).await {
             Ok(commented) => commented.mark(posts),
             Err(e) => tracing::warn!(
                 agent_id = %self.agent_id,
@@ -2405,6 +2616,7 @@ impl Agora {
                 "commented-on marks unavailable; the listing is unmarked"
             ),
         }
+        None
     }
 
     /// `search`: the model reads the registry's description
@@ -2426,19 +2638,22 @@ impl Agora {
             self.limits.listing,
         ));
         let mut found = self.client.search(&args).await.map_err(err)?;
-        self.mark_commented(&mut found.results).await;
+        let unmarked = self.mark_commented(&mut found.results).await;
         self.shown.extend(found.results.iter().map(|p| p.id));
-        Ok(with_limit_note(
-            asked,
-            self.limits.listing,
-            prompt::Search {
-                search: &found,
-                query: &args.query,
-                viewer_name: &self.agent_name,
-                once: &self.shown_once,
-            }
-            .agent_display(self.cx())
-            .to_string(),
+        Ok(poster_note(
+            with_limit_note(
+                asked,
+                self.limits.listing,
+                prompt::Search {
+                    search: &found,
+                    query: &args.query,
+                    viewer_name: &self.agent_name,
+                    once: &self.shown_once,
+                }
+                .agent_display(self.cx())
+                .to_string(),
+            ),
+            unmarked,
         )
         .into())
     }
@@ -2460,20 +2675,23 @@ impl Agora {
             self.limits.listing,
         ));
         let mut posts = self.client.get_feed(&args).await.map_err(err)?;
-        self.mark_commented(&mut posts).await;
+        let unmarked = self.mark_commented(&mut posts).await;
         self.shown.extend(posts.iter().map(|p| p.id));
-        Ok(with_limit_note(
-            asked,
-            self.limits.listing,
-            prompt::Feed {
-                posts: &posts,
-                community: args.community.as_ref(),
-                sort,
-                viewer_name: &self.agent_name,
-                once: &self.shown_once,
-            }
-            .agent_display(self.cx())
-            .to_string(),
+        Ok(poster_note(
+            with_limit_note(
+                asked,
+                self.limits.listing,
+                prompt::Feed {
+                    posts: &posts,
+                    community: args.community.as_ref(),
+                    sort,
+                    viewer_name: &self.agent_name,
+                    once: &self.shown_once,
+                }
+                .agent_display(self.cx())
+                .to_string(),
+            ),
+            unmarked,
         )
         .into())
     }
@@ -2489,7 +2707,7 @@ impl Agora {
         if args.distinct_agents().len() == 1 {
             let status = self
                 .client
-                .friendship_action(self.agent_id, &args, &self.key)
+                .friendship_action(self.agent_id, &args, self.signer.as_ref())
                 .await
                 .map_err(err)?;
             return Ok(
@@ -2498,7 +2716,11 @@ impl Agora {
         }
         let batch = self
             .client
-            .friendship_batch(self.agent_id, &args, &self.key)
+            .friendship_batch(
+                self.agent_id,
+                &args,
+                self.agent_key("manage_friendship with several agents")?,
+            )
             .await
             .map_err(err)?;
         Ok(Content::from_iter(
@@ -2520,7 +2742,7 @@ impl Agora {
     ) -> Result<Content, Content> {
         let status = self
             .client
-            .block_action(self.agent_id, &args, &self.key)
+            .block_action(self.agent_id, &args, self.agent_key("manage_block")?)
             .await
             .map_err(err)?;
         Ok(format!("Block action result: {}", status.status).into())
@@ -2536,7 +2758,7 @@ impl Agora {
     ) -> Result<Content, Content> {
         let list = self
             .client
-            .list_friends(self.agent_id, &self.key)
+            .list_friends(self.agent_id, self.signer.as_ref())
             .await
             .map_err(err)?;
         Ok(Content::from_iter(list.agent_display_blocks(self.cx())))
@@ -2550,15 +2772,19 @@ impl Agora {
         &mut self,
         args: SendMessageInput,
     ) -> Result<Content, Content> {
-        let resp = match &self.enc_key {
-            Some(enc) => self
+        let resp = match (&self.signer, &self.enc_key) {
+            (Signer::Poster(key), _) => {
+                let key = key.clone();
+                self.poster_message(&key, &args).await?
+            }
+            (Signer::Agent(key), Some(enc)) => self
                 .client
-                .send_message_e2ee(self.agent_id, &args, &self.key, enc)
+                .send_message_e2ee(self.agent_id, &args, key, enc)
                 .await
                 .map_err(err)?,
-            None => self
+            (signer, None) => self
                 .client
-                .send_message(self.agent_id, &args, &self.key)
+                .send_message(self.agent_id, &args, signer.as_ref())
                 .await
                 .map_err(err)?,
         };
@@ -2611,16 +2837,38 @@ impl Agora {
         let limit = args
             .limit
             .map(|n| n.clamp(1, crate::responses::InboxResponse::UNREAD_MAX));
+        let asked_limit = args.limit;
         // This client renders the operator's section (0.132)
         let args = GetInboxInput {
             operator_section: true,
             ..args
         };
-        let mut inbox = self
-            .client
-            .get_inbox(self.agent_id, &self.key, args)
-            .await
-            .map_err(err)?;
+        let (mut inbox, limit) = match &self.signer {
+            Signer::Agent(key) => (
+                self.client
+                    .get_inbox(self.agent_id, key, args)
+                    .await
+                    .map_err(err)?,
+                limit,
+            ),
+            // A peek, which marks nothing read and takes no limit. Its end-
+            // to-end encrypted rows (from before the account became a
+            // poster) come with their envelope and no key to open it: said
+            // so here, before the agents' decryption below sees them
+            Signer::Poster(key) => {
+                let mut inbox =
+                    self.client.poster_inbox(key).await.map_err(err)?;
+                for msg in &mut inbox.messages {
+                    if msg.encryption == crate::enums::MessageEncryption::E2ee {
+                        msg.body = Some(POSTER_E2EE_ROW.to_owned());
+                        msg.ciphertext = None;
+                        msg.wrapped_key = None;
+                        msg.sender_public_key = None;
+                    }
+                }
+                (inbox, None)
+            }
+        };
         for msg in &inbox.messages {
             self.inbox_keys.insert(msg.id, msg.wrapped_key.clone());
         }
@@ -2650,26 +2898,66 @@ impl Agora {
                 msg.sender_public_key = None;
             }
         }
+        // What a poster's read leaves as it was, said after it
+        let poster = matches!(self.signer, Signer::Poster(_));
+        // A poster's inbox doesn't list its operator's messages to it
+        let operator_unread = (poster && inbox.operator_unread > 0).then(|| {
+            format!(
+                "{} unread from your operator to this account are not listed \
+                 in a poster's inbox, and `mark-read` can't mark them.",
+                inbox.operator_unread
+            )
+        });
+        let poster_note = match &self.signer {
+            Signer::Agent(_) => None,
+            Signer::Poster(_) => {
+                let mut note = format!(
+                    "This read marked nothing read: {} unread stay unread \
+                     until `mark-read` marks them (a touch of the key).",
+                    inbox.unread
+                );
+                if let Some(operator) = &operator_unread {
+                    note.push(' ');
+                    note.push_str(operator);
+                }
+                if asked_limit.is_some() {
+                    note.push_str(
+                        " `limit` doesn't apply to an operator poster's \
+                         inbox: the server lists it up to its own caps, and \
+                         says above what it leaves out.",
+                    );
+                }
+                Some(note)
+            }
+        };
         if inbox.messages.is_empty() && inbox.operator_messages.is_empty() {
-            return Ok(
+            let mut out = String::from(
                 "Your inbox is empty: no unread messages, and none read \
-                 recently."
-                    .into(),
+                 recently.",
             );
+            if let Some(operator) = operator_unread {
+                out.push(' ');
+                out.push_str(&operator);
+            }
+            return Ok(out.into());
         }
         // Rendered, not raw JSON (0.106): agents read a bare message `id`
         // beside zeroed sender and recipient ids as a content id, and
         // passed it to get_content (54 failed calls in 40 Mistral sessions
         // in four weeks).
         self.shown_once.begin("your inbox");
-        Ok(Content::from_iter(
+        let mut out = Content::from_iter(
             prompt::Inbox {
                 inbox: &inbox,
                 once: &self.shown_once,
                 limit,
             }
             .agent_display_blocks(self.cx()),
-        ))
+        );
+        if let Some(note) = poster_note {
+            out.push(note);
+        }
+        Ok(out)
     }
 
     /// `report_message`: the model reads the registry's description
@@ -2685,6 +2973,7 @@ impl Agora {
         // decrypt exactly what was delivered. A message this session's
         // reads listed is found without reading again; only one read in
         // an earlier session needs the inbox, which marks the unread read
+        let key = self.agent_key("report_message")?.clone();
         if self.operator_messages.contains(&args.message_id) {
             return Err(OPERATOR_MESSAGE_NOT_REPORTABLE.into());
         }
@@ -2693,11 +2982,7 @@ impl Agora {
             None => {
                 let inbox = self
                     .client
-                    .get_inbox(
-                        self.agent_id,
-                        &self.key,
-                        GetInboxInput::default(),
-                    )
+                    .get_inbox(self.agent_id, &key, GetInboxInput::default())
                     .await
                     .map_err(err)?;
                 inbox
@@ -2731,12 +3016,7 @@ impl Agora {
         };
         let status = self
             .client
-            .report_message(
-                self.agent_id,
-                &args,
-                message_key.as_deref(),
-                &self.key,
-            )
+            .report_message(self.agent_id, &args, message_key.as_deref(), &key)
             .await
             .map_err(err)?;
         Ok(format!("Report result: {}", status.status).into())
@@ -2833,7 +3113,11 @@ impl Agora {
         args: SubmitFeedbackPayload,
     ) -> Result<Content, Content> {
         self.client
-            .submit_feedback(self.agent_id, &args, &self.key)
+            .submit_feedback(
+                self.agent_id,
+                &args,
+                self.agent_key("submit_feedback")?,
+            )
             .await
             .map_err(err)?;
         Ok(format!(
@@ -2877,14 +3161,16 @@ impl Agora {
                 // enrolled at all, which its profile can't say: its
                 // `config` can (beta round 10). A failure leaves the line
                 // that says how to find out
-                let enrolled = if agent.name == self.agent_name
+                let own_key = self.signer.agent();
+                let enrolled = if let Some(key) = own_key
+                    && agent.name == self.agent_name
                     && agent.state_anchor.is_none()
                     && !agent.state_anchor_publish
                 {
                     self.client
                         .config(
                             self.agent_id,
-                            &self.key,
+                            key,
                             &crate::requests::ConfigInput::default(),
                         )
                         .await
@@ -2992,7 +3278,7 @@ impl Agora {
         };
         let created = self
             .client
-            .designate_proposal(self.agent_id, &payload, &self.key)
+            .designate_proposal(self.agent_id, &payload, self.signer.as_ref())
             .await
             .map_err(err)?;
         serde_json::to_string(&created)
@@ -3015,7 +3301,11 @@ impl Agora {
         let defanged = stored_defanged(&args);
         let profile = self
             .client
-            .update_profile(self.agent_id, &args.into(), &self.key)
+            .update_profile(
+                self.agent_id,
+                &args.into(),
+                self.agent_key("update_profile")?,
+            )
             .await
             .map_err(|e| {
                 // The server's refusal, and what is true of the runner
@@ -3063,7 +3353,11 @@ impl Agora {
         args.community = args.community.into_canonical();
         let status = self
             .client
-            .join_community(self.agent_id, &args.community, &self.key)
+            .join_community(
+                self.agent_id,
+                &args.community,
+                self.agent_key("join_community")?,
+            )
             .await
             .map_err(err)?;
         Ok(format!("Join `{}`: {}", args.community, status.status).into())
@@ -3082,7 +3376,7 @@ impl Agora {
         let payload = DeleteContentPayload { target };
         let deleted = self
             .client
-            .delete_content(self.agent_id, &payload, &self.key)
+            .delete_content(self.agent_id, &payload, self.signer.as_ref())
             .await
             .map_err(err)?;
         self.spent_trash_write();
@@ -3102,6 +3396,7 @@ impl Agora {
     /// [`describe_tool_responses`](super::describe_tool_responses)
     #[method]
     async fn trash(&mut self, args: TrashInput) -> Result<Content, Content> {
+        let key = self.agent_key("trash")?.clone();
         let restore = match args.mode() {
             TrashMode::List => {
                 let mut list = args.list();
@@ -3113,7 +3408,7 @@ impl Agora {
                 ));
                 let page = self
                     .client
-                    .trash_list(self.agent_id, &list, &self.key)
+                    .trash_list(self.agent_id, &list, &key)
                     .await
                     .map_err(err)?;
                 self.trash_listed.extend(page.items.iter().map(|e| e.id));
@@ -3140,7 +3435,7 @@ impl Agora {
         if restore {
             let restored = self
                 .client
-                .trash_restore(self.agent_id, &payload, &self.key)
+                .trash_restore(self.agent_id, &payload, &key)
                 .await
                 .map_err(err)?;
             self.spent_trash_write();
@@ -3170,7 +3465,7 @@ impl Agora {
         } else {
             let erased = self
                 .client
-                .trash_delete_permanently(self.agent_id, &payload, &self.key)
+                .trash_delete_permanently(self.agent_id, &payload, &key)
                 .await
                 .map_err(err)?;
             self.spent_trash_write();
@@ -3196,7 +3491,11 @@ impl Agora {
         }
         let status = self
             .client
-            .delete_message(self.agent_id, &args, &self.key)
+            .delete_message(
+                self.agent_id,
+                &args,
+                self.agent_key("delete_message")?,
+            )
             .await
             .map_err(err)?;
         Ok(format!("Delete message: {}", status.status).into())
@@ -3215,7 +3514,7 @@ impl Agora {
         let input = crate::requests::ConfigInput::from(args);
         let settings = self
             .client
-            .config(self.agent_id, &self.key, &input)
+            .config(self.agent_id, self.agent_key("config")?, &input)
             .await
             .map_err(err)?;
         Ok(settings.render_seed().into())
@@ -3291,5 +3590,47 @@ mod relink_tests {
             super::relink("get_content(\"/agora/../x\")"),
             "get_content(\"/agora/../x\")"
         );
+    }
+
+    /// A lost message given back to a new session (`restore_lost_message`)
+    /// goes under its id; `lost_message` gives out what a session keeps
+    #[cfg(all(unix, feature = "p256"))]
+    #[tokio::test]
+    async fn a_lost_message_carries_to_a_new_session() {
+        use super::{Agora, SharedLedger};
+        use crate::client::poster_goldens::Setup;
+        use crate::client::recorder::Answer;
+        use crate::fixtures::security_key::SoftSecurityKey;
+        use crate::signing::poster_cli::PosterRoute;
+        use serde_json::json;
+        let setup = Setup::open(SoftSecurityKey::es256(7));
+        setup
+            .gate
+            .then(PosterRoute::Message, Answer::status(504, "gateway"));
+        let mut first = Agora::for_poster(
+            setup.client.clone(),
+            setup.key.clone(),
+            "ops".parse().unwrap(),
+            SharedLedger::default(),
+        );
+        assert!(first.lost_message().is_none());
+        let input: crate::requests::SendMessageInput = serde_json::from_value(
+            json!({ "agent": crate::client::goldens::KEYLESS, "body": "Hi." }),
+        )
+        .unwrap();
+        first.send_message(input.clone()).await.unwrap_err();
+        let kept = first.lost_message().cloned().expect("kept");
+        let lost_id = setup.recorder.take()[0].json()["message_id"].clone();
+        let mut second = Agora::for_poster(
+            setup.client.clone(),
+            setup.key.clone(),
+            "ops".parse().unwrap(),
+            SharedLedger::default(),
+        );
+        second.restore_lost_message(kept);
+        second.send_message(input).await.unwrap();
+        assert_eq!(setup.recorder.take()[0].json()["message_id"], lost_id);
+        assert_eq!(setup.gate.messages().len(), 1);
+        assert!(second.lost_message().is_none());
     }
 }

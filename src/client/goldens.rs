@@ -517,6 +517,30 @@ const CASES: &[&str] = &[
     "rotate_key",
 ];
 
+/// An operator poster's cases, each with a golden in
+/// `src/client/poster_goldens/` (`poster_goldens`): its own methods, then
+/// each method of a route its command line covers, sent with its
+/// `PosterKey`. The open is first: the rest are sent inside its window
+// Read by the poster goldens (feature `p256`) and the scan
+#[cfg_attr(not(feature = "p256"), allow(dead_code))]
+pub(crate) const POSTER_CASES: &[&str] = &[
+    "poster_open_window",
+    "poster_inbox",
+    "poster_mark_read",
+    "poster_send_message_again",
+    "list_friends",
+    "get_my_moderation_record",
+    "create_post",
+    "create_comment",
+    "cast_vote",
+    "flag_content",
+    "file_appeal",
+    "designate_proposal",
+    "delete_content",
+    "friendship_action",
+    "send_message",
+];
+
 /// Run case `name` on `client`: the method, with fixed arguments
 async fn run(name: &str, client: &Client) -> Result<(), Error> {
     let id = agent_id();
@@ -944,19 +968,58 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
             "get_rotations",
         ],
     ),
+    // An agent's arm: the methods that send through it for a poster are
+    // in `POSTER_COVERED_THROUGH` too
+    (
+        "send_proved",
+        &["create_post", "list_friends", "friendship_action"],
+    ),
+];
+
+/// The functions only a poster's requests go through, each with poster
+/// cases ([`POSTER_CASES`]) that send through it
+#[cfg(feature = "sealed-state-types")]
+const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
+    (
+        "by_poster",
+        &[
+            "poster_inbox",
+            "create_post",
+            "friendship_action",
+            "send_message",
+        ],
+    ),
+    ("prove", &["poster_open_window", "create_post"]),
+    ("open_window", &["poster_open_window"]),
+    ("poster_ready", &["poster_open_window", "create_post"]),
+    ("hold", &["poster_open_window", "create_post"]),
+    (
+        "poster_message",
+        &["send_message", "poster_send_message_again"],
+    ),
 ];
 
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 52;
+const SIGNING_FNS: usize = 63;
 
 /// Words that, in a parameter list, mean the function is given a key. With
-/// `Signer`, slice 2's change of a parameter's type keeps a method found
-const KEY_TYPES: &[&str] = &["SigningKey", "StateAuth", "EventAuth", "Signer"];
+/// `Signer`, slice 2's change of a parameter's type keeps a method found;
+/// `PosterKey` is a poster's own routes'; `SecurityKey` a device's
+const KEY_TYPES: &[&str] = &[
+    "SigningKey",
+    "StateAuth",
+    "EventAuth",
+    "Signer",
+    "PosterKey",
+    "SecurityKey",
+];
 
 /// Calls that, in a body, mean the function signs, whatever its
-/// parameters are called
+/// parameters are called. Each is matched at a word boundary, so
+/// `presigned(` is not `signed(` (and `send_signed(` is not either: the
+/// functions that call it are given a `StateAuth`)
 const SIGNING_CALLS: &[&str] = &[
     "signed(",
     "sign_proof(",
@@ -964,13 +1027,29 @@ const SIGNING_CALLS: &[&str] = &[
     "signed_request(",
     "crypto::sign(",
     "seal_by_with(",
+    ".sign(",
+    ".get_assertion(",
 ];
+
+/// Whether `body` calls one of [`SIGNING_CALLS`]: a call that begins with
+/// a name counts only where no other name runs into it
+fn calls_a_signer(body: &str) -> bool {
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    SIGNING_CALLS.iter().any(|call| {
+        body.match_indices(call).any(|(at, _)| {
+            !ident(call.as_bytes()[0])
+                || at == 0
+                || !ident(body.as_bytes()[at - 1])
+        })
+    })
+}
 
 /// The source files of `Client`: `src/client.rs` and every `.rs` under
 /// `dir` (`src/client/`), found by reading it, but the test-only ones
 fn client_sources(dir: &std::path::Path) -> Vec<(PathBuf, String)> {
     /// Test code, which names keys in its own fixtures
-    const TEST_ONLY: &[&str] = &["goldens.rs", "recorder.rs"];
+    const TEST_ONLY: &[&str] =
+        &["goldens.rs", "recorder.rs", "poster_goldens.rs"];
     let mut files = vec![dir.with_extension("rs")];
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
@@ -1040,7 +1119,12 @@ fn closing(text: &[u8], open: usize) -> Option<usize> {
 }
 
 /// Every `fn` in `source` (before its tests) that is given a key
-/// ([`KEY_TYPES`]) or signs ([`SIGNING_CALLS`]), by name
+/// ([`KEY_TYPES`]) or signs ([`SIGNING_CALLS`]), by name.
+///
+/// It reads text, so macros are not followed: a function a macro defines
+/// is not found, and a signing call inside a macro's own definition counts
+/// for no function. `Client` has neither today; one added would need a
+/// case named by hand
 fn signing_fns(source: &str) -> Vec<String> {
     let source = source
         .split("\n#[cfg(test)]\nmod tests {")
@@ -1094,8 +1178,7 @@ fn signing_fns(source: &str) -> Vec<String> {
             Some(b'{') => &source[j..closing(text, j).unwrap_or(text.len())],
             _ => "",
         };
-        if KEY_TYPES.iter().any(|k| params.contains(k))
-            || SIGNING_CALLS.iter().any(|c| body.contains(c))
+        if KEY_TYPES.iter().any(|k| params.contains(k)) || calls_a_signer(body)
         {
             found.push(name.to_owned());
         }
@@ -1116,6 +1199,8 @@ fn expected_signing_fns() -> std::collections::BTreeSet<String> {
                 .map_or(*case, |(_, method)| *method)
         })
         .chain(COVERED_THROUGH.iter().map(|(f, _)| *f))
+        .chain(POSTER_CASES.iter().copied())
+        .chain(POSTER_COVERED_THROUGH.iter().map(|(f, _)| *f))
         .map(str::to_owned)
         .collect()
 }
@@ -1159,6 +1244,14 @@ fn every_signing_method_has_a_golden() {
     for (helper, cases) in COVERED_THROUGH {
         for case in *cases {
             assert!(CASES.contains(case), "{helper}: no case {case}");
+        }
+    }
+    for (helper, cases) in POSTER_COVERED_THROUGH {
+        for case in *cases {
+            assert!(
+                POSTER_CASES.contains(case),
+                "{helper}: no poster case {case}"
+            );
         }
     }
 
@@ -1239,6 +1332,28 @@ mod scan {
     fn neither_a_read_nor_a_literal() {
         let source = "impl Client {\n    pub async fn get_feed(&self, input: &GetFeedInput) -> R {\n        let s = \"{ } ( \";\n        let c = '{';\n        let q = '\\'';\n        Ok(())\n    }\n    fn after<'a>(&self, x: &'a str) {}\n    pub fn last(&self, key: &SigningKey) {}\n}\n";
         assert_eq!(finds(source), ["last"]);
+    }
+
+    /// A signing call is one at a word boundary: a longer name that ends
+    /// in one is not, and a method call `.sign(` is
+    #[test]
+    fn a_call_at_a_word_boundary() {
+        let source = "impl Client {\n    fn pre(&self) {\n        presigned(x);\n        resign_hex(y);\n    }\n    fn entry(&self, e: E) {\n        e.sign(k);\n    }\n    fn bare(&self) {\n        signed(a, b, c, d, e);\n    }\n}\n";
+        assert_eq!(finds(source), ["entry", "bare"]);
+    }
+
+    /// A poster's own routes are given a `PosterKey`
+    #[test]
+    fn a_poster_key_parameter() {
+        let source = "impl Client {\n    pub async fn poster_inbox(&self, key: &PosterKey) -> R {\n        self.by_poster(key).await\n    }\n}\n";
+        assert_eq!(finds(source), ["poster_inbox"]);
+    }
+
+    /// A device asked for an assertion, by its parameter or by the call
+    #[test]
+    fn a_security_key() {
+        let source = "impl Client {\n    async fn by_device(&self, device: &dyn SecurityKey) {\n        device.get_assertion(a, b, c, true, None).await;\n    }\n    async fn through(&self, d: D) {\n        d.0.get_assertion(a, b, c, false, None).await;\n    }\n}\n";
+        assert_eq!(finds(source), ["by_device", "through"]);
     }
 
     /// A trait's declaration has no body, and the scan goes on past it
@@ -1377,4 +1492,22 @@ async fn over_tcp_only_the_host_differs() {
     )
     .unwrap();
     assert_eq!(serde_json::to_value([sent]).unwrap(), golden["requests"]);
+}
+
+/// An agent's 200 whose body isn't its type is the transport's error, as
+/// before the signer: only a poster's answer is read as `Error::Answer`
+#[tokio::test]
+async fn an_agents_unreadable_answer_is_http() {
+    let recorder = Recorder::start(|_| Answer {
+        status: 200,
+        content_type: "application/json",
+        body: b"not json".to_vec(),
+    });
+    let payload = input(json!({ "reply_to": TARGET_POST, "body": "Agreed." }));
+    let e = recorder
+        .client()
+        .create_comment(agent_id(), &payload, &agent_key())
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Http(ref h) if h.is_decode()), "{e:?}");
 }

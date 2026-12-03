@@ -1,5 +1,6 @@
 //! What a signed request, or a tool's answer, takes from outside the
-//! program: the clock, a new message id, a seal's randomness. Each is the
+//! program: the clock, a new message id, a seal's randomness, a poster
+//! request's nonce. Each is the
 //! OS's, as before these functions existed; a test in this crate fixes them
 //! on its own thread with `fixed`, so what an agent sends and is answered
 //! can be compared byte for byte with the goldens in `src/client/goldens/`
@@ -7,6 +8,7 @@
 
 use crate::envelope::SealRandomness;
 use crate::ids::MessageId;
+use crate::requests::RequestNonce;
 
 /// The time a signed request is dated with, in seconds since the epoch
 pub(super) fn now() -> i64 {
@@ -46,6 +48,18 @@ pub(super) fn seal_randomness() -> SealRandomness {
     SealRandomness::draw()
 }
 
+/// The 16 random bytes a poster's request binds
+/// ([`PosterCliRequest`](crate::signing::poster_cli::PosterCliRequest))
+pub(super) fn request_nonce() -> RequestNonce {
+    #[cfg(test)]
+    if let Some(nonce) = fixed::request_nonce() {
+        return nonce;
+    }
+    let mut nonce = [0u8; 16];
+    rand::Rng::fill_bytes(&mut crate::crypto::os_rng(), &mut nonce);
+    RequestNonce::from(nonce)
+}
+
 /// The seams fixed for this thread while a `Fixed` lives
 #[cfg(test)]
 pub(crate) mod fixed {
@@ -53,6 +67,7 @@ pub(crate) mod fixed {
 
     use crate::envelope::SealRandomness;
     use crate::ids::MessageId;
+    use crate::requests::RequestNonce;
 
     thread_local! {
         static FIXED: Cell<Option<Seams>> = const { Cell::new(None) };
@@ -65,6 +80,8 @@ pub(crate) mod fixed {
         ids: u128,
         /// Seals drawn so far
         seals: u8,
+        /// Poster request nonces drawn so far
+        nonces: u8,
     }
 
     /// The first message id; each one after it is one more
@@ -72,8 +89,9 @@ pub(crate) mod fixed {
         0x3e55a6e0_0000_4000_8000_000000000001;
 
     /// While it lives, this thread's requests are dated `now`, message ids
-    /// count up from [`FIRST_MESSAGE_ID`], and each seal's randomness is
-    /// fixed by how many came before it. Not nested: a second one panics
+    /// count up from [`FIRST_MESSAGE_ID`], and each seal's randomness and
+    /// each poster request's nonce is fixed by how many came before it. Not
+    /// nested: a second one panics
     pub(crate) struct Fixed(());
 
     impl Fixed {
@@ -84,6 +102,7 @@ pub(crate) mod fixed {
                     now,
                     ids: 0,
                     seals: 0,
+                    nonces: 0,
                 }));
             });
             Self(())
@@ -110,6 +129,18 @@ pub(crate) mod fixed {
         })
     }
 
+    pub(super) fn request_nonce() -> Option<RequestNonce> {
+        FIXED.with(|f| {
+            let mut seams = f.get()?;
+            let n = seams.nonces;
+            seams.nonces = seams.nonces.checked_add(1).expect("few nonces");
+            f.set(Some(seams));
+            let mut nonce = [0x0e; 16];
+            nonce[15] = n;
+            Some(RequestNonce::from(nonce))
+        })
+    }
+
     pub(super) fn seal_randomness() -> Option<SealRandomness> {
         FIXED.with(|f| {
             let mut seams = f.get()?;
@@ -132,6 +163,7 @@ mod tests {
         assert!((now() - chrono::Utc::now().timestamp()).abs() <= 1);
         assert_ne!(new_message_id(), new_message_id());
         assert_ne!(seal_randomness().xnonce(), seal_randomness().xnonce());
+        assert_ne!(request_nonce(), request_nonce());
     }
 
     /// Fixed, each is the same on every run, and gone with its guard
@@ -143,9 +175,11 @@ mod tests {
             let ids = [new_message_id(), new_message_id()];
             let nonces =
                 [seal_randomness().xnonce(), seal_randomness().xnonce()];
+            let requests = [request_nonce(), request_nonce()];
             assert_ne!(ids[0], ids[1]);
             assert_ne!(nonces[0], nonces[1]);
-            (ids, nonces)
+            assert_ne!(requests[0], requests[1]);
+            (ids, nonces, requests)
         };
         assert_eq!(ids(), ids());
         #[cfg(all(feature = "seed", feature = "misanthropic"))]

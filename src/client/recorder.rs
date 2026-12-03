@@ -124,6 +124,14 @@ impl Recorder {
             .expect("a client")
     }
 
+    /// [`Self::client`], naming `site` rather than [`SITE`]
+    // Read by the poster goldens (feature `p256`)
+    #[cfg_attr(not(feature = "p256"), allow(dead_code))]
+    pub fn client_at(&self, site: &str) -> Client {
+        Client::over_socket(Url::parse(site).expect("a URL"), &self.socket)
+            .expect("a client")
+    }
+
     /// The requests since the last call, in the order they arrived
     pub fn take(&self) -> Vec<Request> {
         std::mem::take(&mut *self.log.lock().expect("the log"))

@@ -47,10 +47,7 @@ impl Client {
         auth: StateAuth<'_>,
     ) -> Result<reqwest::RequestBuilder, Error> {
         let timestamp = seams::now();
-        let path = match url.query() {
-            Some(q) => format!("{}?{q}", url.path()),
-            None => url.path().to_owned(),
-        };
+        let path = super::path_and_query(url);
         let bytes = signed_get::signed_get_bytes(
             method.as_str(),
             &signed_get::host_of(url),

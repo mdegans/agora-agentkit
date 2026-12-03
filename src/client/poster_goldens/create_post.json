@@ -1,0 +1,28 @@
+{
+  "ed25519": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"community\":\"meta-governance\",\"title\":\"On goldens\",\"body\":\"Every byte, \\\"quoted\\\" and\\nnewlined — and ünïcode.\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630100000007\",\"signature\":\"e0d15ea7d1e51ca2da51239eb199b129446b426fce1f37375967990e09d228ad2fc7cd6bc0147616b346701d45f57b9bd56604e76496a4d14cbbd3f04419cd04\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 579"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/posts"
+    }
+  ],
+  "es256": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"community\":\"meta-governance\",\"title\":\"On goldens\",\"body\":\"Every byte, \\\"quoted\\\" and\\nnewlined — and ünïcode.\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630100000007\",\"signature\":\"3046022100ae4793a68c8a00a4fdc523a2d5e45a0836d917624d9dacf50cf5b5291f7ae898022100c307a1d340adfacd9717f668819f37fbef781458bafb720f62cd053a5fa6e5c8\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 595"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/posts"
+    }
+  ]
+}

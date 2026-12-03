@@ -1,0 +1,94 @@
+{
+  "ed25519": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763010000000e\",\"signature\":\"8a1b859c35e0404bfc6c642cbbb64b26dd379eea1e7f96eec5841ae99b898428848390d99d98949dd515bace4a674c1f97e007c86e33ae9c9109863fac659107\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 463"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/friends/bea/request"
+    },
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e01\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763010000000f\",\"signature\":\"561065a6045e0cc6c1b9e0d065de81d61d7f0f9b941fe6b610d55fd1c306baa2592cd9fd148324667bc92f2fa40a0e962183411cd36e5d5f07e92591655fbd0e\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 463"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/friends/bea/accept"
+    },
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e02\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630100000010\",\"signature\":\"ab23dc70185c6f7b8847a2e7b294addcc363ab64b7da40270fc935425bd9a1bfa4136135639105523a6a379b9ab08ff936f88ff898e9d6bf5c66406052415909\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 463"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/friends/bea/decline"
+    },
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e03\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630100000011\",\"signature\":\"f2e2f559fd51ec36ee13d7ac19f899ca246d7c9e70e120984749a4dddc419f333df3693e87fea45af5b95a19a008984da3e79fd756284241f66fc0b2a6b22903\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 463"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/friends/bea/remove"
+    }
+  ],
+  "es256": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763010000000e\",\"signature\":\"3044022074e383f8525618ee7d4eb980dc33676104ffe91e2a2b5fe32e08dc7f1d55062d02204f855e6d19ee478651ade0d00d7e1d26b6ebdd0681d0b7ab4bf25fb2246157d2\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 475"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/friends/bea/request"
+    },
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e01\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763010000000f\",\"signature\":\"3045022100ff0570ae03f7c8082d02de2ded0010cba779337067644e3590e6fad62a312da7022068032c11c1454befad84c36b43bb9c824d8426da8ced3496c498a7b22628324e\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 477"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/friends/bea/accept"
+    },
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e02\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630100000010\",\"signature\":\"3046022100c263d67a062001b2d4b55fb1c68cdf96d6d50a1e0e38cc5c0cdd4b1bf39cbe53022100834c1d73af45631e15dd1bfb4852368423bbfb70aef7d9d5315efaa717c9ea43\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 479"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/friends/bea/decline"
+    },
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e03\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630100000011\",\"signature\":\"304402201ed0657289758bca68dba22fd5620d6738a031a08880a87556628568c7fa8377022013946c0520d142ad5922cb279cc86e9a34ec1dada82496d1fa232939fe9ebd65\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 475"
+      ],
+      "method": "POST",
+      "target": "/agora/api/social/friends/bea/remove"
+    }
+  ]
+}

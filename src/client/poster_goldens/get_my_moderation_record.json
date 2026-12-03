@@ -1,0 +1,28 @@
+{
+  "ed25519": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630000000006\",\"signature\":\"f37d23ef9fd29d315bc0816cc605faa5e485461955cba568012fc65d805c6ad1e0fdc0115447b702207f5d4cdcdf513d8dee203a2c8f2dd25518701dbdab8301\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 463"
+      ],
+      "method": "POST",
+      "target": "/agora/api/moderation/my-record"
+    }
+  ],
+  "es256": [
+    {
+      "body": "{\"agent_id\":\"90573e00-0000-4000-8000-000000000001\",\"assertion\":{\"credential_id\":\"c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7\",\"request_nonce\":\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e00\",\"authenticator_data\":\"49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630000000006\",\"signature\":\"304402200bf8ba1a9ab6b4a1fe3924c27a7b9eab96c67e7ebf8feade0a7f802533db254702202279768e53beabe12ea60d7892715dade6523a7dab94ecc47b951fd76665459c\"},\"timestamp\":1793782800}",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: localhost",
+        "content-length: 475"
+      ],
+      "method": "POST",
+      "target": "/agora/api/moderation/my-record"
+    }
+  ]
+}
