@@ -423,7 +423,7 @@ impl Check {
             }
             Input::Pressed => self.pressed(at, &mut out),
             Input::Prompted { prompt, answer } => {
-                self.prompted(prompt, answer, &mut out)
+                self.prompted(prompt, answer, at, &mut out)
             }
             Input::Finished { opened, failure } => {
                 self.finished(opened, failure, &mut out)
@@ -557,11 +557,16 @@ impl Check {
             // quiet line that options arriving later clear
             Fetched::Refused(words) => {
                 self.step = Step::Waiting;
-                self.set_note(Some(Note {
-                    words,
-                    alarm: pressed,
-                }));
-                self.note_from_fetch = !pressed;
+                // An alert already showing (a refused tap: a copied key?)
+                // stays; a quiet line would bury it
+                let alert_shown = self.note.as_ref().is_some_and(|n| n.alarm);
+                if pressed || !alert_shown {
+                    self.set_note(Some(Note {
+                        words,
+                        alarm: pressed,
+                    }));
+                    self.note_from_fetch = !pressed;
+                }
                 false
             }
         }
@@ -593,6 +598,7 @@ impl Check {
         &mut self,
         prompt: PromptId,
         answer: Result<serde_json::Value, TapFailed>,
+        at: Moment,
         out: &mut Vec<Effect>,
     ) {
         let Step::Prompting {
@@ -626,6 +632,10 @@ impl Check {
             ),
             alarm: !matches!(failed, TapFailed::Cancelled),
         }));
+        // A prompt left open past the refresh: its timer found no options
+        // in hand and set none, so they are refreshed now (only that: the
+        // prompt this check allowed was this one or before it)
+        self.consider(at, out);
     }
 
     fn finished(

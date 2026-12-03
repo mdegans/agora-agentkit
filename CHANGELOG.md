@@ -66,6 +66,9 @@ Firefox are tested by hand before this ships.
   alert.
 - The page's own probe waits while the check has a request under way, as
   before it waited for the tap.
+- A prompt left open past the 90-second refresh fetches fresh options when
+  it ends (cancelled or timed out), so the next press has them in hand. A
+  failed fetch nobody pressed for never replaces an alert already shown.
 
 ### A3 slice 2: the signer
 

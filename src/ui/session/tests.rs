@@ -1626,7 +1626,7 @@ fn the_quiet_line_is_there_before_its_words() {
     let (dom, _handle) = line(portal.clone());
     let page = html(&dom);
     assert!(
-        page.contains(r#"role="status" aria-live="polite"></p>"#),
+        page.contains(r#"class="post-meta ui-window-note" role="status"></p>"#),
         "{page}"
     );
 }

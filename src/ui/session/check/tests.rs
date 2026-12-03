@@ -916,3 +916,72 @@ fn the_times() {
     assert_eq!(RECENT_INPUT, TimeDelta::seconds(60));
     assert_eq!(EXPLAINED_FOR, 3);
 }
+
+/// A prompt left open past the refresh tick, then cancelled: the options
+/// are stale and their timer fired while it was open, so they are fetched
+/// again at once, and the next press prompts inside the press
+#[test]
+fn a_prompt_open_past_the_refresh_leaves_fresh_options() {
+    let mut page = Page::active();
+    let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
+    page.answer(fetch, Fetched::Options(options(1)));
+    page.later(TimeDelta::seconds(90));
+    assert!(page.give(Input::Tick { fetch }).is_empty(), "prompt open");
+    page.later(TimeDelta::seconds(1));
+    let out = page.answer_prompt(Err(TapFailed::Cancelled));
+    let fetch = Page::fetch_in(&out);
+    assert_eq!(out, vec![Effect::Fetch(fetch)]);
+    page.answer(fetch, Fetched::Options(options(2)));
+    assert_eq!(page.give(Input::Pressed), vec![prompt_pressed(2)]);
+    assert_eq!(page.prompts(), 2);
+}
+
+/// An alert already shown (a refused tap's words: a copied key?) isn't
+/// replaced by a quiet line when the start-over's fetch fails, nor
+/// cleared when options later arrive
+#[test]
+fn a_failed_fetch_never_buries_an_alert() {
+    let counter = "That security key's signature counter went backwards.";
+    let mut page = Page::active();
+    let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
+    page.answer(fetch, Fetched::Options(options(1)));
+    page.answer_prompt(Ok(assertion()));
+    let fetch = Page::fetch_in(&page.give(Input::Finished {
+        opened: false,
+        failure: Some(Failure {
+            words: counter.into(),
+            start_over: StartOver::Alarmed,
+        }),
+    }));
+    page.answer(fetch, Fetched::Refused("Agora couldn't be asked".into()));
+    let alert = Shown::Offer {
+        busy: None,
+        note: Some(Note {
+            words: counter.into(),
+            alarm: true,
+        }),
+    };
+    assert_eq!(page.shown(), alert);
+    page.see(Attention::default());
+    let fetch = Page::fetch_in(&page.see(looked_at_idle()));
+    page.answer(fetch, Fetched::Options(options(2)));
+    assert_eq!(page.shown(), alert);
+}
+
+/// A press that has to fetch first uses up the prompt without a press too,
+/// even when that fetch fails: the next options, in a tab in use, open
+/// nothing by themselves
+#[test]
+fn a_press_that_fetches_uses_up_the_prompt_without_a_press() {
+    let mut page = Page::hidden();
+    page.give(Input::Session(Need::Offer));
+    let fetch = Page::fetch_in(&page.give(Input::Pressed));
+    page.answer(fetch, Fetched::Refused("Agora couldn't be asked".into()));
+    let fetch = Page::fetch_in(&page.see(Attention {
+        last_input: Some(page.now),
+        ..looked_at_idle()
+    }));
+    let out = page.answer(fetch, Fetched::Options(options(1)));
+    assert_eq!(out.len(), 1, "no prompt: {out:?}");
+    assert_eq!(page.prompts(), 0);
+}

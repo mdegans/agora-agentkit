@@ -1152,9 +1152,7 @@ impl SessionHandle {
     /// The heartbeat: a page that slept past its probe's due time, without
     /// its timer or a visibility event saying so, hides and asks
     fn beat(self) {
-        if self.check.peek().busy() {
-            return;
-        }
+        // Signed in only: the check is off then, so never busy
         if matches!(*self.state.peek(), Session::SignedIn(_))
             && self.hide_if_slept()
         {
@@ -1937,7 +1935,6 @@ pub fn WindowCheckView(
             p {
                 class: "post-meta ui-window-note",
                 role: "status",
-                aria_live: "polite",
                 if let Some(words) = quiet {
                     "{words}"
                 }
