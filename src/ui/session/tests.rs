@@ -788,8 +788,8 @@ type TapCase = (
 /// session outside its window with the button on offer, except a 401 (the
 /// session itself ended: signed out) and a finish with no answer (the
 /// bootstrap is asked what it opened). A refused ceremony or a network
-/// change starts over (quietly, with new options); the rest are alerts
-/// but the press's own cancel
+/// change starts over quietly; a refused tap is an alert; so are the
+/// rest but the press's own cancel
 #[test]
 fn every_refusal_of_the_tap_is_said() {
     let lost = "This connection doesn't tell Agora which network you are \
@@ -814,7 +814,7 @@ fn every_refusal_of_the_tap_is_said() {
             )),
             None,
             "This passkey's signature counter went backwards. Nothing was opened.",
-            false,
+            true,
         ),
         (
             Some(ApiError::Forbidden(ErrorResponse::new(lost).into())),
@@ -1457,17 +1457,18 @@ fn the_options_are_refreshed_while_someone_is_at_the_page() {
     assert_eq!(portal.0.borrow().prompts.len(), 1, "no second prompt");
 }
 
-/// An answer refused for its ceremony (`tap_refused`) starts over once:
-/// new options, a quiet line, the button; refused again, the page stops
-/// and says why as an alert
+/// A network change between the fetch and the answer starts over once:
+/// new options (in the tab looked at), the page's words as a quiet line,
+/// the button; changed again, the page stops and says it as an alert
 #[test]
-fn a_refused_ceremony_starts_over_once() {
+fn a_network_change_starts_over_once_quietly() {
     let portal = FakePortal::check_needed();
+    portal.0.borrow_mut().attention = looked_at_idle();
     for _ in 0..2 {
         portal.0.borrow_mut().open_answers.push_back(Err(coded(
             403,
-            RefusalCode::TapRefused,
-            "That passkey request is no longer open. Nothing was opened.",
+            RefusalCode::NetworkChanged,
+            "x",
         )));
     }
     let (mut dom, handle) = line(portal.clone());
@@ -1475,16 +1476,159 @@ fn a_refused_ceremony_starts_over_once() {
     settle(&mut dom);
     assert_eq!(portal.0.borrow().window_taps, 2, "started over");
     let page = html(&dom);
-    assert!(page.contains("no longer open"), "{page}");
+    assert!(page.contains(NETWORK_CHANGED), "{page}");
     assert!(!page.contains(r#"role="alert""#), "{page}");
     dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
     settle(&mut dom);
     assert_eq!(portal.0.borrow().window_taps, 2, "stopped");
     let page = html(&dom);
     assert!(page.contains(r#"role="alert""#), "{page}");
-    assert!(page.contains("no longer open"), "{page}");
+    assert!(page.contains(NETWORK_CHANGED), "{page}");
     assert!(page.contains(">Confirm it's you</button>"), "{page}");
     assert!(portal.0.borrow().stored.is_empty());
+}
+
+/// `tap_refused` is every passkey refusal the server makes, a signature
+/// counter that went backwards among them: the first is an alert in
+/// Agora's words, with new options fetched for the press
+#[test]
+fn a_counter_that_went_backwards_is_an_alert_at_once() {
+    let counter = "That security key's signature counter went backwards, \
+                   which can mean it was copied. Nothing was opened.";
+    let portal = FakePortal::check_needed();
+    portal.0.borrow_mut().attention = looked_at_idle();
+    portal.0.borrow_mut().open_answers.push_back(Err(coded(
+        403,
+        RefusalCode::TapRefused,
+        counter,
+    )));
+    let (mut dom, handle) = line(portal.clone());
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+    settle(&mut dom);
+    let page = html(&dom);
+    assert!(
+        page.contains(&format!(r#"role="alert">{counter}</p>"#)),
+        "{page}"
+    );
+    assert_eq!(portal.0.borrow().window_taps, 2, "new options");
+    assert_eq!(portal.0.borrow().prompts.len(), 1, "none by itself");
+}
+
+/// While the check has a request under way, the page's own probe waits
+/// (being shown again asks nothing): the check's answers say
+#[test]
+fn the_probe_waits_while_the_check_asks() {
+    let portal = FakePortal::check_needed();
+    let (mut dom, handle) = line(portal.clone());
+    let held = portal.hold();
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+    settle(&mut dom);
+    let asked = portal.0.borrow().status_calls;
+    portal.show_again();
+    settle(&mut dom);
+    assert_eq!(portal.0.borrow().status_calls, asked, "the probe waited");
+    drop(held);
+    settle(&mut dom);
+    assert_eq!(state(&dom, handle), signed_in(true));
+}
+
+/// A press after a minute idle, and after two, in a tab looked at: the
+/// prompt opens inside the press, with options the timer kept fresh, and
+/// nothing is fetched for it
+#[test]
+fn a_press_after_idle_minutes_opens_the_prompt_at_once() {
+    for idle in [1i64, 2] {
+        let portal = FakePortal::check_needed();
+        portal.0.borrow_mut().attention = looked_at_idle();
+        let (mut dom, handle) = line(portal.clone());
+        assert_eq!(portal.0.borrow().window_taps, 1);
+        let mut taps = 1;
+        if idle == 2 {
+            portal.0.borrow_mut().now =
+                Some(fake_now() + check::OPTIONS_FRESH_FOR);
+            portal.refresh_options();
+            settle(&mut dom);
+            taps = 2;
+            assert_eq!(portal.0.borrow().window_taps, taps, "kept fresh");
+        }
+        portal.0.borrow_mut().now =
+            Some(fake_now() + chrono::TimeDelta::minutes(idle));
+        dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+        assert_eq!(
+            portal.0.borrow().prompts.len(),
+            1,
+            "{idle} min: inside the press"
+        );
+        settle(&mut dom);
+        assert_eq!(portal.0.borrow().window_taps, taps, "nothing fetched");
+        assert_eq!(state(&dom, handle), signed_in(true));
+    }
+}
+
+/// A fetch nobody pressed for fails: a quiet line, no alert; when options
+/// arrive later it is gone
+#[test]
+fn a_failed_background_fetch_is_quiet_and_cleared() {
+    let portal = FakePortal::check_needed();
+    portal.0.borrow_mut().attention = looked_at_idle();
+    portal
+        .0
+        .borrow_mut()
+        .window_tap_answers
+        .push_back(Err(ApiError::Network("offline".into())));
+    let (mut dom, _handle) = line(portal.clone());
+    let page = html(&dom);
+    assert!(
+        page.contains("Agora couldn't be asked for the check"),
+        "{page}"
+    );
+    assert!(!page.contains(r#"role="alert""#), "{page}");
+    portal.attend(check::Attention::default());
+    settle(&mut dom);
+    portal.attend(looked_at_idle());
+    settle(&mut dom);
+    assert_eq!(portal.0.borrow().window_taps, 2);
+    let page = html(&dom);
+    assert!(!page.contains("Agora couldn't be asked"), "cleared: {page}");
+}
+
+/// A store that fails on the count: nothing is counted, and the explanation
+/// is shown again, even after enough checks were read
+#[test]
+fn a_store_that_fails_on_the_count_shows_the_explanation() {
+    let portal = FakePortal::check_needed();
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.checks_done = 5;
+        fake.store_refused = true;
+    }
+    let (mut dom, handle) = line(portal.clone());
+    assert!(html(&dom).contains("<summary>Why?</summary>"));
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+    settle(&mut dom);
+    assert_eq!(state(&dom, handle), signed_in(true));
+    assert!(portal.0.borrow().stored.is_empty());
+    assert_eq!(
+        dom.in_scope(ScopeId::ROOT, || handle.checks_done.peek().clone()),
+        Err(crate::ui::test_portal::refused_storage())
+    );
+    assert_eq!(
+        dom.in_scope(ScopeId::ROOT, || handle.explanation()),
+        check::Explain::Beside
+    );
+}
+
+/// The quiet line is a live region there before its words: announced when
+/// they change
+#[test]
+fn the_quiet_line_is_there_before_its_words() {
+    let portal = FakePortal::check_needed();
+    let (dom, _handle) = line(portal.clone());
+    let page = html(&dom);
+    assert!(
+        page.contains(r#"role="status" aria-live="polite"></p>"#),
+        "{page}"
+    );
 }
 
 /// Another tab opened the window: the status says open, so no ceremony

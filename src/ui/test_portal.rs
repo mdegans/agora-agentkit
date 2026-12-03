@@ -110,6 +110,8 @@ pub struct Fake {
     pub checks_done: u32,
     /// The browser's storage throws (a private window, storage blocked)
     pub storage_refused: bool,
+    /// Only storing throws (a full or read-only store)
+    pub store_refused: bool,
     /// Each count the page stored, in order
     pub stored: Vec<u32>,
     /// The refresh timers the check set ([`check::OPTIONS_REFRESH`]), kept
@@ -286,6 +288,9 @@ impl FakePortal {
         fake
     }
 }
+
+/// More prompts than any test opens: past it, a loop
+const MAX_PROMPTS: usize = 20;
 
 /// What a browser whose storage throws says
 pub fn refused_storage() -> StorageRefused {
@@ -491,6 +496,11 @@ impl Portal for FakePortal {
         options: &serde_json::Value,
     ) -> LocalBoxFuture<'static, Result<serde_json::Value, TapFailed>> {
         let mut fake = self.0.borrow_mut();
+        // A loop of prompts fails here, with a message, not as a hang
+        assert!(
+            fake.prompts.len() < MAX_PROMPTS,
+            "{MAX_PROMPTS} passkey prompts on one page: a prompt loop"
+        );
         fake.prompts.push(options.clone());
         ready(
             fake.passkey_answers
@@ -613,7 +623,7 @@ impl Portal for FakePortal {
 
     fn set_checks_done(&self, done: u32) -> Result<(), StorageRefused> {
         let mut fake = self.0.borrow_mut();
-        if fake.storage_refused {
+        if fake.storage_refused || fake.store_refused {
             return Err(refused_storage());
         }
         fake.checks_done = done;

@@ -512,23 +512,36 @@ pub trait Portal {
     /// call, never kept (`document.visibilityState`,
     /// `document.hasFocus()`), so a page that overrides them (a browser
     /// test) is believed. The last input is a press, a key or a touch
-    /// (`pointerdown`, `keydown`, `touchstart`), timed by [`Self::now`]'s
-    /// clock. A host that can't tell says not looked at: the page then
-    /// fetches and prompts only on a press
+    /// (`pointerdown`, `keydown`, `touchstart`; only `event.isTrusted`
+    /// ones), timed by [`Self::now`]'s clock.
+    ///
+    /// **Input aimed at the check's own button ([`check::CONFIRM`]) is not
+    /// counted.** Its `pointerdown` or `keydown` comes before its click: if
+    /// it counted, the prompt would open through the path without a press a
+    /// moment before the click, outside the press, where Safari refuses it.
+    /// The click itself is the press ([`SessionHandle::confirm_its_you`]).
+    ///
+    /// A host that can't tell says not looked at: the page then fetches
+    /// and prompts only on a press
     fn attention(&self) -> check::Attention;
     /// A future that is ready the next time [`Self::attention`] may have
     /// changed: `visibilitychange`, `focus` or `blur` on the window, or an
-    /// input it counts. One that never ends is allowed (a host with no
-    /// such events: the page then acts on a press only)
+    /// input it counts. Events between one future being ready and the next
+    /// being asked for must not be lost (a missed blur leaves the page
+    /// thinking it is looked at). One that never ends is allowed (a host
+    /// with no such events: the page then acts on a press only)
     fn attention_changed(&self) -> LocalBoxFuture<'static, ()>;
     /// How many passkey checks have completed in this browser
     /// ([`check::CHECKS_DONE_KEY`] in `localStorage`; 0 when unset), read
     /// at each call. Refused when the storage can't be used (a private
     /// window, storage blocked, a getter that throws): the explanation is
-    /// then shown every time
+    /// then shown every time. **The implementation logs the refusal's
+    /// reason** (the browser's console, with the error): agentkit keeps the
+    /// refusal only to show the explanation, and says nothing of it
     fn checks_done(&self) -> Result<u32, check::StorageRefused>;
     /// Stores how many passkey checks have completed in this browser, as
-    /// [`Self::checks_done`] reads it
+    /// [`Self::checks_done`] reads it. A refusal is logged as there; the
+    /// explanation is then shown every time
     fn set_checks_done(&self, done: u32) -> Result<(), check::StorageRefused>;
 }
 
@@ -1225,6 +1238,18 @@ impl SessionHandle {
     /// does what it asks, in order. The prompt is opened before this
     /// returns, so a press's prompt is inside the press
     fn check_step(self, input: check::Input) {
+        // No check: an attention change, a timer or a press changes nothing
+        // (every key press on the page comes here)
+        if self.check.peek().off()
+            && matches!(
+                input,
+                check::Input::Attention
+                    | check::Input::Tick { .. }
+                    | check::Input::Pressed
+            )
+        {
+            return;
+        }
         let portal = self.portal();
         let at = check::Moment {
             now: portal.now(),
@@ -1246,11 +1271,16 @@ impl SessionHandle {
         for effect in effects {
             match effect {
                 check::Effect::Fetch(fetch) => self.fetch_options(fetch),
-                check::Effect::Prompt { options, .. } => {
+                check::Effect::Prompt {
+                    prompt, options, ..
+                } => {
                     let answer = portal.passkey(&options);
                     dioxus::core::spawn_forever(async move {
                         let answer = answer.await;
-                        self.check_step(check::Input::Prompted(answer));
+                        self.check_step(check::Input::Prompted {
+                            prompt,
+                            answer,
+                        });
                     });
                 }
                 check::Effect::Finish(assertion) => {
@@ -1386,10 +1416,14 @@ fn finish_failure(
              this page's session ({e}). Confirm again to carry on."
         ),
         (Err(tap), Err(e)) if outside(e) => {
-            let start_over = matches!(
-                tap.code(),
-                Some(RefusalCode::TapRefused | RefusalCode::NetworkChanged)
-            );
+            // Both used the ceremony up. `tap_refused` is every passkey
+            // refusal the server makes, a signature counter that went
+            // backwards (a copied key?) among them: never quiet
+            let start_over = match tap.code() {
+                Some(RefusalCode::NetworkChanged) => check::StartOver::Quietly,
+                Some(RefusalCode::TapRefused) => check::StartOver::Alarmed,
+                _ => check::StartOver::No,
+            };
             let words = match tap.outcome_unknown() {
                 true => format!(
                     "Agora didn't answer the tap ({tap}), and no check window \
@@ -1406,7 +1440,7 @@ fn finish_failure(
     };
     Some(check::Failure {
         words,
-        start_over: false,
+        start_over: check::StartOver::No,
     })
 }
 
@@ -1885,16 +1919,28 @@ pub fn WindowCheckView(
         Some(check::Busy::Asking) => check::ASKING,
         Some(check::Busy::Confirming) => check::CONFIRMING,
     };
+    let (alert, quiet) = match note {
+        Some(check::Note { words, alarm: true }) => (Some(words), None),
+        Some(check::Note {
+            words,
+            alarm: false,
+        }) => (None, Some(words)),
+        None => (None, None),
+    };
     rsx! {
         div { class: "ui-actions ui-window-check",
-            match note {
-                Some(check::Note { words, alarm: true }) => rsx! {
-                    p { class: "ui-compose-alert", role: "alert", "{words}" }
-                },
-                Some(check::Note { words, alarm: false }) => rsx! {
-                    p { class: "post-meta", role: "status", "{words}" }
-                },
-                None => rsx! {},
+            if let Some(words) = alert {
+                p { class: "ui-compose-alert", role: "alert", "{words}" }
+            }
+            // A live region is announced when its text changes, not when it
+            // is inserted with its text: this one is always there
+            p {
+                class: "post-meta ui-window-note",
+                role: "status",
+                aria_live: "polite",
+                if let Some(words) = quiet {
+                    "{words}"
+                }
             }
             button {
                 class: "ui-pill ui-pill-primary",

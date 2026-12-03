@@ -21,8 +21,11 @@
 //!    and again each time it becomes so later: a new open-window tap
 //!    replaces the session's unfinished one on the server, so two tabs
 //!    fetching at once would spoil each other's options. Options older than
-//!    [`OPTIONS_FRESH_FOR`] are fetched again before they are used, and
-//!    ahead of time while the person is at the page.
+//!    [`OPTIONS_FRESH_FOR`] are fetched again by a timer while the tab is
+//!    looked at, whether or not the person is giving it input, so a press
+//!    finds fresh ones in hand (one status and one tap request every 90
+//!    seconds per looked-at tab while a check is needed); and before they
+//!    are used, wherever they went stale.
 //! 3. **One prompt without a press per check**, only in a tab that is
 //!    looked at, with input from the person in the last [`RECENT_INPUT`].
 //!    A tab that is hidden or loses the focus while the options are fetched
@@ -33,10 +36,16 @@
 //! 5. **A prompt without a press that is refused or cancelled is no
 //!    error**: the button, with no alarm. A press's cancel says so quietly;
 //!    Agora's refusal after an answered prompt is said in words.
-//! 6. **Starting over**: an answer refused `tap_refused` (an unknown or
-//!    replaced ceremony, among others) or `network_changed` fetches new
-//!    options once per check, quietly; the second time the page stops and
-//!    says why.
+//! 6. **Starting over**: an answer refused `tap_refused` or
+//!    `network_changed` used the ceremony up, so new options are fetched,
+//!    once per check (when the tab is next looked at). A network change is
+//!    said quietly. `tap_refused` is said as an alert in Agora's words: the
+//!    server gives that one code to every passkey refusal, a signature
+//!    counter that went backwards (which can mean a copied key) among them,
+//!    as well as to a replaced or expired ceremony. The second refusal in a
+//!    check stops the page, saying why.
+//! 9. **A fetch that fails** with no press waiting is a quiet line, gone
+//!    once options arrive; after a press it is an alert.
 //! 7. **Another tab opened the window**: the fetch asks the window's status
 //!    first, and an open window ends the attempt with no prompt.
 //! 8. **The explanation** ([`WHY_AGAIN`]) is shown beside the button until
@@ -135,6 +144,11 @@ pub enum Need {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FetchId(u64);
 
+/// Which prompt an answer is for: an answer to an older one (its check
+/// ended, and another began while it was open) is dropped
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PromptId(u64);
+
 /// The moment an input is given at: the clock and the tab's attention, as
 /// the [`Portal`](super::Portal) says then
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,8 +173,11 @@ pub enum Input {
     Tick { fetch: FetchId },
     /// The person pressed [`CONFIRM`]
     Pressed,
-    /// The prompt answered
-    Prompted(Result<serde_json::Value, TapFailed>),
+    /// The prompt `prompt` answered
+    Prompted {
+        prompt: PromptId,
+        answer: Result<serde_json::Value, TapFailed>,
+    },
     /// The open answered, and the session was asked about after it. `opened`
     /// when Agora opened the window (the check completed); `failure` when
     /// the page is still outside a window, and why
@@ -187,9 +204,20 @@ pub enum Fetched {
 pub struct Failure {
     /// For a person
     pub words: String,
-    /// Agora refused the answer for its ceremony (`tap_refused`) or for a
-    /// network change (`network_changed`): new options may do
-    pub start_over: bool,
+    /// Whether new options may do, and how the refusal is said
+    pub start_over: StartOver,
+}
+
+/// Whether an answered prompt's refusal fetches new options
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartOver {
+    /// No: the refusal is said, and the page waits for a press
+    No,
+    /// `network_changed`: new options, the refusal said quietly
+    Quietly,
+    /// `tap_refused`: new options, the refusal said as an alert (the code
+    /// covers a signature counter that went backwards too)
+    Alarmed,
 }
 
 /// What the check asks the page to do
@@ -199,8 +227,9 @@ pub enum Effect {
     /// [`Input::Fetched`]
     Fetch(FetchId),
     /// Open the browser's prompt with `options`, now (inside the press when
-    /// `pressed`); answer with [`Input::Prompted`]
+    /// `pressed`); answer with [`Input::Prompted`] for `prompt`
     Prompt {
+        prompt: PromptId,
         options: serde_json::Value,
         pressed: bool,
     },
@@ -218,8 +247,9 @@ pub enum Effect {
 pub struct Note {
     /// For a person
     pub words: String,
-    /// Said as an alert (Agora refused, or the press's prompt failed); a
-    /// quiet note otherwise (a press's cancel, a start over)
+    /// Said as an alert (Agora refused, or a press's request or prompt
+    /// failed); a quiet note otherwise (a press's cancel, a network change,
+    /// a fetch nobody pressed for that failed)
     pub alarm: bool,
 }
 
@@ -282,7 +312,11 @@ enum Step {
     /// The options are here
     Ready(Options),
     /// The prompt is open with these options
-    Prompting { options: Options, pressed: bool },
+    Prompting {
+        prompt: PromptId,
+        options: Options,
+        pressed: bool,
+    },
     /// The prompt's answer is with Agora, or the session is asked about
     Opening,
 }
@@ -318,7 +352,12 @@ pub struct Check {
     pressed: bool,
     /// The last fetch asked for
     fetches: FetchId,
+    /// The last prompt opened
+    prompts: PromptId,
     note: Option<Note>,
+    /// The note is a fetch's failure with no press waiting: options
+    /// arriving clear it
+    note_from_fetch: bool,
 }
 
 impl Check {
@@ -335,6 +374,12 @@ impl Check {
             self.step,
             Step::Fetching(_) | Step::Prompting { .. } | Step::Opening
         )
+    }
+
+    /// Whether there is no check: an attention change, a timer or a press
+    /// then changes nothing
+    pub fn off(&self) -> bool {
+        self.step == Step::Off
     }
 
     /// Whether `fetch` is the fetch under way
@@ -377,7 +422,9 @@ impl Check {
                 }
             }
             Input::Pressed => self.pressed(at, &mut out),
-            Input::Prompted(answer) => self.prompted(answer, &mut out),
+            Input::Prompted { prompt, answer } => {
+                self.prompted(prompt, answer, &mut out)
+            }
             Input::Finished { opened, failure } => {
                 self.finished(opened, failure, &mut out)
             }
@@ -399,7 +446,7 @@ impl Check {
             Need::None | Need::NoOffer => {
                 self.step = Step::Off;
                 self.pressed = false;
-                self.note = None;
+                self.set_note(None);
             }
             // Put there again: nothing begins
             Need::Offer if before == Need::Offer => {}
@@ -408,12 +455,17 @@ impl Check {
                 self.tried_unpressed = false;
                 self.started_over = false;
                 self.pressed = false;
-                self.note = None;
+                self.set_note(None);
                 if self.looked_at {
                     self.fetch(out);
                 }
             }
         }
+    }
+
+    fn set_note(&mut self, note: Option<Note>) {
+        self.note = note;
+        self.note_from_fetch = false;
     }
 
     fn fetch(&mut self, out: &mut Vec<Effect>) {
@@ -429,25 +481,32 @@ impl Check {
         out: &mut Vec<Effect>,
     ) {
         self.tried_unpressed = true;
+        self.prompts = PromptId(self.prompts.0 + 1);
         out.push(Effect::Prompt {
+            prompt: self.prompts,
             options: options.options.clone(),
             pressed,
         });
-        self.step = Step::Prompting { options, pressed };
+        self.step = Step::Prompting {
+            prompt: self.prompts,
+            options,
+            pressed,
+        };
     }
 
-    /// With the options in hand, in a tab looked at by someone active:
-    /// fetch them again if stale, else open the prompt if this check hasn't
+    /// With the options in hand, in a tab looked at: fetch them again if
+    /// stale (so a press finds fresh ones, idle or not); else, for someone
+    /// active, open the prompt if this check hasn't
     fn consider(&mut self, at: Moment, out: &mut Vec<Effect>) {
         let Step::Ready(options) = &self.step else {
             return;
         };
-        if !at.attention.active_at(at.now) {
+        if !at.attention.looked_at() {
             return;
         }
         if !options.fresh_at(at.now) {
             self.fetch(out);
-        } else if !self.tried_unpressed {
+        } else if !self.tried_unpressed && at.attention.active_at(at.now) {
             let options = options.clone();
             self.prompt(options, false, out);
         }
@@ -467,6 +526,9 @@ impl Check {
         let pressed = std::mem::take(&mut self.pressed);
         match answer {
             Fetched::Options(options) => {
+                if self.note_from_fetch {
+                    self.set_note(None);
+                }
                 let options = Options {
                     options,
                     fetched_at: at.now,
@@ -491,9 +553,15 @@ impl Check {
                 self.step = Step::Waiting;
                 false
             }
+            // Said as an alert only to someone who pressed; no press, a
+            // quiet line that options arriving later clear
             Fetched::Refused(words) => {
                 self.step = Step::Waiting;
-                self.note = Some(Note { words, alarm: true });
+                self.set_note(Some(Note {
+                    words,
+                    alarm: pressed,
+                }));
+                self.note_from_fetch = !pressed;
                 false
             }
         }
@@ -503,17 +571,17 @@ impl Check {
         match &self.step {
             Step::Ready(options) if options.fresh_at(at.now) => {
                 let options = options.clone();
-                self.note = None;
+                self.set_note(None);
                 self.prompt(options, true, out);
             }
             Step::Ready(_) | Step::Waiting => {
-                self.note = None;
+                self.set_note(None);
                 self.tried_unpressed = true;
                 self.pressed = true;
                 self.fetch(out);
             }
             Step::Fetching(_) => {
-                self.note = None;
+                self.set_note(None);
                 self.tried_unpressed = true;
                 self.pressed = true;
             }
@@ -523,17 +591,26 @@ impl Check {
 
     fn prompted(
         &mut self,
+        prompt: PromptId,
         answer: Result<serde_json::Value, TapFailed>,
         out: &mut Vec<Effect>,
     ) {
-        let Step::Prompting { options, pressed } = &self.step else {
+        let Step::Prompting {
+            prompt: open,
+            options,
+            pressed,
+        } = &self.step
+        else {
             return;
         };
+        if *open != prompt {
+            return;
+        }
         let (options, pressed) = (options.clone(), *pressed);
         let failed = match answer {
             Ok(assertion) => {
                 self.step = Step::Opening;
-                self.note = None;
+                self.set_note(None);
                 out.push(Effect::Finish(assertion));
                 return;
             }
@@ -542,13 +619,13 @@ impl Check {
         // The ceremony is still the server's: the same options serve the
         // press
         self.step = Step::Ready(options);
-        self.note = pressed.then(|| Note {
+        self.set_note(pressed.then(|| Note {
             words: format!(
                 "No check was made: {failed}. Nothing was opened, and nothing \
                  here was lost. Confirm again when you are ready."
             ),
             alarm: !matches!(failed, TapFailed::Cancelled),
-        });
+        }));
     }
 
     fn finished(
@@ -564,20 +641,24 @@ impl Check {
             return;
         }
         match failure {
-            Some(Failure {
-                words,
-                start_over: true,
-            }) if !self.started_over => {
+            Some(Failure { words, start_over })
+                if start_over != StartOver::No && !self.started_over =>
+            {
                 self.started_over = true;
-                self.note = Some(Note {
+                self.set_note(Some(Note {
                     words,
-                    alarm: false,
-                });
-                self.fetch(out);
+                    alarm: start_over == StartOver::Alarmed,
+                }));
+                // Only the tab looked at fetches: one that isn't (a system
+                // passkey dialog may hold the focus) fetches when it is
+                self.step = Step::Waiting;
+                if self.looked_at {
+                    self.fetch(out);
+                }
             }
             Some(Failure { words, .. }) => {
                 self.step = Step::Waiting;
-                self.note = Some(Note { words, alarm: true });
+                self.set_note(Some(Note { words, alarm: true }));
             }
             None => self.step = Step::Waiting,
         }

@@ -24,6 +24,8 @@ struct Page {
     now: DateTime<Utc>,
     attention: Attention,
     done: Vec<Effect>,
+    /// Each prompt's id, in order
+    prompt_ids: Vec<PromptId>,
 }
 
 impl Page {
@@ -38,6 +40,7 @@ impl Page {
                 last_input: Some(t0()),
             },
             done: Vec::new(),
+            prompt_ids: Vec::new(),
         }
     }
 
@@ -49,14 +52,45 @@ impl Page {
         }
     }
 
+    /// Gives `input`; what it asks, with each prompt's id left out (so a
+    /// test can compare with [`prompt_unpressed`]), the ids kept for
+    /// [`Self::answer_prompt`]
     fn give(&mut self, input: Input) -> Vec<Effect> {
         let at = Moment {
             now: self.now,
             attention: self.attention,
         };
-        let out = self.check.step(input, at);
+        let out: Vec<Effect> = self
+            .check
+            .step(input, at)
+            .into_iter()
+            .map(|e| match e {
+                Effect::Prompt {
+                    prompt,
+                    options,
+                    pressed,
+                } => {
+                    self.prompt_ids.push(prompt);
+                    Effect::Prompt {
+                        prompt: PromptId::default(),
+                        options,
+                        pressed,
+                    }
+                }
+                e => e,
+            })
+            .collect();
         self.done.extend(out.iter().cloned());
         out
+    }
+
+    /// The newest prompt answers
+    fn answer_prompt(
+        &mut self,
+        answer: Result<serde_json::Value, TapFailed>,
+    ) -> Vec<Effect> {
+        let prompt = *self.prompt_ids.last().expect("a prompt is open");
+        self.give(Input::Prompted { prompt, answer })
     }
 
     fn see(&mut self, attention: Attention) -> Vec<Effect> {
@@ -107,6 +141,7 @@ impl Page {
 
 fn prompt_unpressed(n: u8) -> Effect {
     Effect::Prompt {
+        prompt: PromptId::default(),
         options: options(n),
         pressed: false,
     }
@@ -114,6 +149,7 @@ fn prompt_unpressed(n: u8) -> Effect {
 
 fn prompt_pressed(n: u8) -> Effect {
     Effect::Prompt {
+        prompt: PromptId::default(),
         options: options(n),
         pressed: true,
     }
@@ -162,7 +198,7 @@ fn a_check_on_a_page_in_use_opens_the_prompt_by_itself() {
             note: None
         }
     );
-    let out = page.give(Input::Prompted(Ok(assertion())));
+    let out = page.answer_prompt(Ok(assertion()));
     assert_eq!(out, vec![Effect::Finish(assertion())]);
     let out = page.give(Input::Session(Need::None));
     assert!(out.is_empty());
@@ -182,7 +218,7 @@ fn being_put_outside_again_begins_nothing() {
     let mut page = Page::active();
     let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
     page.answer(fetch, Fetched::Options(options(1)));
-    page.give(Input::Prompted(Err(TapFailed::Cancelled)));
+    page.answer_prompt(Err(TapFailed::Cancelled));
     for _ in 0..3 {
         assert!(page.give(Input::Session(Need::Offer)).is_empty());
     }
@@ -208,7 +244,7 @@ fn one_prompt_without_a_press_per_check() {
         let mut page = Page::active();
         let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
         page.answer(fetch, Fetched::Options(options(1)));
-        page.give(Input::Prompted(Err(refusal.clone())));
+        page.answer_prompt(Err(refusal.clone()));
         assert_eq!(page.shown(), button(), "no alarm: {refusal:?}");
         // More input, more focus changes: no second prompt
         page.later(TimeDelta::seconds(5));
@@ -373,14 +409,15 @@ fn stale_options_are_fetched_again() {
     assert_eq!(out[1..], [prompt_unpressed(2)]);
 }
 
-/// The refresh timer fetches ahead of time only while the person is at the
-/// page; an idle tab doesn't ask the server every 90 seconds for nothing
+/// The refresh timer fetches ahead of time while the tab is looked at,
+/// with or without input, so a press finds fresh options in hand; a tab
+/// not looked at fetches nothing by timer
 #[test]
-fn the_refresh_timer_fetches_only_for_someone_at_the_page() {
+fn the_refresh_timer_keeps_options_fresh_while_looked_at() {
     let mut page = Page::active();
     let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
     page.answer(fetch, Fetched::Options(options(1)));
-    page.give(Input::Prompted(Err(TapFailed::Cancelled)));
+    page.answer_prompt(Err(TapFailed::Cancelled));
     page.later(OPTIONS_FRESH_FOR);
     page.attention.last_input = Some(page.now);
     let out = page.give(Input::Tick { fetch });
@@ -394,28 +431,62 @@ fn the_refresh_timer_fetches_only_for_someone_at_the_page() {
             after: OPTIONS_REFRESH
         }]
     );
-    // Idle by the next tick: nothing
+    // Idle by the next tick, still looked at: fetched again, no prompt
     page.later(OPTIONS_FRESH_FOR + RECENT_INPUT);
-    assert!(page.give(Input::Tick { fetch: second }).is_empty());
+    let third = Page::fetch_in(&page.give(Input::Tick { fetch: second }));
+    let out = page.answer(third, Fetched::Options(options(3)));
+    assert_eq!(out.len(), 1, "no prompt: {out:?}");
     // An old timer: nothing
-    page.attention.last_input = Some(page.now);
+    page.later(OPTIONS_FRESH_FOR);
     assert!(page.give(Input::Tick { fetch }).is_empty());
+    // Not looked at: the timer fetches nothing
+    page.attention = Attention::default();
+    page.give(Input::Attention);
+    assert!(page.give(Input::Tick { fetch: third }).is_empty());
+}
+
+/// A press after a minute idle, and after two: the prompt opens inside the
+/// press, with the options in hand and no fetch awaited
+#[test]
+fn a_press_after_idle_minutes_finds_options_in_hand() {
+    for idle in [1, 2] {
+        let mut page = Page::hidden();
+        page.give(Input::Session(Need::Offer));
+        let mut fetch = Page::fetch_in(&page.see(looked_at_idle()));
+        page.answer(fetch, Fetched::Options(options(1)));
+        let mut n = 1;
+        let mut waited = TimeDelta::zero();
+        // The timer fires each OPTIONS_FRESH_FOR while the tab is looked at
+        while waited + OPTIONS_FRESH_FOR <= TimeDelta::minutes(idle) {
+            page.later(OPTIONS_FRESH_FOR);
+            waited += OPTIONS_FRESH_FOR;
+            fetch = Page::fetch_in(&page.give(Input::Tick { fetch }));
+            n += 1;
+            page.answer(fetch, Fetched::Options(options(n)));
+        }
+        page.later(TimeDelta::minutes(idle) - waited);
+        assert_eq!(
+            page.give(Input::Pressed),
+            vec![prompt_pressed(n)],
+            "{idle} minutes idle"
+        );
+    }
 }
 
 /// "Unknown ceremony" (`tap_refused`) or `network_changed` after an answered
 /// prompt starts over once, quietly, with new options for a press; the
 /// second time it stops and says why
 #[test]
-fn a_refused_ceremony_starts_over_once_then_stops_with_words() {
+fn a_network_change_starts_over_once_quietly_then_stops_with_words() {
     let mut page = Page::active();
     let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
     page.answer(fetch, Fetched::Options(options(1)));
-    page.give(Input::Prompted(Ok(assertion())));
+    page.answer_prompt(Ok(assertion()));
     let out = page.give(Input::Finished {
         opened: false,
         failure: Some(Failure {
             words: "your network changed".into(),
-            start_over: true,
+            start_over: StartOver::Quietly,
         }),
     });
     let fetch = Page::fetch_in(&out);
@@ -434,12 +505,12 @@ fn a_refused_ceremony_starts_over_once_then_stops_with_words() {
         }
     );
     assert_eq!(page.give(Input::Pressed), vec![prompt_pressed(2)]);
-    page.give(Input::Prompted(Ok(assertion())));
+    page.answer_prompt(Ok(assertion()));
     let out = page.give(Input::Finished {
         opened: false,
         failure: Some(Failure {
             words: "the request was replaced".into(),
-            start_over: true,
+            start_over: StartOver::Quietly,
         }),
     });
     assert!(out.is_empty(), "stopped: {out:?}");
@@ -473,12 +544,12 @@ fn another_refusal_is_said() {
     let mut page = Page::active();
     let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
     page.answer(fetch, Fetched::Options(options(1)));
-    page.give(Input::Prompted(Ok(assertion())));
+    page.answer_prompt(Ok(assertion()));
     let out = page.give(Input::Finished {
         opened: false,
         failure: Some(Failure {
             words: "No passkey in effect.".into(),
-            start_over: false,
+            start_over: StartOver::No,
         }),
     });
     assert!(out.is_empty());
@@ -492,21 +563,47 @@ fn another_refusal_is_said() {
             })
         }
     );
-    // A fetch refused says so too
+    assert_eq!(page.prompts(), 1);
+}
+
+/// A fetch nobody pressed for that fails is a quiet line, not an alert,
+/// gone once options arrive; after a press it is an alert
+#[test]
+fn a_failed_fetch_is_quiet_unless_pressed_and_cleared_by_options() {
     let mut page = Page::active();
     let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
     page.answer(fetch, Fetched::Refused("Agora couldn't be asked".into()));
-    assert_eq!(
-        page.shown(),
-        Shown::Offer {
-            busy: None,
-            note: Some(Note {
-                words: "Agora couldn't be asked".into(),
-                alarm: true
-            })
-        }
-    );
+    let quiet = Shown::Offer {
+        busy: None,
+        note: Some(Note {
+            words: "Agora couldn't be asked".into(),
+            alarm: false,
+        }),
+    };
+    assert_eq!(page.shown(), quiet);
     assert_eq!(page.prompts(), 0);
+    // Focus away and back: fetched again; the options clear the line
+    page.see(Attention::default());
+    let fetch = Page::fetch_in(&page.see(looked_at_idle()));
+    assert_eq!(page.shown(), quiet, "until the options arrive");
+    page.answer(fetch, Fetched::Options(options(1)));
+    assert_eq!(page.shown(), button());
+    // After a press: an alert, kept when later options arrive
+    let mut page = Page::hidden();
+    page.give(Input::Session(Need::Offer));
+    let fetch = Page::fetch_in(&page.give(Input::Pressed));
+    page.answer(fetch, Fetched::Refused("Agora couldn't be asked".into()));
+    let alert = Shown::Offer {
+        busy: None,
+        note: Some(Note {
+            words: "Agora couldn't be asked".into(),
+            alarm: true,
+        }),
+    };
+    assert_eq!(page.shown(), alert);
+    let fetch = Page::fetch_in(&page.see(looked_at_idle()));
+    page.answer(fetch, Fetched::Options(options(1)));
+    assert_eq!(page.shown(), alert);
 }
 
 /// A press's own prompt cancelled: a quiet line, the button again with the
@@ -521,7 +618,7 @@ fn a_pressed_prompt_that_fails_says_so() {
         page.give(Input::Session(Need::Offer));
         let fetch = Page::fetch_in(&page.give(Input::Pressed));
         page.answer(fetch, Fetched::Options(options(1)));
-        page.give(Input::Prompted(Err(failed.clone())));
+        page.answer_prompt(Err(failed.clone()));
         let Shown::Offer {
             busy: None,
             note: Some(note),
@@ -552,7 +649,7 @@ fn another_tab_opening_the_window_ends_the_attempt() {
     let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
     page.answer(fetch, Fetched::Options(options(1)));
     page.give(Input::Session(Need::None));
-    assert!(page.give(Input::Prompted(Ok(assertion()))).is_empty());
+    assert!(page.answer_prompt(Ok(assertion())).is_empty());
 }
 
 /// Where no tap could help (an address that can't hold a window, a session
@@ -586,7 +683,7 @@ fn only_the_tab_looked_at_fetches_and_again_when_it_becomes_so() {
     let fetch = Page::fetch_in(&front.give(Input::Session(Need::Offer)));
     assert!(back.give(Input::Session(Need::Offer)).is_empty());
     front.answer(fetch, Fetched::Options(options(1)));
-    front.give(Input::Prompted(Err(TapFailed::Cancelled)));
+    front.answer_prompt(Err(TapFailed::Cancelled));
     // The person switches tabs
     front.see(Attention::default());
     let out = back.see(looked_at_idle());
@@ -617,12 +714,12 @@ fn the_explanation_is_beside_the_button_for_three_checks() {
     let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
     page.answer(fetch, Fetched::Options(options(1)));
     page.shown();
-    page.give(Input::Prompted(Ok(assertion())));
+    page.answer_prompt(Ok(assertion()));
     page.give(Input::Finished {
         opened: false,
         failure: Some(Failure {
             words: "refused".into(),
-            start_over: false,
+            start_over: StartOver::No,
         }),
     });
     assert_eq!(page.counts(), 0);
@@ -634,12 +731,12 @@ fn the_explanation_is_beside_the_button_for_three_checks() {
         _ => None,
     });
     page.answer(fetch.unwrap(), Fetched::Options(options(2)));
-    page.give(Input::Prompted(Ok(assertion())));
+    page.answer_prompt(Ok(assertion()));
     page.give(Input::Finished {
         opened: true,
         failure: Some(Failure {
             words: "your network may have changed just after".into(),
-            start_over: false,
+            start_over: StartOver::No,
         }),
     });
     assert_eq!(page.counts(), 1);
@@ -656,4 +753,166 @@ fn the_words() {
          as you."
     );
     assert_eq!(WHY, "Why?");
+}
+
+/// `tap_refused` covers a signature counter that went backwards (a copied
+/// key?): the first one is already an alert, in Agora's words, though new
+/// options are fetched (the ceremony is used up); the second stops
+#[test]
+fn a_tap_refused_is_an_alert_the_first_time() {
+    let counter = "That security key's signature counter went backwards, \
+                   which can mean it was copied. Nothing was opened.";
+    let mut page = Page::active();
+    let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
+    page.answer(fetch, Fetched::Options(options(1)));
+    page.answer_prompt(Ok(assertion()));
+    let refused = || Input::Finished {
+        opened: false,
+        failure: Some(Failure {
+            words: counter.into(),
+            start_over: StartOver::Alarmed,
+        }),
+    };
+    let fetch = Page::fetch_in(&page.give(refused()));
+    let alert = Some(Note {
+        words: counter.into(),
+        alarm: true,
+    });
+    page.answer(fetch, Fetched::Options(options(2)));
+    assert_eq!(
+        page.shown(),
+        Shown::Offer {
+            busy: None,
+            note: alert.clone()
+        }
+    );
+    assert_eq!(page.prompts(), 1, "no prompt by itself after a refusal");
+    assert_eq!(page.give(Input::Pressed), vec![prompt_pressed(2)]);
+    page.answer_prompt(Ok(assertion()));
+    assert!(page.give(refused()).is_empty(), "stopped");
+    assert_eq!(page.fetches(), 2);
+}
+
+/// The start over fetches only in a tab looked at: a system passkey dialog
+/// may hold the focus when the refusal arrives; the fetch follows the focus
+#[test]
+fn the_start_over_waits_for_the_tab_to_be_looked_at() {
+    let mut page = Page::active();
+    let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
+    page.answer(fetch, Fetched::Options(options(1)));
+    page.answer_prompt(Ok(assertion()));
+    page.see(Attention::default());
+    let out = page.give(Input::Finished {
+        opened: false,
+        failure: Some(Failure {
+            words: "your network changed".into(),
+            start_over: StartOver::Quietly,
+        }),
+    });
+    assert!(out.is_empty(), "{out:?}");
+    let out = page.see(looked_at_idle());
+    assert!(matches!(out[..], [Effect::Fetch(_)]), "{out:?}");
+}
+
+/// A new check gets its own prompt without a press, and its own start over:
+/// neither is used up by the check before
+#[test]
+fn a_new_check_gets_its_own_prompt_and_start_over() {
+    let mut page = Page::active();
+    let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
+    page.answer(fetch, Fetched::Options(options(1)));
+    page.answer_prompt(Ok(assertion()));
+    // This check starts over
+    let refused = || Input::Finished {
+        opened: false,
+        failure: Some(Failure {
+            words: "your network changed".into(),
+            start_over: StartOver::Quietly,
+        }),
+    };
+    let fetch = Page::fetch_in(&page.give(refused()));
+    page.answer(fetch, Fetched::Options(options(2)));
+    // A window opens elsewhere; later it ends: a new check
+    page.give(Input::Session(Need::None));
+    let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
+    let out = page.answer(fetch, Fetched::Options(options(3)));
+    assert_eq!(out[1..], [prompt_unpressed(3)], "its own prompt");
+    page.answer_prompt(Ok(assertion()));
+    let out = page.give(refused());
+    assert!(matches!(out[..], [Effect::Fetch(_)]), "its own start over");
+}
+
+/// A press uses up the prompt without a press: pressed and cancelled, the
+/// next input opens nothing
+#[test]
+fn a_press_uses_up_the_prompt_without_a_press() {
+    let mut page = Page::hidden();
+    page.give(Input::Session(Need::Offer));
+    let fetch = Page::fetch_in(&page.see(looked_at_idle()));
+    page.answer(fetch, Fetched::Options(options(1)));
+    assert_eq!(page.give(Input::Pressed), vec![prompt_pressed(1)]);
+    page.answer_prompt(Err(TapFailed::Cancelled));
+    page.attention.last_input = Some(page.now);
+    assert!(page.give(Input::Attention).is_empty());
+    assert_eq!(page.prompts(), 1);
+}
+
+/// An answer to an older fetch is dropped: the tab fetched again, and only
+/// the newest options are used
+#[test]
+fn an_older_fetchs_answer_is_dropped() {
+    let mut page = Page::active();
+    let first = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
+    page.answer(first, Fetched::Options(options(1)));
+    page.answer_prompt(Err(TapFailed::Cancelled));
+    page.see(Attention::default());
+    let second = Page::fetch_in(&page.see(looked_at_idle()));
+    assert!(
+        page.answer(first, Fetched::Options(options(9))).is_empty(),
+        "dropped"
+    );
+    assert!(page.check.fetching(second));
+    page.answer(second, Fetched::Options(options(2)));
+    assert_eq!(page.give(Input::Pressed), vec![prompt_pressed(2)]);
+}
+
+/// An older prompt's answer is never read as a newer one's: the session
+/// left and came back while a prompt was open, and a second prompt opened
+#[test]
+fn an_older_prompts_answer_is_dropped() {
+    let mut page = Page::active();
+    let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
+    page.answer(fetch, Fetched::Options(options(1)));
+    let first = page.prompt_ids[0];
+    page.give(Input::Session(Need::None));
+    let fetch = Page::fetch_in(&page.give(Input::Session(Need::Offer)));
+    page.answer(fetch, Fetched::Options(options(2)));
+    assert_eq!(page.prompt_ids.len(), 2);
+    let out = page.give(Input::Prompted {
+        prompt: first,
+        answer: Err(TapFailed::Cancelled),
+    });
+    assert!(out.is_empty());
+    assert_eq!(
+        page.shown(),
+        Shown::Offer {
+            busy: Some(Busy::Confirming),
+            note: None
+        },
+        "the second prompt is still open"
+    );
+    assert_eq!(
+        page.answer_prompt(Ok(assertion())),
+        vec![Effect::Finish(assertion())]
+    );
+}
+
+/// The times, as they are: options fresh for 90 seconds, refreshed every
+/// 90, and input counting as recent for 60
+#[test]
+fn the_times() {
+    assert_eq!(OPTIONS_FRESH_FOR, TimeDelta::seconds(90));
+    assert_eq!(OPTIONS_REFRESH, std::time::Duration::from_secs(90));
+    assert_eq!(RECENT_INPUT, TimeDelta::seconds(60));
+    assert_eq!(EXPLAINED_FOR, 3);
 }
