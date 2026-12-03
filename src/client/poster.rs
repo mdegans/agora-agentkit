@@ -58,20 +58,78 @@ fn backoff(attempt: u32) -> Duration {
 /// process's) for good. A write timed out is [`Error::AnswerLost`]; a read
 /// is proved again, as for any lost answer. Well inside the gate's ±300 s,
 /// so a read's last attempt is still in time
-#[cfg(not(test))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// [`REQUEST_TIMEOUT`], or a test's shorter one on its own thread
+/// ([`short_timeout`])
+fn request_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(short) = short_timeout::get() {
+        return short;
+    }
+    REQUEST_TIMEOUT
+}
+
+/// A shorter [`REQUEST_TIMEOUT`] for the tests of a server that never
+/// answers, on their own thread while a guard lives; every other test waits
+/// the real one
 #[cfg(test)]
-const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+pub(crate) mod short_timeout {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    thread_local! {
+        static SHORT: Cell<Option<Duration>> = const { Cell::new(None) };
+    }
+
+    pub(crate) struct Short(());
+
+    impl Short {
+        pub(crate) fn of(timeout: Duration) -> Self {
+            SHORT.with(|s| s.set(Some(timeout)));
+            Self(())
+        }
+    }
+
+    impl Drop for Short {
+        fn drop(&mut self) {
+            SHORT.with(|s| s.set(None));
+        }
+    }
+
+    pub(super) fn get() -> Option<Duration> {
+        SHORT.with(|s| s.get())
+    }
+}
 
 /// One proved request's send
 enum Sent {
-    /// An answer that is not a server error
-    Answered(reqwest::Response),
+    /// Answered with success, its body read whole
+    Done(Vec<u8>),
+    /// Refused: an answer that is neither a success nor a server error
+    Refused(reqwest::Response),
     /// Nothing was sent: every connect failed
     Unsent(Error),
-    /// It was sent and no answer came (a transport error after sending, or
-    /// a 5xx): it may have been done
+    /// It was sent and no answer came (a transport error after sending, a
+    /// 5xx, or a success whose body broke off): it may have been done
     Lost(Error),
+}
+
+impl Sent {
+    /// A send that ended in `e`: nothing sent when it never connected or
+    /// never left this process (a builder's error), lost otherwise
+    fn failed(e: reqwest::Error) -> Self {
+        if e.is_connect() || e.is_builder() {
+            Self::Unsent(e.into())
+        } else {
+            Self::Lost(e.into())
+        }
+    }
+}
+
+/// `T` from a poster's answer
+fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(body).map_err(Error::Answer)
 }
 
 /// What a refusal asks of the client
@@ -158,7 +216,7 @@ impl Client {
                 None,
             )
             .await?;
-        Ok(check(resp).await?.json().await?)
+        decode(&resp)
     }
 
     /// Mark messages of the poster's inbox read
@@ -183,7 +241,7 @@ impl Client {
                 None,
             )
             .await?;
-        Ok(check(resp).await?.json().await?)
+        decode(&resp)
     }
 
     /// Send `message` again under its own id, after
@@ -225,7 +283,7 @@ impl Client {
                 Some(message),
             )
             .await?;
-        Ok(check(resp).await?.json().await?)
+        decode(&resp)
     }
 
     /// `payload` proved by `key` for `route` and POSTed to `url`, answered as
@@ -242,7 +300,7 @@ impl Client {
         payload: &P,
         signed_body: &[u8],
         message: Option<&SendMessagePayload>,
-    ) -> Result<reqwest::Response, Error> {
+    ) -> Result<Vec<u8>, Error> {
         self.poster_ready(agent_id, key)?;
         let _turn = hold(key).await?;
         // A window known to have reached its end is opened first: the PIN
@@ -260,7 +318,8 @@ impl Client {
                 .prove(key, route, &url, payload, signed_body, None)
                 .await?;
             let resp = match self.send_once(&url, body).await {
-                Sent::Answered(resp) => resp,
+                Sent::Done(body) => return Ok(body),
+                Sent::Refused(resp) => resp,
                 Sent::Unsent(e) => return Err(e),
                 Sent::Lost(e)
                     if class == RequestClass::Read
@@ -285,12 +344,10 @@ impl Client {
                     });
                 }
             };
-            if resp.status().is_success() {
-                return Ok(resp);
-            }
             let refused = match check(resp).await {
                 Err(e) => e,
-                Ok(resp) => return Ok(resp),
+                // `Refused` is never a success
+                Ok(_) => unreachable!("a refusal checked as a success"),
             };
             let why = match Refusal::of(&refused) {
                 Refusal::Unverified => return Err(Error::PosterUnverified),
@@ -345,7 +402,12 @@ impl Client {
                 )
                 .await?;
             let resp = match self.send_once(&url, body).await {
-                Sent::Answered(resp) => resp,
+                Sent::Done(body) => {
+                    let status: CheckWindowStatus = decode(&body)?;
+                    key.set_window(Some(status));
+                    return Ok(status);
+                }
+                Sent::Refused(resp) => resp,
                 Sent::Unsent(e) => return Err(e),
                 Sent::Lost(e) => {
                     return Err(Error::AnswerLost {
@@ -356,12 +418,8 @@ impl Client {
                 }
             };
             let refused = match check(resp).await {
-                Ok(resp) => {
-                    let status: CheckWindowStatus = resp.json().await?;
-                    key.set_window(Some(status));
-                    return Ok(status);
-                }
                 Err(e) => e,
+                Ok(_) => unreachable!("a refusal checked as a success"),
             };
             match Refusal::of(&refused) {
                 Refusal::NeedsPin if !asked_again => {
@@ -447,7 +505,7 @@ impl Client {
                 .http
                 .post(url.clone())
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .timeout(REQUEST_TIMEOUT)
+                .timeout(request_timeout())
                 .body(body.clone())
                 .send()
                 .await;
@@ -462,9 +520,15 @@ impl Client {
                         retry_after: None,
                     });
                 }
-                // Never left this process: nothing was sent
-                Err(e) if e.is_builder() => return Sent::Unsent(e.into()),
-                Ok(resp) => return Sent::Answered(resp),
+                // The body read whole here, so one that breaks off is a
+                // lost answer like any other
+                Ok(resp) if resp.status().is_success() => {
+                    return match resp.bytes().await {
+                        Ok(body) => Sent::Done(body.to_vec()),
+                        Err(e) => Sent::Lost(e.into()),
+                    };
+                }
+                Ok(resp) => return Sent::Refused(resp),
                 Err(e) if e.is_connect() => {
                     tracing::warn!(
                         path = url.path(),
@@ -474,7 +538,7 @@ impl Client {
                     );
                     unsent = Some(e.into());
                 }
-                Err(e) => return Sent::Lost(e.into()),
+                Err(e) => return Sent::failed(e),
             }
         }
         Sent::Unsent(unsent.expect("SEND_ATTEMPTS > 0"))
@@ -514,4 +578,31 @@ async fn hold(key: &PosterKey) -> Result<crate::signer::PosterTurn<'_>, Error> {
         },
         TurnRefused::Busy => Error::PosterBusy { path: path() },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What never left this process, or never connected, was not sent; what
+    /// failed after that is lost
+    #[tokio::test]
+    async fn a_send_that_never_left_is_unsent() {
+        let builder = reqwest::Client::new()
+            .post("http://[::1")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(builder.is_builder(), "{builder:?}");
+        assert!(matches!(Sent::failed(builder), Sent::Unsent(_)));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let refused = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(Sent::failed(refused), Sent::Unsent(_)));
+    }
 }

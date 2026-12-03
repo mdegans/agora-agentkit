@@ -1536,13 +1536,20 @@ async fn never_answers() -> (Url, Arc<AtomicUsize>, tokio::task::JoinHandle<()>)
 /// the usual attempts, and the turn is free after
 #[tokio::test]
 async fn a_request_never_answered_times_out() {
+    let _short = super::poster::short_timeout::Short::of(
+        std::time::Duration::from_millis(500),
+    );
     let (site, read, server) = never_answers().await;
     let (key, device) = key_at(&site);
     let client = Client::new(site).unwrap();
-    let e = client
-        .create_post(poster_id(), &post_payload(), &key)
-        .await
-        .unwrap_err();
+    // Without the timeout this would wait for ever: fail in words instead
+    let e = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        client.create_post(poster_id(), &post_payload(), &key),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("a write did not time out within 20 s"))
+    .unwrap_err();
     let Error::AnswerLost {
         route: PosterRoute::Post,
         cause,
@@ -1556,7 +1563,13 @@ async fn a_request_never_answered_times_out() {
         "{cause:?}"
     );
     assert_eq!(read.load(Ordering::SeqCst), 1);
-    let e = client.poster_inbox(&key).await.unwrap_err();
+    let e = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        client.poster_inbox(&key),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("a read did not time out within 20 s"))
+    .unwrap_err();
     assert!(matches!(&e, Error::Http(h) if h.is_timeout()), "{e:?}");
     assert_eq!(read.load(Ordering::SeqCst), 5);
     assert_eq!(device.asked().len(), 5);
@@ -1614,11 +1627,16 @@ async fn a_held_turn_is_said_then_given_up() {
     let held = std::fs::File::open(&path).unwrap();
     held.lock().unwrap();
     let started = std::time::Instant::now();
-    let e = setup
-        .client
-        .create_post(poster_id(), &post_payload(), &*key)
-        .await
-        .unwrap_err();
+    // Without the deadline this would wait for ever: fail in words instead
+    let e = tokio::time::timeout(
+        crate::signer::TURN_DEADLINE * 10,
+        setup
+            .client
+            .create_post(poster_id(), &post_payload(), &*key),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("the wait for the turn had no deadline"))
+    .unwrap_err();
     assert!(started.elapsed() >= crate::signer::TURN_DEADLINE);
     assert!(
         matches!(&e, Error::PosterBusy { path: p } if *p == path),
@@ -1721,4 +1739,114 @@ fn a_lost_messages_text_is_not_printed() {
     assert!(!printed.contains("Hello again"), "{printed}");
     assert!(printed.contains("[REDACTED]"), "{printed}");
     assert!(!lost.to_string().contains("Hello again"));
+}
+
+/// The open holds the poster's turn while it opens, not only before: another
+/// process trying the lock file meanwhile finds it held
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_holds_its_turn_while_it_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("poster.lock");
+    let soft = SoftSecurityKey::es256(7);
+    let gate = Gate::new(soft.public_key());
+    let recorder = Recorder::start({
+        let gate = gate.clone();
+        move |req| {
+            // The server is slow to open
+            if req.target.ends_with("/check-window") {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+            gate.answer(req)
+        }
+    });
+    let prompt = Arc::new(CannedPrompt::new([PIN]));
+    let device =
+        Arc::new(SoftDevice::new(soft, credential(), PIN, prompt.clone()));
+    let key = Arc::new(
+        PosterKey::new(
+            poster_id(),
+            credential(),
+            Url::parse(SITE).unwrap(),
+            device,
+        )
+        .unwrap()
+        .with_lock_file(&path, prompt),
+    );
+    let client = recorder.client_at(SITE);
+    let open = tokio::spawn({
+        let key = key.clone();
+        async move { client.poster_open_window(&key, None).await }
+    });
+    // Until the open has its turn, then while the server is answering it
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let other = std::fs::File::open(&path).unwrap();
+    assert!(
+        matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "the open let its turn go before its answer"
+    );
+    open.await.unwrap().unwrap();
+    other.try_lock().expect("the turn let go after the open");
+    assert_eq!(gate.passed(), [PosterRoute::OpenCheckWindow]);
+}
+
+/// A success whose body breaks off is a lost answer: a write is not resent,
+/// and a message so lost is kept to send again under its id
+#[tokio::test]
+async fn a_success_whose_body_breaks_off_is_lost() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let server = tokio::spawn({
+        let connections = connections.clone();
+        async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                connections.fetch_add(1, Ordering::SeqCst);
+                let _ = super::recorder::read_request(&mut stream).await;
+                use tokio::io::AsyncWriteExt;
+                // Promises 100 bytes, sends 1, hangs up
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{",
+                    )
+                    .await;
+                drop(stream);
+            }
+        }
+    });
+    let site = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let (key, _) = key_at(&site);
+    let client = Client::new(site).unwrap();
+    let e = client
+        .create_post(poster_id(), &post_payload(), &key)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            Error::AnswerLost {
+                route: PosterRoute::Post,
+                message: None,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    let to = json!({ "agent": KEYLESS, "body": "Hello, bea." });
+    let e = client
+        .send_message(poster_id(), &input(to), &key)
+        .await
+        .unwrap_err();
+    let Error::AnswerLost {
+        message: Some(lost),
+        ..
+    } = &e
+    else {
+        panic!("{e:?}");
+    };
+    assert_eq!(lost.payload().body.as_deref(), Some("Hello, bea."));
+    server.abort();
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
 }

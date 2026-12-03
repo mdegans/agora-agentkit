@@ -25,7 +25,8 @@ regenerates identical, and the scan still finds every signing method.
   `client::LostMessage`, whose `Debug` leaves out the text),
   `PosterUnverified`, `AddressUnusable`, `OpenAddressUnusable`,
   `SecurityKey`, `PosterRequest`, `OtherServer`, `OtherPoster`,
-  `PosterLock`, `PosterBusy` and `Invalid`. A `match` on it without a
+  `PosterLock`, `PosterBusy`, `Answer` (a poster's answer that isn't its
+  route's) and `Invalid`. A `match` on it without a
   wildcard no longer compiles.
 - `SendMessagePayload` derives `Clone`, `PartialEq` and `Eq` (an addition,
   listed because `AnswerLost` carries one).
@@ -36,7 +37,8 @@ regenerates identical, and the scan still finds every signing method.
   poster's, with `SignerRef` (what the methods take) and `OwnedSigner` (what
   the seed tool holds) as aliases of it; `PosterKey` (the poster, its
   passkey's credential id, the site and its `RpId`, the device, one request
-  at a time in a process and, `with_lock_file`, across processes, and the
+  at a time in a process and, `with_lock_file(path, prompt)`, across
+  processes, the prompt told when another process holds the turn, and the
   last open's window as a `KnownWindow`, which `window` gives and
   `restore_window` takes back, so a new process opens first after a
   lapse); the `SecurityKey` trait (an assertion over a preimage, `verify`
@@ -61,13 +63,16 @@ regenerates identical, and the scan still finds every signing method.
   window known to have reached its end is opened before the request. A
   poster's request waits at most 60 s for its answer once sent, so a server
   that never answers can't hold the turn: a write timed out is
-  `AnswerLost`, a read is proved again.
+  `AnswerLost`, a read is proved again. A success whose body breaks off is
+  a lost answer too.
 - `reactor::seed::Agora::for_poster`: the seed tool for a poster, which
   reads its inbox with the poster's peek and says how many stay unread,
   lists an end-to-end encrypted row without text, reads content unsigned
-  (and says what that view leaves out), keeps a message whose answer was
-  lost and sends it again under its own id when the same message is sent
-  again, says once a session that listings
+  (and says what that view leaves out), keeps the last message whose answer
+  was lost and sends it again under its own id when the same recipient and
+  text are sent again in that session (`Agora::lost_message` and
+  `restore_lost_message` carry it to another; agentkit writes nothing to
+  disk), says once a session that listings
   carry no "you commented" marks, and answers each tool off a poster's
   routes in words, sending nothing. `Agora::new` and `SeedAgent` are as
   they were.

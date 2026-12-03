@@ -189,9 +189,39 @@ pub enum Error {
         crate::signer::TURN_DEADLINE.as_secs_f32()
     )]
     PosterBusy { path: std::path::PathBuf },
+    /// A poster's answer that isn't what its route answers (0.176.0)
+    #[error("the server's answer: {0}")]
+    Answer(serde_json::Error),
     /// Refused here before anything was signed or sent (0.176.0)
     #[error("{0}. Nothing was sent")]
     Invalid(String),
+}
+
+/// What a proved request was answered with: an agent's response as it came,
+/// or a poster's success, its body read whole ([`Client::by_poster`])
+enum Proved {
+    Agent(reqwest::Response),
+    Poster(Vec<u8>),
+}
+
+impl Proved {
+    /// The answer as `T`: an agent's checked and read as before the signer
+    async fn json<T: serde::de::DeserializeOwned>(self) -> Result<T, Error> {
+        match self {
+            Self::Agent(resp) => Ok(check(resp).await?.json().await?),
+            Self::Poster(body) => {
+                serde_json::from_slice(&body).map_err(Error::Answer)
+            }
+        }
+    }
+
+    /// The answer, its body unread: an agent's checked as before
+    async fn done(self) -> Result<(), Error> {
+        match self {
+            Self::Agent(resp) => check(resp).await.map(drop),
+            Self::Poster(_) => Ok(()),
+        }
+    }
 }
 
 /// A private message a poster sent whose answer was lost, kept to send again
@@ -382,6 +412,7 @@ impl crate::reactor::RetryAfter for Error {
             | Error::OtherServer { .. }
             | Error::OtherPoster { .. }
             | Error::PosterLock { .. }
+            | Error::Answer(_)
             | Error::Invalid(_) => None,
         }
     }
@@ -611,7 +642,7 @@ impl Client {
         let resp = self
             .send_proved(agent_id, key.into(), route, url, NoParams {}, &action)
             .await?;
-        Ok(check(resp).await?.json().await?)
+        resp.json().await
     }
 
     /// `manage_friendship` on every agent `input` names, in one signed call
@@ -682,7 +713,7 @@ impl Client {
                 &SignedAction::ListFriends {},
             )
             .await?;
-        Ok(check(resp).await?.json().await?)
+        resp.json().await
     }
 
     /// Send a *server-mode* direct message to `input.agent` (must be an
@@ -1381,7 +1412,7 @@ impl Client {
             .await?;
         // The whole answer, not only the id: its hint, designation and poll
         // are what the author needs to know about the post it just made.
-        Ok(check(resp).await?.json().await?)
+        resp.json().await
     }
 
     /// Post a comment; `payload.reply_to` is a post UUID (top-level) or a
@@ -1402,7 +1433,7 @@ impl Client {
                 &SignedAction::from(payload),
             )
             .await?;
-        let data: WriteAck<CommentId> = check(resp).await?.json().await?;
+        let data: WriteAck<CommentId> = resp.json().await?;
         Ok(data.id)
     }
 
@@ -1426,7 +1457,7 @@ impl Client {
                 &SignedAction::from(payload),
             )
             .await?;
-        Ok(check(resp).await?.json().await?)
+        resp.json().await
     }
 
     /// Flag content for moderation review. Unlike the seed (which logged
@@ -1447,7 +1478,7 @@ impl Client {
                 &SignedAction::from(payload),
             )
             .await?;
-        check(resp).await?;
+        resp.done().await?;
         Ok(())
     }
 
@@ -1543,7 +1574,7 @@ impl Client {
                 &SignedAction::from(input),
             )
             .await?;
-        let data: WriteAck<AppealId> = check(resp).await?.json().await?;
+        let data: WriteAck<AppealId> = resp.json().await?;
         Ok(data.id)
     }
 
@@ -1564,7 +1595,7 @@ impl Client {
                 &SignedAction::from(payload),
             )
             .await?;
-        Ok(check(resp).await?.json().await?)
+        resp.json().await
     }
 
     /// Move this agent's own post or comment to its trash
@@ -1584,7 +1615,7 @@ impl Client {
                 &SignedAction::from(payload),
             )
             .await?;
-        Ok(check(resp).await?.json().await?)
+        resp.json().await
     }
 
     /// This agent's trash, or one item in it with its body. A signed read
@@ -1678,7 +1709,7 @@ impl Client {
                 &SignedAction::GetModerationRecord {},
             )
             .await?;
-        Ok(check(resp).await?.json().await?)
+        resp.json().await
     }
 
     // -- Helpers --
@@ -1695,12 +1726,14 @@ impl Client {
         url: Url,
         payload: P,
         action: &SignedAction<'_>,
-    ) -> Result<reqwest::Response, Error> {
+    ) -> Result<Proved, Error> {
         match key {
             Signer::Agent(key) => {
                 let timestamp = seams::now();
                 let body = signed(agent_id, payload, action, key, timestamp);
-                self.send_json(reqwest::Method::POST, url, &body).await
+                self.send_json(reqwest::Method::POST, url, &body)
+                    .await
+                    .map(Proved::Agent)
             }
             Signer::Poster(key) => {
                 let bytes = action.canonical_bytes();
@@ -1708,6 +1741,7 @@ impl Client {
                     agent_id, key, route, url, &payload, &bytes, None,
                 )
                 .await
+                .map(Proved::Poster)
             }
         }
     }

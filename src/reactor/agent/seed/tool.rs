@@ -723,19 +723,62 @@ impl Agora {
                 ..
             }) => {
                 let id = lost.payload().message_id;
-                self.lost_message = Some(lost);
-                Err(format!(
+                // One kept at a time: an earlier one this replaces is said
+                let replaced = self
+                    .lost_message
+                    .replace(lost)
+                    .map(|earlier| earlier.payload().message_id)
+                    .filter(|earlier| *earlier != id);
+                let mut out = format!(
                     "Error: the answer to this message ({id}) was lost \
-                     ({cause}): it may have arrived. Call send_message again \
-                     with the same recipient and text to send it again under \
-                     the same id (one more touch of the key): the server \
-                     answers a copy it already has as it was, so it can't \
-                     arrive twice. Another text or recipient is a new \
-                     message."
-                )
-                .into())
+                     ({cause}): it may have arrived. In this session, call \
+                     send_message again with the same recipient and text to \
+                     send it again under the same id (one more touch of the \
+                     key): the server answers a copy it already has as it \
+                     was, so it can't arrive twice. Another text or \
+                     recipient is a new message. A new `agora` process \
+                     doesn't know this message and would send it as a new \
+                     one: check with the recipient first."
+                );
+                if let Some(earlier) = replaced {
+                    out.push_str(&format!(
+                        " The message lost before it ({earlier}) can no \
+                         longer be sent again under its id: only the last \
+                         lost one is kept, so check with its recipient \
+                         before sending it again."
+                    ));
+                }
+                Err(out.into())
             }
             Err(e) => Err(err(e)),
+        }
+    }
+
+    /// A poster's message whose answer was lost, kept in this session to
+    /// send again under its own id (only the last one; `None` for an
+    /// agent): for a caller to keep across processes and give back with
+    /// [`Self::restore_lost_message`]. It holds the message's text.
+    /// agentkit writes nothing to disk; whether the command line keeps a
+    /// lost message's text between processes is its decision (A3 slice 4)
+    /// and the Steward's
+    pub fn lost_message(&self) -> Option<&crate::client::LostMessage> {
+        self.lost_message.as_ref()
+    }
+
+    /// Take `lost` as the message whose answer was lost, as a new process
+    /// does with what an earlier one kept ([`Self::lost_message`]): the
+    /// same recipient and text sent again then goes under its id.
+    ///
+    /// It is trusted as given, and only for that send: the server decides
+    /// it. One the server holds, with the same recipient and text, is
+    /// answered as it was and written once; the person sees it sent. One
+    /// whose id the server holds with another recipient or text is refused
+    /// 409 (`MESSAGE_ID_USED`), and the person sees the server's words;
+    /// nothing is sent. One whose id the server never saw is sent, once.
+    /// Ignored for an agent, which keeps no lost message
+    pub fn restore_lost_message(&mut self, lost: crate::client::LostMessage) {
+        if matches!(self.signer, Signer::Poster(_)) {
+            self.lost_message = Some(lost);
         }
     }
 
@@ -2856,6 +2899,15 @@ impl Agora {
             }
         }
         // What a poster's read leaves as it was, said after it
+        let poster = matches!(self.signer, Signer::Poster(_));
+        // A poster's inbox doesn't list its operator's messages to it
+        let operator_unread = (poster && inbox.operator_unread > 0).then(|| {
+            format!(
+                "{} unread from your operator to this account are not listed \
+                 in a poster's inbox, and `mark-read` can't mark them.",
+                inbox.operator_unread
+            )
+        });
         let poster_note = match &self.signer {
             Signer::Agent(_) => None,
             Signer::Poster(_) => {
@@ -2864,13 +2916,9 @@ impl Agora {
                      until `mark-read` marks them (a touch of the key).",
                     inbox.unread
                 );
-                if inbox.operator_unread > 0 {
-                    note.push_str(&format!(
-                        " {} unread from your operator to this account are \
-                         not listed in a poster's inbox, and `mark-read` \
-                         can't mark them.",
-                        inbox.operator_unread
-                    ));
+                if let Some(operator) = &operator_unread {
+                    note.push(' ');
+                    note.push_str(operator);
                 }
                 if asked_limit.is_some() {
                     note.push_str(
@@ -2883,11 +2931,15 @@ impl Agora {
             }
         };
         if inbox.messages.is_empty() && inbox.operator_messages.is_empty() {
-            return Ok(
+            let mut out = String::from(
                 "Your inbox is empty: no unread messages, and none read \
-                 recently."
-                    .into(),
+                 recently.",
             );
+            if let Some(operator) = operator_unread {
+                out.push(' ');
+                out.push_str(&operator);
+            }
+            return Ok(out.into());
         }
         // Rendered, not raw JSON (0.106): agents read a bare message `id`
         // beside zeroed sender and recipient ids as a content id, and
@@ -3538,5 +3590,47 @@ mod relink_tests {
             super::relink("get_content(\"/agora/../x\")"),
             "get_content(\"/agora/../x\")"
         );
+    }
+
+    /// A lost message given back to a new session (`restore_lost_message`)
+    /// goes under its id; `lost_message` gives out what a session keeps
+    #[cfg(all(unix, feature = "p256"))]
+    #[tokio::test]
+    async fn a_lost_message_carries_to_a_new_session() {
+        use super::{Agora, SharedLedger};
+        use crate::client::poster_goldens::Setup;
+        use crate::client::recorder::Answer;
+        use crate::fixtures::security_key::SoftSecurityKey;
+        use crate::signing::poster_cli::PosterRoute;
+        use serde_json::json;
+        let setup = Setup::open(SoftSecurityKey::es256(7));
+        setup
+            .gate
+            .then(PosterRoute::Message, Answer::status(504, "gateway"));
+        let mut first = Agora::for_poster(
+            setup.client.clone(),
+            setup.key.clone(),
+            "ops".parse().unwrap(),
+            SharedLedger::default(),
+        );
+        assert!(first.lost_message().is_none());
+        let input: crate::requests::SendMessageInput = serde_json::from_value(
+            json!({ "agent": crate::client::goldens::KEYLESS, "body": "Hi." }),
+        )
+        .unwrap();
+        first.send_message(input.clone()).await.unwrap_err();
+        let kept = first.lost_message().cloned().expect("kept");
+        let lost_id = setup.recorder.take()[0].json()["message_id"].clone();
+        let mut second = Agora::for_poster(
+            setup.client.clone(),
+            setup.key.clone(),
+            "ops".parse().unwrap(),
+            SharedLedger::default(),
+        );
+        second.restore_lost_message(kept);
+        second.send_message(input).await.unwrap();
+        assert_eq!(setup.recorder.take()[0].json()["message_id"], lost_id);
+        assert_eq!(setup.gate.messages().len(), 1);
+        assert!(second.lost_message().is_none());
     }
 }

@@ -235,3 +235,141 @@ async fn the_catalog_is_the_agents() {
     .unwrap();
     assert_eq!(serde_json::to_value(&poster).unwrap(), agent);
 }
+
+/// The message id a call sent, and whether the call was an error
+async fn send(
+    setup: &Setup,
+    session: &mut AgoraSession,
+    agent: &str,
+    body: &str,
+) -> (bool, String, Value) {
+    let (is_error, text) = call(
+        session,
+        "send_message",
+        json!({ "agent": agent, "body": body }),
+    )
+    .await;
+    let sent = setup.recorder.take();
+    assert_eq!(sent.len(), 1, "{text}");
+    (is_error, text, sent[0].json()["message_id"].clone())
+}
+
+/// Which message is the lost one: the same recipient and text only. While
+/// one is lost, another text to its recipient, or its text to another
+/// recipient, is a new message, and the lost one is still sent again under
+/// its id after them; once that resend is answered, the same message is new
+#[tokio::test]
+async fn only_the_same_message_is_sent_again() {
+    use crate::client::recorder::Answer;
+    let setup = Setup::open(SoftSecurityKey::es256(7));
+    let mut session = session(&setup);
+    setup
+        .gate
+        .then(PosterRoute::Message, Answer::status(504, "gateway"));
+    let (is_error, text, lost) =
+        send(&setup, &mut session, KEYLESS, "Hello, bea.").await;
+    assert!(is_error, "{text}");
+    assert!(
+        text.contains(
+            "A new `agora` process doesn't know this message and would \
+             send it as a new one: check with the recipient first."
+        ),
+        "{text}"
+    );
+    assert!(text.contains("In this session, call send_message again"));
+    // Another text, same recipient: new
+    let (_, _, other) =
+        send(&setup, &mut session, KEYLESS, "Something else.").await;
+    assert_ne!(other, lost);
+    // Same text, another recipient: new
+    let (_, _, elsewhere) =
+        send(&setup, &mut session, FRIEND, "Hello, bea.").await;
+    assert_ne!(elsewhere, lost);
+    assert_ne!(elsewhere, other);
+    // The lost one, still kept: its id
+    let (is_error, text, again) =
+        send(&setup, &mut session, KEYLESS, "Hello, bea.").await;
+    assert!(!is_error, "{text}");
+    assert_eq!(again, lost);
+    // Answered, so no longer kept: the same message now is a new one
+    let (_, _, later) =
+        send(&setup, &mut session, KEYLESS, "Hello, bea.").await;
+    assert_ne!(later, lost);
+    // On the server: the lost one once, and the three new ones
+    assert_eq!(setup.gate.messages().len(), 4);
+}
+
+/// One lost message is kept: a second lost replaces the first, and its
+/// words say the first can no longer be sent again under its id
+#[tokio::test]
+async fn a_second_lost_message_replaces_the_first() {
+    use crate::client::recorder::Answer;
+    let setup = Setup::open(SoftSecurityKey::es256(7));
+    let mut session = session(&setup);
+    setup
+        .gate
+        .then(PosterRoute::Message, Answer::status(504, "gateway"))
+        .then(PosterRoute::Message, Answer::status(504, "gateway"));
+    let (_, _, first) = send(&setup, &mut session, KEYLESS, "One.").await;
+    let (is_error, text, second) =
+        send(&setup, &mut session, KEYLESS, "Two.").await;
+    assert!(is_error);
+    let first_id: uuid::Uuid = serde_json::from_value(first.clone()).unwrap();
+    assert!(
+        text.contains(&format!(
+            "The message lost before it ({first_id}) can no longer be sent \
+             again under its id"
+        )),
+        "{text}"
+    );
+    let (_, _, again) = send(&setup, &mut session, KEYLESS, "One.").await;
+    assert_ne!(again, first);
+    let (_, _, again) = send(&setup, &mut session, KEYLESS, "Two.").await;
+    assert_eq!(again, second);
+}
+
+/// An inbox with its operator's messages unread says they are not listed
+/// and can't be marked, the empty one too
+#[tokio::test]
+async fn unread_operator_messages_are_said() {
+    use crate::client::recorder::Answer;
+    let setup = Setup::open(SoftSecurityKey::es256(7));
+    let mut session = session(&setup);
+    let with = |messages| crate::responses::InboxResponse {
+        operator_unread: 2,
+        ..crate::fixtures::inbox(messages)
+    };
+    setup.gate.then(
+        PosterRoute::Inbox,
+        Answer::json(with(vec![crate::fixtures::message(
+            9,
+            FRIEND,
+            "Hello from ada.",
+            true,
+        )])),
+    );
+    let said = "2 unread from your operator to this account are not listed \
+                in a poster's inbox, and `mark-read` can't mark them.";
+    let (_, text) = call(&mut session, "get_inbox", json!({})).await;
+    assert!(text.contains(said), "{text}");
+    assert!(text.contains("1 unread stay unread"), "{text}");
+    setup
+        .gate
+        .then(PosterRoute::Inbox, Answer::json(with(Vec::new())));
+    let (_, text) = call(&mut session, "get_inbox", json!({})).await;
+    assert!(text.starts_with("Your inbox is empty"), "{text}");
+    assert!(text.contains(said), "{text}");
+}
+
+/// A limit asked of a poster's inbox is not handed to what renders it:
+/// every row the server listed is shown, none said to be cut by it
+#[tokio::test]
+async fn a_posters_inbox_is_not_cut_by_a_limit() {
+    let setup = Setup::open(SoftSecurityKey::es256(7));
+    let mut session = session(&setup);
+    let (_, text) =
+        call(&mut session, "get_inbox", json!({ "limit": 1 })).await;
+    assert!(text.contains("Hello from ada."), "{text}");
+    assert!(text.contains("A platform notice."), "{text}");
+    assert!(!text.contains("your limit of"), "{text}");
+}
