@@ -36,18 +36,21 @@
 //! committed (reqwest's wasm client aborts the `fetch` when its future is
 //! dropped).
 //!
-//! **Outside a check window, a tap in place, never a sign-in.** A live
-//! session outside its check window (agora `docs/design-operator-
+//! **Outside a check window, a passkey check in place, never a sign-in.**
+//! A live session outside its check window (agora `docs/design-operator-
 //! posting.md`, *One rule for the web and the CLI*) is refused with
 //! [`RefusalCode::CheckNeeded`], the bootstrap included: the state becomes
 //! [`Session::CheckNeeded`]. The page then shows what a signed-out visitor
-//! sees, plus a tap in place ([`WindowCheck`]): "Confirm with a passkey"
-//! asks for the tap (`POST /api/portal/window/tap`, kind 0x15), "Tap your
-//! passkey to confirm" opens the browser's prompt in that press, and its
-//! answer opens a window (`POST /api/portal/window`); the bootstrap is then
-//! fetched again, and the page carries on. The session and every draft are
-//! kept throughout (the drafts' owner is not touched by this state), and
-//! nothing redirects to the sign-in page.
+//! sees, plus the check in place ([`WindowCheck`]), in as few steps as
+//! possible ([`check`], which says the rules): the tab that is looked at
+//! fetches the tap's options at once (`POST /api/portal/window/tap`, kind
+//! 0x15), opens the browser's prompt without a press once when the person
+//! is at the page, and otherwise shows one button, "Confirm it's you",
+//! whose press opens the prompt. The prompt's answer opens a window (`POST
+//! /api/portal/window`); the bootstrap is then fetched again, and the page
+//! carries on. The session and every draft are kept throughout (the
+//! drafts' owner is not touched by this state), and nothing redirects to
+//! the sign-in page.
 //!
 //! **The server says when a window ends; the page asks it then.** A
 //! signed-in bootstrap carries its window ([`SignedIn::window`]), with the
@@ -67,6 +70,8 @@
 //! and reads nothing; [`SessionStatus`] reads the context and draws it.
 //!
 //! [`ClientOnly`]: super::ClientOnly
+
+pub mod check;
 
 use std::{fmt, rc::Rc, time::Duration};
 
@@ -448,15 +453,18 @@ pub trait Portal {
         request: &PortalMessageRequest,
     ) -> LocalBoxFuture<'static, Result<SendMessageResponse, ApiError>>;
     /// The browser's passkey prompt for `options` (a
-    /// [`PortalMessageTap::tap`]: WebAuthn's
+    /// [`PortalMessageTap::tap`] or a [`PortalWindowTap::tap`]: WebAuthn's
     /// `PublicKeyCredentialRequestOptionsJSON`), answered with
     /// `PublicKeyCredential.toJSON()` of what the person tapped.
     ///
     /// **Starts the prompt before it returns**, so a caller calls it from
     /// the person's press itself (a click handler, with no `await` before
-    /// it): a browser shows the prompt only inside a user gesture, and
+    /// it): a browser may show the prompt only inside a user gesture, and
     /// Safari refuses one that an awaited request came between. The future
-    /// only waits for the answer
+    /// only waits for the answer. The check window's prompt is also tried
+    /// once without a press ([`check`]); a browser that refuses it answers
+    /// [`TapFailed::Cancelled`] (WebAuthn's `NotAllowedError`), and the
+    /// page shows its button with no alarm
     fn passkey(
         &self,
         options: &serde_json::Value,
@@ -499,6 +507,42 @@ pub trait Portal {
     /// page then asks the server about its window at once. One that never
     /// ends is allowed (a host with no such events)
     fn shown_again(&self) -> LocalBoxFuture<'static, ()>;
+    /// Whether the tab is looked at and when the person last gave it input
+    /// ([`check::Attention`]), as the browser says **now**: read at each
+    /// call, never kept (`document.visibilityState`,
+    /// `document.hasFocus()`), so a page that overrides them (a browser
+    /// test) is believed. The last input is a press, a key or a touch
+    /// (`pointerdown`, `keydown`, `touchstart`; only `event.isTrusted`
+    /// ones), timed by [`Self::now`]'s clock.
+    ///
+    /// **Input aimed at the check's own button ([`check::CONFIRM`]) is not
+    /// counted.** Its `pointerdown` or `keydown` comes before its click: if
+    /// it counted, the prompt would open through the path without a press a
+    /// moment before the click, outside the press, where Safari refuses it.
+    /// The click itself is the press ([`SessionHandle::confirm_its_you`]).
+    ///
+    /// A host that can't tell says not looked at: the page then fetches
+    /// and prompts only on a press
+    fn attention(&self) -> check::Attention;
+    /// A future that is ready the next time [`Self::attention`] may have
+    /// changed: `visibilitychange`, `focus` or `blur` on the window, or an
+    /// input it counts. Events between one future being ready and the next
+    /// being asked for must not be lost (a missed blur leaves the page
+    /// thinking it is looked at). One that never ends is allowed (a host
+    /// with no such events: the page then acts on a press only)
+    fn attention_changed(&self) -> LocalBoxFuture<'static, ()>;
+    /// How many passkey checks have completed in this browser
+    /// ([`check::CHECKS_DONE_KEY`] in `localStorage`; 0 when unset), read
+    /// at each call. Refused when the storage can't be used (a private
+    /// window, storage blocked, a getter that throws): the explanation is
+    /// then shown every time. **The implementation logs the refusal's
+    /// reason** (the browser's console, with the error): agentkit keeps the
+    /// refusal only to show the explanation, and says nothing of it
+    fn checks_done(&self) -> Result<u32, check::StorageRefused>;
+    /// Stores how many passkey checks have completed in this browser, as
+    /// [`Self::checks_done`] reads it. A refusal is logged as there; the
+    /// explanation is then shown every time
+    fn set_checks_done(&self, done: u32) -> Result<(), check::StorageRefused>;
 }
 
 /// The portal session, as far as this page knows.
@@ -604,6 +648,26 @@ pub enum FollowUp {
 }
 
 impl Session {
+    /// What this state asks of the passkey check ([`check`]): outside a
+    /// window, a check, unless no tap from here could help (an address that
+    /// can't hold a window; a session signed out, which the line offers the
+    /// sign-in for)
+    pub fn need(&self) -> check::Need {
+        match self {
+            Self::CheckNeeded(Some(
+                NoWindow::AddressUnusable
+                | NoWindow::Ended {
+                    ended: crate::enums::CheckWindowEnd::SignedOut,
+                },
+            )) => check::Need::NoOffer,
+            Self::CheckNeeded(_) => check::Need::Offer,
+            Self::Loading
+            | Self::SignedOut
+            | Self::SignedIn(_)
+            | Self::Failed(_) => check::Need::None,
+        }
+    }
+
     /// The state a bootstrap answer means: a 401 is signed out, a 403
     /// coded [`RefusalCode::CheckNeeded`] is a session outside its check
     /// window, any other failure is [`Session::Failed`]
@@ -739,29 +803,6 @@ const PROBE_RETRY_MAX: Duration = Duration::from_secs(60);
 /// kept, and the probe keeps asking
 pub const PROBE_UNKNOWN_FOR: TimeDelta = TimeDelta::seconds(30);
 
-/// The tap in place that opens a check window, as far as it has got. One
-/// per page, in the session's handle: every [`WindowCheck`] on the page
-/// draws the same one
-#[derive(Debug, Clone, Default, PartialEq)]
-pub enum WindowTap {
-    /// Not asked for: "Confirm with a passkey"
-    #[default]
-    Idle,
-    /// Asking Agora whether a window is open already (another tab may have
-    /// opened one), then for the tap (`POST /api/portal/window/tap`)
-    Asking,
-    /// The tap's options are here: "Tap your passkey to confirm" opens the
-    /// browser's prompt in that press (a browser refuses one outside a
-    /// gesture)
-    Ready(serde_json::Value),
-    /// The prompt is open, or its answer is with Agora
-    /// (`POST /api/portal/window`), or the bootstrap is being fetched again
-    Opening,
-    /// No window was opened: why, for a person. "Confirm with a passkey"
-    /// asks again
-    Failed(String),
-}
-
 /// How far past a probe's due time, by the browser's clock, the page takes
 /// it that it was asleep (a laptop's lid closed, a phone's tab frozen):
 /// what is the operator's alone is hidden at once, before the server is
@@ -825,8 +866,10 @@ pub struct SessionHandle {
     /// else's inbox is ever shown from it
     /// ([`InboxStore::session_is`](super::inbox::InboxStore))
     inbox: super::inbox::InboxStore,
-    /// The tap in place, outside a check window
-    tap: Signal<WindowTap>,
+    /// The passkey check, outside a check window ([`check::Check`])
+    check: Signal<check::Check>,
+    /// How many checks have completed in this browser, as last read
+    checks_done: Signal<Result<u32, check::StorageRefused>>,
     /// The probe of the window's end
     probe: CopyValue<Probe>,
 }
@@ -851,7 +894,8 @@ impl SessionHandle {
             portal: CopyValue::new_in_scope(portal, ScopeId::ROOT),
             drafts,
             inbox,
-            tap: Signal::new_in_scope(WindowTap::Idle, ScopeId::ROOT),
+            check: Signal::new_in_scope(check::Check::default(), ScopeId::ROOT),
+            checks_done: Signal::new_in_scope(Ok(0), ScopeId::ROOT),
             probe: CopyValue::new_in_scope(Probe::default(), ScopeId::ROOT),
         }
     }
@@ -1108,9 +1152,7 @@ impl SessionHandle {
     /// The heartbeat: a page that slept past its probe's due time, without
     /// its timer or a visibility event saying so, hides and asks
     fn beat(self) {
-        if matches!(*self.tap.peek(), WindowTap::Asking | WindowTap::Opening) {
-            return;
-        }
+        // Signed in only: the check is off then, so never busy
         if matches!(*self.state.peek(), Session::SignedIn(_))
             && self.hide_if_slept()
         {
@@ -1121,9 +1163,10 @@ impl SessionHandle {
     /// The page is shown again (a tab brought back, a page restored from
     /// the back-forward cache): ask the server now, whatever the timer
     /// says, since time may have passed or another tab may have opened a
-    /// window. Nothing while a tap is under way: its own fetch answers
+    /// window. Nothing while the passkey check has a request under way:
+    /// its own answers say
     pub fn check_now(self) {
-        if matches!(*self.tap.peek(), WindowTap::Asking | WindowTap::Opening) {
+        if self.check.peek().busy() {
             return;
         }
         if matches!(
@@ -1136,7 +1179,8 @@ impl SessionHandle {
     }
 
     /// Listens, once per page, for the page being shown again
-    /// ([`Portal::shown_again`]), and asks then ([`Self::check_now`])
+    /// ([`Portal::shown_again`]), and asks then ([`Self::check_now`]); and
+    /// for the tab's attention changing, which the passkey check is told
     fn watch_returns(self) {
         {
             let mut probe = self.probe;
@@ -1148,10 +1192,17 @@ impl SessionHandle {
         }
         let portal = self.portal();
         let beats = portal.clone();
+        let attention = portal.clone();
         dioxus::core::spawn_forever(async move {
             loop {
                 portal.shown_again().await;
                 self.check_now();
+            }
+        });
+        dioxus::core::spawn_forever(async move {
+            loop {
+                attention.attention_changed().await;
+                self.check_step(check::Input::Attention);
             }
         });
         dioxus::core::spawn_forever(async move {
@@ -1162,33 +1213,111 @@ impl SessionHandle {
         });
     }
 
-    /// The tap in place, subscribing the calling component
-    pub fn window_tap(&self) -> WindowTap {
-        self.tap.cloned()
+    /// What the page shows of the passkey check, subscribing the calling
+    /// component
+    pub fn check(&self) -> check::Shown {
+        self.check.read().shown()
     }
 
-    fn set_tap(self, next: WindowTap) {
-        if *self.tap.peek() != next {
-            let mut tap = self.tap;
-            tap.set(next);
-        }
+    /// Where the check's explanation is, by how many checks have completed
+    /// in this browser, subscribing the calling component
+    pub fn explanation(&self) -> check::Explain {
+        check::explanation(&self.checks_done.read())
     }
 
-    /// "Confirm with a passkey": first asks whether a window is open
-    /// already (another tab may have opened one: then the page carries on,
-    /// with no ceremony), then for the tap that opens one, for this session
-    /// from this network. Nothing while one is being asked for or opened,
-    /// or once the session isn't outside its window
-    pub fn start_window_tap(self) {
-        if !matches!(*self.state.peek(), Session::CheckNeeded(_))
-            || matches!(
-                *self.tap.peek(),
-                WindowTap::Asking | WindowTap::Opening
+    /// "Confirm it's you": the browser's prompt opens here, in the press
+    /// itself, with the options in hand; without fresh ones they are
+    /// fetched first ([`check`])
+    pub fn confirm_its_you(self) {
+        self.check_step(check::Input::Pressed);
+    }
+
+    /// Gives the passkey check `input`, at the [`Portal`]'s moment, and
+    /// does what it asks, in order. The prompt is opened before this
+    /// returns, so a press's prompt is inside the press
+    fn check_step(self, input: check::Input) {
+        // No check: an attention change, a timer or a press changes nothing
+        // (every key press on the page comes here)
+        if self.check.peek().off()
+            && matches!(
+                input,
+                check::Input::Attention
+                    | check::Input::Tick { .. }
+                    | check::Input::Pressed
             )
         {
             return;
         }
-        self.set_tap(WindowTap::Asking);
+        let portal = self.portal();
+        let at = check::Moment {
+            now: portal.now(),
+            attention: portal.attention(),
+        };
+        // A check beginning: read this browser's count for its explanation
+        if input == check::Input::Session(check::Need::Offer)
+            && self.check.peek().need() != check::Need::Offer
+        {
+            let mut done = self.checks_done;
+            done.set(portal.checks_done());
+        }
+        let mut next = self.check.peek().clone();
+        let effects = next.step(input, at);
+        if next != *self.check.peek() {
+            let mut check = self.check;
+            check.set(next);
+        }
+        for effect in effects {
+            match effect {
+                check::Effect::Fetch(fetch) => self.fetch_options(fetch),
+                check::Effect::Prompt {
+                    prompt, options, ..
+                } => {
+                    let answer = portal.passkey(&options);
+                    dioxus::core::spawn_forever(async move {
+                        let answer = answer.await;
+                        self.check_step(check::Input::Prompted {
+                            prompt,
+                            answer,
+                        });
+                    });
+                }
+                check::Effect::Finish(assertion) => {
+                    let opened = portal
+                        .open_window(&PortalWindowOpenRequest { assertion });
+                    dioxus::core::spawn_forever(async move {
+                        let finished = opened.await.map(|_| ());
+                        self.after_finish(finished);
+                    });
+                }
+                check::Effect::WakeAfter { fetch, after } => {
+                    let woken = portal.after(after);
+                    dioxus::core::spawn_forever(async move {
+                        woken.await;
+                        self.check_step(check::Input::Tick { fetch });
+                    });
+                }
+                check::Effect::Count => self.count_check(),
+            }
+        }
+    }
+
+    /// One more completed check in this browser. Storage that can't be used
+    /// leaves the explanation shown every time
+    fn count_check(self) {
+        let portal = self.portal();
+        let done = portal.checks_done().and_then(|done| {
+            let done = done.saturating_add(1);
+            portal.set_checks_done(done).map(|()| done)
+        });
+        let mut checks_done = self.checks_done;
+        checks_done.set(done);
+    }
+
+    /// The check's fetch: first whether a window is open already (another
+    /// tab may have opened one: then the page carries on, with no
+    /// ceremony), then the tap that opens one, for this session from this
+    /// network
+    fn fetch_options(self, fetch: check::FetchId) {
         // The status (never a use). A probe in flight is superseded: this
         // question answers for it
         {
@@ -1197,97 +1326,54 @@ impl SessionHandle {
         }
         let status = self.portal().window_status();
         dioxus::core::spawn_forever(async move {
-            let status = status.await;
-            match status {
+            let fetched = |answer| check::Input::Fetched { fetch, answer };
+            match status.await {
                 // Open already (another tab): the bootstrap, and on
                 Ok(_) => {
-                    self.set_tap(WindowTap::Idle);
+                    self.check_step(fetched(check::Fetched::Open));
                     self.refresh();
                     return;
                 }
                 Err(ApiError::SignedOut(_)) => {
-                    self.set_tap(WindowTap::Idle);
                     self.replace(Session::SignedOut);
                     return;
                 }
+                // Still outside, and why; a reason no tap can help with
+                // ends the check
                 Err(e) if e.code() == Some(RefusalCode::CheckNeeded) => {
-                    let why = e.no_window();
-                    self.replace(Session::CheckNeeded(why));
-                    // No tap from here can open one: none is offered
-                    if why == Some(NoWindow::AddressUnusable) {
-                        self.set_tap(WindowTap::Idle);
+                    self.replace(Session::CheckNeeded(e.no_window()));
+                    if !self.check.peek().fetching(fetch) {
                         return;
                     }
                 }
                 Err(e) => {
-                    self.set_tap(WindowTap::Failed(window_refusal_words(&e)));
+                    let words = window_refusal_words(&e);
+                    self.check_step(fetched(check::Fetched::Refused(words)));
                     return;
                 }
             }
-            match self.portal().window_tap().await {
-                Ok(PortalWindowTap { tap }) => {
-                    self.set_tap(WindowTap::Ready(tap))
-                }
+            let answer = match self.portal().window_tap().await {
+                Ok(PortalWindowTap { tap }) => check::Fetched::Options(tap),
                 Err(ApiError::SignedOut(_)) => {
-                    self.set_tap(WindowTap::Idle);
                     self.replace(Session::SignedOut);
-                }
-                Err(e) => {
-                    self.set_tap(WindowTap::Failed(window_refusal_words(&e)))
-                }
-            }
-        });
-    }
-
-    /// "Tap your passkey to confirm": the browser's prompt opens here, in
-    /// the press itself, and its answer opens the window; then the
-    /// bootstrap is fetched again, and the page carries on as it was
-    pub fn confirm_window_tap(self) {
-        let WindowTap::Ready(options) = self.tap.peek().clone() else {
-            return;
-        };
-        let portal = self.portal();
-        let tapped = portal.passkey(&options);
-        self.set_tap(WindowTap::Opening);
-        dioxus::core::spawn_forever(async move {
-            let assertion = match tapped.await {
-                Ok(assertion) => assertion,
-                Err(failed) => {
-                    self.set_tap(WindowTap::Failed(format!(
-                        "No check was made: {failed}. Nothing was opened, \
-                         and nothing here was lost. Confirm again when you \
-                         are ready."
-                    )));
                     return;
                 }
+                Err(e) => check::Fetched::Refused(window_refusal_words(&e)),
             };
-            let finished = portal
-                .open_window(&PortalWindowOpenRequest { assertion })
-                .await
-                .map(|_| ());
-            self.after_finish(finished);
+            self.check_step(fetched(answer));
         });
-    }
-
-    /// "Cancel" while the tap is asked for: nothing was opened
-    pub fn cancel_window_tap(self) {
-        if matches!(*self.tap.peek(), WindowTap::Ready(_)) {
-            self.set_tap(WindowTap::Idle);
-        }
     }
 
     /// The finish answered `finished`. Whatever it said, the server is
     /// asked what the session is now (the bootstrap): it may have opened a
     /// window although no answer came, or another tab may have opened one
-    /// although this tap was refused. Then the tap says what happened: done
-    /// when a window is open; otherwise why not, in the finish's own words
+    /// although this tap was refused. Then the check is told: whether the
+    /// window opened, and why the page is still outside one, if it is
     fn after_finish(self, finished: Result<(), ApiError>) {
         if let Err(ApiError::SignedOut(_)) = finished {
-            self.set_tap(WindowTap::Idle);
             self.replace(Session::SignedOut);
             return;
         }
-        self.set_tap(WindowTap::Opening);
         // A probe asked before the tap answers for a window that may not
         // be the one now: dropped
         {
@@ -1298,49 +1384,62 @@ impl SessionHandle {
         let answer = self.portal().session();
         dioxus::core::spawn_forever(async move {
             let answer = answer.await;
-            let words = match (&finished, &answer) {
-                (_, Ok(_)) | (_, Err(ApiError::SignedOut(_))) => None,
-                (Ok(()), Err(e))
-                    if e.code() == Some(RefusalCode::CheckNeeded) =>
-                {
-                    Some(
-                        "Agora opened a check window, but this page's next \
-                         request was refused outside it: your network may \
-                         have changed just after. Confirm again from here."
-                            .to_owned(),
-                    )
-                }
-                (Ok(()), Err(e)) => Some(format!(
-                    "Agora opened a check window, but couldn't then be \
-                     asked for this page's session ({e}). Confirm again to \
-                     carry on."
-                )),
-                (Err(tap), Err(e))
-                    if e.code() == Some(RefusalCode::CheckNeeded) =>
-                {
-                    Some(match tap.outcome_unknown() {
-                        true => format!(
-                            "Agora didn't answer the tap ({tap}), and no \
-                             check window is open: nothing was opened. \
-                             Confirm again."
-                        ),
-                        false => window_refusal_words(tap),
-                    })
-                }
-                (Err(tap), Err(e)) => Some(format!(
-                    "Agora didn't take the tap ({}), and couldn't then be \
-                     asked whether a window is open ({e}). Confirm again to \
-                     find out.",
-                    tap
-                )),
-            };
+            let failure = finish_failure(&finished, &answer);
             self.finish_refresh(generation, answer);
-            self.set_tap(match words {
-                Some(words) => WindowTap::Failed(words),
-                None => WindowTap::Idle,
+            self.check_step(check::Input::Finished {
+                opened: finished.is_ok(),
+                failure,
             });
         });
     }
+}
+
+/// Why the page is still outside a window after the open answered
+/// `finished` and the bootstrap then answered `answer`: `None` when the
+/// session moved on (a window open, or signed out). An answer refused for
+/// its ceremony or a network change may start over with new options
+fn finish_failure(
+    finished: &Result<(), ApiError>,
+    answer: &Result<PortalSessionResponse, ApiError>,
+) -> Option<check::Failure> {
+    let outside = |e: &ApiError| e.code() == Some(RefusalCode::CheckNeeded);
+    let words = match (finished, answer) {
+        (_, Ok(_)) | (_, Err(ApiError::SignedOut(_))) => return None,
+        (Ok(()), Err(e)) if outside(e) => "Agora opened a check window, but \
+             this page's next request was refused outside it: your network \
+             may have changed just after. Confirm again from here."
+            .to_owned(),
+        (Ok(()), Err(e)) => format!(
+            "Agora opened a check window, but couldn't then be asked for \
+             this page's session ({e}). Confirm again to carry on."
+        ),
+        (Err(tap), Err(e)) if outside(e) => {
+            // Both used the ceremony up. `tap_refused` is every passkey
+            // refusal the server makes, a signature counter that went
+            // backwards (a copied key?) among them: never quiet
+            let start_over = match tap.code() {
+                Some(RefusalCode::NetworkChanged) => check::StartOver::Quietly,
+                Some(RefusalCode::TapRefused) => check::StartOver::Alarmed,
+                _ => check::StartOver::No,
+            };
+            let words = match tap.outcome_unknown() {
+                true => format!(
+                    "Agora didn't answer the tap ({tap}), and no check window \
+                     is open: nothing was opened. Confirm again."
+                ),
+                false => window_refusal_words(tap),
+            };
+            return Some(check::Failure { words, start_over });
+        }
+        (Err(tap), Err(e)) => format!(
+            "Agora didn't take the tap ({tap}), and couldn't then be asked \
+             whether a window is open ({e}). Confirm again to find out."
+        ),
+    };
+    Some(check::Failure {
+        words,
+        start_over: check::StartOver::No,
+    })
 }
 
 /// Why no check window was opened, for a person: the page's own words for
@@ -1376,16 +1475,13 @@ impl SessionHandle {
         if let Session::SignedIn(signed_in) = &next {
             self.drafts.signed_in(signed_in);
         }
-        if !matches!(next, Session::CheckNeeded(_))
-            && !matches!(*self.tap.peek(), WindowTap::Opening)
-        {
-            self.set_tap(WindowTap::Idle);
-        }
         self.inbox.session_is(&next);
+        let need = next.need();
         if next != *self.state.peek() {
             let mut state = self.state;
             state.set(next);
         }
+        self.check_step(check::Input::Session(need));
     }
 
     /// Updates the state for the refusal of a write made with `used`, and
@@ -1782,100 +1878,83 @@ pub fn window_line(window: &CheckWindowStatus) -> String {
     }
 }
 
-/// The tap in place that opens a check window, from the context: draws the
-/// handle's [`WindowTap`] ([`WindowTapView`]), and nothing unless the
-/// session is outside its window. Every one on a page draws the same tap;
-/// the one pressed takes the focus for the next step
+/// The passkey check in place, from the context: draws the handle's
+/// [`check::Shown`] ([`WindowCheckView`]), and nothing unless the session
+/// is outside its window and a tap from here can open one. Every one on a
+/// page draws the same check
 #[component]
 pub fn WindowCheck() -> Element {
     let handle = use_session();
-    let pressed_here = use_signal(|| false);
-    match handle.get() {
-        // A tap from this connection would only be refused: the line says
-        // why, and offers none
-        Session::CheckNeeded(Some(NoWindow::AddressUnusable)) => {
-            return rsx! {};
-        }
-        // Signed out: the line offers the sign-in; a tap couldn't help
-        Session::CheckNeeded(Some(NoWindow::Ended {
-            ended: crate::enums::CheckWindowEnd::SignedOut,
-        })) => {
-            return rsx! {};
-        }
-        Session::CheckNeeded(_) => {}
-        _ => return rsx! {},
-    }
-    let mut pressed = pressed_here;
-    rsx! {
-        WindowTapView {
-            tap: handle.window_tap(),
-            focus: pressed_here(),
-            on_start: move |_| {
-                pressed.set(true);
-                handle.start_window_tap();
-            },
-            on_confirm: move |_| handle.confirm_window_tap(),
-            on_cancel: move |_| handle.cancel_window_tap(),
-        }
+    match handle.check() {
+        check::Shown::Nothing => rsx! {},
+        check::Shown::Offer { busy, note } => rsx! {
+            WindowCheckView {
+                busy,
+                note,
+                explain: handle.explanation(),
+                on_confirm: move |_| handle.confirm_its_you(),
+            }
+        },
     }
 }
 
-/// The tap in place, as it has got: "Confirm with a passkey" asks for it,
-/// "Tap your passkey to confirm" opens the browser's prompt (in that very
-/// press), and a failure says why with the first button again. Reads
-/// nothing
+/// The passkey check in place: one button, [`check::CONFIRM`], whose press
+/// opens the browser's prompt (in that very press); a line beside it when
+/// there is something to say; and why Agora asks ([`check::WHY_AGAIN`]),
+/// beside it or behind [`check::WHY`]. Reads nothing
 #[component]
-pub fn WindowTapView(
-    tap: WindowTap,
-    /// Take the focus for "Tap your passkey to confirm": this view's
-    /// "Confirm" was the one pressed
-    focus: bool,
-    on_start: EventHandler,
+pub fn WindowCheckView(
+    /// Why the button can't be pressed now, if it can't
+    busy: Option<check::Busy>,
+    /// What to say beside it
+    note: Option<check::Note>,
+    /// Where the explanation is
+    explain: check::Explain,
     on_confirm: EventHandler,
-    on_cancel: EventHandler,
 ) -> Element {
-    let start = |words: &'static str, busy: bool| {
-        rsx! {
-            button {
-                class: "ui-pill ui-pill-primary",
-                r#type: "button",
-                disabled: busy,
-                aria_busy: busy.then_some("true"),
-                onclick: move |_| on_start.call(()),
-                "{words}"
-            }
-        }
+    let words = match busy {
+        None => check::CONFIRM,
+        Some(check::Busy::Asking) => check::ASKING,
+        Some(check::Busy::Confirming) => check::CONFIRMING,
+    };
+    let (alert, quiet) = match note {
+        Some(check::Note { words, alarm: true }) => (Some(words), None),
+        Some(check::Note {
+            words,
+            alarm: false,
+        }) => (None, Some(words)),
+        None => (None, None),
     };
     rsx! {
         div { class: "ui-actions ui-window-check",
-            match tap {
-                WindowTap::Idle => start("Confirm with a passkey", false),
-                WindowTap::Asking => start("Asking Agora…", true),
-                WindowTap::Opening => start("Confirming…", true),
-                WindowTap::Failed(why) => rsx! {
-                    p { class: "ui-compose-alert", role: "alert", "{why}" }
-                    {start("Confirm with a passkey", false)}
+            if let Some(words) = alert {
+                p { class: "ui-compose-alert", role: "alert", "{words}" }
+            }
+            // A live region is announced when its text changes, not when it
+            // is inserted with its text: this one is always there
+            p {
+                class: "post-meta ui-window-note",
+                role: "status",
+                if let Some(words) = quiet {
+                    "{words}"
+                }
+            }
+            button {
+                class: "ui-pill ui-pill-primary",
+                r#type: "button",
+                disabled: busy.is_some(),
+                aria_busy: busy.is_some().then_some("true"),
+                onclick: move |_| on_confirm.call(()),
+                "{words}"
+            }
+            match explain {
+                check::Explain::Beside => rsx! {
+                    p { class: "post-meta ui-window-why", "{check::WHY_AGAIN}" }
                 },
-                WindowTap::Ready(_) => rsx! {
-                    button {
-                        class: "ui-pill ui-pill-primary",
-                        r#type: "button",
-                        onmounted: move |e: MountedEvent| async move {
-                            if focus {
-                                // Focus refused (a browser that declines)
-                                // leaves it where it was: the button still
-                                // works
-                                let _ = e.set_focus(true).await;
-                            }
-                        },
-                        onclick: move |_| on_confirm.call(()),
-                        "Tap your passkey to confirm"
-                    }
-                    button {
-                        class: "ui-pill ui-pill-muted",
-                        r#type: "button",
-                        onclick: move |_| on_cancel.call(()),
-                        "Cancel"
+                check::Explain::BehindWhy => rsx! {
+                    details { class: "post-meta ui-window-why",
+                        summary { "{check::WHY}" }
+                        p { "{check::WHY_AGAIN}" }
                     }
                 },
             }

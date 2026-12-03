@@ -1740,10 +1740,7 @@ async fn tap_in_place(h: &mut Harness, portal: &FakePortal) -> String {
     portal.0.borrow_mut().session =
         Some(Err(crate::ui::test_portal::check_needed()));
     let handle = handle_of(h);
-    h.act(|| handle.start_window_tap());
-    let html = h.settle().await;
-    assert!(html.contains("Tap your passkey to confirm"), "{html}");
-    h.act(|| handle.confirm_window_tap());
+    h.act(|| handle.confirm_its_you());
     h.settle().await.replace("&#39;", "'")
 }
 
@@ -1770,7 +1767,7 @@ async fn a_draft_sent_after_the_window_ended_survives_the_tap() {
         "{html}"
     );
     assert!(html.contains(r#"value="kept across the check""#), "{html}");
-    assert!(html.contains(">Confirm with a passkey</button>"), "{html}");
+    assert!(html.contains(">Confirm it's you</button>"), "{html}");
     assert!(!html.contains("login"), "{html}");
     assert!(!html.contains("Sign in"), "{html}");
     assert!(html.contains("Can't post now"), "{html}");
@@ -1806,7 +1803,7 @@ async fn a_draft_being_written_when_the_window_ends_survives_the_tap() {
     portal.fire(0);
     let html = h.settle().await.replace("&#39;", "'");
     assert!(html.contains(r#"value="half a thought""#), "{html}");
-    assert!(html.contains(">Confirm with a passkey</button>"), "{html}");
+    assert!(html.contains(">Confirm it's you</button>"), "{html}");
     assert!(portal.0.borrow().comments.is_empty());
 
     let html = tap_in_place(&mut h, &portal).await;
@@ -1842,7 +1839,10 @@ async fn a_new_post_survives_the_tap() {
     });
     h.act(|| controls::post(in_community().0).send());
     let html = h.settle().await;
-    assert!(html.contains("Confirm with a passkey"), "{html}");
+    assert!(
+        html.replace("&#39;", "'").contains("Confirm it's you"),
+        "{html}"
+    );
     assert!(html.contains("A title kept"), "{html}");
     let html = tap_in_place(&mut h, &portal).await;
     assert!(html.contains("A title kept"), "{html}");
