@@ -445,6 +445,8 @@ mod device {
         asked: Mutex<Vec<(VerifyWhy, Option<u32>)>>,
         touches: AtomicUsize,
         waited: Mutex<Vec<std::path::PathBuf>>,
+        /// Told of each wait as it is said
+        on_wait: Mutex<Option<std::sync::mpsc::Sender<std::path::PathBuf>>>,
     }
 
     impl CannedPrompt {
@@ -480,6 +482,14 @@ mod device {
         pub fn waited(&self) -> Vec<std::path::PathBuf> {
             self.waited.lock().expect("the waits").clone()
         }
+
+        /// The lock files it is told a request waits for from now on, each
+        /// as it is said: a signal that a request has reached the wait
+        pub fn on_wait(&self) -> std::sync::mpsc::Receiver<std::path::PathBuf> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *self.on_wait.lock().expect("the wait's signal") = Some(tx);
+            rx
+        }
     }
 
     impl std::fmt::Debug for CannedPrompt {
@@ -512,6 +522,11 @@ mod device {
                 .lock()
                 .expect("the waits")
                 .push(lock_file.to_owned());
+            if let Some(tx) = &*self.on_wait.lock().expect("the wait's signal")
+            {
+                // A test that stopped listening has its answer already
+                let _ = tx.send(lock_file.to_owned());
+            }
         }
     }
 }

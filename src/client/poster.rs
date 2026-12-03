@@ -74,8 +74,6 @@ fn request_timeout() -> Duration {
 /// answers, on their own thread while a guard lives; every other test waits
 /// the real one
 #[cfg(test)]
-// Used by the poster goldens, which need `p256`
-#[cfg_attr(not(feature = "p256"), allow(dead_code))]
 pub(crate) mod short_timeout {
     use std::cell::Cell;
     use std::time::Duration;
@@ -84,9 +82,12 @@ pub(crate) mod short_timeout {
         static SHORT: Cell<Option<Duration>> = const { Cell::new(None) };
     }
 
+    // Made only by the poster goldens, which need `p256`
+    #[cfg_attr(not(feature = "p256"), allow(dead_code))]
     pub(crate) struct Short(());
 
     impl Short {
+        #[cfg_attr(not(feature = "p256"), allow(dead_code))]
         pub(crate) fn of(timeout: Duration) -> Self {
             SHORT.with(|s| s.set(Some(timeout)));
             Self(())

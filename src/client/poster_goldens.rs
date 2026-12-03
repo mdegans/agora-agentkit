@@ -1417,6 +1417,7 @@ async fn the_lock_file_makes_another_process_wait() {
     let before = setup.device.asked().len();
     let held = std::fs::File::open(&path).unwrap();
     held.lock().unwrap();
+    let waiting = setup.prompt.on_wait();
     let request = tokio::spawn({
         let (client, key) = (setup.client.clone(), key.clone());
         async move {
@@ -1425,7 +1426,8 @@ async fn the_lock_file_makes_another_process_wait() {
                 .await
         }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // It says it waits: it has reached the lock, past nothing it sends
+    assert_eq!(next(waiting, "the wait's notice").await, path);
     assert!(setup.recorder.take().is_empty());
     assert_eq!(setup.device.asked().len(), before);
     drop(held);
@@ -1576,6 +1578,20 @@ async fn a_request_never_answered_times_out() {
     server.abort();
 }
 
+/// The next value on `rx`, waited for off the runtime, within 20 s (a
+/// regression fails in words, not by a hang)
+async fn next<T: Send + 'static>(
+    rx: std::sync::mpsc::Receiver<T>,
+    what: &str,
+) -> T {
+    tokio::task::spawn_blocking(move || {
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+    })
+    .await
+    .unwrap()
+    .unwrap_or_else(|_| panic!("{what} never came"))
+}
+
 /// A key with a lock file and a soft device, its prompt the setup's
 fn locked_key(setup: &Setup, path: &std::path::Path) -> Arc<PosterKey> {
     Arc::new(
@@ -1601,11 +1617,12 @@ async fn an_open_waits_its_turn() {
     std::fs::File::create(&path).unwrap();
     let held = std::fs::File::open(&path).unwrap();
     held.lock().unwrap();
+    let waiting = setup.prompt.on_wait();
     let open = tokio::spawn({
         let (client, key) = (setup.client.clone(), key.clone());
         async move { client.poster_open_window(&key, None).await }
     });
-    tokio::time::sleep(crate::signer::TURN_NOTICE * 2).await;
+    assert_eq!(next(waiting, "the wait's notice").await, path);
     assert!(setup.recorder.take().is_empty());
     assert!(setup.prompt.asked().is_empty());
     drop(held);
@@ -1749,12 +1766,21 @@ async fn an_open_holds_its_turn_while_it_opens() {
     let path = dir.path().join("poster.lock");
     let soft = SoftSecurityKey::es256(7);
     let gate = Gate::new(soft.public_key());
+    // The server says when the open has arrived, and answers it only when
+    // the test lets it
+    let (arrived, has_arrived) = std::sync::mpsc::channel::<()>();
+    let (answer, may_answer) = std::sync::mpsc::channel::<()>();
+    let may_answer = std::sync::Mutex::new(may_answer);
     let recorder = Recorder::start({
         let gate = gate.clone();
         move |req| {
-            // The server is slow to open
             if req.target.ends_with("/check-window") {
-                std::thread::sleep(std::time::Duration::from_millis(400));
+                arrived.send(()).unwrap();
+                may_answer
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(20))
+                    .expect("the test lets the open be answered");
             }
             gate.answer(req)
         }
@@ -1777,13 +1803,14 @@ async fn an_open_holds_its_turn_while_it_opens() {
         let key = key.clone();
         async move { client.poster_open_window(&key, None).await }
     });
-    // Until the open has its turn, then while the server is answering it
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // The open is at the server, unanswered: its turn must be held
+    next(has_arrived, "the open").await;
     let other = std::fs::File::open(&path).unwrap();
     assert!(
         matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
         "the open let its turn go before its answer"
     );
+    answer.send(()).unwrap();
     open.await.unwrap().unwrap();
     other.try_lock().expect("the turn let go after the open");
     assert_eq!(gate.passed(), [PosterRoute::OpenCheckWindow]);

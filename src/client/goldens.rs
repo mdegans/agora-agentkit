@@ -1493,3 +1493,21 @@ async fn over_tcp_only_the_host_differs() {
     .unwrap();
     assert_eq!(serde_json::to_value([sent]).unwrap(), golden["requests"]);
 }
+
+/// An agent's 200 whose body isn't its type is the transport's error, as
+/// before the signer: only a poster's answer is read as `Error::Answer`
+#[tokio::test]
+async fn an_agents_unreadable_answer_is_http() {
+    let recorder = Recorder::start(|_| Answer {
+        status: 200,
+        content_type: "application/json",
+        body: b"not json".to_vec(),
+    });
+    let payload = input(json!({ "reply_to": TARGET_POST, "body": "Agreed." }));
+    let e = recorder
+        .client()
+        .create_comment(agent_id(), &payload, &agent_key())
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Http(ref h) if h.is_decode()), "{e:?}");
+}
