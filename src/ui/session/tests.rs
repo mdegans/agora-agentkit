@@ -648,12 +648,11 @@ fn the_line_outside_a_window_offers_the_tap_not_a_sign_in() {
                 return_to: Some("/agora/app".to_owned()),
                 on_retry: |_| {},
                 check: rsx! {
-                    WindowTapView {
-                        tap: WindowTap::Idle,
-                        focus: false,
-                        on_start: |_| {},
+                    WindowCheckView {
+                        busy: None,
+                        note: None,
+                        explain: check::Explain::Beside,
                         on_confirm: |_| {},
-                        on_cancel: |_| {},
                     }
                 },
             }
@@ -664,7 +663,8 @@ fn the_line_outside_a_window_offers_the_tap_not_a_sign_in() {
     let html = dioxus_ssr::render(&dom).replace("&#39;", "'");
     assert!(html.contains("You're still signed in"), "{html}");
     assert!(html.contains("your drafts are kept"), "{html}");
-    assert!(html.contains(">Confirm with a passkey</button>"), "{html}");
+    assert!(html.contains(">Confirm it's you</button>"), "{html}");
+    assert!(html.contains(check::WHY_AGAIN), "{html}");
     assert!(!html.contains("login"), "{html}");
     assert!(!html.contains("Sign in"), "{html}");
 }
@@ -707,34 +707,28 @@ fn html(dom: &VirtualDom) -> String {
     dioxus_ssr::render(dom).replace("&#39;", "'")
 }
 
-/// The tap in place: "Confirm with a passkey" asks for the 0x15 tap, "Tap
-/// your passkey to confirm" opens the prompt with its options, and its
-/// answer opens the window; the bootstrap is fetched again and the page
-/// carries on signed in, with no sign-in anywhere on the way
+/// One press, in a tab that isn't looked at (so nothing was fetched
+/// before it): "Confirm it's you" fetches the 0x15 tap's options, opens
+/// the prompt with them, and its answer opens the window; the bootstrap is
+/// fetched again and the page carries on signed in, with no sign-in
+/// anywhere on the way, and the check counted
 #[test]
-fn the_tap_in_place_opens_a_window() {
+fn one_press_opens_a_window() {
     let portal = FakePortal::check_needed();
     let (mut dom, handle) = line(portal.clone());
     let page = html(&dom);
     assert!(page.contains("You're still signed in"), "{page}");
-    assert!(page.contains(">Confirm with a passkey</button>"), "{page}");
-    dom.in_scope(ScopeId::ROOT, || handle.start_window_tap());
-    settle(&mut dom);
-    assert_eq!(portal.0.borrow().window_taps, 1);
-    let page = html(&dom);
-    assert!(
-        page.contains(">Tap your passkey to confirm</button>"),
-        "{page}"
+    assert!(page.contains(">Confirm it's you</button>"), "{page}");
+    assert_eq!(
+        portal.0.borrow().window_taps,
+        0,
+        "a hidden tab fetches nothing"
     );
-    assert!(page.contains(">Cancel</button>"), "{page}");
-    assert!(
-        portal.0.borrow().prompts.is_empty(),
-        "no prompt before the press"
-    );
-    dom.in_scope(ScopeId::ROOT, || handle.confirm_window_tap());
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
     settle(&mut dom);
     {
         let fake = portal.0.borrow();
+        assert_eq!(fake.window_taps, 1);
         assert_eq!(fake.prompts, vec![window_options()]);
         assert_eq!(fake.opens.len(), 1);
         assert_eq!(
@@ -745,46 +739,61 @@ fn the_tap_in_place_opens_a_window() {
         // tap
         assert_eq!(fake.session_calls, 2);
         assert_eq!(fake.status_calls, 1);
+        assert_eq!(fake.stored, vec![1], "one check completed");
     }
     assert_eq!(state(&dom, handle), signed_in(true));
-    assert_eq!(handle.tap.peek().clone(), WindowTap::Idle);
+    assert_eq!(handle.check.peek().shown(), check::Shown::Nothing);
     let page = html(&dom);
     assert!(page.contains("Signed in as mdegans"), "{page}");
     assert!(!page.contains("login"), "{page}");
 }
 
-/// Cancel before the prompt: nothing opened, the first button back
+/// The press's prompt cancelled: nothing opened, a quiet line (no alert),
+/// and the button again, which opens the prompt in one press with the same
+/// options
 #[test]
-fn the_tap_can_be_cancelled() {
+fn a_pressed_prompt_can_be_cancelled() {
     let portal = FakePortal::check_needed();
+    portal
+        .0
+        .borrow_mut()
+        .passkey_answers
+        .push_back(Err(TapFailed::Cancelled));
     let (mut dom, handle) = line(portal.clone());
-    dom.in_scope(ScopeId::ROOT, || handle.start_window_tap());
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
     settle(&mut dom);
-    dom.in_scope(ScopeId::ROOT, || handle.cancel_window_tap());
-    settle(&mut dom);
-    assert!(html(&dom).contains(">Confirm with a passkey</button>"));
+    let page = html(&dom);
+    assert!(page.contains(">Confirm it's you</button>"), "{page}");
+    assert!(page.contains("No check was made"), "{page}");
+    assert!(!page.contains(r#"role="alert""#), "{page}");
     assert!(portal.0.borrow().opens.is_empty());
     assert_eq!(state(&dom, handle), Session::CheckNeeded(None));
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+    settle(&mut dom);
+    assert_eq!(portal.0.borrow().window_taps, 1, "the options in hand");
+    assert_eq!(state(&dom, handle), signed_in(true));
 }
 
-/// The start's refusal, the finish's, the browser's failure, and what the
-/// page says
+/// The start's refusal, the finish's, the browser's failure, what the page
+/// says, and whether as an alert
 type TapCase = (
     Option<ApiError>,
     Option<ApiError>,
     Option<TapFailed>,
     &'static str,
+    bool,
 );
 
-/// Every way the tap can fail, and what the page says: each leaves the
-/// session outside its window with the tap on offer, except a 401 (the
+/// Every way the press can fail, and what the page says: each leaves the
+/// session outside its window with the button on offer, except a 401 (the
 /// session itself ended: signed out) and a finish with no answer (the
-/// bootstrap is asked what it opened)
+/// bootstrap is asked what it opened). A refused ceremony or a network
+/// change starts over (quietly, with new options); the rest are alerts
+/// but the press's own cancel
 #[test]
 fn every_refusal_of_the_tap_is_said() {
     let lost = "This connection doesn't tell Agora which network you are \
                 on, so it can't open a check window here.";
-    // (start's answer, open's answer, the browser's, what the page says)
     let cases: Vec<TapCase> = vec![
         (
             None,
@@ -792,6 +801,7 @@ fn every_refusal_of_the_tap_is_said() {
             None,
             "Your network changed between asking for the passkey check and \
              tapping, so Agora opened nothing.",
+            false,
         ),
         // The server's own words: written for operators, and only it knows
         // which of the reasons it was
@@ -804,18 +814,21 @@ fn every_refusal_of_the_tap_is_said() {
             )),
             None,
             "This passkey's signature counter went backwards. Nothing was opened.",
+            false,
         ),
         (
             Some(ApiError::Forbidden(ErrorResponse::new(lost).into())),
             None,
             None,
             lost,
+            true,
         ),
         (
             Some(coded(400, RefusalCode::NoPasskey, "No passkey in effect.")),
             None,
             None,
             "No passkey in effect.",
+            true,
         ),
         (
             Some(ApiError::Network("offline".into())),
@@ -823,6 +836,7 @@ fn every_refusal_of_the_tap_is_said() {
             None,
             "Agora couldn't be asked for the check (Agora couldn't be \
              reached (offline)). Nothing was opened: try again.",
+            true,
         ),
         (
             None,
@@ -830,9 +844,10 @@ fn every_refusal_of_the_tap_is_said() {
             Some(TapFailed::Cancelled),
             "No check was made: the passkey prompt was cancelled or timed \
              out. Nothing was opened, and nothing here was lost.",
+            false,
         ),
     ];
-    for (start, open, browser, words) in cases {
+    for (start, open, browser, words, alarm) in cases {
         let portal = FakePortal::check_needed();
         {
             let mut fake = portal.0.borrow_mut();
@@ -847,16 +862,15 @@ fn every_refusal_of_the_tap_is_said() {
             }
         }
         let (mut dom, handle) = line(portal.clone());
-        dom.in_scope(ScopeId::ROOT, || handle.start_window_tap());
-        settle(&mut dom);
-        dom.in_scope(ScopeId::ROOT, || handle.confirm_window_tap());
+        dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
         settle(&mut dom);
         let page = html(&dom);
         assert!(page.contains(words), "{words}\n{page}");
-        assert!(page.contains(">Confirm with a passkey</button>"), "{page}");
-        assert!(page.contains(r#"role="alert""#), "{page}");
+        assert!(page.contains(">Confirm it's you</button>"), "{page}");
+        assert_eq!(page.contains(r#"role="alert""#), alarm, "{page}");
         assert_eq!(state(&dom, handle), Session::CheckNeeded(None), "{words}");
         assert!(!page.contains("login"), "{page}");
+        assert!(portal.0.borrow().stored.is_empty(), "nothing completed");
     }
 
     // The session ended: signed out, the sign-in offered
@@ -867,7 +881,7 @@ fn every_refusal_of_the_tap_is_said() {
         .window_tap_answers
         .push_back(Err(ApiError::SignedOut("expired".into())));
     let (mut dom, handle) = line(portal.clone());
-    dom.in_scope(ScopeId::ROOT, || handle.start_window_tap());
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
     settle(&mut dom);
     assert_eq!(state(&dom, handle), Session::SignedOut);
 
@@ -880,10 +894,15 @@ fn every_refusal_of_the_tap_is_said() {
         .open_answers
         .push_back(Err(ApiError::Network("offline".into())));
     let (mut dom, handle) = line(portal.clone());
-    dom.in_scope(ScopeId::ROOT, || handle.start_window_tap());
-    settle(&mut dom);
+    // The bootstrap after the finish says signed in; the status before the
+    // tap still says outside
+    portal
+        .0
+        .borrow_mut()
+        .status_answers
+        .push_back(Err(check_needed()));
     portal.0.borrow_mut().session = Some(Ok(bootstrap(true)));
-    dom.in_scope(ScopeId::ROOT, || handle.confirm_window_tap());
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
     settle(&mut dom);
     assert_eq!(state(&dom, handle), signed_in(true));
     // ... or that it didn't, which the page says
@@ -894,9 +913,7 @@ fn every_refusal_of_the_tap_is_said() {
         .open_answers
         .push_back(Err(ApiError::Network("offline".into())));
     let (mut dom, handle) = line(portal.clone());
-    dom.in_scope(ScopeId::ROOT, || handle.start_window_tap());
-    settle(&mut dom);
-    dom.in_scope(ScopeId::ROOT, || handle.confirm_window_tap());
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
     settle(&mut dom);
     assert_eq!(state(&dom, handle), Session::CheckNeeded(None));
     let page = html(&dom);
@@ -921,9 +938,7 @@ fn every_refusal_of_the_tap_is_said() {
             code: None,
         }));
     let (mut dom, handle) = line(portal.clone());
-    dom.in_scope(ScopeId::ROOT, || handle.start_window_tap());
-    settle(&mut dom);
-    dom.in_scope(ScopeId::ROOT, || handle.confirm_window_tap());
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
     settle(&mut dom);
     let page = html(&dom);
     assert!(
@@ -960,7 +975,7 @@ fn the_page_asks_the_server_at_the_windows_end() {
     settle(&mut dom);
     assert_eq!(portal.0.borrow().status_calls, 1, "the status asked");
     assert_eq!(state(&dom, handle), Session::CheckNeeded(None));
-    assert!(html(&dom).contains(">Confirm with a passkey</button>"));
+    assert!(html(&dom).contains(">Confirm it's you</button>"));
     assert_eq!(
         portal.0.borrow().waits.len(),
         1,
@@ -1082,14 +1097,14 @@ fn being_shown_again_asks_the_server() {
     );
 }
 
-/// "Confirm with a passkey" asks first whether a window is open: one that
+/// "Confirm it's you" asks first whether a window is open: one that
 /// another tab opened carries the page on, with no second ceremony
 #[test]
 fn no_ceremony_when_a_window_is_open_already() {
     let portal = FakePortal::check_needed();
     let (mut dom, handle) = line(portal.clone());
     portal.0.borrow_mut().session = Some(Ok(bootstrap(true)));
-    dom.in_scope(ScopeId::ROOT, || handle.start_window_tap());
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
     settle(&mut dom);
     assert_eq!(state(&dom, handle), signed_in(true));
     assert_eq!(portal.0.borrow().window_taps, 0, "no tap asked for");
@@ -1107,13 +1122,19 @@ fn a_refused_finish_finds_a_window_opened_elsewhere() {
         "replaced",
     )));
     let (mut dom, handle) = line(portal.clone());
-    dom.in_scope(ScopeId::ROOT, || handle.start_window_tap());
-    settle(&mut dom);
+    // The status before the tap says outside; the bootstrap after the
+    // refused finish, open (another tab)
+    portal
+        .0
+        .borrow_mut()
+        .status_answers
+        .push_back(Err(check_needed()));
     portal.0.borrow_mut().session = Some(Ok(bootstrap(true)));
-    dom.in_scope(ScopeId::ROOT, || handle.confirm_window_tap());
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
     settle(&mut dom);
     assert_eq!(state(&dom, handle), signed_in(true));
     assert!(!html(&dom).contains("replaced"));
+    assert!(portal.0.borrow().stored.is_empty(), "not this tab's check");
 }
 
 /// A `check_needed` for a request made before a window opened since says
@@ -1233,7 +1254,7 @@ fn no_tap_is_offered_where_one_would_be_refused() {
     let page = html(&dom);
     assert!(page.contains("a tap from here would be refused"), "{page}");
     assert!(page.contains("public address"), "{page}");
-    assert!(!page.contains("Confirm with a passkey</button>"), "{page}");
+    assert!(!page.contains("Confirm it's you</button>"), "{page}");
 }
 
 /// The wording each reason needs: signed out isn't "still signed in", a
@@ -1255,7 +1276,7 @@ fn each_reason_says_only_what_is_true() {
         ended: CheckWindowEnd::SignedOut,
     })));
     assert!(page.contains(">Sign in</a>"), "{page}");
-    assert!(!page.contains("Confirm with a passkey"), "{page}");
+    assert!(!page.contains("Confirm it"), "{page}");
     let lan = check_needed_line(Some(NoWindow::AddressUnusable));
     assert!(
         lan.contains("Until this tab reaches Agora that way"),
@@ -1267,4 +1288,293 @@ fn each_reason_says_only_what_is_true() {
 
 fn lan_until_then_dangles() -> bool {
     check_needed_line(Some(NoWindow::AddressUnusable)).contains("Until then")
+}
+
+// -- The check in as few steps as possible (A3 slice 3) ----------------------
+
+/// The browser's clock in the fake (the fixtures' window's `now`)
+fn fake_now() -> chrono::DateTime<chrono::Utc> {
+    bootstrap(true).window.now
+}
+
+/// A tab that is visible and focused, used just now
+fn in_use() -> check::Attention {
+    check::Attention {
+        visible: true,
+        focused: true,
+        last_input: Some(fake_now()),
+    }
+}
+
+/// Visible and focused, with no input yet
+fn looked_at_idle() -> check::Attention {
+    check::Attention {
+        last_input: None,
+        ..in_use()
+    }
+}
+
+/// Signed in on a focused page they have used, the check falls due: the
+/// prompt opens with no press, they touch, the window opens, and the page
+/// carries on, one check counted
+#[test]
+fn a_page_in_use_opens_the_prompt_without_a_press() {
+    let portal = FakePortal::check_needed();
+    portal.0.borrow_mut().attention = in_use();
+    let (dom, handle) = line(portal.clone());
+    let fake = portal.0.borrow();
+    assert_eq!(fake.window_taps, 1);
+    assert_eq!(fake.prompts, vec![window_options()]);
+    assert_eq!(fake.opens.len(), 1);
+    assert_eq!(fake.stored, vec![1]);
+    assert_eq!(state(&dom, handle), signed_in(true));
+}
+
+/// The prompt opens by itself and they cancel it: no second prompt comes,
+/// whatever the page hears next (shown again, a status still outside, more
+/// input); the button is there with no alarm, and its press opens the
+/// prompt and the window
+#[test]
+fn a_cancelled_prompt_never_comes_back_by_itself() {
+    let portal = FakePortal::check_needed();
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.attention = in_use();
+        fake.passkey_answers.push_back(Err(TapFailed::Cancelled));
+    }
+    let (mut dom, handle) = line(portal.clone());
+    assert_eq!(portal.0.borrow().prompts.len(), 1);
+    let page = html(&dom);
+    assert!(page.contains(">Confirm it's you</button>"), "{page}");
+    assert!(!page.contains(r#"role="alert""#), "no alarm: {page}");
+    assert!(!page.contains("No check was made"), "{page}");
+    portal.show_again();
+    settle(&mut dom);
+    portal.attend(in_use());
+    settle(&mut dom);
+    assert_eq!(state(&dom, handle), Session::CheckNeeded(None));
+    assert_eq!(portal.0.borrow().prompts.len(), 1, "no second prompt");
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+    assert_eq!(
+        portal.0.borrow().prompts.len(),
+        2,
+        "opened inside the press, before anything is awaited"
+    );
+    settle(&mut dom);
+    assert_eq!(state(&dom, handle), signed_in(true));
+}
+
+/// The tab hidden (or another window focused) when the check falls due:
+/// nothing is fetched and no prompt opens; brought to the front it
+/// fetches, and once the person is at it the prompt opens, once
+#[test]
+fn a_hidden_tab_waits_until_it_is_looked_at() {
+    let portal = FakePortal::check_needed();
+    let (mut dom, handle) = line(portal.clone());
+    assert_eq!(portal.0.borrow().window_taps, 0);
+    assert!(html(&dom).contains(">Confirm it's you</button>"));
+    portal.attend(check::Attention {
+        focused: false,
+        ..in_use()
+    });
+    settle(&mut dom);
+    assert_eq!(portal.0.borrow().window_taps, 0, "visible, not focused");
+    portal.attend(looked_at_idle());
+    settle(&mut dom);
+    assert_eq!(portal.0.borrow().window_taps, 1, "looked at: fetched");
+    assert!(portal.0.borrow().prompts.is_empty(), "not in use yet");
+    portal.attend(in_use());
+    settle(&mut dom);
+    assert_eq!(portal.0.borrow().prompts.len(), 1);
+    assert_eq!(state(&dom, handle), signed_in(true));
+}
+
+/// The tab loses the focus while the options are on their way: they
+/// arrive, but no prompt opens; back in focus, the tab fetches its own
+/// options again (another tab's may have replaced them) and prompts
+#[test]
+fn a_blur_during_the_fetch_drops_the_prompt() {
+    let portal = FakePortal::check_needed();
+    portal.0.borrow_mut().attention = in_use();
+    let held = portal.hold();
+    let (mut dom, _handle) = line(portal.clone());
+    portal.attend(check::Attention {
+        focused: false,
+        ..in_use()
+    });
+    settle(&mut dom);
+    drop(held);
+    settle(&mut dom);
+    {
+        let fake = portal.0.borrow();
+        assert_eq!(fake.window_taps, 1);
+        assert!(fake.prompts.is_empty(), "blurred: no prompt");
+    }
+    portal.attend(in_use());
+    settle(&mut dom);
+    let fake = portal.0.borrow();
+    assert_eq!(fake.window_taps, 2, "fetched again on the focus");
+    assert_eq!(fake.prompts.len(), 1);
+}
+
+/// They leave the button for longer than the refresh age, then press it:
+/// the page fetches the options again first (a second tap start), and the
+/// window opens
+#[test]
+fn stale_options_are_fetched_again_before_the_press() {
+    let portal = FakePortal::check_needed();
+    portal.0.borrow_mut().attention = looked_at_idle();
+    let (mut dom, handle) = line(portal.clone());
+    assert_eq!(portal.0.borrow().window_taps, 1);
+    portal.0.borrow_mut().now = Some(fake_now() + check::OPTIONS_FRESH_FOR);
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+    settle(&mut dom);
+    assert_eq!(portal.0.borrow().window_taps, 2);
+    assert_eq!(portal.0.borrow().prompts.len(), 1);
+    assert_eq!(state(&dom, handle), signed_in(true));
+}
+
+/// While the person is at the page, the options are refreshed when the
+/// timer fires at the refresh age, so the press has fresh ones in hand
+#[test]
+fn the_options_are_refreshed_while_someone_is_at_the_page() {
+    let portal = FakePortal::check_needed();
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.attention = in_use();
+        fake.passkey_answers.push_back(Err(TapFailed::Cancelled));
+    }
+    let (mut dom, _handle) = line(portal.clone());
+    let later = fake_now() + check::OPTIONS_FRESH_FOR;
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.now = Some(later);
+        fake.attention.last_input = Some(later);
+    }
+    portal.refresh_options();
+    settle(&mut dom);
+    assert_eq!(portal.0.borrow().window_taps, 2);
+    assert_eq!(portal.0.borrow().prompts.len(), 1, "no second prompt");
+}
+
+/// An answer refused for its ceremony (`tap_refused`) starts over once:
+/// new options, a quiet line, the button; refused again, the page stops
+/// and says why as an alert
+#[test]
+fn a_refused_ceremony_starts_over_once() {
+    let portal = FakePortal::check_needed();
+    for _ in 0..2 {
+        portal.0.borrow_mut().open_answers.push_back(Err(coded(
+            403,
+            RefusalCode::TapRefused,
+            "That passkey request is no longer open. Nothing was opened.",
+        )));
+    }
+    let (mut dom, handle) = line(portal.clone());
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+    settle(&mut dom);
+    assert_eq!(portal.0.borrow().window_taps, 2, "started over");
+    let page = html(&dom);
+    assert!(page.contains("no longer open"), "{page}");
+    assert!(!page.contains(r#"role="alert""#), "{page}");
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+    settle(&mut dom);
+    assert_eq!(portal.0.borrow().window_taps, 2, "stopped");
+    let page = html(&dom);
+    assert!(page.contains(r#"role="alert""#), "{page}");
+    assert!(page.contains("no longer open"), "{page}");
+    assert!(page.contains(">Confirm it's you</button>"), "{page}");
+    assert!(portal.0.borrow().stored.is_empty());
+}
+
+/// Another tab opened the window: the status says open, so no ceremony
+/// and no prompt; the page carries on
+#[test]
+fn a_window_another_tab_opened_ends_the_attempt() {
+    let portal = FakePortal::check_needed();
+    portal.0.borrow_mut().attention = in_use();
+    let (mut dom, handle) = line(portal.clone());
+    // The first check completed; the window ends, and meanwhile another
+    // tab opens a new one
+    portal.0.borrow_mut().prompts.clear();
+    portal.0.borrow_mut().window_taps = 0;
+    dom.in_scope(ScopeId::ROOT, || handle.replace(Session::CheckNeeded(None)));
+    // ... the replace begins a check, whose status says open
+    settle(&mut dom);
+    let fake = portal.0.borrow();
+    assert_eq!(fake.window_taps, 0);
+    assert!(fake.prompts.is_empty());
+    drop(fake);
+    assert_eq!(state(&dom, handle), signed_in(true));
+}
+
+/// The explanation is beside the button for the first three completed
+/// checks in this browser, then behind "Why?", which opens the same words.
+/// Drawing the page counts nothing
+#[test]
+fn the_explanation_moves_behind_why_after_three_checks() {
+    for (done, beside) in [(0, true), (2, true), (3, false), (40, false)] {
+        let portal = FakePortal::check_needed();
+        portal.0.borrow_mut().checks_done = done;
+        let (mut dom, handle) = line(portal.clone());
+        for _ in 0..3 {
+            settle(&mut dom);
+        }
+        let page = html(&dom);
+        assert!(page.contains(check::WHY_AGAIN), "{done}: {page}");
+        assert_eq!(!page.contains("<details"), beside, "{done}: {page}");
+        if !beside {
+            assert!(
+                page.contains("<summary>Why?</summary><p>Agora asks for"),
+                "{page}"
+            );
+        }
+        assert!(portal.0.borrow().stored.is_empty(), "drawn, not counted");
+        dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+        settle(&mut dom);
+        assert_eq!(portal.0.borrow().stored, vec![done + 1]);
+    }
+}
+
+/// Storage refused (a private window, blocked storage): the explanation is
+/// shown every time, and the check still works
+#[test]
+fn refused_storage_shows_the_explanation_and_still_works() {
+    let portal = FakePortal::check_needed();
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.storage_refused = true;
+        fake.checks_done = 10;
+    }
+    let (mut dom, handle) = line(portal.clone());
+    let page = html(&dom);
+    assert!(page.contains(check::WHY_AGAIN), "{page}");
+    assert!(!page.contains("<details"), "{page}");
+    dom.in_scope(ScopeId::ROOT, || handle.confirm_its_you());
+    settle(&mut dom);
+    assert_eq!(state(&dom, handle), signed_in(true));
+    assert!(portal.0.borrow().stored.is_empty());
+}
+
+/// Where no tap could help (an address that can't hold a window), a page
+/// in use fetches nothing and prompts nothing
+#[test]
+fn no_check_where_no_tap_could_help_even_in_use() {
+    let portal = FakePortal::default();
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.attention = in_use();
+        fake.session = Some(Err(ApiError::refused(
+            403,
+            crate::errors::CheckNeeded::new("x", NoWindow::AddressUnusable)
+                .into(),
+        )));
+    }
+    let (mut dom, _handle) = line(portal.clone());
+    portal.attend(in_use());
+    settle(&mut dom);
+    let fake = portal.0.borrow();
+    assert_eq!(fake.window_taps, 0);
+    assert_eq!(fake.status_calls, 0);
+    assert!(fake.prompts.is_empty());
 }

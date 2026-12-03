@@ -4,6 +4,55 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 
 ## Unreleased
 
+### A3 slice 3: the portal's passkey check in as few steps as possible
+
+Outside a check window the portal now asks for the passkey in as few steps
+as possible (agora `docs/plan-a3-poster-cli.md`, section 6; Steward,
+2026-12-02): the tab that is looked at fetches the tap's options at once,
+opens the browser's prompt without a press once per check when the person
+is at the page, and otherwise shows one button, "Confirm it's you", whose
+press opens the prompt. The rules are a pure state machine,
+`ui::session::check::Check`, unit-tested without a browser. **Not tested in
+a browser yet:** the browser tests are agora's (slice 5), and Safari and
+Firefox are tested by hand before this ships.
+
+**Breaking**
+
+- `Portal` has four new required methods: `attention` (visible, focused,
+  the last input), `attention_changed`, `checks_done` and
+  `set_checks_done` (the count of completed checks in `localStorage`
+  under `check::CHECKS_DONE_KEY`). A client must implement them; agora-web
+  does in slice 5.
+- `WindowTap`, `WindowTapView`, `SessionHandle::window_tap`,
+  `start_window_tap`, `confirm_window_tap` and `cancel_window_tap` are
+  gone. `SessionHandle::confirm_its_you` is the press;
+  `SessionHandle::check` and `explanation` say what to draw, and
+  `WindowCheckView` draws it.
+- The words change: "Confirm with a passkey" and "Tap your passkey to
+  confirm" become one button, "Confirm it's you" (busy: "Asking Agora…",
+  "Confirming…"), and there is no "Cancel" (the browser's prompt has its
+  own). Beside it: "Agora asks for your passkey again after a while, or
+  when your network changes, so a session someone else got hold of can't
+  act as you.", for the first three completed checks in a browser, then
+  behind "Why?". A press's cancelled prompt is now a quiet line, not an
+  alert.
+
+**Added**
+
+- `ui::session::check`: `Check` (inputs `Input`, outputs `Effect`, what is
+  shown `Shown`), `Attention`, `Need`, `explanation`, `StorageRefused`,
+  and the constants `OPTIONS_FRESH_FOR` (90 s), `RECENT_INPUT` (60 s),
+  `EXPLAINED_FOR` (3), `CHECKS_DONE_KEY` and the words.
+- `Session::need`: what a state asks of the check.
+
+**Changed**
+
+- An answer refused `tap_refused` or `network_changed` fetches new options
+  once per check and says why quietly; the second time it stops and says
+  why as an alert.
+- The page's own probe waits while the check has a request under way, as
+  before it waited for the tap.
+
 ### A3 slice 2: the signer
 
 An operator poster can prove requests with its operator's passkey on a

@@ -11,7 +11,10 @@ use futures::{
     future::{LocalBoxFuture, Shared},
 };
 
-use super::session::{ApiError, Portal, TapFailed};
+use super::session::{
+    ApiError, Portal, TapFailed,
+    check::{self, Attention, StorageRefused},
+};
 use crate::{
     enums::MessageEncryption,
     ids::{CommentId, MessageId, PostId},
@@ -97,6 +100,21 @@ pub struct Fake {
     pub shown: Vec<Option<oneshot::Sender<()>>>,
     /// The page's own path; `/agora/feed` when `None`
     pub here: Option<String>,
+    /// What the browser says of the tab: by default hidden, unfocused and
+    /// never used, so a page acts on a press only until a test says
+    /// otherwise ([`FakePortal::attend`])
+    pub attention: Attention,
+    /// The page's listeners for its attention changing, in order
+    pub attending: Vec<Option<oneshot::Sender<()>>>,
+    /// This browser's count of completed checks
+    pub checks_done: u32,
+    /// The browser's storage throws (a private window, storage blocked)
+    pub storage_refused: bool,
+    /// Each count the page stored, in order
+    pub stored: Vec<u32>,
+    /// The refresh timers the check set ([`check::OPTIONS_REFRESH`]), kept
+    /// apart from the probes'
+    pub refreshes: Vec<Option<oneshot::Sender<()>>>,
 }
 
 impl FakePortal {
@@ -235,6 +253,31 @@ impl FakePortal {
         sender.expect("the page listens").send(()).unwrap();
     }
 
+    /// The browser says `attention` from now on, and tells the page
+    pub fn attend(&self, attention: Attention) {
+        self.0.borrow_mut().attention = attention;
+        let sender = self
+            .0
+            .borrow_mut()
+            .attending
+            .iter_mut()
+            .rev()
+            .find_map(Option::take);
+        sender.expect("the page listens").send(()).unwrap();
+    }
+
+    /// Fires the newest refresh timer of the check's options
+    pub fn refresh_options(&self) {
+        let sender = self
+            .0
+            .borrow_mut()
+            .refreshes
+            .iter_mut()
+            .rev()
+            .find_map(Option::take);
+        sender.expect("a refresh is set").send(()).unwrap();
+    }
+
     /// No one is signed in
     pub fn signed_out() -> Self {
         let fake = Self::default();
@@ -242,6 +285,11 @@ impl FakePortal {
             Some(Err(ApiError::SignedOut("no session".into())));
         fake
     }
+}
+
+/// What a browser whose storage throws says
+pub fn refused_storage() -> StorageRefused {
+    StorageRefused("SecurityError: the operation is insecure".into())
 }
 
 /// A copy of a scripted answer whose type isn't `Clone`, through its JSON
@@ -526,6 +574,8 @@ impl Portal for FakePortal {
             && !self.0.borrow().beats.iter().any(Option::is_some);
         if beat {
             self.0.borrow_mut().beats.push(Some(tx));
+        } else if delay == check::OPTIONS_REFRESH {
+            self.0.borrow_mut().refreshes.push(Some(tx));
         } else {
             self.0.borrow_mut().waits.push((delay, Some(tx)));
         }
@@ -536,5 +586,38 @@ impl Portal for FakePortal {
             }
         }
         .boxed_local()
+    }
+
+    fn attention(&self) -> Attention {
+        self.0.borrow().attention
+    }
+
+    fn attention_changed(&self) -> LocalBoxFuture<'static, ()> {
+        let (tx, rx) = oneshot::channel();
+        self.0.borrow_mut().attending.push(Some(tx));
+        async move {
+            if rx.await.is_err() {
+                futures::future::pending::<()>().await;
+            }
+        }
+        .boxed_local()
+    }
+
+    fn checks_done(&self) -> Result<u32, StorageRefused> {
+        let fake = self.0.borrow();
+        match fake.storage_refused {
+            true => Err(refused_storage()),
+            false => Ok(fake.checks_done),
+        }
+    }
+
+    fn set_checks_done(&self, done: u32) -> Result<(), StorageRefused> {
+        let mut fake = self.0.borrow_mut();
+        if fake.storage_refused {
+            return Err(refused_storage());
+        }
+        fake.checks_done = done;
+        fake.stored.push(done);
+        Ok(())
     }
 }

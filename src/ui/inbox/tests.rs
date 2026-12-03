@@ -1208,7 +1208,11 @@ async fn a_reply_being_written_survives_the_windows_end() {
     portal.fire(0);
     let html = h.settle().await;
     assert!(html.contains(INBOX_CHECK_NEEDED), "{html}");
-    assert!(html.contains(">Confirm with a passkey</button>"), "{html}");
+    assert!(
+        html.replace("&#39;", "'")
+            .contains(">Confirm it's you</button>"),
+        "{html}"
+    );
     for private in ["a private hello", "ui-inbox-list", "dee"] {
         assert!(!html.contains(private), "{private}: {html}");
     }
@@ -1225,9 +1229,7 @@ async fn a_reply_being_written_survives_the_windows_end() {
     assert!(!html.contains("login"), "{html}");
 
     let handle = h.act(consume_context::<session::SessionHandle>);
-    h.act(|| handle.start_window_tap());
-    h.settle().await;
-    h.act(|| handle.confirm_window_tap());
+    h.act(|| handle.confirm_its_you());
     let html = h.settle().await;
     assert!(
         portal.0.borrow().inbox_calls > reads,
@@ -1267,9 +1269,7 @@ async fn a_message_refused_check_needed_keeps_its_draft() {
     let html = h.settle().await;
     assert!(html.contains(INBOX_CHECK_NEEDED), "{html}");
     let handle = h.act(consume_context::<session::SessionHandle>);
-    h.act(|| handle.start_window_tap());
-    h.settle().await;
-    h.act(|| handle.confirm_window_tap());
+    h.act(|| handle.confirm_its_you());
     let html = h.settle().await.replace("&#39;", "'");
     assert!(html.contains("kept for later"), "{html}");
     assert!(
@@ -1288,9 +1288,7 @@ async fn tap_in_place(h: &mut Harness, portal: &FakePortal) -> String {
     portal.0.borrow_mut().session =
         Some(Err(crate::ui::test_portal::check_needed()));
     let handle = h.act(consume_context::<session::SessionHandle>);
-    h.act(|| handle.start_window_tap());
-    h.settle().await;
-    h.act(|| handle.confirm_window_tap());
+    h.act(|| handle.confirm_its_you());
     h.settle().await
 }
 
