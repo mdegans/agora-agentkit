@@ -1,0 +1,16 @@
+# TEMPORARY. yubikey 0.9.0-rc.0 (the latest release) asks rsa for its `sha2`
+# feature, which rsa 0.10.0 removed, so it cannot share a graph with rsa
+# 0.10.0, the first release patched for RUSTSEC-2023-0071 (Marvin).
+# Upstream's "Bump `rsa` crate to v0.10" (iqlusioninc/yubikey.rs#685, the
+# only commit after 0.9.0-rc.0; it renames `RsaPublicKey`/`RsaPrivateKey`
+# and nothing else) is merged but unreleased. Its master still calls itself
+# 0.9.0-rc.0, so it satisfies Cargo.toml's exact pin. Pinned by full hash
+# (Steward approved, 2026-12-07). Back to the crates.io release when
+# yubikey publishes one on rsa 0.10, and then this file goes.
+#
+# Here, not in Cargo.toml's [patch]: `cargo publish` resolves the packaged
+# crate without the manifest's [patch] (so it could not resolve at all),
+# but with this file's. A published crate's patches reach no consumer
+# either way: a build enabling the `yubikey` feature needs the same patch.
+[patch.crates-io]
+yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", rev = "a661d9530601da32f300b6f0d8e2945d0cf3fa8a" }
