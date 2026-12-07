@@ -130,7 +130,9 @@ jobs:
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish
+        # --no-verify: see ci.yml's publish-dry-run (the `yubikey` patch);
+        # the `check` job above built and tested this commit, patched.
+        run: cargo publish --no-verify
 
   # Only after the publish, and in its own job: the publish job doesn't need to
   # write to the repository.

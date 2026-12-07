@@ -200,7 +200,7 @@ impl MockRootCa {
     /// tests bring a fixture key.)
     pub fn rsa_from_pkcs1_der(der: &[u8]) -> Result<Self, AttestationError> {
         use rsa::pkcs1::DecodeRsaPrivateKey;
-        let key = rsa::RsaPrivateKey::from_pkcs1_der(der).map_err(|e| {
+        let key = rsa::PrivateKey::from_pkcs1_der(der).map_err(|e| {
             AttestationError::Malformed {
                 index: 0,
                 message: e.to_string(),
