@@ -97,14 +97,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # --no-verify while Cargo.toml patches `yubikey` to a git commit (see
-      # the [patch.crates-io] there): verification resolves the packaged
-      # crate from crates.io alone, where yubikey 0.9.0-rc.0 cannot share a
-      # graph with rsa 0.10, so it fails though the crate is sound. `just
-      # check` builds and tests it, patched. Back to a verified publish when
-      # yubikey releases on rsa 0.10.
       - name: cargo publish --dry-run
-        run: cargo publish --dry-run --no-verify
+        run: cargo publish --dry-run
 
   # Separate job on purpose: this one talks to the live platform, so a
   # failure here means either the network blipped or the governance signing

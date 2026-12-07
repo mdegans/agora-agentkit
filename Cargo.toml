@@ -273,13 +273,3 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 getrandom-0-2 = { package = "getrandom", version = "0.2", features = ["js"] }
 uuid = { version = "1", features = ["js"] }
 
-# TEMPORARY. yubikey 0.9.0-rc.0 (the latest release) asks rsa for its
-# `sha2` feature, which rsa 0.10.0 removed, so it cannot share a graph with
-# rsa 0.10.0, the first release patched for RUSTSEC-2023-0071 (Marvin).
-# Upstream's "Bump `rsa` crate to v0.10" (iqlusioninc/yubikey.rs#685) is
-# merged but unreleased; its master still calls itself 0.9.0-rc.0, so it
-# satisfies the exact pin above. A published crate's [patch] does not reach
-# its consumers: a build enabling the `yubikey` feature needs this same
-# patch until yubikey releases. Delete this when it does.
-[patch.crates-io]
-yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", rev = "a661d9530601da32f300b6f0d8e2945d0cf3fa8a" }

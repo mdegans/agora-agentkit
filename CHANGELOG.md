@@ -29,9 +29,11 @@ the same change; the release after this one has both.
   0.10.0. Upstream's rsa 0.10 bump (iqlusioninc/yubikey.rs#685, commit
   `a661d9530601da32f300b6f0d8e2945d0cf3fa8a`, the only commit since
   0.9.0-rc.0; it renames `RsaPublicKey`/`RsaPrivateKey` and nothing else)
-  is unreleased. This crate's `Cargo.toml` patches to it (Steward approved
-  a hash-pinned git source, 2026-12-07); a published crate's `[patch]`
-  does not reach consumers, so a build enabling `yubikey` needs the same:
+  is unreleased. This crate patches to it in `.cargo/config.toml`
+  (Steward approved a hash-pinned git source, 2026-12-07), which `cargo
+  publish` honours where it ignores a manifest's `[patch]`. A published
+  crate's patches reach no consumer, so a build enabling `yubikey` needs
+  the same:
 
   ```toml
   [patch.crates-io]
@@ -40,10 +42,6 @@ the same change; the release after this one has both.
 
   Without it, resolution fails ("`rsa` does not have that feature").
   Builds without `yubikey` are unaffected.
-- **Publishing is unverified meanwhile.** `cargo publish` verifies a
-  package against crates.io alone, where the line above cannot resolve, so
-  CI's dry run and the release publish with `--no-verify` until yubikey
-  releases; `just check` still builds and tests the commit, patched.
 
 ## 0.175.0 (2026-12-02)
 
