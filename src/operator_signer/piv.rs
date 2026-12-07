@@ -576,7 +576,7 @@ pub(crate) fn check_signature(
         let key = issuer_key
             .subject_public_key
             .as_bytes()
-            .and_then(|der| rsa::RsaPublicKey::from_pkcs1_der(der).ok())
+            .and_then(|der| rsa::PublicKey::from_pkcs1_der(der).ok())
             .ok_or_else(|| unsupported(index, issuer_key.algorithm.oid))?;
         if key.size() * 8 > MAX_RSA_BITS {
             return Err(AttestationError::KeyTooLarge { index });

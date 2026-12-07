@@ -2,6 +2,47 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.176.0 (2026-12-07)
+
+rsa 0.10.0 and sqlx 0.9, clearing RUSTSEC-2023-0071 (rsa "Marvin",
+GHSA-c38w-74pg-36hr, `< 0.10.0`) and RUSTSEC-2026-0459 (libsqlite3-sys
+`< 0.39`, through sqlx 0.8's sqlite backend) by moving to the patched
+lines. The audit job's two `--ignore`s are gone.
+
+Released from the branch `release/0.176`, cut at the `v0.175.0` tag, so
+that agora and the runner can take the patched lines without A3 slices 1
+to 3 (unreleased on `main`; slice 3 changes `Portal`, which agora-web
+implements in slice 5). Nothing else changed since 0.175.0. `main` carries
+the same change; the release after this one has both.
+
+**What broke**
+
+- **sqlx 0.9** (feature `sqlx`): the `sqlx::Type`, `Encode` and `Decode`
+  impls here are now sqlx 0.9's, so a consumer's sqlx must be 0.9 too
+  (MSRV 1.94; `runtime-tokio-rustls` is now `runtime-tokio` plus a `tls-*`
+  feature; see sqlx's CHANGELOG). The encodings are unchanged.
+- **rsa 0.10.0** (features `x509`, `yubikey`, `mock-hardware-key`): a
+  consumer that also has rsa must be on 0.10.0, which has no `sha2`
+  feature (SHA-256 is always on; PKCS#1 v1.5 is the opt-in `pkcs1v15`).
+- **The `yubikey` feature needs a `[patch]`.** yubikey 0.9.0-rc.0, the
+  latest release, asks rsa for `sha2`, so it cannot share a graph with rsa
+  0.10.0. Upstream's rsa 0.10 bump (iqlusioninc/yubikey.rs#685, commit
+  `a661d9530601da32f300b6f0d8e2945d0cf3fa8a`, the only commit since
+  0.9.0-rc.0; it renames `RsaPublicKey`/`RsaPrivateKey` and nothing else)
+  is unreleased. This crate patches to it in `.cargo/config.toml`
+  (Steward approved a hash-pinned git source, 2026-12-07), which `cargo
+  publish` honours where it ignores a manifest's `[patch]`. A published
+  crate's patches reach no consumer, so a build enabling `yubikey` needs
+  the same:
+
+  ```toml
+  [patch.crates-io]
+  yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", rev = "a661d9530601da32f300b6f0d8e2945d0cf3fa8a" }
+  ```
+
+  Without it, resolution fails ("`rsa` does not have that feature").
+  Builds without `yubikey` are unaffected.
+
 ## 0.175.0 (2026-12-02)
 
 What agora needs to record an emergency action and its 72-hour Council
