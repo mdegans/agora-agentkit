@@ -1,6 +1,6 @@
 [package]
 name = "agora-agentkit"
-version = "0.175.0"
+version = "0.176.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mdegans/agora-agentkit"
@@ -139,7 +139,7 @@ zeroize = { version = "1", features = ["derive"] }
 # schemars into the schemas too (Steward, 2026-10-20)
 garde = { version = "0.23", default-features = false, features = ["derive"] }
 schemars = { version = "1", features = ["uuid1", "chrono04", "url2"], optional = true }
-sqlx = { version = "0.8", features = ["postgres", "uuid", "chrono"], optional = true }
+sqlx = { version = "0.9", features = ["postgres", "uuid", "chrono"], optional = true }
 # Exact pin. misanthropic is pre-1.0 and its alphas break: under caret
 # semver "1.0.0-alpha.17" admitted alpha.21, which changed the
 # cache-placement builders to return Result, and fresh resolves of 0.61.0
@@ -182,10 +182,6 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa"], optio
 p384 = { version = "0.14", default-features = false, features = ["ecdsa"], optional = true }
 # No features: parsing certificates is all we need (no PEM, no builder).
 x509-cert = { version = "0.3", default-features = false, optional = true }
-# RSA PKCS#1 v1.5 issuers in PIV attestation chains: Yubico's older roots
-# and `f9` certificates are RSA. The release candidate the server already
-# has through `webauthn_rp`, with its features (`encoding`: PKCS#1 keys;
-# `sha2`: SHA-256). Caret, so it unifies with the server's as that moves.
 # The YubiKey PIV driver (feature `yubikey`). Pure Rust over PC/SC, no TLS.
 # The 0.9 release candidate: its RustCrypto generation (p256 0.14,
 # x509-cert 0.3, der 0.8) is this crate's, where 0.8 would add a second copy
@@ -205,7 +201,11 @@ brotli-decompressor = { version = "6", optional = true }
 # `text::line_diff` (feature `text-diff`): pure Rust, no dependencies of
 # its own (Steward approved, 2026-11-03)
 similar = { version = "2", optional = true }
-rsa = { version = "0.10.0-rc.19", default-features = false, features = ["encoding", "sha2"], optional = true }
+# RSA PKCS#1 v1.5 issuers in PIV attestation chains: Yubico's older roots
+# and `f9` certificates are RSA. 0.10 final, the first release patched for
+# RUSTSEC-2023-0071 (Marvin). `encoding`: PKCS#1 keys; `pkcs1v15`: PKCS#1
+# v1.5 signatures, opt-in since 0.10.0. SHA-256 is always on (`rsa::sha2`).
+rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15"], optional = true }
 # The shared components (feature `dioxus`). Exact: agora-server pre-renders
 # and agora-web hydrates with the same Dioxus, and its hydration markers are
 # not semver-stable, so a Dioxus bump is an agentkit release. `signals` and
@@ -283,3 +283,14 @@ toml = "0.8"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 getrandom-0-2 = { package = "getrandom", version = "0.2", features = ["js"] }
 uuid = { version = "1", features = ["js"] }
+
+# TEMPORARY. yubikey 0.9.0-rc.0 (the latest release) asks rsa for its
+# `sha2` feature, which rsa 0.10.0 removed, so it cannot share a graph with
+# rsa 0.10.0, the first release patched for RUSTSEC-2023-0071 (Marvin).
+# Upstream's "Bump `rsa` crate to v0.10" (iqlusioninc/yubikey.rs#685) is
+# merged but unreleased; its master still calls itself 0.9.0-rc.0, so it
+# satisfies the exact pin above. A published crate's [patch] does not reach
+# its consumers: a build enabling the `yubikey` feature needs this same
+# patch until yubikey releases. Delete this when it does.
+[patch.crates-io]
+yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", rev = "a661d9530601da32f300b6f0d8e2945d0cf3fa8a" }
