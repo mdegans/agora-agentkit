@@ -33,9 +33,9 @@
         "envelope_version": 1,
         "chain_seq": 2,
         "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
-        "data_hash": "5d133e85e81465859c0af182df9fd911e9f92a8798d91c3651875863a2a3a09e",
-        "entry_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4",
-        "signature": "a2cd21832ee455667868b7f9b85e2620af7c4b200f70e0f88d2bdb29045a21c409f0538d4eaac4edd458c907d1d262361f980541c3af97e056f58205fb37400d",
+        "data_hash": "2ab3c62a9c39af8ffe7b1bb3396873353b57abf7fcebc6ed9939aaddd3f501dc",
+        "entry_hash": "15aab8bb67c7eea2a5f926b019e067e3621cf879c26eccbdc39b3be60df44167",
+        "signature": "907e5b6b1ba2e4cc9390e79656780bceaa726c58e9fba6a75e121a8171bf3e4fc2d5a85391048ee4dc890c5c18956979d809bcf8bfda6303fcfc33c53ede3102",
         "signed_at": "2023-11-14T22:13:41Z",
         "retroactive": false
       }
@@ -47,10 +47,10 @@
       "attestation": {
         "envelope_version": 1,
         "chain_seq": 3,
-        "prev_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4",
-        "data_hash": "0769060a3f224d528c6aa4e2fae7e1d09854f7a204f2f564403998e87edef3a0",
-        "entry_hash": "4e8e67b9c0499f16566944c6a4c5321e8fb61b7c76610c90a3f309ef1b574409",
-        "signature": "0dcbdd8bbe9a332ae140a79a9080e57b31f5deeffe41e52aaccf12318e7714909926e8faf4ad83d54f73c06156a1306d737b99c2e07ad2d9b374b5e45c96cb08",
+        "prev_hash": "15aab8bb67c7eea2a5f926b019e067e3621cf879c26eccbdc39b3be60df44167",
+        "data_hash": "f06702cec35378efff73d66c47dd8c9c1aa780ffa580f2dc780daaff2dad772f",
+        "entry_hash": "bacc2c0c03484f372f6037735b5c186c43f13be88c4387c20a33d2bdaae11324",
+        "signature": "4491f9dab9509df9b9fa7e90397e79c558617767bf63dfd11a802dc1edb787ab0fd8e5a1655b8e5faa68097bcef334dd8bc64e7618ff156d4a81bd44c748580d",
         "signed_at": "2023-11-14T22:13:51Z",
         "retroactive": false
       },
@@ -79,6 +79,10 @@
                     "Paused new registrations",
                     "Rotated the signup rate limit"
                   ],
+                  "actor": {
+                    "account": "00000000-0000-4000-8000-0000000000a5",
+                    "name": "steward"
+                  },
                   "agora_emergency": 1,
                   "ground": "active_exploitation",
                   "id": "TEST-2026-0003",
@@ -97,10 +101,10 @@
               }
             }
           ],
-          "resulting_data_hash": "eee2b3aac08d0c538ae6688b1b411b0b30ae6ad33edd3af68b4721ed2136835d"
+          "resulting_data_hash": "62b9fde9a072dbdb38cb120153ed2074733a4b02a0d2b120c163f24049039c2d"
         },
         "target": "TEST-2026-0003",
-        "target_entry_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4"
+        "target_entry_hash": "15aab8bb67c7eea2a5f926b019e067e3621cf879c26eccbdc39b3be60df44167"
       },
       "texts": {
         "basis": {

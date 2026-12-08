@@ -33,9 +33,9 @@
         "envelope_version": 1,
         "chain_seq": 2,
         "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
-        "data_hash": "73b95cae775948fdf6395c72b651147c4e0d136b7051f535014f3baaec23ce90",
-        "entry_hash": "74f1be86b05f8eee47967970d83bc795c4496115aa80dc66e6dfa2ba07ab4a9a",
-        "signature": "602c8e869f2b0331eac1c81d3621a912170eb010b1096a4988426ad00a146dfdd9c7fdaf182c170bc30601911ab960ddda08f48eedf59929aad63eee7aa6e20c",
+        "data_hash": "79bdc403ea83325e79351cfd892181b3783d87085169e90037296af35236f985",
+        "entry_hash": "6148f0475b49e2a9601fae4a530cf23a12134256781b7eb428fa7cf98ba74f51",
+        "signature": "3c6b2a0f7e41789edf4e44170aed60c0ec10258ea5f25b9940a061f8b62858e0df1122635ca9006ce4f5392fbc8102483fc3509afc040207935373aa1a6fac02",
         "signed_at": "2023-11-14T22:13:41Z",
         "retroactive": false
       }
@@ -47,10 +47,10 @@
       "attestation": {
         "envelope_version": 1,
         "chain_seq": 3,
-        "prev_hash": "74f1be86b05f8eee47967970d83bc795c4496115aa80dc66e6dfa2ba07ab4a9a",
+        "prev_hash": "6148f0475b49e2a9601fae4a530cf23a12134256781b7eb428fa7cf98ba74f51",
         "data_hash": "b8815a2c9660c963591d054ce0c15faa763f0730cf591daae1358210aae95998",
-        "entry_hash": "e4d594fa3595690133333f14bdc8b1c8ee75df4b67c2ec8ecbbd5ba5d3029da3",
-        "signature": "4cd983fadfe207339f15fc10f1b4f83affb2ba0717f3adc964f9754fe861da2b17a716dabc534cda5421d7e75f108ec750dbb48de7b5943645120989d95a5209",
+        "entry_hash": "ff075033400c181a830113fe9c6d4aab221f671af4e4300180271096b0c23159",
+        "signature": "7a727ed75abc60b52b3790937ababb382cab9d31ed05b3775a58ea437bc419746f0a56daf87500cec2d25c5887e69420d8a8bcdc17ec3d9099400def41a97f0e",
         "signed_at": "2023-11-14T22:13:51Z",
         "retroactive": false
       }
