@@ -888,12 +888,11 @@ fn a_real_action_names_its_actor_and_an_old_drill_still_reads() {
     assert_eq!(read.require_actor(), Err(EmergencyActionError::NoActor));
     let said = read.summary(act());
     assert!(
-        said.contains(
-            "No actor is recorded: this entry predates the actor field"
-        ),
+        said.contains("No actor is recorded in this entry."),
         "{said}"
     );
-    assert!(said.contains(ACTOR_SINCE), "{said}");
+    // It says what is known, not when the entry was written
+    assert!(!said.contains("predates"), "{said}");
     // An amendment of its prose still reads; one adding an actor is
     // refused, since the field is fixed
     let mut prose = data.clone();
