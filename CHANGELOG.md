@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.177.0 (2026-12-08)
 
 ### An emergency action names who acted (agora OBL-2026-0068)
 
