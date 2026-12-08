@@ -79,9 +79,6 @@ pub const EMERGENCY_FIXED: [&str; 8] = [
     "/actor",
 ];
 
-/// The release that added `actor`, named where an entry without one is shown
-pub const ACTOR_SINCE: &str = "agentkit 0.177.0, OBL-2026-0068";
-
 /// What an emergency action is called when its title was redacted
 pub const EMERGENCY_UNTITLED: &str = "Emergency action";
 
@@ -180,8 +177,9 @@ pub struct EmergencyAction {
     /// Where it is discussed
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<PostId>,
-    /// Who acted. Required of a real action; absent only from a drill
-    /// recorded before [`ACTOR_SINCE`]
+    /// Who acted. Required of a real action. A drill may lack one: those
+    /// recorded before 0.177 (TEST-2026-0004) do, and readers say only that
+    /// none is recorded
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<EmergencyActor>,
 }
@@ -446,7 +444,7 @@ impl EmergencyAction {
     /// that is not an `OBL-` id, and no `actor`. A drill's action, inside a
     /// `TEST-` entry, is checked by
     /// [`TestEntry::validate`](super::TestEntry::validate), which does not
-    /// require an actor (drills before [`ACTOR_SINCE`] have none); a writer
+    /// require an actor (drills before 0.177 have none); a writer
     /// of a new drill requires one with [`Self::require_actor`]
     pub fn validate(
         &self,
@@ -602,10 +600,9 @@ impl EmergencyAction {
             (Some(actor), true) => s.push_str(&format!(
                 " The drill names {actor} as the account that acted."
             )),
-            (None, true) => s.push_str(&format!(
-                " No actor is recorded: this entry predates the actor field \
-                 ({ACTOR_SINCE})."
-            )),
+            (None, true) => {
+                s.push_str(" No actor is recorded in this entry.");
+            }
             (None, false) => s.push_str(
                 " No actor is recorded, which a real emergency action must \
                  name: it is malformed.",
