@@ -35,7 +35,7 @@ pub const TEST_LABEL: &str = "TEST: a test sitting; not binding";
 /// Those hold whatever the inner type: the chain verifiers, which never see
 /// the entry's `data`, refuse them on every test entry, and no other inner
 /// type has those fields but `id`, which is the TEST id by rule
-pub const TEST_FIXED: [&str; 10] = [
+pub const TEST_FIXED: [&str; 11] = [
     "/agora_test",
     "/post",
     "/inner_type",
@@ -46,6 +46,7 @@ pub const TEST_FIXED: [&str; 10] = [
     "/inner/review_due_at",
     "/inner/review",
     "/inner/thread",
+    "/inner/actor",
 ];
 
 /// The JSON pointer of the inner entry's data, under which its own
@@ -121,7 +122,7 @@ impl TestEntry {
     /// **Before a test entry may wrap another type**, that type must have
     /// no redactable or revisable field named as one under `/inner` in
     /// [`TEST_FIXED`] (`agora_emergency`, `id`, `ground`, `act_at`,
-    /// `review_due_at`, `review`, `thread`): every copy of both verifiers
+    /// `review_due_at`, `review`, `thread`, and from 0.177 `actor`): every copy of both verifiers
     /// from 0.175 on refuses an amendment touching those on every test
     /// entry, whatever it wraps, since a verifier never sees the data that
     /// says what it wraps. `every_inner_type_was_checked_against_test_fixed`

@@ -1049,6 +1049,58 @@ fn cases() -> Vec<Case> {
         c.links,
     ));
 
+    // -- who acted (0.177, OBL-2026-0068) --
+    //
+    // A drill recorded before the actor field (TEST-2026-0004's shape)
+    // verifies with its content read; a real action without one does not.
+    let mut old_drill =
+        serde_json::to_value(super::emergency::tests::wrapper_without_actor())
+            .unwrap();
+    old_drill[BLIND_KEY] = json!(Blind::from([0x6e; 32]));
+    let mut c = Chain::new();
+    c.decision(&steward);
+    c.push(
+        &steward,
+        test_id(3),
+        GovernanceLogEntryType::Test,
+        old_drill.clone(),
+        false,
+    );
+    out.push(
+        Case::new(
+            "emergency_drill_without_actor",
+            "A drill recorded before 0.177, which names no actor, with its \
+             content read: it verifies. Only a real action must name one.",
+            &steward_pk,
+            pinned.clone(),
+            c.links,
+        )
+        .content(test_id(3), old_drill),
+    );
+
+    let mut actorless = action.clone();
+    actorless.as_object_mut().unwrap().remove("actor");
+    let mut c = Chain::new();
+    c.decision(&steward);
+    c.push(
+        &steward,
+        emr(1),
+        GovernanceLogEntryType::EmergencyAction,
+        actorless.clone(),
+        false,
+    );
+    out.push(
+        Case::new(
+            "emergency_action_without_actor",
+            "A real emergency action that names no actor, with its content \
+             read: correctly signed, and refused by the content check.",
+            &steward_pk,
+            pinned.clone(),
+            c.links,
+        )
+        .content(emr(1), actorless),
+    );
+
     // -- what no amendment may rewrite (0.175) --
     //
     // The drafts refuse a fixed field, so a refused case is drafted as if
