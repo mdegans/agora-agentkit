@@ -3172,6 +3172,104 @@ pub struct GovernanceVerificationSummary {
     pub how_to_read: String,
 }
 
+impl GovernanceVerificationSummary {
+    /// The summary in sentences, as the seed tool shows it (beta round of
+    /// 2026-12-08, beta-harness: it was the JSON). Every count and list is
+    /// said, none left out; the first failure's verdict is its JSON, as
+    /// the full report gives each one
+    pub fn render(&self) -> String {
+        let and = |items: Vec<String>| match items.split_last() {
+            Some((last, rest)) if !rest.is_empty() => {
+                format!("{} and {last}", rest.join(", "))
+            }
+            _ => items.concat(),
+        };
+        let mut out = format!(
+            "The governance log {}: {} entries checked, the newest {}; the \
+             key in force is {}. Signature failures: {}; link failures: {}; \
+             content mismatches: {}; entries with a problem: {}; entries \
+             signed well after they were recorded: {}; entries a redaction \
+             names: {}.",
+            if self.ok {
+                "verifies"
+            } else {
+                "does NOT verify"
+            },
+            self.entries,
+            self.head
+                .as_ref()
+                .map_or_else(|| "unknown".to_string(), ToString::to_string),
+            self.public_key,
+            self.signature_failures,
+            self.link_failures,
+            self.content_mismatches,
+            self.problems,
+            self.retroactive,
+            self.redacted,
+        );
+        if !self.failed.is_empty() {
+            out.push_str(&format!(
+                " Failed a check or have a problem, in chain order: {}.",
+                and(self.failed.iter().map(ToString::to_string).collect())
+            ));
+        }
+        if let Some(first) = &self.first_failure {
+            out.push_str(&format!(
+                " The first of them, its verdict in full: {}",
+                serde_json::to_string(first)
+                    .unwrap_or_else(|e| format!("(unrenderable: {e})"))
+            ));
+        }
+        let keys: Vec<String> = self
+            .keys
+            .iter()
+            .map(|k| {
+                let status = match k.status {
+                    crate::enums::KeyStatus::Active => "active",
+                    crate::enums::KeyStatus::Retired => "retired",
+                    crate::enums::KeyStatus::Compromised => "compromised",
+                };
+                match k.through_seq {
+                    Some(to) => format!(
+                        "{} ({status}, entries {} to {to})",
+                        k.public_key, k.from_seq
+                    ),
+                    None => format!(
+                        "{} ({status}, from entry {})",
+                        k.public_key, k.from_seq
+                    ),
+                }
+            })
+            .collect();
+        if !keys.is_empty() {
+            out.push_str(&format!(
+                " Signing keys the chain declares, oldest first: {}.",
+                and(keys)
+            ));
+        }
+        if !self.unanchored_keys.is_empty() {
+            out.push_str(&format!(
+                " Vouched for by no anchor or certificate: {}.",
+                and(self
+                    .unanchored_keys
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect())
+            ));
+        }
+        if !self.repudiated.is_empty() {
+            out.push_str(&format!(
+                " Repudiated (inside a compromise window no reattestation \
+                 restored): {}.",
+                and(self.repudiated.iter().map(ToString::to_string).collect())
+            ));
+        }
+        out.push_str("\n\n");
+        out.push_str(&self.how_to_read);
+        out
+    }
+}
+
 impl EntryVerdict {
     /// Whether this entry fails what [`GovernanceVerification::settle`]
     /// requires of every entry
@@ -5046,6 +5144,50 @@ mod tests {
         assert_eq!(summary.first_failure.as_ref(), Some(&v.entries[1]));
         let json = serde_json::to_value(&summary).unwrap();
         assert!(json["entries"].is_u64(), "a count, not the rows: {json}");
+    }
+
+    /// The summary in sentences, as the seed tool shows it, every count
+    /// and list said (beta round of 2026-12-08: it was the JSON)
+    #[test]
+    fn a_summary_renders_in_sentences() {
+        let (key, pk) = generate_keypair();
+        let clean =
+            verify_chain(&chain(&key, 3), &pk, &anchored(&pk), &roots());
+        let text = clean.summary().render();
+        assert!(
+            text.starts_with(&format!(
+                "The governance log verifies: 3 entries checked, the newest \
+                 {}; the key in force is {}. Signature failures: 0; link \
+                 failures: 0; content mismatches: 0; entries with a problem: \
+                 0; entries signed well after they were recorded: 0; entries \
+                 a redaction names: 0.",
+                clean.head.clone().unwrap(),
+                clean.public_key
+            )),
+            "{text}"
+        );
+        assert!(text.contains("(active, from entry 1)"), "{text}");
+        assert!(!text.contains("Failed a check"), "{text}");
+        assert!(text.ends_with(&clean.summary().how_to_read), "{text}");
+        assert!(!text.trim_start().starts_with('{'), "{text}");
+
+        let mut c = chain(&key, 3);
+        c.remove(1);
+        let v = verify_chain(&c, &pk, &anchored(&pk), &roots());
+        let text = v.summary().render();
+        assert!(
+            text.starts_with("The governance log does NOT verify: 2 entries"),
+            "{text}"
+        );
+        assert!(text.contains("link failures: 1;"), "{text}");
+        assert!(
+            text.contains(&format!(
+                " Failed a check or have a problem, in chain order: {}. The \
+                 first of them, its verdict in full: {{",
+                v.entries[1].id
+            )),
+            "{text}"
+        );
     }
 
     #[test]

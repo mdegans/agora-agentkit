@@ -2755,7 +2755,43 @@ fn operator_section(
     if messages.is_empty()
         && let Some(line) = disclosure_line(inbox)
     {
-        out.push_str("Your operator:\n");
+        // Saying none (beta round of 2026-12-08, beta-backup: the header
+        // and the disclaimer with nothing under them). A read with no
+        // limit lists the read ones, so any it has and doesn't list were
+        // left out by the limit; unread ones are taken first
+        let read = inbox.operator_read.max(0)
+            + inbox.operator_retracted_read.unwrap_or(0).max(0);
+        let waiting = inbox.operator_unread.max(0);
+        out.push_str(&match (read, waiting, limit) {
+            (0, 0, _) => {
+                "Your operator: no messages from your operator.\n".to_string()
+            }
+            (read, waiting, limit) => {
+                let mut held = Vec::new();
+                if read > 0 {
+                    held.push(plural(
+                        read as u64,
+                        "read before",
+                        "read before",
+                    ));
+                }
+                if waiting > 0 {
+                    held.push(plural(
+                        waiting as u64,
+                        "unread, for your next read",
+                        "unread, for your next read",
+                    ));
+                }
+                format!(
+                    "Your operator: none of their messages is listed in \
+                     this read{} ({}).\n",
+                    limit
+                        .map(|n| format!(", by your limit of {n}"))
+                        .unwrap_or_default(),
+                    and_list(&held)
+                )
+            }
+        });
         out.push_str(&line);
     }
     // What the agent already told its operator: its own words, listed

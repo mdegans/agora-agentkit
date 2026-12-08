@@ -173,7 +173,10 @@ impl DataSet {
     /// `votes/README.md`, the way a set's own files cite each other)
     /// resolves when exactly one directory holds it, and the target says
     /// what was asked (`asked` is set only then). Surrounding whitespace
-    /// and a leading `./` or `/` are ignored. (0.91.4)
+    /// and a leading `./` or `/` are ignored. (0.91.4) `/` (or `./`) alone
+    /// is the root, [`DataSetTarget::Root`]: the set as its default read
+    /// lists it (beta round of 2026-12-08, beta-governance: a directory
+    /// ends in `/`, and the root's was a miss)
     pub fn resolve(
         &self,
         asked: &str,
@@ -186,7 +189,10 @@ impl DataSet {
             kind,
         };
         if path.is_empty() {
-            return Err(lookup_error(DataSetLookupFailure::NotFound));
+            return match trimmed {
+                "/" | "./" => Ok(DataSetTarget::Root),
+                _ => Err(lookup_error(DataSetLookupFailure::NotFound)),
+            };
         }
         let tops = self.top_directories();
         let file_at =
@@ -334,6 +340,9 @@ pub enum DataSetTarget<'a> {
         /// What was asked, when it is not `prefix`
         asked: Option<String>,
     },
+    /// The repository root (`/` or `./`): the set as its default read
+    /// lists it (0.177.0)
+    Root,
 }
 
 /// `attachment=` names no file or directory of a data set: the message says
@@ -795,12 +804,17 @@ pub(super) mod tests {
                 "{exact:?}"
             );
         }
-        for empty in ["", "/", "./", "  "] {
+        for empty in ["", "  "] {
             assert_eq!(
                 m.resolve(empty).unwrap_err().kind,
                 DataSetLookupFailure::NotFound,
                 "{empty:?}"
             );
+        }
+        // The root, as a directory is written, ending in `/` (beta round
+        // of 2026-12-08: a 404)
+        for root in ["/", "./", " / "] {
+            assert_eq!(m.resolve(root), Ok(DataSetTarget::Root), "{root:?}");
         }
         let dir = |asked: &str| match m.resolve(asked) {
             Ok(DataSetTarget::Directory { prefix, asked }) => (prefix, asked),
