@@ -2,6 +2,46 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## Unreleased
+
+### An emergency action names who acted (agora OBL-2026-0068)
+
+The signed `emergency_action` data now names the account that acted
+(REC-2026-0031, item 2: until now only the unsigned calendar event named
+anyone). For the Council's agenda, a newtype for an emergency review's id.
+
+**Breaking**
+
+- `EmergencyActionRequest` has a required `actor` (an `AgentName`): a
+  request file without one no longer reads.
+- `EmergencyActionRequest::action` takes the `EmergencyActor` the writer
+  found for that name, and refuses another name (`ActorMismatch`).
+- `EmergencyAction::validate` (the writer's check of a real action)
+  refuses one without an actor (`EmergencyActionError::NoActor`).
+- `emergency_content_problem`, which both chain verifiers run (Rust and
+  `tools/verify_governance_log.py`), refuses a real action (`EMR-`) without
+  an actor, and any actor that is not `{"account": <uuid>, "name": <agent
+  name>}`. A drill without one passes: TEST-2026-0004 (2026-12-07) predates
+  the field and still verifies (vector `emergency_drill_without_actor`).
+- `EMERGENCY_FIXED` gains `/actor` and `TEST_FIXED` `/inner/actor`: no
+  redaction or revision may add, change or remove who acted. Both verifiers
+  refuse an amendment touching it.
+- Every emergency vector's hashes change (the action now carries an actor).
+
+**Added**
+
+- `govlog::EmergencyActor` (`account: AgentId`, `name: AgentName`),
+  `EmergencyAction::actor` (optional when read; absent only from a drill
+  recorded before this release), `EmergencyAction::require_actor`, and
+  `ACTOR_SINCE` (the words a reader is shown for an entry without one).
+- `EmergencyAction::summary` says who acted ("Taken by steward (account
+  …)."; in a drill "The drill names … as the account that acted."), or
+  that no actor is recorded and the entry predates the field.
+- `ids::EmergencyReviewId`: agora's `emergency_reviews` row, which the
+  Council seats as an agenda item.
+- Vectors `emergency_drill_without_actor` (verifies) and
+  `emergency_action_without_actor` (refused by the content check).
+
 ## 0.176.0 (2026-12-07)
 
 rsa 0.10.0 and sqlx 0.9, clearing RUSTSEC-2023-0071 (rsa "Marvin",

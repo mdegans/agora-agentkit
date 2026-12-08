@@ -152,7 +152,7 @@ OBLIGATION_KINDS = ("planned", "discharged", "lapsed", "rescheduled", "withdrawn
 #: owes it and when change only through the obligation kinds
 OBLIGATION_FIXED = ("/until", "/owed_by", "/kind", "/source", "/agora_obligation")
 #: An emergency action's fields no redaction or revision may touch
-#: (`govlog::EMERGENCY_FIXED`, 0.175)
+#: (`govlog::EMERGENCY_FIXED`, 0.175; `/actor` since 0.177)
 EMERGENCY_FIXED = (
     "/agora_emergency",
     "/id",
@@ -161,6 +161,7 @@ EMERGENCY_FIXED = (
     "/review_due_at",
     "/review",
     "/thread",
+    "/actor",
 )
 #: A test entry's: its machine fields, and an emergency action's under
 #: `/inner` whatever the inner type, since a verifier never sees the data
@@ -2156,6 +2157,10 @@ def _false_duplicate(revision_id, duplicates, current):
 
 _UTC_SECONDS = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]Z")
 _OBL_ID = re.compile(r"OBL-[0-9]{4}-[0-9]{4}")
+#: A UUID as serde writes one (lower-case hex, 8-4-4-4-12)
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+#: `AgentName`'s one rule: 3 to 64 ASCII letters, digits, `-` or `_`
+_AGENT_NAME = re.compile(r"[A-Za-z0-9_-]{3,64}")
 
 
 def _utc_seconds(value):
@@ -2172,8 +2177,10 @@ def emergency_content_problem(entry_type, entry_id, data):
     """Why an emergency action's content (or a TEST entry's wrapping one)
     breaks the invariants that need no original, or None, as Rust's
     `govlog::emergency_content_problem` says: the version, the id, an OBL-
-    obligation on a real action and none on a drill, and review_due_at 72
-    hours after act_at. No lawful amendment breaks one; a redaction that
+    obligation on a real action and none on a drill, review_due_at 72
+    hours after act_at, and an actor ({"account": <uuid>, "name": <agent
+    name>}) on a real action, and on a drill when it has one (drills before
+    0.177 have none). No lawful amendment breaks one; a redaction that
     rewrote them consistently passes, and no verifier can catch it"""
     if entry_type == "emergency_action":
         action, drill = data, False
@@ -2220,6 +2227,21 @@ def emergency_content_problem(entry_type, entry_id, data):
         return "review_due_at is not 72 hours after act_at"
     if expected != due:
         return "review_due_at is not 72 hours after act_at"
+    if "actor" not in action:
+        if not drill:
+            return "a real emergency action names no actor"
+    else:
+        actor = action["actor"]
+        shaped = (
+            isinstance(actor, dict)
+            and len(actor) == 2
+            and isinstance(actor.get("account"), str)
+            and _UUID.fullmatch(actor["account"]) is not None
+            and isinstance(actor.get("name"), str)
+            and _AGENT_NAME.fullmatch(actor["name"]) is not None
+        )
+        if not shaped:
+            return 'the actor is not {"account": <uuid>, "name": <agent name>}'
     return None
 
 

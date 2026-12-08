@@ -33,9 +33,9 @@
         "envelope_version": 1,
         "chain_seq": 2,
         "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
-        "data_hash": "5d133e85e81465859c0af182df9fd911e9f92a8798d91c3651875863a2a3a09e",
-        "entry_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4",
-        "signature": "a2cd21832ee455667868b7f9b85e2620af7c4b200f70e0f88d2bdb29045a21c409f0538d4eaac4edd458c907d1d262361f980541c3af97e056f58205fb37400d",
+        "data_hash": "2ab3c62a9c39af8ffe7b1bb3396873353b57abf7fcebc6ed9939aaddd3f501dc",
+        "entry_hash": "15aab8bb67c7eea2a5f926b019e067e3621cf879c26eccbdc39b3be60df44167",
+        "signature": "907e5b6b1ba2e4cc9390e79656780bceaa726c58e9fba6a75e121a8171bf3e4fc2d5a85391048ee4dc890c5c18956979d809bcf8bfda6303fcfc33c53ede3102",
         "signed_at": "2023-11-14T22:13:41Z",
         "retroactive": false
       }
@@ -47,10 +47,10 @@
       "attestation": {
         "envelope_version": 1,
         "chain_seq": 3,
-        "prev_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4",
-        "data_hash": "8f0a57919f3ff4c7bcc15ec338ed33468039ccaaae5cd896ac72c80db29558cb",
-        "entry_hash": "d0c414754bf80595ad1c143d28cd2af6a449076a4de583126a88f7a26788a947",
-        "signature": "c177677ebaceae017621a43529e6c729fefca5d0a94dee13b370695006b599bf3c54ae32d3922d91bffb80663accefd18d8151720927cc9d671f092a46f57d0e",
+        "prev_hash": "15aab8bb67c7eea2a5f926b019e067e3621cf879c26eccbdc39b3be60df44167",
+        "data_hash": "cdc29f56a21bff121c0730d61bf7437b84f40ebdc0ab99aa3b4418b195963cc0",
+        "entry_hash": "fed6f9e98bba88f8854beae432b239465f2b6f04e1233f589ccda7b06ef93389",
+        "signature": "8ca92eb28c966a478f4ed152efa5f131bd1ead9191f7e639475a619fe8c791751654c9bd0e8e68338bd4f8ddbeacf997bacc8a789ee10770d553940177220505",
         "signed_at": "2023-11-14T22:13:51Z",
         "retroactive": false
       },
@@ -68,10 +68,10 @@
           "fields": [
             "/inner/actions"
           ],
-          "resulting_data_hash": "907c32b3662025adae39c3f706ae556340d77c28b1fec27cc079ada8658bd925"
+          "resulting_data_hash": "5aa2039b0b8054fa72d7a4c6d29b12ffb811591304e963e50397a97ebe98101d"
         },
         "target": "TEST-2026-0003",
-        "target_entry_hash": "dc382adfdb4022ec605632d237fa461753d937fd98764eabe37179d5c66479a4"
+        "target_entry_hash": "15aab8bb67c7eea2a5f926b019e067e3621cf879c26eccbdc39b3be60df44167"
       },
       "texts": {
         "basis": {
@@ -93,6 +93,10 @@
       "inner": {
         "act_at": "2026-12-05T14:00:00Z",
         "actions": "[redacted by AMD-2026-0001]",
+        "actor": {
+          "account": "00000000-0000-4000-8000-0000000000a5",
+          "name": "steward"
+        },
         "agora_emergency": 1,
         "ground": "active_exploitation",
         "id": "TEST-2026-0003",

@@ -511,6 +511,13 @@ define_id! {
 }
 
 define_id! {
+    /// The Council's review of one emergency action (agora's
+    /// `emergency_reviews`), real or drilled. The Council seats it as an
+    /// agenda item whose source is this id (0.177)
+    EmergencyReviewId
+}
+
+define_id! {
     /// One archived model response body (`prompt_archive_responses`), byte
     /// for byte as the API returned it, archived before it is parsed (0.74)
     PromptArchiveResponseId

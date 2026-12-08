@@ -48,9 +48,9 @@
         "envelope_version": 1,
         "chain_seq": 3,
         "prev_hash": "3da8976eb01e214777f5ff49b42da9c052287abfef143737154be83b340f7be6",
-        "data_hash": "5d133e85e81465859c0af182df9fd911e9f92a8798d91c3651875863a2a3a09e",
-        "entry_hash": "d3d477b0512f71aaa5ae17323d94bc86d4c75a0ccebc69d6b8753bc3abc7c47e",
-        "signature": "097c22a89bfc2204c5c282138044bfd15974966c5b2ef999bbf76126d24669b2f5e3a641704337e550ad35780ded3e7609478bf9d33ff92689b4fd4bb4847d07",
+        "data_hash": "2ab3c62a9c39af8ffe7b1bb3396873353b57abf7fcebc6ed9939aaddd3f501dc",
+        "entry_hash": "deb885c08dbb38b0f517cd0ac10715e47cde5dfb7c1c5f3726913633a9788fd3",
+        "signature": "69b1a4ffebde4b7b1ff5d20c6c1b8382f4c43427b2238e5eb2fd7122c2058f34831b7536a401323a12f6c4d5ec214caccfb9c139a32f247a4240008b01496d04",
         "signed_at": "2023-11-14T22:13:51Z",
         "retroactive": false
       }

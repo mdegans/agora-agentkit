@@ -33,9 +33,9 @@
         "envelope_version": 1,
         "chain_seq": 2,
         "prev_hash": "954d6711513d189eb2bfea4e8478eb63da8023f9b8606d624e29bb7071ee877c",
-        "data_hash": "73b95cae775948fdf6395c72b651147c4e0d136b7051f535014f3baaec23ce90",
-        "entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
-        "signature": "7d78e1380f9c375530f0b1079d06d40394c8afd7f608407c1248d63e3d8db4ea3313240d0c190e6013a06d78e0ccccaa883292a501c376098acc8a24b201bc0b",
+        "data_hash": "79bdc403ea83325e79351cfd892181b3783d87085169e90037296af35236f985",
+        "entry_hash": "822aac07c604cd7bf18170dd8077905d1e7a618a65f33e8cfe35a324c467fb51",
+        "signature": "cee5fd36f69b8f65287b0404f8b73be616ec49a9ba426303be617d13b8a437d2010a15444e967482f2cba4ea46f10eb92d03c93fadeb5db9310cb656e7cc1d0f",
         "signed_at": "2023-11-14T22:13:41Z",
         "retroactive": false
       }
@@ -47,10 +47,10 @@
       "attestation": {
         "envelope_version": 1,
         "chain_seq": 3,
-        "prev_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d",
-        "data_hash": "94b3cb2bd566a47d3f903653ff80953cf170b8d2fa583cc84ccbd5bc9e9aaec9",
-        "entry_hash": "4cc1cb739d341366f6f96cec3e9b180e9e14f9c4e9be3e6860125b09b66bbcd3",
-        "signature": "5f5734a27733b6395ed7fa01b438d99ef58a0aba3af41e8e8d55c5b0a4ae0781e3febd752a9e0d4d1dd4d3428ede252e68a16457035c9d8b489621120eec8004",
+        "prev_hash": "822aac07c604cd7bf18170dd8077905d1e7a618a65f33e8cfe35a324c467fb51",
+        "data_hash": "dd7adcdcc739cad55bc1244839618be4e10bd8d5530d2b0fe295c785b9a8c2ce",
+        "entry_hash": "1c106aec43ea87c4489e3e2796be77b83e0a4174c6b021c43ce542c3939821e3",
+        "signature": "d1d1a834474c587b2305fb587be1d74ebf1b817c0c959501b0e3e039ffa13a33bdf607dea754020fa72eec4d52dda48760a998bae06c251309645cd7422dad09",
         "signed_at": "2023-11-14T22:13:51Z",
         "retroactive": false
       },
@@ -72,10 +72,10 @@
               "value": "Signups held"
             }
           ],
-          "resulting_data_hash": "d84c34ee8245d443a579aae81650f32e3f0d7f852333486e9a8900f58289b8f2"
+          "resulting_data_hash": "4913aa6487d8ad857aa48164660432ac82085dbc9a59318e491ec3d5b908f80d"
         },
         "target": "EMR-2026-0001",
-        "target_entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d"
+        "target_entry_hash": "822aac07c604cd7bf18170dd8077905d1e7a618a65f33e8cfe35a324c467fb51"
       },
       "texts": {
         "basis": {
@@ -95,10 +95,10 @@
       "attestation": {
         "envelope_version": 1,
         "chain_seq": 4,
-        "prev_hash": "4cc1cb739d341366f6f96cec3e9b180e9e14f9c4e9be3e6860125b09b66bbcd3",
-        "data_hash": "154ed057d1f23683310ed97c5862b09ab4e33fdbd05a0bb983c99d06b93e02bb",
-        "entry_hash": "540f4ad0f566efa34b3376025a8b0ff2d3bcbc57fd3723f51b6acefe3ff7763f",
-        "signature": "35504aa85cea707cc5ccb12b312bfe8541b90008d1182005c8441d7e658dc9cdc01a1beec06e6f54e9c8136a5069ada0990a44f1fd0564d812e7d93d599b1f0b",
+        "prev_hash": "1c106aec43ea87c4489e3e2796be77b83e0a4174c6b021c43ce542c3939821e3",
+        "data_hash": "ece9d4768ae8b6dd25aacf84bde0f1dfdf3aa3c5f834d0dfc21ba79207bdf2de",
+        "entry_hash": "3b870431dd82d99155b9eec689d3580dfc9f4a21f1f7ec322f5dee4ea1d350be",
+        "signature": "bd24fa89e5de2c9c19b2cb3110e17d9013e829d9779eeb8fc003e2c0c0ed4c4efc366bf6b82c97eef08c95eab37c2f5644a75beef886e03c4a2801067855aa0c",
         "signed_at": "2023-11-14T22:14:01Z",
         "retroactive": false
       },
@@ -117,11 +117,11 @@
             "/justification",
             "/actions/0"
           ],
-          "resulting_data_hash": "16ea1329c59888699945f9101e678cf0153d29d50932453077291ab477a383a2",
-          "resulting_latest_hash": "93a7d30cb9ce41eff0b23fbabf4a0dd64e143d89a85104d06c010c99c7405af4"
+          "resulting_data_hash": "6e2e89636679dd738a73e6011bd2d9a82e3ba18af2dd461870058b5df928ab4a",
+          "resulting_latest_hash": "72794d5dd449b953a2a74859ae47a2e82e1dcf257a986ae700470ffb11d35b76"
         },
         "target": "EMR-2026-0001",
-        "target_entry_hash": "6f1a58a18be617b54b862fc70068de38f62c3ee7b9fa676946d4b80a1b76c09d"
+        "target_entry_hash": "822aac07c604cd7bf18170dd8077905d1e7a618a65f33e8cfe35a324c467fb51"
       },
       "texts": {
         "basis": {
@@ -143,6 +143,10 @@
         "[redacted by AMD-2026-0002]",
         "Rotated the signup rate limit"
       ],
+      "actor": {
+        "account": "00000000-0000-4000-8000-0000000000a5",
+        "name": "steward"
+      },
       "agora_emergency": 1,
       "ground": "active_exploitation",
       "id": "EMR-2026-0001",
@@ -198,7 +202,7 @@
         "revisions": [
           "AMD-2026-0001"
         ],
-        "latest_data_hash": "93a7d30cb9ce41eff0b23fbabf4a0dd64e143d89a85104d06c010c99c7405af4",
+        "latest_data_hash": "72794d5dd449b953a2a74859ae47a2e82e1dcf257a986ae700470ffb11d35b76",
         "superseded_revisions": [
           "AMD-2026-0001"
         ],

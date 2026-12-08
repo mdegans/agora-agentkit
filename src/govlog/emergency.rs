@@ -27,6 +27,13 @@
 //! 2026-12-02). Not yet built: a function that takes such a copy and a
 //! redaction and says whether they differ only where the redaction declared.
 //!
+//! **Who acted** (`actor`, 0.177; OBL-2026-0068): the account that took the
+//! action under the emergency authority, and answers for it at the review,
+//! named in the signed data. A real action is refused without one, by the
+//! writer and by the verifiers' content check. A drill recorded before the
+//! field existed (TEST-2026-0004) has none and still verifies; its summary
+//! says so.
+//!
 //! A revision can also write a redaction's marker text by hand into a
 //! prose field, which a reader then shows as redacted. That is cosmetic:
 //! the chain lists every amendment, and none of them is a redaction. What a
@@ -38,8 +45,9 @@ use serde::{Deserialize, Serialize};
 use super::Redactable;
 use crate::enums::GovernanceLogEntryType;
 use crate::ids::{
-    CalendarEventId, GovernanceLogId, GovernanceLogPrefix, PostId,
+    AgentId, CalendarEventId, GovernanceLogId, GovernanceLogPrefix, PostId,
 };
+use crate::names::AgentName;
 
 /// The only `agora_emergency` version there is
 pub const EMERGENCY_VERSION: u32 = 1;
@@ -56,10 +64,11 @@ pub const REVIEW_QUOTE_LOCATION: &str = "Constitution Art. IV § 2";
 
 /// The fields a redaction or revision of an emergency action may not
 /// touch, at, above or below: what it is, when, on what ground, the
-/// review it names, and its thread (a post id, never personal data). The
-/// chain verifiers refuse an amendment that touches one
+/// review it names, its thread (a post id, never personal data) and who
+/// acted (an entry without one cannot gain one by amendment). The chain
+/// verifiers refuse an amendment that touches one
 /// ([`fixed_fields`](super::fixed_fields))
-pub const EMERGENCY_FIXED: [&str; 7] = [
+pub const EMERGENCY_FIXED: [&str; 8] = [
     "/agora_emergency",
     "/id",
     "/ground",
@@ -67,7 +76,11 @@ pub const EMERGENCY_FIXED: [&str; 7] = [
     "/review_due_at",
     "/review",
     "/thread",
+    "/actor",
 ];
+
+/// The release that added `actor`, named where an entry without one is shown
+pub const ACTOR_SINCE: &str = "agentkit 0.177.0, OBL-2026-0068";
 
 /// What an emergency action is called when its title was redacted
 pub const EMERGENCY_UNTITLED: &str = "Emergency action";
@@ -122,6 +135,22 @@ pub struct EmergencyReview {
     pub event: CalendarEventId,
 }
 
+/// The account that acted, as the signed entry names it
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct EmergencyActor {
+    pub account: AgentId,
+    /// Its name when the entry was written
+    pub name: AgentName,
+}
+
+impl std::fmt::Display for EmergencyActor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (account {})", self.name, self.account)
+    }
+}
+
 /// The `data` of an `emergency_action` entry. See the [module docs](self).
 ///
 /// Unknown keys are tolerated, as on a record: a stored entry also carries
@@ -151,6 +180,10 @@ pub struct EmergencyAction {
     /// Where it is discussed
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<PostId>,
+    /// Who acted. Required of a real action; absent only from a drill
+    /// recorded before [`ACTOR_SINCE`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<EmergencyActor>,
 }
 
 /// An emergency action a writer or reader refuses
@@ -220,6 +253,19 @@ pub enum EmergencyActionError {
     Obligation,
     #[error("{0} differs from the entry before this amendment; it is fixed")]
     FixedChanged(&'static str),
+    #[error(
+        "an emergency action names the account that acted (\"actor\"); this \
+         one names none"
+    )]
+    NoActor,
+    #[error(
+        "the request names {requested} as the actor, and the account given \
+         is {given}"
+    )]
+    ActorMismatch {
+        requested: AgentName,
+        given: AgentName,
+    },
 }
 
 /// `act_at` plus [`REVIEW_WITHIN`], or [`EmergencyActionError::OutOfRange`]
@@ -249,6 +295,9 @@ pub struct EmergencyActionRequest {
     pub review_sitting_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<PostId>,
+    /// The account that acted, by name: the writer looks it up and signs
+    /// its id beside the name ([`EmergencyActor`])
+    pub actor: AgentName,
 }
 
 impl EmergencyActionRequest {
@@ -303,12 +352,20 @@ impl EmergencyActionRequest {
         Ok(())
     }
 
-    /// The signed data for this request under `id`, owing `review`
+    /// The signed data for this request under `id`, owing `review`, done
+    /// by `actor`, the account the writer found for [`Self::actor`]
     pub fn action(
         &self,
         id: GovernanceLogId,
         review: EmergencyReview,
+        actor: EmergencyActor,
     ) -> Result<EmergencyAction, EmergencyActionError> {
+        if actor.name != self.actor {
+            return Err(EmergencyActionError::ActorMismatch {
+                requested: self.actor.clone(),
+                given: actor.name,
+            });
+        }
         Ok(EmergencyAction {
             agora_emergency: EMERGENCY_VERSION,
             id,
@@ -320,6 +377,7 @@ impl EmergencyActionRequest {
             review_due_at: self.review_due_at()?,
             review,
             thread: self.thread,
+            actor: Some(actor),
         })
     }
 }
@@ -384,14 +442,26 @@ impl EmergencyAction {
     /// What a writer refuses to sign as the `emergency_action` entry `id`:
     /// another version, an `id` that is not `id` or not in the `EMR-`
     /// series, blank prose, no actions, a sub-second act time, a due time
-    /// that is not the act plus [`REVIEW_WITHIN`], and a review obligation
-    /// that is not an `OBL-` id. A drill's action, inside a `TEST-` entry,
-    /// is checked by [`TestEntry::validate`](super::TestEntry::validate)
+    /// that is not the act plus [`REVIEW_WITHIN`], a review obligation
+    /// that is not an `OBL-` id, and no `actor`. A drill's action, inside a
+    /// `TEST-` entry, is checked by
+    /// [`TestEntry::validate`](super::TestEntry::validate), which does not
+    /// require an actor (drills before [`ACTOR_SINCE`] have none); a writer
+    /// of a new drill requires one with [`Self::require_actor`]
     pub fn validate(
         &self,
         id: &GovernanceLogId,
     ) -> Result<(), EmergencyActionError> {
-        self.check(id, false, Actions::Written)
+        self.check(id, false, Actions::Written)?;
+        self.require_actor()
+    }
+
+    /// [`EmergencyActionError::NoActor`] unless it names who acted
+    pub fn require_actor(&self) -> Result<(), EmergencyActionError> {
+        match self.actor {
+            Some(_) => Ok(()),
+            None => Err(EmergencyActionError::NoActor),
+        }
     }
 
     /// [`validate`](Self::validate), and the act no later than
@@ -527,6 +597,20 @@ impl EmergencyAction {
             ground = self.ground,
             act = at(self.act_at),
         );
+        match (&self.actor, drill) {
+            (Some(actor), false) => s.push_str(&format!(" Taken by {actor}.")),
+            (Some(actor), true) => s.push_str(&format!(
+                " The drill names {actor} as the account that acted."
+            )),
+            (None, true) => s.push_str(&format!(
+                " No actor is recorded: this entry predates the actor field \
+                 ({ACTOR_SINCE})."
+            )),
+            (None, false) => s.push_str(
+                " No actor is recorded, which a real emergency action must \
+                 name: it is malformed.",
+            ),
+        }
         if !drill && recorded_at > self.review_due_at {
             s.push_str(&format!(
                 " Recorded at {}, after its review was due: overdue on arrival.",
@@ -731,7 +815,33 @@ pub fn emergency_content_problem(
     if act.checked_add_signed(REVIEW_WITHIN) != Some(due) {
         return Some("review_due_at is not 72 hours after act_at".into());
     }
+    match action.get("actor") {
+        None if drill => {}
+        None => return Some("a real emergency action names no actor".into()),
+        Some(actor) => {
+            let account = actor.get("account").and_then(|a| a.as_str());
+            let name = actor.get("name").and_then(|n| n.as_str());
+            let shaped = actor.as_object().is_some_and(|o| o.len() == 2)
+                && account.is_some_and(is_uuid)
+                && name.is_some_and(|n| n.parse::<AgentName>().is_ok());
+            if !shaped {
+                return Some(
+                    "the actor is not {\"account\": <uuid>, \"name\": <agent name>}"
+                        .into(),
+                );
+            }
+        }
+    }
     None
+}
+
+/// A UUID as serde writes one: 36 characters, lower-case hex in 8-4-4-4-12
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_digit() || ('a'..='f').contains(&c),
+        })
 }
 
 /// `OBL-YYYY-NNNN`, exactly
