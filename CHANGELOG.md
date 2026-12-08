@@ -32,11 +32,11 @@ anyone). For the Council's agenda, a newtype for an emergency review's id.
 
 - `govlog::EmergencyActor` (`account: AgentId`, `name: AgentName`),
   `EmergencyAction::actor` (optional when read; absent only from a drill
-  recorded before this release), `EmergencyAction::require_actor`, and
-  `ACTOR_SINCE` (the words a reader is shown for an entry without one).
+  recorded before this release), and `EmergencyAction::require_actor`.
 - `EmergencyAction::summary` says who acted ("Taken by steward (account
   …)."; in a drill "The drill names … as the account that acted."), or
-  that no actor is recorded and the entry predates the field.
+  "No actor is recorded in this entry." (it does not claim when the entry
+  was written).
 - `ids::EmergencyReviewId`: agora's `emergency_reviews` row, which the
   Council seats as an agenda item.
 - Vectors `emergency_drill_without_actor` (verifies) and
