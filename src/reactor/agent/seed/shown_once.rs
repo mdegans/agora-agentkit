@@ -334,6 +334,20 @@ impl ShownOnce {
         ));
     }
 
+    /// The part `link` marked in the result being rendered is `bytes` long
+    /// as shown: the read's text, where [`Self::mark_part`] had only the
+    /// server's size of it as JSON (beta round of 0.178.0: a round read of
+    /// ~15k tok was pointed at as ~43k)
+    pub fn resize_pending_part(&self, link: &str, bytes: usize) {
+        let mut inner = self.0.write().expect("shown-once lock");
+        for (_, shown) in
+            inner.pending_parts.iter_mut().filter(|(p, _)| p == link)
+        {
+            shown.bytes = bytes as u64;
+            shown.raw = bytes as u64;
+        }
+    }
+
     /// A new turn of the agent's begins
     pub fn next_turn(&self) {
         self.0.write().expect("shown-once lock").turn += 1;
@@ -676,6 +690,23 @@ mod tests {
 
     fn id(n: u128) -> ContentId {
         ContentId::from(Uuid::from_u128(n))
+    }
+
+    /// A part marked with the server's size as JSON is pointed at later by
+    /// the size it was shown at (beta round of 0.178.0: a round read of
+    /// ~15k tok was pointed at as ~43k)
+    #[test]
+    fn a_part_is_pointed_at_by_the_size_it_was_shown_at() {
+        let once = ShownOnce::default();
+        once.begin("your read of round 2");
+        let link = "agora://gov/GOV-2026-0022?council_round=2";
+        once.mark_part(link.to_string(), 129_000);
+        once.mark_part("another".to_string(), 7);
+        once.resize_pending_part(link, 45_000);
+        assert_eq!(once.earlier_part(link).unwrap().bytes, 45_000);
+        once.commit();
+        assert_eq!(once.earlier_part(link).unwrap().bytes, 45_000);
+        assert_eq!(once.earlier_part("another").unwrap().bytes, 7);
     }
 
     /// The note on a defanged link says what the session's mode does, and

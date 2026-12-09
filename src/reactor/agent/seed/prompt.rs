@@ -6652,13 +6652,14 @@ impl GovernanceEntry<'_> {
             {
                 out.push_str(&if same_version {
                 format!(
-                    "The other rounds' reads, each about its round alone now \
-                     the rest of the record is in your context: {others}\n"
+                    "The other rounds' reads as JSON, each about its round \
+                     alone now the rest of the record is in your context \
+                     ({AS_TEXT}): {others}\n"
                 )
             } else {
                 format!(
-                    "The other rounds' reads, as served (a read leaves out \
-                     what's already in your context): {others}\n"
+                    "The other rounds' reads as JSON, as served (a read leaves \
+                     out what's already in your context; {AS_TEXT}): {others}\n"
                 )
             });
             }
@@ -6692,11 +6693,13 @@ impl GovernanceEntry<'_> {
             };
             // A part whose record carries a summary not yet shown shows it
             // there: no word here that it is not repeated (betas of 0.113.0)
+            // A test sitting's decision, and its summary, are under `inner`
+            // (beta round of 0.178.0: a round read said the summary was in
+            // the context, then printed it whole)
             let carried = entry
                 .data
                 .as_ref()
-                .and_then(|d| d.pointer("/summary/text"))
-                .and_then(|t| t.as_str())
+                .and_then(|d| record_summary_text(entry.entry_type, d))
                 .is_some_and(|t| {
                     once.earlier_summary(&entry.id, Some(t)).is_none()
                 });
@@ -6781,8 +6784,8 @@ impl GovernanceEntry<'_> {
             let mut sizes = round_reads(entry, cues, None, false)
             .map(|r| {
                 format!(
-                    " Their sizes as served, before a read leaves out what's \
-                     already in your context: {r}{whole}."
+                    " Their sizes as JSON, as served, before a read leaves out \
+                     what's already in your context ({AS_TEXT}): {r}{whole}."
                 )
             })
             .unwrap_or_default();
@@ -6800,7 +6803,7 @@ impl GovernanceEntry<'_> {
                     };
                     sizes.push_str(&format!(
                         " {read} reads the determination, each seat's answer \
-                     and reason, {}.",
+                     and reason, {} as JSON.",
                         about_tokens(bytes)
                     ));
                 }
@@ -6951,12 +6954,17 @@ impl GovernanceEntry<'_> {
             out.push_str(&format!("\n### Attachment: {name}\n\n{content}\n"));
         } else if let Some(data) = &entry.data {
             out.push_str("\n### Record\n\n");
-            // The signed summary was served above; once is enough
+            // The signed summary was served above; once is enough. A test
+            // sitting's is its decision's, under `inner`, served labelled
             let in_record =
-                data.pointer("/summary/text").and_then(|t| t.as_str());
+                record_summary_text(entry.entry_type, data).map(str::to_string);
             let above = !part
                 && entry.summary_authorship.is_some()
-                && in_record == entry.summary.as_deref();
+                && in_record.as_deref() == entry.summary.as_deref();
+            let summary_at = match entry.entry_type {
+                crate::enums::GovernanceLogEntryType::Test => "/inner/summary",
+                _ => "/summary",
+            };
             let mut data = data.clone();
             // A round read gives the determination in a line, above; the
             // determination's read has no rounds to show
@@ -6979,17 +6987,20 @@ impl GovernanceEntry<'_> {
             }
             // The record's copy of its summary, shown once by its paragraphs
             // like the header's, on every read (second iteration of 0.113.0)
-            if above {
-                data["summary"]["text"] = "(the summary above)".into();
-            } else if let Some(t) = in_record {
+            let text_at = data
+                .pointer_mut(summary_at)
+                .and_then(serde_json::Value::as_object_mut);
+            if above && let Some(summary) = text_at {
+                summary.insert("text".into(), "(the summary above)".into());
+            } else if let (Some(t), Some(summary)) = (in_record, text_at) {
                 let (text, printed) =
-                    summary_with_pointers(&once.summary_seen(&entry.id, t));
+                    summary_with_pointers(&once.summary_seen(&entry.id, &t));
                 once.mark_paragraphs(
                     entry.id.clone(),
                     entry.version_label(),
                     printed.iter().map(String::as_str),
                 );
-                data["summary"]["text"] = text.into();
+                summary.insert("text".into(), text.into());
             }
             // A summary the server builds from the record (a Steward's record's
             // is its body and attestations) was printed above: its fields are
@@ -7010,13 +7021,16 @@ impl GovernanceEntry<'_> {
             // had shown)
             let mut header_note = String::new();
             if part && let Some(obj) = data.as_object_mut() {
-                // The summary is shown once by its paragraphs, above
-                const PARTS: [&str; 5] = [
+                // The summary is shown once by its paragraphs, above. The
+                // witness note goes with the rounds that quote a witness,
+                // once in each read that shows one (`render_record`)
+                const PARTS: [&str; 6] = [
                     "rounds",
                     "attachments",
                     "inner",
                     "summary",
                     "steward_recusal",
+                    crate::govlog::testimony::WITNESS_NOTE_KEY,
                 ];
                 let header: serde_json::Map<String, serde_json::Value> = obj
                     .iter()
@@ -7705,8 +7719,57 @@ fn format_data_set_view(
     out
 }
 
+/// What a size the server gives of a record, as JSON, is to a read here,
+/// which shows the record as text: smaller (beta round of 0.178.0:
+/// GOV-2026-0022 was announced at ~120k tok and read at ~50k, a round at
+/// ~43k and read at ~15k). Said beside every such size an entry's read
+/// gives; [`RECORD_SIZE_NOTE`] says it of a listing's
+///
+/// [`RECORD_SIZE_NOTE`]: crate::responses::RECORD_SIZE_NOTE
+const AS_TEXT: &str = "read here as text, a record is smaller: on recent \
+     Council decisions about a third to a half of that";
+
 /// Heading level of a record's top-level fields: under `### Record`
 const RECORD_LEVEL: usize = 4;
+
+/// The text of the signed summary a record carries: a test sitting's
+/// decision's, under `inner`
+fn record_summary_text(
+    entry_type: crate::enums::GovernanceLogEntryType,
+    data: &serde_json::Value,
+) -> Option<&str> {
+    crate::govlog::decision_data(entry_type, data)?
+        .pointer("/summary/text")?
+        .as_str()
+}
+
+/// Whether `value` holds a witness's words: an exchange's answer or a late
+/// message ([`testimony::WitnessAnswerView`])
+///
+/// [`testimony::WitnessAnswerView`]: crate::govlog::testimony::WitnessAnswerView
+fn quotes_a_witness(value: &serde_json::Value) -> bool {
+    use crate::govlog::testimony::WITNESS_ANSWERS_KEY;
+    use serde_json::Value;
+    match value {
+        Value::Object(obj) => obj.iter().any(|(k, v)| {
+            if k == WITNESS_ANSWERS_KEY {
+                v.as_array().is_some_and(|views| {
+                    views.iter().any(|view| {
+                        view.get("answer").is_some_and(|a| !a.is_null())
+                            || view
+                                .get("late")
+                                .and_then(Value::as_array)
+                                .is_some_and(|l| !l.is_empty())
+                    })
+                })
+            } else {
+                quotes_a_witness(v)
+            }
+        }),
+        Value::Array(items) => items.iter().any(quotes_a_witness),
+        _ => false,
+    }
+}
 
 /// A governance record's `data` as markdown, in [reading order](reading):
 /// headings for objects and for array items ("Round 2", "Lawyer — yes"),
@@ -7716,16 +7779,45 @@ const RECORD_LEVEL: usize = 4;
 /// KB of transcripts into 862 KB of tool result on 2026-08-29. So nesting
 /// is carried by headings, never by indentation, and prose goes out as the
 /// text it is rather than as a JSON string of escaped newlines.
+///
+/// The witness note (`testimony::WITNESS_NOTE`) is shown only where a
+/// witness's words are: a read of a round that quotes none leaves it out.
+/// The fields that describe the whole record (its format, its redaction
+/// salt) go last under a heading that says so, so they do not read as the
+/// last round's.
 pub(super) fn render_record(data: &serde_json::Value) -> String {
+    use crate::govlog::testimony::WITNESS_NOTE_KEY;
     let mut out = String::new();
     if reading::has_thinking(data) {
         out.push_str(&format!("*{}*\n\n", reading::THINKING_NOTE));
     }
-    match data {
-        serde_json::Value::Object(obj) => {
-            record_object(&mut out, obj, RECORD_LEVEL)
+    let Some(obj) = data.as_object() else {
+        record_field(&mut out, "record", data, RECORD_LEVEL);
+        return out;
+    };
+    let quotes = quotes_a_witness(data);
+    let mut content = obj.clone();
+    let tail: Vec<(String, serde_json::Value)> = obj
+        .iter()
+        .filter(|(k, _)| reading::is_trailing_key(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    content.retain(|k, _| !reading::is_trailing_key(k));
+    if !quotes {
+        content.remove(WITNESS_NOTE_KEY);
+        if let Some(inner) =
+            content.get_mut("inner").and_then(|i| i.as_object_mut())
+        {
+            inner.remove(WITNESS_NOTE_KEY);
         }
-        other => record_field(&mut out, "record", other, RECORD_LEVEL),
+    }
+    record_object(&mut out, &content, RECORD_LEVEL);
+    if !tail.is_empty() {
+        let tail: serde_json::Map<_, _> = tail.into_iter().collect();
+        record_heading(&mut out, RECORD_LEVEL, reading::RECORD_TAIL_HEADING);
+        for (key, value) in reading::ordered(&tail) {
+            record_field(&mut out, key, value, RECORD_LEVEL + 1);
+        }
     }
     out
 }
@@ -7814,6 +7906,9 @@ fn record_trailing(
         }
         return;
     }
+    if let Some(text) = reading::marker_text(key, value) {
+        return record_heading(out, level, &text);
+    }
     let text = match value {
         Value::Array(items) if !items.is_empty() => items
             .iter()
@@ -7864,6 +7959,8 @@ fn record_field(
             record_object(out, obj, level + 1);
         }
         Value::Array(items) if items.iter().any(|v| v.is_object()) => {
+            // An item headed by its title does not say it again
+            let titled = reading::TITLED_ITEMS.contains(&key);
             for (i, item) in items.iter().enumerate() {
                 record_heading(
                     out,
@@ -7871,6 +7968,16 @@ fn record_field(
                     &reading::item_title(Some(key), i, item),
                 );
                 match item {
+                    Value::Object(obj)
+                        if titled
+                            && obj.get("title").is_some_and(|t| {
+                                t.as_str().is_some_and(|t| !t.is_empty())
+                            }) =>
+                    {
+                        let mut rest = obj.clone();
+                        rest.remove("title");
+                        record_object(out, &rest, level + 1)
+                    }
                     Value::Object(obj) => record_object(out, obj, level + 1),
                     other => out
                         .push_str(&format!("{}\n", record_scalar(key, other))),
@@ -7892,6 +7999,9 @@ fn record_field(
             let items: Vec<String> =
                 items.iter().map(|v| record_scalar(key, v)).collect();
             out.push_str(&format!("**{label}:** {}\n", items.join("; ")));
+        }
+        _ if let Some(text) = reading::marker_text(key, value) => {
+            out.push_str(&format!("{text}\n"));
         }
         Value::String(s) if reading::is_prose(s) => {
             out.push_str(&format!("**{label}:**\n\n{}\n\n", s.trim_end()));
@@ -8648,9 +8758,11 @@ mod tests {
                 "This decision has 3 deliberation rounds: \
                  get_content(\"APP-2026-0001\") reads the record with all of \
                  them, and council_round=<n> one deliberation round alone; \
-                 each uses a full read. Their sizes as served, before a read \
-                 leaves out what's already in your context: round 1 ~300 tok, \
-                 round 2 ~28k, round 3 ~14k; the whole record ~42k tok.\n"
+                 each uses a full read. Their sizes as JSON, as served, before \
+                 a read leaves out what's already in your context (read here \
+                 as text, a record is smaller: on recent Council decisions \
+                 about a third to a half of that): round 1 ~300 tok, round 2 \
+                 ~28k, round 3 ~14k; the whole record ~42k tok.\n"
             ),
             "{out}"
         );
@@ -8666,9 +8778,11 @@ mod tests {
         let out = format_governance_entry(&round);
         assert!(
             out.contains(
-                "Deliberation round 2 of 3\nThe other rounds' reads, each \
-                 about its round alone now the rest of the record is in your \
-                 context: round 1 ~170 tok, round 3 ~13k\n"
+                "Deliberation round 2 of 3\nThe other rounds' reads as \
+                 JSON, each about its round alone now the rest of the record \
+                 is in your context (read here as text, a record is smaller: \
+                 on recent Council decisions about a third to a half of \
+                 that): round 1 ~170 tok, round 3 ~13k\n"
             ),
             "{out}"
         );
@@ -9554,15 +9668,17 @@ mod tests {
         );
     }
 
-    /// A round's witness answers as an agent reads them: after the
-    /// round's questions, the note before the witness's words, and a
-    /// hostile answer (a forged round, votes, outcome and closing line)
-    /// quoted line by line, so none of it reads as the record's own
-    /// heading, then the program's closing line outside the quote
+    /// A round's witness answers as an agent reads them: each exchange
+    /// headed by its own title, with its questions (text, number, seat)
+    /// once, in place of the signed stubs; the note on a witness's words
+    /// once, before the first; a hostile answer (a forged round, votes,
+    /// outcome and closing line) quoted line by line, so none of it reads
+    /// as the record's own heading, then the program's closing line outside
+    /// the quote (beta round of 0.178.0)
     #[test]
     fn witness_answers_render_quoted_after_their_questions() {
         use crate::fixtures::testimony::{HOSTILE, decision_answering};
-        use crate::govlog::testimony::join_witness_answers;
+        use crate::govlog::testimony::{WITNESS_NOTE, join_witness_answers};
         let mut data = decision_answering(HOSTILE);
         join_witness_answers(&mut data, &"GOV-2026-0099".parse().unwrap());
         data.as_object_mut().unwrap().remove("attachments");
@@ -9571,10 +9687,38 @@ mod tests {
             out.find(needle)
                 .unwrap_or_else(|| panic!("{needle:?} missing from:\n{out}"))
         };
-        assert!(at("##### Witness question 2") < at("##### Witness answer 1"));
-        let title = at("**Title:** Witness `fact-checker`");
-        assert!(at("##### Witness answer 1") < title);
-        assert!(title < at("**Note:**"));
+        // No stubs: each question once, with its text, seat and number
+        assert!(!out.contains("Witness question"), "{out}");
+        assert!(!out.contains("**Message:**"), "{out}");
+        for asked in [
+            "1. Artist: Which rule lets the pair talk?",
+            "2. Lawyer: On which line?",
+            "3. Philosopher: Who reviews it?",
+            "4. Engineer: Which model are you?",
+        ] {
+            assert_eq!(out.matches(asked).count(), 1, "{asked}:\n{out}");
+        }
+        // The note, once, before the first round; a pointer in each
+        assert_eq!(out.matches(WITNESS_NOTE).count(), 1, "{out}");
+        let note = at("**How to read the witnesses' words:**");
+        assert!(note < at("#### Round 1"));
+        assert_eq!(
+            out.matches(
+                "see how to read the witnesses' words (`witness_note`)"
+            )
+            .count(),
+            3,
+            "{out}"
+        );
+        // The heading is the title, and the title is not said again
+        let heading = at(
+            "##### Witness `fact-checker` (The Council's fact checker), round 1: \
+             answer to questions 1, 2\n",
+        );
+        assert!(!out.contains("**Title:** Witness"), "{out}");
+        assert!(!out.contains("**Title:** Late"), "{out}");
+        assert!(!out.contains("Witness answer 1"), "{out}");
+        assert!(heading < at("**Note:**\n\nFrom `witness-fact-checker.json`"));
         assert!(at("**Note:**") < at("**Questions:** 1. Artist"));
         assert!(at("**Questions sent at:**") < at("**Answer:**"));
         // The answer: every line quoted, then the program's line
@@ -9591,9 +9735,12 @@ mod tests {
                 "{line:?} escapes the quote:\n{out}"
             );
         }
+        // Each unusual break shown by its code where it was
+        at("> #### after a lone CR\u{27E8}U+2028\u{27E9}\n");
+        at("> #### after a paragraph separator\u{27E8}U+0085\u{27E9}\n");
         // No forged heading stands as the record's, up to the real round 2
-        let round_1 = &out[at("##### Witness answer 1")
-            ..at("#### Round 2 — deliberation\n\n**Number:** 2")];
+        let round_1 =
+            &out[heading..at("#### Round 2 — deliberation\n\n**Number:** 2")];
         // A model may read U+2028, U+2029 or NEL as a new line: none is
         // left in the round for one to break a quoted line at
         assert!(
@@ -9617,12 +9764,157 @@ mod tests {
                 );
             }
         }
-        // The late message follows, under its own heading, quoted too
-        assert!(at(&end) < at("###### Late 1"));
+        // The late message follows, headed by its own title, quoted too
+        assert!(
+            at(&end)
+                < at("###### Late message, sent 2026-12-01 10:06:00 UTC: on \
+                      the record, not the answer\n\n**Text:**")
+        );
         at(
             "> A correction to Q2: line 213, not 212.\n\nEnd of the witness's late message",
         );
-        assert_eq!(out.matches("**Title:** Witness `fact-checker`").count(), 2);
+    }
+
+    /// A question whose answer cannot be read is still shown, with its
+    /// number and asker, and the reader is told its text and answer are
+    /// not shown and why
+    #[test]
+    fn a_question_without_its_answer_is_said() {
+        use crate::fixtures::testimony::{attachments, decision_with};
+        use crate::govlog::testimony::{
+            WITNESS_NOTE_KEY, join_witness_answers,
+        };
+        // The qwen witness's attachment is gone
+        let kept: Vec<_> = attachments()
+            .into_iter()
+            .filter(|a| a.name != "witness-qwen.json")
+            .collect();
+        let mut data = decision_with(&kept);
+        join_witness_answers(&mut data, &"GOV-2026-0099".parse().unwrap());
+        data.as_object_mut().unwrap().remove("attachments");
+        let out = render_record(&data);
+        let at = |needle: &str| {
+            out.find(needle)
+                .unwrap_or_else(|| panic!("{needle:?} missing from:\n{out}"))
+        };
+        let heading = at(
+            "##### Witness `qwen`: the answers to question 4 cannot be shown here\n",
+        );
+        assert!(at("#### Round 2") < heading);
+        assert!(
+            heading
+                < at("**Questions:** 4. Engineer: (text not shown: \
+                      `witness-qwen.json` could not be read)")
+        );
+        at("the record has no attachment by that name");
+        at("their text and answers are not shown");
+        // The other witness's words are still shown, with the note
+        assert!(data.get(WITNESS_NOTE_KEY).is_some());
+    }
+
+    /// A read of one round: the summary the header says is in the context
+    /// is pointed at in the record too, a test sitting's under `inner`; the
+    /// record's own format and salt come last under a heading that says
+    /// whose they are, in words; and the witness note comes with the round
+    /// that quotes a witness, and not with one that quotes none (beta round
+    /// of 0.178.0)
+    #[test]
+    fn a_round_read_of_a_test_sitting_repeats_nothing_and_says_whose_the_tail_is()
+     {
+        use crate::govlog::testimony::WITNESS_NOTE;
+        let once = ShownOnce::default();
+        once.begin("your read of TEST-2026-0099");
+        let mut summary = test_sitting_round(2);
+        summary.round = None;
+        summary.data = None;
+        summary.summary = Some(format!(
+            "**{}.**\n\n{}",
+            crate::govlog::TEST_LABEL,
+            TEST_SITTING_SUMMARY
+        ));
+        let first = format_governance_entry_once(&summary, &once);
+        assert!(first.contains("It heard two witnesses."), "{first}");
+        once.commit();
+
+        once.begin("your read of TEST-2026-0099?council_round=2");
+        let out = format_governance_entry_once(&test_sitting_round(2), &once);
+        once.commit();
+        let at = |needle: &str| {
+            out.find(needle)
+                .unwrap_or_else(|| panic!("{needle:?} missing from:\n{out}"))
+        };
+        at(
+            "(Its summary is in your context already: shown in your read of \
+            TEST-2026-0099",
+        );
+        assert!(!out.contains("It heard two witnesses."), "{out}");
+        assert!(
+            at("**Text:** (Its summary is in your context already")
+                > at("##### Summary")
+        );
+        // The test sitting's own fields, in words, before what it wraps
+        assert!(
+            at("**Recorded as (the type of the record it wraps):** \
+                council_decision")
+                < at("#### The record it wraps")
+        );
+        assert!(!out.contains("Inner type"), "{out}");
+        // The tail: whose, and in words
+        let tail = at("#### Of the whole record, not of any round or seat\n\n");
+        assert!(at("##### Summary") < tail);
+        assert!(tail < at("Record format: `agora_test`, version 1\n"));
+        assert!(tail < at("Redaction salt (`_blind`): `0f0f"));
+        assert!(!out.contains("Format agora_test"), "{out}");
+        // Round 2 quotes the witnesses: the note, once
+        assert_eq!(out.matches(WITNESS_NOTE).count(), 1, "{out}");
+
+        // Round 3 quotes no one: no note
+        once.begin("your read of TEST-2026-0099?council_round=3");
+        let out = format_governance_entry_once(&test_sitting_round(3), &once);
+        assert!(!out.contains(WITNESS_NOTE), "{out}");
+    }
+
+    const TEST_SITTING_SUMMARY: &str =
+        "The sitting approved the fact checker.\n\nIt heard two witnesses.";
+
+    /// A test sitting of the witness fixture, read as `council_round=n`:
+    /// the decision under `inner`, its answers joined, narrowed to the
+    /// round as the server narrows it
+    fn test_sitting_round(n: u64) -> GovernanceEntryResponse {
+        use crate::fixtures::testimony::{HOSTILE, decision_answering};
+        use crate::govlog::testimony::join_witness_answers;
+        let id: crate::ids::GovernanceLogId = "TEST-2026-0099".parse().unwrap();
+        let mut inner = decision_answering(HOSTILE);
+        inner["id"] = id.to_string().into();
+        inner["summary"] = serde_json::json!({
+            "text": TEST_SITTING_SUMMARY,
+            "written_by": "lawyer",
+            "accepted_by": ["artist"]
+        });
+        join_witness_answers(&mut inner, &id);
+        let inner_obj = inner.as_object_mut().unwrap();
+        inner_obj.remove("attachments");
+        let round = inner_obj["rounds"][n as usize - 1].clone();
+        inner_obj["rounds"] = serde_json::Value::Array(vec![round]);
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "entry_type": "test",
+            "title": "Witness toolset",
+            "created_at": "2026-12-01T12:00:00Z",
+            "standing": "in_force",
+            "total_rounds": 3,
+            "round": n,
+            "data": {
+                "agora_test": 1,
+                "title": "Witness toolset",
+                "description": "A test of the witness toolset.",
+                "post": "00000000-0000-4000-8000-000000000001",
+                "inner_type": "council_decision",
+                "inner": inner,
+                "_blind": "0f".repeat(32),
+            },
+        }))
+        .unwrap()
     }
 
     /// A record reads as markdown in reading order: headings for what it
@@ -9665,10 +9957,14 @@ mod tests {
         at("#### Constitutional refs: Art. IV § 2; Art. V");
         at("#### Proof signed at: 1700000000 (2023-11-14 22:13:20 UTC)");
         at("#### Ready: yes");
-        assert!(
-            at("#### Outcome:")
-                < at("#### Redaction salt (`_blind`): not content: `abab")
-        );
+        // The salt is the whole record's, under a heading that says so,
+        // in words: not a heading of its own that reads as the last
+        // field's (beta round of 0.178.0)
+        let tail = at("#### Of the whole record, not of any round or seat\n\n");
+        assert!(at("#### Outcome:") < tail);
+        assert!(tail < at("\nRedaction salt (`_blind`): `abab"));
+        at("needed only to verify the record, and not content\n");
+        assert!(!out.contains("#### Redaction salt"), "{out}");
         assert!(!out.contains('{'), "no JSON:\n{out}");
     }
 

@@ -6633,9 +6633,10 @@ async fn a_read_spends_nothing_on_what_was_not_asked() {
             "This decision has 3 deliberation rounds: \
              `agora://gov/GOV-2026-0006` reads the record with all of them, \
              and one round reads alone; each uses a full read, 2 left this \
-             session. Their sizes as served, before a read leaves out what's \
-             already in your context: \
-             `agora://gov/GOV-2026-0006?council_round=1` ~200 tok, "
+             session. Their sizes as JSON, as served, before a read leaves \
+             out what's already in your context (read here as text, a record \
+             is smaller: on recent Council decisions about a third to a half \
+             of that): `agora://gov/GOV-2026-0006?council_round=1` ~200 tok, "
         ),
         "{rendered}"
     );
