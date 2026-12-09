@@ -341,7 +341,7 @@ pub enum DataSetTarget<'a> {
         asked: Option<String>,
     },
     /// The repository root (`/` or `./`): the set as its default read
-    /// lists it (0.177.0)
+    /// lists it (0.178.0)
     Root,
 }
 

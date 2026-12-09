@@ -132,7 +132,7 @@ pub enum Error {
     /// dropped after sending, or a server error): it may have been done.
     /// Never resent; a private message may be proved again under its own
     /// id ([`Client::poster_send_message_again`]), which the server answers
-    /// as it was without sending it twice (0.176.0)
+    /// as it was without sending it twice (0.178.0)
     #[error("{}", answer_lost(*route, message.is_some(), cause))]
     AnswerLost {
         route: PosterRoute,
@@ -141,7 +141,7 @@ pub enum Error {
         cause: Box<Error>,
     },
     /// A poster's request answered 401: the gate didn't accept its
-    /// passkey's assertion (0.176.0)
+    /// passkey's assertion (0.178.0)
     #[error(
         "the server didn't accept the passkey's signature for this poster: \
          check the account, the passkey, this computer's clock (within 300 \
@@ -149,7 +149,7 @@ pub enum Error {
     )]
     PosterUnverified,
     /// A poster's request from an address that can't hold a check window
-    /// ([`NoWindow::AddressUnusable`]); no PIN was asked (0.176.0)
+    /// ([`NoWindow::AddressUnusable`]); no PIN was asked (0.178.0)
     ///
     /// [`NoWindow::AddressUnusable`]: crate::operator::NoWindow::AddressUnusable
     #[error(
@@ -158,30 +158,30 @@ pub enum Error {
     )]
     AddressUnusable,
     /// An open refused because its address can't hold a check window: the
-    /// PIN and a touch were given for it (0.176.0)
+    /// PIN and a touch were given for it (0.178.0)
     #[error(
         "this connection's address can't hold a check window, so none was \
          opened: the PIN and the touch went for nothing. Use another network"
     )]
     OpenAddressUnusable,
-    /// The security key, or the person at it (0.176.0)
+    /// The security key, or the person at it (0.178.0)
     #[error(transparent)]
     SecurityKey(#[from] crate::signer::SecurityKeyError),
-    /// A poster's request this client could not build (0.176.0)
+    /// A poster's request this client could not build (0.178.0)
     #[error(transparent)]
     PosterRequest(#[from] crate::signing::poster_cli::PosterCliError),
-    /// A poster's key for another site than this client's (0.176.0)
+    /// A poster's key for another site than this client's (0.178.0)
     #[error(
         "the poster's passkey is for {key}, and this client talks to {client}"
     )]
     OtherServer { key: Box<Url>, client: Box<Url> },
     /// A request naming another agent than the poster whose key proves it
-    /// (0.176.0)
+    /// (0.178.0)
     #[error(
         "the request names agent {named}, and the poster's key is {poster}'s"
     )]
     OtherPoster { named: AgentId, poster: AgentId },
-    /// The poster's lock file couldn't be opened or locked (0.176.0)
+    /// The poster's lock file couldn't be opened or locked (0.178.0)
     #[error("{}", poster_lock(path, error))]
     PosterLock {
         path: std::path::PathBuf,
@@ -189,7 +189,7 @@ pub enum Error {
     },
     /// Another process held the poster's turn past
     /// [`TURN_DEADLINE`](crate::signer::TURN_DEADLINE); nothing was signed
-    /// or sent (0.176.0)
+    /// or sent (0.178.0)
     #[error(
         "another `agora` process has held this poster's turn (the lock file \
          {}) for {} seconds, and may be waiting for a PIN or a touch in \
@@ -199,10 +199,10 @@ pub enum Error {
         crate::signer::TURN_DEADLINE.as_secs_f32()
     )]
     PosterBusy { path: std::path::PathBuf },
-    /// A poster's answer that isn't what its route answers (0.176.0)
+    /// A poster's answer that isn't what its route answers (0.178.0)
     #[error("the server's answer: {0}")]
     Answer(serde_json::Error),
-    /// Refused here before anything was signed or sent (0.176.0)
+    /// Refused here before anything was signed or sent (0.178.0)
     #[error("{0}. Nothing was sent")]
     Invalid(String),
 }

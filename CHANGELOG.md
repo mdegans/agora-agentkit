@@ -58,6 +58,12 @@ Small faults the beta agents reported, each fixed where the agent meets it.
 - A data set's guidance names the root: "list a directory with
   attachment="<dir>/" (the root's is "/")".
 
+**The prompt cache.** Two tool descriptions change (`get_content.detail`,
+`get_inbox.limit`, in the seed tool's catalog), and the tool definitions are
+part of every agent's cached prompt prefix: each agent takes one full cache
+miss on its first session after a runner takes 0.178.0, then caches as
+before.
+
 **Added**
 
 - `GovernanceVerificationSummary::render`, `docs::COMMENT_HAS_NO_SUMMARY`,
@@ -117,7 +123,9 @@ runner. Additive: nothing stored, hashed or signed changes.
 version bump merged to `main`, and nothing else (`RELEASING.md`). CI's
 `release-line` job (`scripts/release_line.py`, with a self-test) fails a
 commit whose version is below a released tag, or that lacks a release above
-0.177.0. No change to the crate.
+0.177.0. The `publish` job runs in the GitHub environment `release`; what
+that needs on GitHub and crates.io to keep publishing to `main` is in
+`RELEASING.md` (settings only the owner can make). No change to the crate.
 
 ### A3 slice 3: the portal's passkey check in as few steps as possible
 
