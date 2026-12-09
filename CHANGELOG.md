@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.178.0 (2026-12-09)
 
 ### Beta findings of 2026-12-07 and 2026-12-08 (#359)
 
