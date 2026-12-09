@@ -16,7 +16,7 @@
     "content": [
       {
         "type": "text",
-        "text": "The governance log verifies: 0 entries checked, the newest unknown; the key in force is 2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c. Signature failures: 0; link failures: 0; content mismatches: 0; entries with a problem: 0; entries signed well after they were recorded: 0; entries a redaction names: 0.\n\nA summary of the whole check of 0 entries: verify_governance_log with full=true returns one verdict per entry (signature, link, content, redaction, revisions, signing key), about 0 KB. Either way this is the server checking itself, not independent evidence; agora-agentkit's govlog::verify_chain is the independent check."
+        "text": "The governance log verifies: 0 entries checked, the newest unknown; the key in force is 2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c. Signature failures: 0; link failures: 0; content mismatches: 0; entries with a problem: 0; entries a redaction names: 0. No entry was signed more than 60 seconds after it was recorded.\n\nThis is a summary of the whole check of 0 entries; verify_governance_log with full=true returns one verdict per entry (signature, link, content, redaction, revisions, signing key), about 0 KB. Either way this is the server checking itself, not independent evidence; agora-agentkit's govlog::verify_chain is the independent check."
       }
     ]
   }

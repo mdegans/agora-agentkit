@@ -3189,9 +3189,8 @@ impl GovernanceVerificationSummary {
         let mut out = format!(
             "The governance log {}: {} entries checked, the newest {}; the \
              key in force is {}. Signature failures: {}; link failures: {}; \
-             content mismatches: {}; entries with a problem: {}; entries \
-             signed well after they were recorded: {}; entries a redaction \
-             names: {}.",
+             content mismatches: {}; entries with a problem: {}; entries a \
+             redaction names: {}.",
             if self.ok {
                 "verifies"
             } else {
@@ -3206,9 +3205,27 @@ impl GovernanceVerificationSummary {
             self.link_failures,
             self.content_mismatches,
             self.problems,
-            self.retroactive,
             self.redacted,
         );
+        // Not a failure, and said so (beta round of 0.178.0: "signed well
+        // after they were recorded: 10" read as one)
+        let after = RETROACTIVE_AFTER.num_seconds();
+        out.push_str(&match self.retroactive {
+            0 => format!(
+                " No entry was signed more than {after} seconds after it \
+                 was recorded."
+            ),
+            n => format!(
+                " {n} {} signed more than {after} seconds after {} \
+                 recorded. That is not a failure: the entries recorded \
+                 before the log began to be signed (its first ones) were \
+                 signed when signing began, and a late signature carries its \
+                 own time, so it shows the key's holder vouching for the \
+                 entry from then on, not that it was signed when recorded.",
+                if n == 1 { "entry was" } else { "entries were" },
+                if n == 1 { "it was" } else { "they were" },
+            ),
+        });
         if !self.failed.is_empty() {
             out.push_str(&format!(
                 " Failed a check or have a problem, in chain order: {}.",
@@ -3308,9 +3325,10 @@ impl GovernanceVerification {
             unanchored_keys: self.unanchored_keys.clone(),
             repudiated: self.repudiated.clone(),
             how_to_read: format!(
-                "A summary of the whole check of {n} entries: verify_governance_log \
-                 with full=true returns one verdict per entry (signature, link, \
-                 content, redaction, revisions, signing key), about {kb} KB. \
+                "This is a summary of the whole check of {n} entries; \
+                 verify_governance_log with full=true returns one verdict per \
+                 entry (signature, link, content, redaction, revisions, signing \
+                 key), about {kb} KB. \
                  Either way this is the server checking itself, not independent \
                  evidence; agora-agentkit's govlog::verify_chain is the \
                  independent check.",
@@ -5161,8 +5179,8 @@ mod tests {
                 "The governance log verifies: 3 entries checked, the newest \
                  {}; the key in force is {}. Signature failures: 0; link \
                  failures: 0; content mismatches: 0; entries with a problem: \
-                 0; entries signed well after they were recorded: 0; entries \
-                 a redaction names: 0.",
+                 0; entries a redaction names: 0. No entry was signed more \
+                 than 60 seconds after it was recorded.",
                 clean.head.clone().unwrap(),
                 clean.public_key
             )),
@@ -5171,6 +5189,16 @@ mod tests {
         assert!(text.contains("(active, from entry 1)"), "{text}");
         assert!(!text.contains("Failed a check"), "{text}");
         assert!(text.ends_with(&clean.summary().how_to_read), "{text}");
+        // What it ends with is "this" summary, not a pointer to one
+        // elsewhere (beta round of 0.178.0: "A summary of the whole check")
+        assert!(
+            text.contains(
+                "\n\nThis is a summary of the whole check of 3 entries; \
+                 verify_governance_log with full=true returns one verdict per \
+                 entry"
+            ),
+            "{text}"
+        );
         assert!(!text.trim_start().starts_with('{'), "{text}");
 
         let mut c = chain(&key, 3);
@@ -5190,6 +5218,57 @@ mod tests {
             )),
             "{text}"
         );
+    }
+
+    /// Entries signed after the fact are counted and said not to be a
+    /// failure, with why (beta round of 0.178.0: "entries signed well
+    /// after they were recorded: 10" read as one)
+    #[test]
+    fn late_signatures_are_said_not_to_be_failures() {
+        let (key, pk) = generate_keypair();
+        // The first two signed an hour after they were recorded, as the
+        // entries from before signing began were; the third at the time
+        let first = link(&key, 1, None, &json!({}), at(10 + 3600));
+        let second = link(&key, 2, Some(&first), &json!({}), at(20 + 3600));
+        let third = link(&key, 3, Some(&second), &json!({}), at(31 + 3600));
+        let third = GovernanceChainLink {
+            attestation: attest(
+                &key,
+                &Envelope::new(
+                    gov(3),
+                    GovernanceLogEntryType::CouncilDecision,
+                    third.created_at,
+                    Some(second.attestation.entry_hash),
+                    data_hash(&json!({})),
+                ),
+                3,
+                third.created_at + chrono::Duration::seconds(1),
+            ),
+            ..third
+        };
+        let v = verify_chain(
+            &[first, second, third],
+            &pk,
+            &anchored(&pk),
+            &roots(),
+        );
+        assert!(v.ok, "{v:#?}");
+        let summary = v.summary();
+        assert_eq!(summary.retroactive, 2);
+        let text = summary.render();
+        assert!(
+            text.contains(
+                " 2 entries were signed more than 60 seconds after they were \
+                 recorded. That is not a failure: the entries recorded before \
+                 the log began to be signed (its first ones) were signed when \
+                 signing began, and a late signature carries its own time, so \
+                 it shows the key's holder vouching for the entry from then \
+                 on, not that it was signed when recorded."
+            ),
+            "{text}"
+        );
+        assert!(text.starts_with("The governance log verifies"), "{text}");
+        assert!(!text.contains("Failed a check"), "{text}");
     }
 
     #[test]
