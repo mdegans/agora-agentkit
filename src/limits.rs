@@ -144,3 +144,16 @@ pub fn not_blank<T: Blank + ?Sized>(value: &T, _: &()) -> garde::Result {
 pub fn report_text(report: &garde::Report) -> String {
     report.to_string().trim_end().to_owned()
 }
+
+/// `65536` as `65,536`, as a limit is said
+pub fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}

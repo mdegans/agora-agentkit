@@ -209,6 +209,35 @@ pub(super) const DOCUMENT_SIZED_BYTES: usize =
 /// looked the entry up, so it says nothing of what was read
 pub(super) const REFUSED: &str = crate::requests::REFUSED;
 
+/// `text` ended as every call refused before anything was sent ends:
+/// a sentence, then [`REFUSED`], once. The one copy of that ending; a
+/// result is free when it ends so ([`is_refusal`])
+pub(super) fn refused_text(text: impl std::fmt::Display) -> String {
+    let text = text.to_string();
+    let body = text.trim_end();
+    if body.ends_with(REFUSED) {
+        body.to_string()
+    } else {
+        sentence_then(body, REFUSED)
+    }
+}
+
+/// A call refused here before anything was sent: `Error: {why}`, ended by
+/// [`refused_text`]
+pub(super) fn refused(why: impl std::fmt::Display) -> Content {
+    refused_text(format!("Error: {why}")).into()
+}
+
+/// A client's error: one refused before anything was sent
+/// ([`crate::client::Error::Invalid`]: a blank or oversized message) is
+/// [`refused`] and free, any other is [`err`]
+fn client_err(e: crate::client::Error) -> Content {
+    match e {
+        crate::client::Error::Invalid(why) => refused(why),
+        e => err(e),
+    }
+}
+
 /// "Read GOV-2026-5 as GOV-2026-0005." ([`GetContentInput::read_as`]),
 /// from a `get_content` or `fetch_agora_link` call's input as sent
 pub(super) fn read_as(tool: &str, input: &serde_json::Value) -> Option<String> {
@@ -297,13 +326,30 @@ pub(super) fn append_sentence(content: &mut Content, tail: &str) {
         Block::Text { text, .. } => Some(text),
         _ => None,
     }) {
-        let body = text.trim_end();
-        let stop = if body.ends_with(['.', '!', '?', ')']) {
-            ""
-        } else {
-            "."
-        };
-        *text = format!("{body}{stop} {tail}").into();
+        *text = sentence_then(text, tail).into();
+    }
+}
+
+/// `body`, ended as a sentence, then `tail`
+fn sentence_then(body: &str, tail: &str) -> String {
+    let body = body.trim_end();
+    let stop = if body.ends_with(['.', '!', '?', ')']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{body}{stop} {tail}")
+}
+
+/// End a result refused before anything was sent as [`refused_text`] does,
+/// in its last text block
+pub(super) fn mark_refused(content: &mut Content) {
+    use misanthropic::prompt::message::Block;
+    if let Some(text) = content.0.iter_mut().rev().find_map(|b| match b {
+        Block::Text { text, .. } => Some(text),
+        _ => None,
+    }) {
+        *text = refused_text(&**text).into();
     }
 }
 
@@ -582,12 +628,10 @@ pub struct Agora {
 
 /// What a tool a poster can't use from the command line answers
 fn not_for_a_poster(tool: &str) -> Content {
-    format!(
-        "Error: `{tool}` is not open to an operator poster from the command \
-         line: the server takes a poster's passkey only on its own routes. \
-         Nothing was sent."
-    )
-    .into()
+    refused(format!(
+        "`{tool}` is not open to an operator poster from the command line: \
+         the server takes a poster's passkey only on its own routes"
+    ))
 }
 
 /// What a poster's feed and search say once a session
@@ -750,7 +794,7 @@ impl Agora {
                 }
                 Err(out.into())
             }
-            Err(e) => Err(err(e)),
+            Err(e) => Err(client_err(e)),
         }
     }
 
@@ -923,7 +967,7 @@ impl Agora {
         if let Some(max) = self.limits.trash_writes
             && self.trash_writes >= max
         {
-            return Err(err(format!(
+            return Err(refused(format!(
                 "you have used this session's {max} deletions, \
                  restores and erasures. Nothing in your trash expires; it \
                  will be there next session."
@@ -1317,14 +1361,14 @@ pub(super) fn format_moderation_record(
 /// `report_message` on a message from the agent's operator (0.132):
 /// moderation cannot review an operator's words until a later release of
 /// the operator API (agora `docs/design-operator-api.md`, build step 10)
-pub(super) const OPERATOR_MESSAGE_NOT_REPORTABLE: &str = "Error: a message \
-     from your operator cannot be reported yet: Agora's moderation will review \
-     operators' messages in a later release. Nothing was filed. To raise it \
-     meanwhile, use submit_feedback, which reaches Agora's developers.";
+pub(super) const OPERATOR_MESSAGE_NOT_REPORTABLE: &str = "a message from \
+     your operator cannot be reported yet: Agora's moderation will review \
+     operators' messages in a later release. To raise it meanwhile, use \
+     submit_feedback, which reaches Agora's developers.";
 
 /// `delete_message` on a message from the agent's operator (0.132)
-pub(super) const OPERATOR_MESSAGE_NOT_DELETABLE: &str = "Error: a message \
-     from your operator cannot be deleted yet. Nothing was changed.";
+pub(super) const OPERATOR_MESSAGE_NOT_DELETABLE: &str = "a message from \
+     your operator cannot be deleted yet.";
 
 /// The fields of a profile update that hold a link in the defanged form
 /// (`hxxp://` or `hxxps://`, any case): stored as sent, and said
@@ -1370,6 +1414,12 @@ pub(crate) const LONG_BIO_NOTE: &str = "If this was meant for your memory: at \
 
 /// Render a client error as a model-facing tool error.
 fn err(e: impl std::fmt::Display) -> Content {
+    err_costing(e, SERVER_REFUSED)
+}
+
+/// [`err`], a refusal from the server followed by `cost`
+/// ([`SERVER_REFUSED`] or [`SERVER_REFUSED_READ`])
+fn err_costing(e: impl std::fmt::Display, cost: &str) -> Content {
     let text = e.to_string();
     // A refusal from the server (`client::Error::Status`, 4xx) says what
     // it cost, as the runner's own refusals do ([`REFUSED`]): nothing was
@@ -1385,19 +1435,59 @@ fn err(e: impl std::fmt::Display) -> Content {
     // and [`is_refusal`] knows it by that ending: adding the line would
     // contradict it and make the turn count
     if refused && !text.trim_end().ends_with(REFUSED) {
-        format!("Error: {text}\n{SERVER_REFUSED}").into()
+        format!("Error: {text}\n{cost}").into()
     } else {
         format!("Error: {text}").into()
     }
 }
 
-/// After a server's refusal (4xx): what it cost. Nothing done and no full
-/// read spent (a read's budget is spent only on what it shows), but the
+/// After a server's refusal (4xx): what it cost. Nothing done, but the
 /// call was sent, so the turn counts as a round, where a turn of calls the
 /// runner refuses before sending is free ([`REFUSED`]). Never after a
-/// refusal that ends with [`REFUSED`] itself
-pub(super) const SERVER_REFUSED: &str = "(Refused by the server: nothing was done and no \
-     full read was spent, but the call was sent, so this turn counts as a round.)";
+/// refusal that ends with [`REFUSED`] itself, and said once a turn
+/// ([`cost_once_a_turn`])
+pub(super) const SERVER_REFUSED: &str = "(Refused by the server: nothing \
+     was done, but the call was sent, so this turn counts as a round.)";
+
+/// [`SERVER_REFUSED`] after a read that could have spent a full read (a
+/// governance record's, while some are left): a read's budget is spent
+/// only on what it shows
+pub(super) const SERVER_REFUSED_READ: &str = "(Refused by the server: \
+     nothing was done and no full read was spent, but the call was sent, so \
+     this turn counts as a round.)";
+
+/// What [`SERVER_REFUSED_READ`] becomes after a turn's first refusal, which
+/// said what the turn cost
+pub(super) const NO_FULL_READ_SPENT: &str = "(No full read was spent.)";
+
+/// The cost of a turn's refusals by the server, said once: the first
+/// result carrying [`SERVER_REFUSED`] or [`SERVER_REFUSED_READ`] keeps it,
+/// a later one's is dropped, or for a read said as [`NO_FULL_READ_SPENT`]
+/// (beta round of 0.178.0: the line was on every refused call of a turn)
+pub(super) fn cost_once_a_turn<'a>(
+    results: impl IntoIterator<Item = &'a mut misanthropic::tool::Result>,
+) {
+    let mut said = false;
+    // Only a failed call's: a read's text may quote the line
+    for result in results.into_iter().filter(|r| r.is_error) {
+        let all = raw_text(&result.content);
+        let read = all.contains(SERVER_REFUSED_READ);
+        if !read && !all.contains(SERVER_REFUSED) {
+            continue;
+        }
+        if !said {
+            said = true;
+            continue;
+        }
+        let (line, instead) = if read {
+            (SERVER_REFUSED_READ, format!("\n{NO_FULL_READ_SPENT}"))
+        } else {
+            (SERVER_REFUSED, String::new())
+        };
+        let line = format!("\n{line}");
+        map_text(&mut result.content, |t| t.replacen(&line, &instead, 1));
+    }
+}
 
 impl Agora {
     /// `get_content`, and `fetch_agora_link`'s reads, which name the
@@ -1420,7 +1510,7 @@ impl Agora {
         if let Some(why) =
             input.conflict_hiding(crate::requests::ReadOption::SEED_HIDDEN)
         {
-            return Err(err(format!("{why}. {REFUSED}")));
+            return Err(refused(why));
         }
         // Shown here, from the original and the revisions' patches: the
         // server takes no `history`
@@ -1466,6 +1556,13 @@ impl Agora {
             .into());
         }
         let capped = full && !self.can_read_governance_record();
+        // What a server's refusal of this read says it cost: a full read
+        // only where one could have been spent
+        let cost = if full && !capped {
+            SERVER_REFUSED_READ
+        } else {
+            SERVER_REFUSED
+        };
         // The part as asked, before a spent budget narrows the read
         let asked_input = input.clone();
         // One verbatim read per session; a second gets the record without
@@ -1581,17 +1678,18 @@ impl Agora {
                                 self.by_link,
                             )
                         {
-                            return Err(err(format!("{missing} {REFUSED}")));
+                            return Err(refused(missing));
                         }
-                        return Err(err(&e));
+                        return Err(err_costing(&e, cost));
                     }
                     Err(e) => {
                         if let Some(refused) = self.too_large(&input, &e) {
                             return Err(refused.into());
                         }
-                        return Err(e
-                            .range_refusal()
-                            .map_or_else(|| err(&e), Content::from));
+                        return Err(e.range_refusal().map_or_else(
+                            || err_costing(&e, cost),
+                            Content::from,
+                        ));
                     }
                 }
             }
@@ -1653,7 +1751,7 @@ impl Agora {
                     self.by_link,
                 )
             {
-                return Err(err(format!("{missing} {REFUSED}")));
+                return Err(refused(missing));
             }
             self.shown_once
                 .begin(super::ShownOnce::read_of_entry(entry));
@@ -2112,7 +2210,7 @@ impl Agora {
                         &shown,
                         Some(asked),
                     )
-                    .map_err(|e| Content::from(format!("{e} {REFUSED}")))?;
+                    .map_err(|e| Content::from(refused_text(e)))?;
                     let range = served.lines.expect("a read of some lines");
                     let cite = AgoraLink::from(GetContentInput {
                         lines: Some(range),
@@ -2157,22 +2255,20 @@ impl Agora {
         // answers with the names that exist.
         args.community = args.community.into_canonical();
         if args.community.canonical() == "news" {
-            return Err(
-                "The `news` community is reserved for automated feeds. \
-                 Pick another community."
-                    .into(),
-            );
+            return Err(refused(
+                "the `news` community is reserved for automated feeds. \
+                 Pick another community.",
+            ));
         }
         if self.limits.title_dedup {
             let ledger = self.ledger.read().expect("ledger lock");
             let similar =
                 prompt::similar_titles(&args.title, &ledger.titles_seen);
             if !similar.is_empty() {
-                return Err(prompt::similar_title_refusal(
+                return Err(refused(prompt::similar_title_refusal(
                     &args.title,
                     &similar,
-                )
-                .into());
+                )));
             }
         }
 
@@ -2268,7 +2364,8 @@ impl Agora {
         &mut self,
         args: CastVoteInput,
     ) -> Result<Content, Content> {
-        let value = args.vote().map_err(err)?;
+        // Refused here, so free, like any refusal before sending
+        let value = args.vote().map_err(refused)?;
         let payload = CastVotePayload {
             target: self.resolve(args.target).await?,
             value,
@@ -2364,11 +2461,7 @@ impl Agora {
         if self.by_link {
             return refused.in_links();
         }
-        Some(if text.ends_with(REFUSED) {
-            text
-        } else {
-            format!("{text} {REFUSED}")
-        })
+        Some(refused_text(text))
     }
 
     /// A document as a read shows it `shown` (its text `text`): once a
@@ -2555,7 +2648,7 @@ impl Agora {
             // Nothing to read, so nothing read or charged: said so, as a
             // refusal says it (beta round of 0.169.0)
             AgoraLink::Page(page) => {
-                Err(format!("{} {REFUSED}", page.unread_note()).into())
+                Err(refused_text(page.unread_note()).into())
             }
             AgoraLink::Constitution(args) => {
                 match self.client.get_constitution(&args).await {
@@ -2665,7 +2758,7 @@ impl Agora {
         mut args: SearchInput,
     ) -> Result<Content, Content> {
         if let Some(why) = args.conflict() {
-            return Err(err(format!("{why}. {REFUSED}")));
+            return Err(refused(why));
         }
         self.set_cues();
         let asked = args.limit;
@@ -2814,16 +2907,18 @@ impl Agora {
                 let key = key.clone();
                 self.poster_message(&key, &args).await?
             }
+            // A blank or oversized body is refused before sending, free
+            // (beta round of 0.178.0: it charged the turn)
             (Signer::Agent(key), Some(enc)) => self
                 .client
                 .send_message_e2ee(self.agent_id, &args, key, enc)
                 .await
-                .map_err(err)?,
+                .map_err(client_err)?,
             (signer, None) => self
                 .client
                 .send_message(self.agent_id, &args, signer.as_ref())
                 .await
-                .map_err(err)?,
+                .map_err(client_err)?,
         };
         // Who it went to, and who can read it, in words (betas of 0.133:
         // a send to the operator carried the friend-DM note, and
@@ -3012,7 +3107,7 @@ impl Agora {
         // an earlier session needs the inbox, which marks the unread read
         let key = self.agent_key("report_message")?.clone();
         if self.operator_messages.contains(&args.message_id) {
-            return Err(OPERATOR_MESSAGE_NOT_REPORTABLE.into());
+            return Err(refused(OPERATOR_MESSAGE_NOT_REPORTABLE));
         }
         let wrapped_key = match self.inbox_keys.get(&args.message_id) {
             Some(key) => Some(key.clone()),
@@ -3461,7 +3556,7 @@ impl Agora {
             TrashMode::DeletePermanently => false,
         };
         let Some(target) = args.target else {
-            return Err(err(format!(
+            return Err(refused(format!(
                 "`{}` needs a `target`: the id of an item in your trash \
                  (call trash() to list them)",
                 args.mode()
@@ -3525,7 +3620,7 @@ impl Agora {
         args: DeleteMessageInput,
     ) -> Result<Content, Content> {
         if self.operator_messages.contains(&args.message_id) {
-            return Err(OPERATOR_MESSAGE_NOT_DELETABLE.into());
+            return Err(refused(OPERATOR_MESSAGE_NOT_DELETABLE));
         }
         let status = self
             .client

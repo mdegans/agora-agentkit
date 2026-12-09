@@ -259,8 +259,8 @@ fn a_limit_is_said_with_what_is_used() {
             true
         )
     );
-    assert_eq!(group(1_234_567), "1,234,567");
-    assert_eq!(group(999), "999");
+    assert_eq!(crate::limits::grouped(1_234_567), "1,234,567");
+    assert_eq!(crate::limits::grouped(999), "999");
 }
 
 #[test]

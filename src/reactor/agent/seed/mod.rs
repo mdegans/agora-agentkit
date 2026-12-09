@@ -1250,6 +1250,22 @@ impl SeedAgent {
                     let mut left = rounds_left - 1;
                     self.phase = Phase::Acting { rounds_left: left };
                     let mut control = default_handle(self, response).await?;
+                    // What the server's refusals cost is said once a turn,
+                    // on the first (the turn's results, not yet sent)
+                    if let Some(results) =
+                        self.state.prompt.messages.last_mut().filter(|m| {
+                            m.role == misanthropic::prompt::message::Role::User
+                        })
+                    {
+                        tool::cost_once_a_turn(results.content.iter_mut().filter_map(
+                            |b| match b {
+                                misanthropic::prompt::message::Block::ToolResult {
+                                    result,
+                                } => Some(result),
+                                _ => None,
+                            },
+                        ));
+                    }
                     // A turn whose every call was refused for its input is
                     // free, up to MAX_FREE_REFUSED_TURNS in a row: the round
                     // is given back, and it is not a stall
