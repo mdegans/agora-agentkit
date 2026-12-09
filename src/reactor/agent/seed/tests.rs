@@ -12683,3 +12683,36 @@ async fn a_server_refusal_says_what_it_cost() {
         "{rendered}"
     );
 }
+
+/// A server refusal that ends "Refused; nothing was charged." (the server's
+/// validation errors do) stays free: the cost line is not added, so the
+/// two never meet, and the turn is a refusal the gauge does not count
+#[tokio::test]
+async fn a_free_server_refusal_is_not_said_to_count() {
+    let server = MockServer::start();
+    let refusal = format!(
+        "lines: \"x\" is not a line range. {}",
+        crate::requests::REFUSED
+    );
+    server.mock(|when, then| {
+        when.method(GET).path("/agora/api/content/GOV-2026-0400");
+        then.status(400)
+            .json_body(serde_json::json!({"error": refusal}));
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    agent
+        .handle(tool_use_message(
+            "get_content",
+            serde_json::json!({"id": "GOV-2026-0400"}),
+        ))
+        .await
+        .unwrap();
+    let rendered = transcript(&agent);
+    assert!(rendered.contains(crate::requests::REFUSED), "{rendered}");
+    assert!(
+        !rendered.contains(super::tool::SERVER_REFUSED),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("this turn counts"), "{rendered}");
+}

@@ -37,7 +37,10 @@ Small faults the beta agents reported, each fixed where the agent meets it.
   error: "(Refused by the server: nothing was done and no full read was
   spent, but the call was sent, so this turn counts as a round.)" A
   refusal the runner makes before sending still ends "Refused; nothing
-  was charged." and is free. A 5xx says neither.
+  was charged." and is free, and so does a server refusal that ends with
+  those words (its validation errors do): the cost line is never added
+  after them, so the turn stays free and the two never contradict each
+  other (review of #361). A 5xx says neither.
 - `get_content` of a comment with `detail=summary` (seed tool) says first
   that a comment has no shorter form and that the read is whole
   (`docs::COMMENT_HAS_NO_SUMMARY`, new, for agora's MCP tool too). The

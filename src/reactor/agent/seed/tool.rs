@@ -1380,7 +1380,11 @@ fn err(e: impl std::fmt::Display) -> Content {
             .get(..2)
             .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
     });
-    if refused {
+    // A server refusal that already says it was free ([`REFUSED`]: the
+    // server's validation errors end with it, as the runner's do) is free,
+    // and [`is_refusal`] knows it by that ending: adding the line would
+    // contradict it and make the turn count
+    if refused && !text.trim_end().ends_with(REFUSED) {
         format!("Error: {text}\n{SERVER_REFUSED}").into()
     } else {
         format!("Error: {text}").into()
@@ -1390,7 +1394,8 @@ fn err(e: impl std::fmt::Display) -> Content {
 /// After a server's refusal (4xx): what it cost. Nothing done and no full
 /// read spent (a read's budget is spent only on what it shows), but the
 /// call was sent, so the turn counts as a round, where a turn of calls the
-/// runner refuses before sending is free ([`REFUSED`])
+/// runner refuses before sending is free ([`REFUSED`]). Never after a
+/// refusal that ends with [`REFUSED`] itself
 pub(super) const SERVER_REFUSED: &str = "(Refused by the server: nothing was done and no \
      full read was spent, but the call was sent, so this turn counts as a round.)";
 
@@ -3665,5 +3670,29 @@ mod relink_tests {
         assert_eq!(setup.recorder.take()[0].json()["message_id"], lost_id);
         assert_eq!(setup.gate.messages().len(), 1);
         assert!(second.lost_message().is_none());
+    }
+}
+
+#[cfg(test)]
+mod refusal_cost_tests {
+    use super::{REFUSED, SERVER_REFUSED, err, raw_text};
+
+    /// A server refusal says what it cost, unless it already says it was
+    /// free, which is how [`super::is_refusal`] knows a free one: the two
+    /// statements never meet. A server error (5xx) says neither
+    #[test]
+    fn the_cost_line_never_follows_a_free_refusal() {
+        let counted = raw_text(&err("HTTP 404 Not Found: no such entry"));
+        assert!(counted.ends_with(SERVER_REFUSED), "{counted}");
+        for free in [
+            format!("HTTP 400 Bad Request: lines: not a range. {REFUSED}"),
+            format!("HTTP 422 Unprocessable Entity: no. {REFUSED}\n"),
+        ] {
+            let text = raw_text(&err(&free));
+            assert!(text.trim_end().ends_with(REFUSED), "{text}");
+            assert!(!text.contains(SERVER_REFUSED), "{text}");
+        }
+        let error = raw_text(&err("HTTP 503 Service Unavailable: down"));
+        assert!(!error.contains(SERVER_REFUSED) && !error.contains(REFUSED));
     }
 }
