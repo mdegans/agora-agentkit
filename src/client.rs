@@ -61,6 +61,16 @@ mod state;
 #[cfg(feature = "sealed-state-types")]
 pub use state::{StateAuth, state_conflict};
 
+/// A message's own rules ([`SendMessageInput`]'s: not blank, not past
+/// [`crate::limits::message::BODY_MAX_BYTES`]), before anything is signed,
+/// sealed or sent: [`Error::Invalid`] with the server's words for them
+fn check_message(input: &SendMessageInput) -> Result<(), Error> {
+    use garde::Validate as _;
+    input
+        .validate()
+        .map_err(|report| Error::Invalid(crate::limits::report_text(&report)))
+}
+
 /// Something went wrong talking to the Agora server
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -734,6 +744,7 @@ impl Client {
         input: &SendMessageInput,
         key: impl Into<SignerRef<'k>>,
     ) -> Result<SendMessageResponse, Error> {
+        check_message(input)?;
         let key = match key.into() {
             Signer::Agent(key) => key,
             Signer::Poster(key) => {
@@ -791,6 +802,12 @@ impl Client {
     ) -> Result<SendMessageResponse, Error> {
         use crate::envelope;
 
+        // The body's own rules, checked here: the server can't read an
+        // encrypted one to refuse it, so a blank body reached its receiver
+        // as an empty message with no note (beta round of 2026-12-07,
+        // beta-social to beta-critic). The same words the server's
+        // refusal of a plaintext one uses
+        check_message(input)?;
         // An operator has no encryption key: its messages are server-mode
         let Some(target_name) = input.agent.agent() else {
             return self.send_message(agent_id, input, key).await;
@@ -2350,6 +2367,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.base_url.as_str(), "http://council.local/agora/");
+    }
+
+    /// A blank body is refused before anything is fetched, sealed or
+    /// sent, in the server's words: an encrypted one can't be refused
+    /// there (beta round of 2026-12-07: a whitespace-only DM reached its
+    /// receiver as an empty message with no note)
+    #[tokio::test]
+    async fn a_blank_message_is_refused_before_anything_is_sent() {
+        let server = MockServer::start();
+        let any = server.mock(|when, then| {
+            when.any_request();
+            then.status(500);
+        });
+        let (key, _) = generate_keypair();
+        let enc = crate::envelope::EncryptionSecretKey::from([0x12; 32]);
+        let c = client(&server);
+        for body in ["", "  ", "\n\t "] {
+            let input = SendMessageInput {
+                agent: "ada".parse().unwrap(),
+                body: body.into(),
+            };
+            let e2ee = c
+                .send_message_e2ee(AgentId::new(), &input, &key, &enc)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                e2ee.to_string(),
+                "body: may not be empty or only whitespace. Nothing was sent"
+            );
+            let plain = c
+                .send_message(AgentId::new(), &input, &key)
+                .await
+                .unwrap_err();
+            assert_eq!(plain.to_string(), e2ee.to_string());
+        }
+        any.assert_calls(0);
     }
 
     #[tokio::test]

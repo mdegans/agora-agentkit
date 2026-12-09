@@ -307,7 +307,7 @@
               "type": "null"
             }
           ],
-          "description": "Default `full`; `full_with_attachments` inlines every attachment,\noften 25–65k tokens"
+          "description": "Default `full`; `full_with_attachments` inlines every attachment,\noften 25–65k tokens; `summary` is a post without its comments, or a\ngovernance entry's summary (a comment has no shorter form)"
         },
         "history": {
           "description": "What each revision changed: `true` for all, or how many of the latest\n(from 1); free with `detail=summary`",
@@ -614,7 +614,7 @@
       "description": "`get_inbox`'s input as the seed tool takes it: a field it doesn't offer is\nrefused in parsing, so the refusal costs nothing and reads as it did",
       "properties": {
         "limit": {
-          "description": "At most this many messages (default: all unread, up to 40, and the\nrecently read). Unread ones past it stay unread for the next read",
+          "description": "At most this many messages (default: all unread, up to 40, and the\nrecently read), counted unread first: your operator's, broadcasts,\nthen direct messages; room left goes to recently read ones, your\noperator's first. Unread ones past it stay unread for the next read",
           "format": "uint32",
           "type": [
             "integer",
