@@ -1,12 +1,13 @@
 # Release: publish agora-agentkit to crates.io.
 #
-# **Releasing is merging a version bump.** On every push to `main` the
-# `version` job reads the crate version; if tag `v<version>` does not exist
-# yet, this run publishes it and then tags that commit, so a run that fails
-# its gate leaves no tag and the next push to `main` tries again. No hand
-# tagging, no publishing from a laptop. Pushing a `v*` tag by hand still works
-# and must match the version. A main push that doesn't change the version does
-# nothing here.
+# **Releasing is merging a version bump, and nothing else.** On every push to
+# `main` the `version` job reads the crate version; if tag `v<version>` does
+# not exist yet, this run publishes it and then tags that commit, so a run
+# that fails its gate leaves no tag and the next push to `main` tries again.
+# No hand tagging, no publishing from a laptop or a side branch: a pushed
+# `v*` tag no longer releases (0.176.0 and 0.177.0 were tagged on a side
+# branch and main fell behind them; CI's `release-line` job now refuses
+# that). A main push that doesn't change the version does nothing here.
 #
 # The release runs `just check` itself before publishing: CI's run on the
 # same commit starts at the same moment, and a publish must not outrun it.
@@ -20,7 +21,6 @@ name: Release
 on:
   push:
     branches: [main]
-    tags: ["v*"]
 
 # Two merges in quick succession must not race to tag and publish.
 concurrency:
@@ -30,9 +30,8 @@ concurrency:
 permissions: {}
 
 jobs:
-  # Decide whether this run releases:
-  #  - a `v*` tag push releases iff the tag matches the version exactly;
-  #  - a push to main releases iff `v<version>` doesn't exist yet.
+  # Decide whether this run releases: a push to main releases iff
+  # `v<version>` doesn't exist yet.
   version:
     runs-on: ubuntu-latest
     permissions:
@@ -56,15 +55,8 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           TAG="v$VERSION"
-          case "$GITHUB_EVENT_NAME:$GITHUB_REF_TYPE" in
-            push:tag)
-              [ "$GITHUB_REF_NAME" = "$TAG" ] || {
-                echo "::error::tag $GITHUB_REF_NAME != $TAG (crate version)"
-                exit 1
-              }
-              echo "release=true" >> "$GITHUB_OUTPUT"
-              ;;
-            push:branch)
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF_TYPE:$GITHUB_REF_NAME" in
+            push:branch:main)
               if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
                 echo "$TAG already exists; nothing to release."
                 echo "release=false" >> "$GITHUB_OUTPUT"

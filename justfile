@@ -144,6 +144,12 @@ _live-test name:
         exit 1
     fi
 
+# Main never falls behind a release, and every release is on main (CI's
+# `release-line` job). Needs the tags: `git fetch --tags` first
+release-line:
+    python3 -I scripts/release_line.py --self-test
+    python3 -I scripts/release_line.py
+
 # Refuse to release half-built code: the same deny as agora's `todo-gate`,
 # plus `--all-features` so feature-gated code is linted too. Not part of
 # `check`: `todo!()` is fine on branches and in PRs. Clippy never lints

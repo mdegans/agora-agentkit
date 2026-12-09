@@ -43,6 +43,15 @@ pub(crate) fn request() -> EmergencyActionRequest {
         act_at: act(),
         review_sitting_at: act() + Duration::hours(48),
         thread: Some("00000000-0000-4000-8000-0000000000cc".parse().unwrap()),
+        actor: "steward".parse().unwrap(),
+    }
+}
+
+/// The account that acted in [`request`]
+pub(crate) fn actor() -> EmergencyActor {
+    EmergencyActor {
+        account: "00000000-0000-4000-8000-0000000000a5".parse().unwrap(),
+        name: "steward".parse().unwrap(),
     }
 }
 
@@ -55,6 +64,7 @@ pub(crate) fn action() -> EmergencyAction {
                 obligation: Some(obl(51)),
                 event: event(),
             },
+            actor(),
         )
         .unwrap()
 }
@@ -68,6 +78,7 @@ pub(crate) fn drill() -> EmergencyAction {
                 obligation: None,
                 event: event(),
             },
+            actor(),
         )
         .unwrap()
 }
@@ -89,6 +100,10 @@ fn the_signed_shape() {
             "review_due_at": "2026-12-08T14:00:00Z",
             "review": {"obligation": "OBL-2026-0051", "event": event()},
             "thread": "00000000-0000-4000-8000-0000000000cc",
+            "actor": {
+                "account": "00000000-0000-4000-8000-0000000000a5",
+                "name": "steward",
+            },
         })
     );
     let back: EmergencyAction = serde_json::from_value(value).unwrap();
@@ -248,7 +263,7 @@ fn the_due_time_never_overflows() {
         r.check_shape(last),
         Err(EmergencyActionError::OutOfRange(last))
     );
-    assert!(r.action(emr(1), action().review).is_err());
+    assert!(r.action(emr(1), action().review, actor()).is_err());
     assert_eq!(
         latest_sitting(act(), last),
         Err(EmergencyActionError::OutOfRange(last))
@@ -792,4 +807,128 @@ fn the_content_invariants_need_no_original() {
         ),
         None
     );
+}
+
+/// A drill wrapped before the actor field (TEST-2026-0004's shape): no
+/// `actor` key at all
+pub(crate) fn wrapper_without_actor() -> TestEntry {
+    let mut w = wrapper();
+    w.inner.as_object_mut().unwrap().remove("actor");
+    w
+}
+
+/// OBL-2026-0068: a real action names who acted, enforced at the writer
+/// and by the content check; a drill from before the field still reads,
+/// validates, verifies and amends, and says it has no actor
+#[test]
+fn a_real_action_names_its_actor_and_an_old_drill_still_reads() {
+    // The request: no actor, no request
+    let mut v = serde_json::to_value(request()).unwrap();
+    v.as_object_mut().unwrap().remove("actor");
+    let e = serde_json::from_value::<EmergencyActionRequest>(v).unwrap_err();
+    assert!(e.to_string().contains("actor"), "{e}");
+    // The account given must be the one the request names
+    let other = EmergencyActor {
+        name: "someone-else".parse().unwrap(),
+        ..actor()
+    };
+    assert!(matches!(
+        request().action(emr(1), action().review, other),
+        Err(EmergencyActionError::ActorMismatch { .. })
+    ));
+
+    // The writer's check refuses a real action without one
+    let mut bare = action();
+    bare.actor = None;
+    assert_eq!(bare.validate(&emr(1)), Err(EmergencyActionError::NoActor));
+    assert_eq!(bare.require_actor(), Err(EmergencyActionError::NoActor));
+    action().validate(&emr(1)).unwrap();
+    action().require_actor().unwrap();
+    // ...and so does the content check, which both verifiers run
+    let emergency = GovernanceLogEntryType::EmergencyAction;
+    let mut v = serde_json::to_value(action()).unwrap();
+    v.as_object_mut().unwrap().remove("actor");
+    assert_eq!(
+        emergency_content_problem(emergency, &emr(1), &v).as_deref(),
+        Some("a real emergency action names no actor")
+    );
+    for bad in [
+        json!(null),
+        json!("steward"),
+        json!({"account": "00000000-0000-4000-8000-0000000000a5"}),
+        json!({"account": "00000000-0000-4000-8000-0000000000A5", "name": "steward"}),
+        json!({"account": "not-a-uuid", "name": "steward"}),
+        json!({"account": "00000000-0000-4000-8000-0000000000a5", "name": "x"}),
+        json!({"account": "00000000-0000-4000-8000-0000000000a5", "name": "steward", "extra": 1}),
+    ] {
+        let mut v = serde_json::to_value(action()).unwrap();
+        v["actor"] = bad.clone();
+        assert!(
+            emergency_content_problem(emergency, &emr(1), &v).is_some(),
+            "{bad}"
+        );
+    }
+
+    // A drill from before the field: it reads, a writer's check of the
+    // TEST entry passes (the dev replay runs it), the content check passes,
+    // and its summary says it has no actor
+    let old = wrapper_without_actor();
+    old.validate(&test_id()).unwrap();
+    let data = serde_json::to_value(&old).unwrap();
+    assert_eq!(
+        emergency_content_problem(
+            GovernanceLogEntryType::Test,
+            &test_id(),
+            &data
+        ),
+        None
+    );
+    let read = old.emergency_record().unwrap().unwrap();
+    assert_eq!(read.actor, None);
+    assert_eq!(read.require_actor(), Err(EmergencyActionError::NoActor));
+    let said = read.summary(act());
+    assert!(
+        said.contains("No actor is recorded in this entry."),
+        "{said}"
+    );
+    // It says what is known, not when the entry was written
+    assert!(!said.contains("predates"), "{said}");
+    // An amendment of its prose still reads; one adding an actor is
+    // refused, since the field is fixed
+    let mut prose = data.clone();
+    prose["inner"]["title"] = json!("A clearer title");
+    still_reads(GovernanceLogEntryType::Test, &data, &prose).unwrap();
+    let mut added = data.clone();
+    added["inner"]["actor"] = serde_json::to_value(actor()).unwrap();
+    assert_eq!(
+        still_reads(GovernanceLogEntryType::Test, &data, &added),
+        Err(StillReadsError::Action(EmergencyActionError::FixedChanged(
+            "/actor"
+        )))
+    );
+    assert!(!may_change(
+        GovernanceLogEntryType::EmergencyAction,
+        "/actor"
+    ));
+    assert!(!may_change(
+        GovernanceLogEntryType::Test,
+        "/inner/actor/name"
+    ));
+
+    // The new shapes say who acted
+    let real = action().summary(act());
+    assert!(
+        real.contains(
+            "Taken by steward (account 00000000-0000-4000-8000-0000000000a5)."
+        ),
+        "{real}"
+    );
+    let new_drill = drill().summary(act());
+    assert!(
+        new_drill.contains("The drill names steward (account"),
+        "{new_drill}"
+    );
+    let mut no_actor = action();
+    no_actor.actor = None;
+    assert!(no_actor.summary(act()).contains("it is malformed"));
 }
