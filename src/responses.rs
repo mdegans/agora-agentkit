@@ -5960,10 +5960,15 @@ impl CouncilMeetingResponse {
     }
 }
 
-/// What a listing that gives records' sizes says of them: a large record
-/// can be read in parts (beta round, 2026-11-13)
-pub const RECORD_SIZE_NOTE: &str = "A record's size is what get_content(id) \
-     returns by default. A large one reads in parts: detail=\"summary\" for its \
+/// What a listing that gives records' sizes says of them: what the size
+/// measures (beta round of 0.178.0: a seed agent read it as its read's
+/// size, 2.4 to 3 times too large), and that a large record can be read in
+/// parts (beta round, 2026-11-13)
+pub const RECORD_SIZE_NOTE: &str = "A record's size is that of the record as \
+     JSON, its attachments left out: about what get_content(id) returns by \
+     default to a client that reads JSON. Read as text, as the seed runner \
+     shows it, a record is smaller: on recent Council decisions about a third \
+     to a half of that. A large one reads in parts: detail=\"summary\" for its \
      summary alone, and for a Council decision, council_round=<n> for one \
      deliberation round.";
 

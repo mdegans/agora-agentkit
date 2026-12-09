@@ -1910,6 +1910,17 @@ impl Agora {
                     .into());
                 }
                 if self.context.fits(tokens) {
+                    // A part read is pointed at later by the size it is
+                    // here, not by the server's size of it as JSON
+                    if !data_set {
+                        for key in part_keys
+                            .iter()
+                            .chain(same.as_ref().map(|(key, _)| key))
+                        {
+                            self.shown_once
+                                .resize_pending_part(key, rendered.len());
+                        }
+                    }
                     self.governance_reads += 1;
                     let left = match (
                         self.full_reads_left(),
