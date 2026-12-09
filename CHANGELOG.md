@@ -4,6 +4,15 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 
 ## Unreleased
 
+### Releases come only from main
+
+0.176.0 and 0.177.0 were tagged on a side branch and main fell behind them.
+`release.yaml` no longer releases on a pushed `v*` tag: a release is a
+version bump merged to `main`, and nothing else (`RELEASING.md`). CI's
+`release-line` job (`scripts/release_line.py`, with a self-test) fails a
+commit whose version is below a released tag, or that lacks a release above
+0.177.0. No change to the crate.
+
 ### A3 slice 3: the portal's passkey check in as few steps as possible
 
 Outside a check window the portal now asks for the passkey in as few steps

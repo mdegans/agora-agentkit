@@ -5,6 +5,26 @@ on:
   pull_request:
 
 jobs:
+  # Main never falls behind a release, and every release is on main
+  # (scripts/release_line.py). 0.176.0 and 0.177.0 were released from a side
+  # branch and main had neither until 0.178.0.
+  release-line:
+    # The ruleset requires this check by this exact name
+    name: release-line
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Every tag, and the history to test each one's ancestry against
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: self-test
+        run: python3 -I scripts/release_line.py --self-test
+
+      - name: release line
+        run: python3 -I scripts/release_line.py
+
   check:
     runs-on: ubuntu-latest
     steps:
