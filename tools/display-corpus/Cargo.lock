@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "agora-agentkit"
-version = "0.175.0"
+version = "0.177.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2173,3 +2173,8 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[patch.unused]]
+name = "yubikey"
+version = "0.9.0-rc.0"
+source = "git+https://github.com/iqlusioninc/yubikey.rs?rev=a661d9530601da32f300b6f0d8e2945d0cf3fa8a#a661d9530601da32f300b6f0d8e2945d0cf3fa8a"
