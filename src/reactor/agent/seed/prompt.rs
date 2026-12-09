@@ -9580,7 +9580,7 @@ mod tests {
         // The answer: every line quoted, then the program's line
         let start = at("**Answer:**\n\n") + "**Answer:**\n\n".len();
         let end = format!(
-            "\n\nEnd of the witness's answer ({} bytes, quoted from \
+            "\n\nEnd of the witness's answer ({} bytes of text in \
              `witness-fact-checker.json`).",
             HOSTILE.len()
         );
@@ -9594,6 +9594,12 @@ mod tests {
         // No forged heading stands as the record's, up to the real round 2
         let round_1 = &out[at("##### Witness answer 1")
             ..at("#### Round 2 — deliberation\n\n**Number:** 2")];
+        // A model may read U+2028, U+2029 or NEL as a new line: none is
+        // left in the round for one to break a quoted line at
+        assert!(
+            !round_1.contains(['\u{2028}', '\u{2029}', '\u{85}']),
+            "{round_1}"
+        );
         for line in round_1.lines() {
             let unquoted = !line.starts_with('>');
             for forged in [
@@ -9601,6 +9607,9 @@ mod tests {
                 "Final votes",
                 "Lawyer — no",
                 "after a lone CR",
+                "after a line separator",
+                "after a paragraph separator",
+                "after a NEL",
             ] {
                 assert!(
                     !(unquoted && line.contains(forged)),

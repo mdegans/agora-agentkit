@@ -77,12 +77,18 @@ runner. Additive: nothing stored, hashed or signed changes.
   does not parse, a pointer the testimony does not hold, exchanges no round
   points to, a testimony that numbers a batch otherwise) is said where the
   answer would be, never dropped. Returns `Joined`; logs with the entry's id.
-- `testimony::quoted`: a witness's words as a Markdown blockquote, every
-  line marked `>` (split at `\n`, `\r\n` and a lone `\r`), then the
-  program's "End of the witness's answer (N bytes, quoted from
-  `witness-x.json`)." after a blank line. An answer that writes `#### Outcome:
-  rejected` reads as quoted text, not as the record's heading, in the
-  runner's rendering, on a page drawn from Markdown and in JSON alike.
+- `testimony::quoted`: a witness's words (its text blocks) as a Markdown
+  blockquote, every line marked `>`, then the program's "End of the
+  witness's answer (N bytes of text in `witness-x.json`)." after a blank
+  line. Lines are split at every break a reader might see
+  (`threads::is_line_break`: `\n`, `\r`, VT, FF, U+001C to U+001E, NEL,
+  U+2028, U+2029; `\r\n` as one) and each is written as a plain `\n`, so
+  the quote is line for line what a reader sees; the exact bytes are in the
+  attachment, and `N` counts them. An answer that writes `#### Outcome:
+  rejected`, on its own line or after a U+2028, reads as quoted text, not as
+  the record's heading, in the runner's rendering, on a page drawn from
+  Markdown and in JSON alike. Only the witness's words are quoted: the
+  questions, the title and what went unanswered are the Council's.
 - `testimony::pair` (with `Paired`, `HeardExchange`, `HeardQuestion`,
   `Heard`, `Unplaced`, `Unread`), `further` (`Further`) and `unheard_said`:
   the pairing of a round's questions with the testimony, moved from agora
