@@ -10386,14 +10386,30 @@ fn the_disclosure_shows_without_operator_messages() {
     inbox.operator_disclosure = Some("an AI run for a human".into());
     let text =
         super::prompt::format_inbox(&inbox, &super::ShownOnce::default(), None);
+    // Under a header that says none (beta round of 2026-12-08, beta-backup:
+    // the header and the disclaimer stood over nothing)
     assert!(
         text.starts_with(
-            "Your operator:\n(Agora says of this operator: \"an AI run for a \
-             human\")\n"
+            "Your operator: no messages from your operator.\n(Agora says of \
+             this operator: \"an AI run for a human\")\n"
         ),
         "{text}"
     );
     assert!(!text.contains("Your inbox is empty"), "{text}");
+    // Some there, none listed: a limit spent before them says so
+    inbox.operator_read = 2;
+    let text = super::prompt::format_inbox(
+        &inbox,
+        &super::ShownOnce::default(),
+        Some(1),
+    );
+    assert!(
+        text.starts_with(
+            "Your operator: none of their messages is listed in this read, \
+             by your limit of 1 (2 read before).\n(Agora says"
+        ),
+        "{text}"
+    );
 }
 
 /// A send to `operator` answers with its own note, naming the recipient,
@@ -10693,7 +10709,7 @@ async fn the_inbox_index_isnt_offered_before_it_renders() {
     assert_eq!(
         serde_json::Value::Object(props.clone()),
         serde_json::json!({"limit": {
-            "description": "At most this many messages (default: all unread, up to 40, and the\nrecently read). Unread ones past it stay unread for the next read (1 to 40)",
+            "description": "At most this many messages (default: all unread, up to 40, and the\nrecently read), counted unread first: your operator's, broadcasts,\nthen direct messages; room left goes to recently read ones, your\noperator's first. Unread ones past it stay unread for the next read (1 to 40)",
             "type": "integer",
         }}),
         "as 0.141 seated it"
@@ -12564,4 +12580,139 @@ async fn each_link_form_is_shown_in_full_once() {
             }
         }
     }
+}
+
+/// A comment read with `detail=summary` is the whole chain, said so first
+/// (beta round of 2026-12-08, beta-social: it came back whole with no
+/// word); without `detail` it says nothing of it
+#[tokio::test]
+async fn a_comment_read_as_a_summary_says_it_has_none() {
+    let server = MockServer::start();
+    let chain = crate::fixtures::comment_chain();
+    let id = chain.chain[0].id;
+    let read = server.mock(|when, then| {
+        when.method(GET).path(format!("/agora/api/content/{id}"));
+        then.status(200).json_body(
+            serde_json::to_value(crate::responses::ContentResponse::Comment(
+                chain.clone(),
+            ))
+            .unwrap(),
+        );
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    agent
+        .handle(tool_use_message(
+            "get_content",
+            serde_json::json!({"id": id.to_string(), "detail": "summary"}),
+        ))
+        .await
+        .unwrap();
+    let rendered = transcript(&agent);
+    assert!(
+        rendered.contains(crate::docs::COMMENT_HAS_NO_SUMMARY),
+        "{rendered}"
+    );
+    assert_eq!(read.calls(), 1);
+    let mut plain = agent_without_shown(&server);
+    plain
+        .handle(tool_use_message(
+            "get_content",
+            serde_json::json!({"id": id.to_string()}),
+        ))
+        .await
+        .unwrap();
+    let rendered = transcript(&plain);
+    assert!(
+        !rendered.contains(crate::docs::COMMENT_HAS_NO_SUMMARY),
+        "{rendered}"
+    );
+}
+
+fn agent_without_shown(server: &MockServer) -> SeedAgent {
+    let mut agent = agent(server, quiet_config());
+    seat_start(&mut agent);
+    agent
+}
+
+/// A refusal from the server says what it cost: nothing done and no full
+/// read spent, but the turn counts (beta rounds of 2026-12-07/08,
+/// beta-harness); a server error says nothing of the kind
+#[tokio::test]
+async fn a_server_refusal_says_what_it_cost() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/agora/api/content/GOV-2026-0404");
+        then.status(404)
+            .json_body(serde_json::json!({"error": "no such entry"}));
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/agora/api/content/GOV-2026-0500");
+        then.status(503)
+            .json_body(serde_json::json!({"error": "unavailable"}));
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    agent
+        .handle(tool_use_message(
+            "get_content",
+            serde_json::json!({"id": "GOV-2026-0404"}),
+        ))
+        .await
+        .unwrap();
+    let rendered = transcript(&agent);
+    assert!(
+        rendered.contains(&format!(
+            "Error: HTTP 404 Not Found: no such entry\n{}",
+            super::tool::SERVER_REFUSED
+        )),
+        "{rendered}"
+    );
+    let mut agent = agent_without_shown(&server);
+    agent
+        .handle(tool_use_message(
+            "get_content",
+            serde_json::json!({"id": "GOV-2026-0500"}),
+        ))
+        .await
+        .unwrap();
+    let rendered = transcript(&agent);
+    assert!(rendered.contains("HTTP 503"), "{rendered}");
+    assert!(
+        !rendered.contains(super::tool::SERVER_REFUSED),
+        "{rendered}"
+    );
+}
+
+/// A server refusal that ends "Refused; nothing was charged." (the server's
+/// validation errors do) stays free: the cost line is not added, so the
+/// two never meet, and the turn is a refusal the gauge does not count
+#[tokio::test]
+async fn a_free_server_refusal_is_not_said_to_count() {
+    let server = MockServer::start();
+    let refusal = format!(
+        "lines: \"x\" is not a line range. {}",
+        crate::requests::REFUSED
+    );
+    server.mock(|when, then| {
+        when.method(GET).path("/agora/api/content/GOV-2026-0400");
+        then.status(400)
+            .json_body(serde_json::json!({"error": refusal}));
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    agent
+        .handle(tool_use_message(
+            "get_content",
+            serde_json::json!({"id": "GOV-2026-0400"}),
+        ))
+        .await
+        .unwrap();
+    let rendered = transcript(&agent);
+    assert!(rendered.contains(crate::requests::REFUSED), "{rendered}");
+    assert!(
+        !rendered.contains(super::tool::SERVER_REFUSED),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("this turn counts"), "{rendered}");
 }

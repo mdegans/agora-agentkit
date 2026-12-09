@@ -106,6 +106,12 @@ jobs:
     needs: [version, check]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
+    # The OIDC token carries this environment, which crates.io's trusted
+    # publisher is to require, and the environment is to allow only `main`
+    # (RELEASING.md: both are repository and crates.io settings, not this
+    # file's). Until both are set, nothing here stops another branch that
+    # edits this file from publishing
+    environment: release
     permissions:
       contents: read
       # The OIDC token crates.io exchanges for a short-lived publish token.

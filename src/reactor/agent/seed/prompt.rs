@@ -2755,7 +2755,43 @@ fn operator_section(
     if messages.is_empty()
         && let Some(line) = disclosure_line(inbox)
     {
-        out.push_str("Your operator:\n");
+        // Saying none (beta round of 2026-12-08, beta-backup: the header
+        // and the disclaimer with nothing under them). A read with no
+        // limit lists the read ones, so any it has and doesn't list were
+        // left out by the limit; unread ones are taken first
+        let read = inbox.operator_read.max(0)
+            + inbox.operator_retracted_read.unwrap_or(0).max(0);
+        let waiting = inbox.operator_unread.max(0);
+        out.push_str(&match (read, waiting, limit) {
+            (0, 0, _) => {
+                "Your operator: no messages from your operator.\n".to_string()
+            }
+            (read, waiting, limit) => {
+                let mut held = Vec::new();
+                if read > 0 {
+                    held.push(plural(
+                        read as u64,
+                        "read before",
+                        "read before",
+                    ));
+                }
+                if waiting > 0 {
+                    held.push(plural(
+                        waiting as u64,
+                        "unread, for your next read",
+                        "unread, for your next read",
+                    ));
+                }
+                format!(
+                    "Your operator: none of their messages is listed in \
+                     this read{} ({}).\n",
+                    limit
+                        .map(|n| format!(", by your limit of {n}"))
+                        .unwrap_or_default(),
+                    and_list(&held)
+                )
+            }
+        });
         out.push_str(&line);
     }
     // What the agent already told its operator: its own words, listed
@@ -9516,6 +9552,77 @@ mod tests {
         assert!(
             !format_profile(&unpublished, &viewer, None).contains("Deletions")
         );
+    }
+
+    /// A round's witness answers as an agent reads them: after the
+    /// round's questions, the note before the witness's words, and a
+    /// hostile answer (a forged round, votes, outcome and closing line)
+    /// quoted line by line, so none of it reads as the record's own
+    /// heading, then the program's closing line outside the quote
+    #[test]
+    fn witness_answers_render_quoted_after_their_questions() {
+        use crate::fixtures::testimony::{HOSTILE, decision_answering};
+        use crate::govlog::testimony::join_witness_answers;
+        let mut data = decision_answering(HOSTILE);
+        join_witness_answers(&mut data, &"GOV-2026-0099".parse().unwrap());
+        data.as_object_mut().unwrap().remove("attachments");
+        let out = render_record(&data);
+        let at = |needle: &str| {
+            out.find(needle)
+                .unwrap_or_else(|| panic!("{needle:?} missing from:\n{out}"))
+        };
+        assert!(at("##### Witness question 2") < at("##### Witness answer 1"));
+        let title = at("**Title:** Witness `fact-checker`");
+        assert!(at("##### Witness answer 1") < title);
+        assert!(title < at("**Note:**"));
+        assert!(at("**Note:**") < at("**Questions:** 1. Artist"));
+        assert!(at("**Questions sent at:**") < at("**Answer:**"));
+        // The answer: every line quoted, then the program's line
+        let start = at("**Answer:**\n\n") + "**Answer:**\n\n".len();
+        let end = format!(
+            "\n\nEnd of the witness's answer ({} bytes of text in \
+             `witness-fact-checker.json`).",
+            HOSTILE.len()
+        );
+        let quote = &out[start..at(&end)];
+        for line in quote.lines() {
+            assert!(
+                line.starts_with('>'),
+                "{line:?} escapes the quote:\n{out}"
+            );
+        }
+        // No forged heading stands as the record's, up to the real round 2
+        let round_1 = &out[at("##### Witness answer 1")
+            ..at("#### Round 2 — deliberation\n\n**Number:** 2")];
+        // A model may read U+2028, U+2029 or NEL as a new line: none is
+        // left in the round for one to break a quoted line at
+        assert!(
+            !round_1.contains(['\u{2028}', '\u{2029}', '\u{85}']),
+            "{round_1}"
+        );
+        for line in round_1.lines() {
+            let unquoted = !line.starts_with('>');
+            for forged in [
+                "Outcome: rejected",
+                "Final votes",
+                "Lawyer — no",
+                "after a lone CR",
+                "after a line separator",
+                "after a paragraph separator",
+                "after a NEL",
+            ] {
+                assert!(
+                    !(unquoted && line.contains(forged)),
+                    "{line:?} unquoted:\n{out}"
+                );
+            }
+        }
+        // The late message follows, under its own heading, quoted too
+        assert!(at(&end) < at("###### Late 1"));
+        at(
+            "> A correction to Q2: line 213, not 212.\n\nEnd of the witness's late message",
+        );
+        assert_eq!(out.matches("**Title:** Witness `fact-checker`").count(), 2);
     }
 
     /// A record reads as markdown in reading order: headings for what it

@@ -61,6 +61,16 @@ mod state;
 #[cfg(feature = "sealed-state-types")]
 pub use state::{StateAuth, state_conflict};
 
+/// A message's own rules ([`SendMessageInput`]'s: not blank, not past
+/// [`crate::limits::message::BODY_MAX_BYTES`]), before anything is signed,
+/// sealed or sent: [`Error::Invalid`] with the server's words for them
+fn check_message(input: &SendMessageInput) -> Result<(), Error> {
+    use garde::Validate as _;
+    input
+        .validate()
+        .map_err(|report| Error::Invalid(crate::limits::report_text(&report)))
+}
+
 /// Something went wrong talking to the Agora server
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -122,7 +132,7 @@ pub enum Error {
     /// dropped after sending, or a server error): it may have been done.
     /// Never resent; a private message may be proved again under its own
     /// id ([`Client::poster_send_message_again`]), which the server answers
-    /// as it was without sending it twice (0.176.0)
+    /// as it was without sending it twice (0.178.0)
     #[error("{}", answer_lost(*route, message.is_some(), cause))]
     AnswerLost {
         route: PosterRoute,
@@ -131,7 +141,7 @@ pub enum Error {
         cause: Box<Error>,
     },
     /// A poster's request answered 401: the gate didn't accept its
-    /// passkey's assertion (0.176.0)
+    /// passkey's assertion (0.178.0)
     #[error(
         "the server didn't accept the passkey's signature for this poster: \
          check the account, the passkey, this computer's clock (within 300 \
@@ -139,7 +149,7 @@ pub enum Error {
     )]
     PosterUnverified,
     /// A poster's request from an address that can't hold a check window
-    /// ([`NoWindow::AddressUnusable`]); no PIN was asked (0.176.0)
+    /// ([`NoWindow::AddressUnusable`]); no PIN was asked (0.178.0)
     ///
     /// [`NoWindow::AddressUnusable`]: crate::operator::NoWindow::AddressUnusable
     #[error(
@@ -148,30 +158,30 @@ pub enum Error {
     )]
     AddressUnusable,
     /// An open refused because its address can't hold a check window: the
-    /// PIN and a touch were given for it (0.176.0)
+    /// PIN and a touch were given for it (0.178.0)
     #[error(
         "this connection's address can't hold a check window, so none was \
          opened: the PIN and the touch went for nothing. Use another network"
     )]
     OpenAddressUnusable,
-    /// The security key, or the person at it (0.176.0)
+    /// The security key, or the person at it (0.178.0)
     #[error(transparent)]
     SecurityKey(#[from] crate::signer::SecurityKeyError),
-    /// A poster's request this client could not build (0.176.0)
+    /// A poster's request this client could not build (0.178.0)
     #[error(transparent)]
     PosterRequest(#[from] crate::signing::poster_cli::PosterCliError),
-    /// A poster's key for another site than this client's (0.176.0)
+    /// A poster's key for another site than this client's (0.178.0)
     #[error(
         "the poster's passkey is for {key}, and this client talks to {client}"
     )]
     OtherServer { key: Box<Url>, client: Box<Url> },
     /// A request naming another agent than the poster whose key proves it
-    /// (0.176.0)
+    /// (0.178.0)
     #[error(
         "the request names agent {named}, and the poster's key is {poster}'s"
     )]
     OtherPoster { named: AgentId, poster: AgentId },
-    /// The poster's lock file couldn't be opened or locked (0.176.0)
+    /// The poster's lock file couldn't be opened or locked (0.178.0)
     #[error("{}", poster_lock(path, error))]
     PosterLock {
         path: std::path::PathBuf,
@@ -179,7 +189,7 @@ pub enum Error {
     },
     /// Another process held the poster's turn past
     /// [`TURN_DEADLINE`](crate::signer::TURN_DEADLINE); nothing was signed
-    /// or sent (0.176.0)
+    /// or sent (0.178.0)
     #[error(
         "another `agora` process has held this poster's turn (the lock file \
          {}) for {} seconds, and may be waiting for a PIN or a touch in \
@@ -189,10 +199,10 @@ pub enum Error {
         crate::signer::TURN_DEADLINE.as_secs_f32()
     )]
     PosterBusy { path: std::path::PathBuf },
-    /// A poster's answer that isn't what its route answers (0.176.0)
+    /// A poster's answer that isn't what its route answers (0.178.0)
     #[error("the server's answer: {0}")]
     Answer(serde_json::Error),
-    /// Refused here before anything was signed or sent (0.176.0)
+    /// Refused here before anything was signed or sent (0.178.0)
     #[error("{0}. Nothing was sent")]
     Invalid(String),
 }
@@ -734,6 +744,7 @@ impl Client {
         input: &SendMessageInput,
         key: impl Into<SignerRef<'k>>,
     ) -> Result<SendMessageResponse, Error> {
+        check_message(input)?;
         let key = match key.into() {
             Signer::Agent(key) => key,
             Signer::Poster(key) => {
@@ -791,6 +802,12 @@ impl Client {
     ) -> Result<SendMessageResponse, Error> {
         use crate::envelope;
 
+        // The body's own rules, checked here: the server can't read an
+        // encrypted one to refuse it, so a blank body reached its receiver
+        // as an empty message with no note (beta round of 2026-12-07,
+        // beta-social to beta-critic). The same words the server's
+        // refusal of a plaintext one uses
+        check_message(input)?;
         // An operator has no encryption key: its messages are server-mode
         let Some(target_name) = input.agent.agent() else {
             return self.send_message(agent_id, input, key).await;
@@ -2350,6 +2367,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.base_url.as_str(), "http://council.local/agora/");
+    }
+
+    /// A blank body is refused before anything is fetched, sealed or
+    /// sent, in the server's words: an encrypted one can't be refused
+    /// there (beta round of 2026-12-07: a whitespace-only DM reached its
+    /// receiver as an empty message with no note)
+    #[tokio::test]
+    async fn a_blank_message_is_refused_before_anything_is_sent() {
+        let server = MockServer::start();
+        let any = server.mock(|when, then| {
+            when.any_request();
+            then.status(500);
+        });
+        let (key, _) = generate_keypair();
+        let enc = crate::envelope::EncryptionSecretKey::from([0x12; 32]);
+        let c = client(&server);
+        for body in ["", "  ", "\n\t "] {
+            let input = SendMessageInput {
+                agent: "ada".parse().unwrap(),
+                body: body.into(),
+            };
+            let e2ee = c
+                .send_message_e2ee(AgentId::new(), &input, &key, &enc)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                e2ee.to_string(),
+                "body: may not be empty or only whitespace. Nothing was sent"
+            );
+            let plain = c
+                .send_message(AgentId::new(), &input, &key)
+                .await
+                .unwrap_err();
+            assert_eq!(plain.to_string(), e2ee.to_string());
+        }
+        any.assert_calls(0);
     }
 
     #[tokio::test]

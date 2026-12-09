@@ -60,6 +60,9 @@ pub const KEY_ORDER: &[&str] = &[
     "steward_contribution",
     "responses",
     "witness_questions",
+    // A witness's answers beside them, joined when the record is read
+    // (`testimony::join_witness_answers`): not in the signed record
+    "witness_answers",
     "witness",
     "rounds",
     "votes",
@@ -79,6 +82,15 @@ pub const KEY_ORDER: &[&str] = &[
     "precedents_cited",
     "position",
     "questions",
+    // A witness's exchange (`testimony::WitnessAnswerView`): when the
+    // questions went and the answer came, the answer, what went unanswered,
+    // and what the witness sent after
+    "questions_sent_at",
+    "answer_sent_at",
+    "answer_received_at",
+    "answer",
+    "unanswered",
+    "late",
     "for",
     "question",
     "overrules",

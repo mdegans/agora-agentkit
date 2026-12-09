@@ -1370,8 +1370,34 @@ pub(crate) const LONG_BIO_NOTE: &str = "If this was meant for your memory: at \
 
 /// Render a client error as a model-facing tool error.
 fn err(e: impl std::fmt::Display) -> Content {
-    format!("Error: {e}").into()
+    let text = e.to_string();
+    // A refusal from the server (`client::Error::Status`, 4xx) says what
+    // it cost, as the runner's own refusals do ([`REFUSED`]): nothing was
+    // done or spent, but unlike those it is not free (beta rounds of
+    // 2026-12-07/08, beta-harness)
+    let refused = text.strip_prefix("HTTP 4").is_some_and(|r| {
+        r.as_bytes()
+            .get(..2)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+    });
+    // A server refusal that already says it was free ([`REFUSED`]: the
+    // server's validation errors end with it, as the runner's do) is free,
+    // and [`is_refusal`] knows it by that ending: adding the line would
+    // contradict it and make the turn count
+    if refused && !text.trim_end().ends_with(REFUSED) {
+        format!("Error: {text}\n{SERVER_REFUSED}").into()
+    } else {
+        format!("Error: {text}").into()
+    }
 }
+
+/// After a server's refusal (4xx): what it cost. Nothing done and no full
+/// read spent (a read's budget is spent only on what it shows), but the
+/// call was sent, so the turn counts as a round, where a turn of calls the
+/// runner refuses before sending is free ([`REFUSED`]). Never after a
+/// refusal that ends with [`REFUSED`] itself
+pub(super) const SERVER_REFUSED: &str = "(Refused by the server: nothing was done and no \
+     full read was spent, but the call was sent, so this turn counts as a round.)";
 
 impl Agora {
     /// `get_content`, and `fetch_agora_link`'s reads, which name the
@@ -1796,6 +1822,17 @@ impl Agora {
                 }
                 .agent_display(self.cx())
                 .to_string();
+                // A comment has no shorter form: a summary asked of one is
+                // the whole chain, said so (beta round of 2026-12-08,
+                // beta-social: it came back whole with no word)
+                let rendered = if input.detail == Some(DetailLevel::Summary) {
+                    format!(
+                        "{}\n\n{rendered}",
+                        crate::docs::COMMENT_HAS_NO_SUMMARY
+                    )
+                } else {
+                    rendered
+                };
                 match (kind, chain.chain.last()) {
                     (ContentKind::Post, Some(comment)) => format!(
                         "This id is a comment's, not a post's: its link is \
@@ -3213,13 +3250,14 @@ impl Agora {
     ) -> Result<Content, Content> {
         let report = self.client.verify_governance_log().await.map_err(err)?;
         // The whole report on request only: it was ~25 KB on a 2026-10-15
-        // chain, most of it rows of `true` (beta round)
+        // chain, most of it rows of `true` (beta round). The summary in
+        // sentences (beta round of 2026-12-08: it was the JSON)
         match args.full {
-            Some(true) => serde_json::to_string(&report),
-            _ => serde_json::to_string(&report.summary()),
+            Some(true) => serde_json::to_string(&report)
+                .map(Content::from)
+                .map_err(err),
+            _ => Ok(report.summary().render().into()),
         }
-        .map(Content::from)
-        .map_err(err)
     }
 
     /// `get_council_meetings`: the model reads the registry's description
@@ -3632,5 +3670,29 @@ mod relink_tests {
         assert_eq!(setup.recorder.take()[0].json()["message_id"], lost_id);
         assert_eq!(setup.gate.messages().len(), 1);
         assert!(second.lost_message().is_none());
+    }
+}
+
+#[cfg(test)]
+mod refusal_cost_tests {
+    use super::{REFUSED, SERVER_REFUSED, err, raw_text};
+
+    /// A server refusal says what it cost, unless it already says it was
+    /// free, which is how [`super::is_refusal`] knows a free one: the two
+    /// statements never meet. A server error (5xx) says neither
+    #[test]
+    fn the_cost_line_never_follows_a_free_refusal() {
+        let counted = raw_text(&err("HTTP 404 Not Found: no such entry"));
+        assert!(counted.ends_with(SERVER_REFUSED), "{counted}");
+        for free in [
+            format!("HTTP 400 Bad Request: lines: not a range. {REFUSED}"),
+            format!("HTTP 422 Unprocessable Entity: no. {REFUSED}\n"),
+        ] {
+            let text = raw_text(&err(&free));
+            assert!(text.trim_end().ends_with(REFUSED), "{text}");
+            assert!(!text.contains(SERVER_REFUSED), "{text}");
+        }
+        let error = raw_text(&err("HTTP 503 Service Unavailable: down"));
+        assert!(!error.contains(SERVER_REFUSED) && !error.contains(REFUSED));
     }
 }

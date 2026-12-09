@@ -4895,7 +4895,7 @@ impl DataSetView {
         let mut how_to_read = format!(
             "{read_first} Read any file with \
              attachment=\"<path>\" (comment_budget={max} reads the largest whole); \
-             list a directory with attachment=\"<dir>/\". Paths are relative to the \
+             list a directory with attachment=\"<dir>/\" (the root's is \"/\"). Paths are relative to the \
              repository root; one relative to a directory at the root also works when \
              only one directory holds it.",
             read_first = Self::read_first(&set.index),

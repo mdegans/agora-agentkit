@@ -21,6 +21,7 @@
 
 #[cfg(feature = "p256")]
 pub mod security_key;
+pub mod testimony;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;

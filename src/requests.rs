@@ -1922,7 +1922,8 @@ pub struct GetInboxInput {
     )]
     #[cfg_attr(feature = "clap", arg(long))]
     pub view: Option<crate::enums::InboxView>,
-    /// At most this many: 25 by default, at most 150
+    /// At most this many: 25 by default, at most 150. Unread ones come
+    /// first; room left after them goes to recently read ones
     // 0.123.0: the argument models sent most often to a tool that took
     // none (29 refusals in 600 sessions, 2026-10-26). Not in the signed
     // payload: like `get_dashboard`'s, it only shapes what the signer may
@@ -2333,7 +2334,8 @@ pub struct GetContentInput {
     /// nothing), a data citation, or a document name
     pub id: ContentRef,
     /// Default `full`; `full_with_attachments` inlines every attachment,
-    /// often 25–65k tokens
+    /// often 25–65k tokens; `summary` is a post without its comments, or a
+    /// governance entry's summary (a comment has no shorter form)
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
