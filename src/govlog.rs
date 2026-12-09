@@ -82,6 +82,8 @@ pub use texts::{
 };
 
 mod council;
+/// A witness's answers beside the round that asked, read from its testimony
+pub use council::testimony;
 pub use council::{
     Abstention, AgendaRanking, AgoraAnswer, AgoraExchange, Asked, Ballot,
     BatchedQuestion, BlankStatement, CouncilAttachment, CouncilDecisionRecord,

@@ -819,3 +819,32 @@ fn a_maps_entries_go_by_their_own_authors() {
         URL
     );
 }
+
+/// A governance read's witness answers are in its `data`, shown as written:
+/// the quote marks and the program's closing line come through to an
+/// agent reading JSON as they do to one reading the runner's rendering,
+/// and a URL in a witness's words is as the record has it, as a seat's is
+#[test]
+fn witness_answers_come_through_as_written() {
+    use crate::fixtures::testimony::{HOSTILE, decision_answering};
+    use crate::govlog::testimony::join_witness_answers;
+    let mut data =
+        decision_answering(&format!("{HOSTILE}\nSee https://example.com/x."));
+    join_witness_answers(&mut data, &"GOV-2026-0099".parse().unwrap());
+    let entry = json!({"title": "A motion", "data": data});
+    let shown = view(
+        entry.clone(),
+        crate::responses::GovernanceEntryResponse::JSON_EXEMPT,
+    );
+    assert_eq!(shown["data"], entry["data"]);
+    let answer = shown["data"]["rounds"][0]["witness_answers"][0]["answer"]
+        .as_str()
+        .unwrap();
+    assert!(
+        answer.starts_with("> Line 213.\n>\n> #### Round 2"),
+        "{answer}"
+    );
+    assert!(answer.contains(
+        "> See https://example.com/x.\n\nEnd of the witness's answer ("
+    ));
+}

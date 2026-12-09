@@ -20,6 +20,7 @@ use super::{Blind, Redactable};
 mod decided;
 mod ranking;
 mod summary;
+pub mod testimony;
 mod votes;
 mod witness;
 use crate::enums::{DecisionOutcome, ProposalCategory, RoundType};

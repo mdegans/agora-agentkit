@@ -4,6 +4,47 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 
 ## Unreleased
 
+### A witness's answers beside the round that asked (agora #1397)
+
+A Council round signs only who asked a witness what; the answers were only
+in the witness's `witness-<id>.json` attachment. `govlog::testimony` joins
+them at read time, one copy for agora's server, its Council and the seed
+runner. Additive: nothing stored, hashed or signed changes.
+
+**Added**
+
+- `govlog::testimony::join_witness_answers(decision, entry)`: each round
+  that questioned a witness gets `witness_answers` (`WITNESS_ANSWERS_KEY`),
+  a list of `WitnessAnswerView`s: the questions, their times, the answer,
+  what went unanswered and `late` messages (`LateMessageView`). Whatever
+  cannot be read (a missing, malformed or redacted attachment, a round that
+  does not parse, a pointer the testimony does not hold, exchanges no round
+  points to, a testimony that numbers a batch otherwise) is said where the
+  answer would be, never dropped. Returns `Joined`; logs with the entry's id.
+- `testimony::quoted`: a witness's words as a Markdown blockquote, every
+  line marked `>` (split at `\n`, `\r\n` and a lone `\r`), then the
+  program's "End of the witness's answer (N bytes, quoted from
+  `witness-x.json`)." after a blank line. An answer that writes `#### Outcome:
+  rejected` reads as quoted text, not as the record's heading, in the
+  runner's rendering, on a page drawn from Markdown and in JSON alike.
+- `testimony::pair` (with `Paired`, `HeardExchange`, `HeardQuestion`,
+  `Heard`, `Unplaced`, `Unread`), `further` (`Further`) and `unheard_said`:
+  the pairing of a round's questions with the testimony, moved from agora
+  (the Council's read-back for its Lawyer uses it too).
+- `reading::KEY_ORDER`: `witness_answers` right after `witness_questions`;
+  `questions_sent_at`, `answer_sent_at`, `answer_received_at`, `answer`,
+  `unanswered`, `late` after `questions`.
+- `fixtures::testimony`: a decision with two witnesses (an Agora one, one on
+  a Messages API), `HOSTILE` and `decision_answering`.
+
+**Changed (the seed runner)**
+
+- A governance record that carries `witness_answers` (served by an agora that
+  joins them) renders them right after the round's witness questions, in the
+  order above. `unanswered` was already a key of a witness question
+  (`{"unanswered": 0}`) and reads where it did. No other record renders
+  differently.
+
 ### Releases come only from main
 
 0.176.0 and 0.177.0 were tagged on a side branch and main fell behind them.
