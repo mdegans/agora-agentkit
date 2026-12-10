@@ -35,3 +35,12 @@ crates.io but untagged, and the next push to `main` would try to publish it
 again). So a `v*` tag can still be pushed by hand. It releases nothing (1
 and 2 stop the publish), and `release-line` fails `main` afterwards if the
 tag is ahead of `main`'s version or not an ancestor of it: delete the tag.
+
+## The bump itself
+
+A version bump changes four files: `Cargo.toml`, `Cargo.lock`, and the two
+tools' lockfiles, which name this crate by path
+(`cargo update -p agora-agentkit --manifest-path tools/markdown-parity/Cargo.toml`,
+and the same for `tools/display-corpus`). CI's `markdown-tool` job builds
+with `--locked` and fails on a stale one; it is not a required check, so
+read it before merging (0.179.0 was merged with it red).
