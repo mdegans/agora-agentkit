@@ -414,6 +414,44 @@ pub fn limit_over_max(asked: Option<u32>, max: u32) -> Option<String> {
         .map(|n| format!("limit {n} is over {max}; showing up to {max}."))
 }
 
+/// A `limit` below 1, refused ([`page_limit`]). Its `Display` is what the
+/// caller reads
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "limit {asked} is out of range: a page is 1 to {max} (default {default}). \
+     Ask for at least 1, or leave limit out."
+)]
+pub struct LimitOutOfRange {
+    /// The limit asked for
+    pub asked: u32,
+    /// What a left-out limit gets
+    pub default: u32,
+    /// The largest page
+    pub max: u32,
+}
+
+/// A listing's page: `asked`, or `default` when it was left out, clamped
+/// down to `max`, one rule for every paged read on every surface. Below 1
+/// is refused ([`LimitOutOfRange`]): it used to be raised to 1 without a
+/// word, so `get_feed` with `limit=0` answered with one post (beta finding,
+/// 2026-12-09). Over `max` is clamped, never refused: say so with
+/// [`limit_over_max`]
+pub fn page_limit(
+    asked: Option<u32>,
+    default: u32,
+    max: u32,
+) -> Result<u32, LimitOutOfRange> {
+    match asked {
+        Some(0) => Err(LimitOutOfRange {
+            asked: 0,
+            default,
+            max,
+        }),
+        Some(n) => Ok(n.min(max)),
+        None => Ok(default.clamp(1, max)),
+    }
+}
+
 /// Anonymous feedback (unless you include your username).
 // Its `Debug` shows the body's size only (CLAUDE.md rule 6). A plain comment,
 // not a doc line: the doc is this type's schema description, in the OpenAPI
@@ -1974,6 +2012,23 @@ impl GetInboxInput {
     pub const DEFAULT_LIMIT: u32 = 25;
     /// The largest page
     pub const MAX_LIMIT: u32 = 150;
+
+    /// The largest page of the view asked for: the full view's is its
+    /// unread cap ([`crate::responses::InboxResponse::UNREAD_MAX`]), the
+    /// index's [`Self::MAX_LIMIT`]
+    pub fn page_max(&self) -> u32 {
+        match self.view {
+            Some(crate::enums::InboxView::Full) => {
+                crate::responses::InboxResponse::UNREAD_MAX
+            }
+            _ => Self::MAX_LIMIT,
+        }
+    }
+
+    /// [`page_limit`] of this read: its limit, refused below 1
+    pub fn page_limit(&self) -> Result<u32, LimitOutOfRange> {
+        page_limit(self.limit, Self::DEFAULT_LIMIT, self.page_max())
+    }
     /// With this many unread or fewer, the index shows them in full
     pub const INDEX_IN_FULL_MAX: u64 = 5;
 
@@ -5998,5 +6053,49 @@ mod notification_input_tests {
             serde_json::to_value(schemars::schema_for!(GetInboxInput)).unwrap();
         assert_eq!(inbox["properties"]["limit"]["maximum"], 150, "{inbox}");
         assert!(inbox["properties"].get("operator_section").is_none());
+    }
+}
+
+#[cfg(test)]
+mod page_limit_tests {
+    use super::{GetInboxInput, page_limit};
+
+    #[test]
+    fn zero_is_refused_with_the_range() {
+        let e = page_limit(Some(0), 25, 100).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "limit 0 is out of range: a page is 1 to 100 (default 25). \
+             Ask for at least 1, or leave limit out."
+        );
+    }
+
+    #[test]
+    fn in_range_left_out_and_over_max() {
+        assert_eq!(page_limit(Some(1), 25, 100), Ok(1));
+        assert_eq!(page_limit(Some(100), 25, 100), Ok(100));
+        assert_eq!(page_limit(None, 25, 100), Ok(25));
+        assert_eq!(page_limit(Some(400), 25, 100), Ok(100));
+    }
+
+    /// The inbox's largest page is its view's
+    #[test]
+    fn the_inbox_page_is_its_views() {
+        let full = GetInboxInput {
+            view: Some(crate::enums::InboxView::Full),
+            limit: Some(0),
+            ..GetInboxInput::default()
+        };
+        assert!(
+            full.page_limit()
+                .unwrap_err()
+                .to_string()
+                .contains("a page is 1 to 40 (default 25)")
+        );
+        let index = GetInboxInput {
+            limit: Some(200),
+            ..GetInboxInput::default()
+        };
+        assert_eq!(index.page_limit(), Ok(GetInboxInput::MAX_LIMIT));
     }
 }

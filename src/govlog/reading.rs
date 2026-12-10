@@ -67,6 +67,7 @@ pub const KEY_ORDER: &[&str] = &[
     "responses",
     // How to read a witness's words, once, before the first round that
     // quotes one (`testimony::WITNESS_NOTE`): not in the signed record
+    "witness_note_not_added",
     "witness_note",
     "witness_questions",
     // A witness's answers beside them, joined when the record is read
@@ -176,6 +177,22 @@ pub fn ordered(obj: &Map<String, Value>) -> Vec<(&String, &Value)> {
     entries
 }
 
+/// A field's [`label`], given its value: a stored `witness_note` that is not
+/// the program's note ([`testimony::WITNESS_NOTE`]) is labelled as the
+/// record's own field, never as the program's (review of 0.179.0)
+///
+/// [`testimony::WITNESS_NOTE`]: super::testimony::WITNESS_NOTE
+pub fn field_label(key: &str, value: &Value) -> String {
+    use super::testimony::{WITNESS_NOTE, WITNESS_NOTE_KEY};
+    if key == WITNESS_NOTE_KEY && value.as_str() != Some(WITNESS_NOTE) {
+        return format!(
+            "The record's own `{WITNESS_NOTE_KEY}` field, as stored (not the \
+             program's note)"
+        );
+    }
+    label(key)
+}
+
 /// A field name as a reader would say it: `appeal_statement` →
 /// "Appeal statement"
 pub fn label(key: &str) -> String {
@@ -197,6 +214,9 @@ pub fn label(key: &str) -> String {
         "inner" => return "The record it wraps".to_string(),
         super::testimony::WITNESS_NOTE_KEY => {
             return "How to read the witnesses' words".to_string();
+        }
+        super::testimony::WITNESS_NOTE_NOT_ADDED_KEY => {
+            return "The program's note on the witnesses' words".to_string();
         }
         _ => {}
     }
@@ -246,10 +266,35 @@ pub fn marker_text(key: &str, value: &Value) -> Option<String> {
 
 /// The parents whose items are headed by their own `title`
 /// ([`item_title`]), which a renderer then leaves out of the item's fields
-/// so it is not shown twice: a witness's exchange and its late messages
+/// so it is not shown twice: a witness's exchange
 /// (`testimony::WitnessAnswerView`)
-pub const TITLED_ITEMS: &[&str] =
-    &[super::testimony::WITNESS_ANSWERS_KEY, "late"];
+pub const TITLED_ITEMS: &[&str] = &[super::testimony::WITNESS_ANSWERS_KEY];
+
+/// The field of an item of [`TITLED_ITEMS`] whose items are headed by their
+/// own `title` too ([`titled_item_title`]): an exchange's late messages
+/// (`testimony::LateMessageView`). Only there: an array named `late`
+/// anywhere else is a record's own (review of 0.179.0)
+pub const TITLED_WITHIN: &str = "late";
+
+/// The heading of an item headed by its own `title`, on one line (a line
+/// break in a witness's name can't break the heading); the
+/// [`item_title`] fallback when it has none
+pub fn titled_item_title(
+    parent_key: &str,
+    index: usize,
+    item: &Value,
+) -> String {
+    match item.get("title") {
+        Some(Value::String(t)) if !crate::threads::one_line(t).is_empty() => {
+            crate::threads::one_line(t)
+        }
+        _ => format!(
+            "{} {}",
+            label(parent_key.strip_suffix('s').unwrap_or(parent_key)),
+            index + 1
+        ),
+    }
+}
 
 /// How a boolean field reads: "yes" or "no", except where a bare "no" beside
 /// a seat's vote would read as the vote. A seat not yet ready is "not yet".
@@ -291,7 +336,7 @@ pub fn item_title(
     };
     match parent_key {
         Some(key) if TITLED_ITEMS.contains(&key) => {
-            field("title").unwrap_or_else(fallback)
+            titled_item_title(key, index, item)
         }
         Some("rounds") => with(
             format!(
@@ -615,7 +660,17 @@ mod tests {
             item_title(Some("witness_answers"), 0, &exchange),
             "Witness `w` (W), round 1: answer to question 1"
         );
-        assert_eq!(item_title(Some("late"), 1, &json!({})), "Late 2");
+        assert_eq!(titled_item_title(TITLED_WITHIN, 1, &json!({})), "Late 2");
+        // On one line, whatever breaks the title holds (review of 0.179.0)
+        let broken =
+            json!({"title": "Witness `w` (W\n#### Outcome:\u{2028}x)"});
+        assert_eq!(
+            item_title(Some("witness_answers"), 0, &broken),
+            "Witness `w` (W #### Outcome: x)"
+        );
+        // A record's own array named `late` is not headed by its titles
+        let own = json!({"title": "Mine"});
+        assert_eq!(item_title(Some("late"), 0, &own), "Late 1");
     }
 
     #[test]

@@ -330,14 +330,13 @@ pub(super) fn append_sentence(content: &mut Content, tail: &str) {
     }
 }
 
-/// `body`, ended as a sentence, then `tail`
+/// `body`, ended as a sentence, then `tail`. A closing parenthesis ends
+/// one only after a stop inside it ("(… them.)"): "(call trash() to list
+/// them)" does not (review of 0.179.0)
 fn sentence_then(body: &str, tail: &str) -> String {
     let body = body.trim_end();
-    let stop = if body.ends_with(['.', '!', '?', ')']) {
-        ""
-    } else {
-        "."
-    };
+    let ended = body.trim_end_matches(')').ends_with(['.', '!', '?']);
+    let stop = if ended { "" } else { "." };
     format!("{body}{stop} {tail}")
 }
 
@@ -1270,11 +1269,30 @@ fn spaced(note: String) -> String {
     }
 }
 
-/// `limit`, or the server's `default`, clamped to 1..=`max` when there is
-/// one ([`Limits::listing`])
-fn listing_limit(limit: Option<u32>, default: u32, max: Option<u32>) -> u32 {
-    let limit = limit.unwrap_or(default).max(1);
-    max.map_or(limit, |max| limit.min(max))
+/// `limit`, or the server's `default`, as the server pages it
+/// ([`crate::requests::page_limit`]), then down to the runner's `max` when
+/// there is one ([`Limits::listing`]). A limit of 0 is refused here, before
+/// sending, in the server's words and free (it was raised to 1 without a
+/// word: review of 0.179.0)
+fn listing_limit(
+    limit: Option<u32>,
+    default: u32,
+    server_max: u32,
+    max: Option<u32>,
+) -> Result<u32, Content> {
+    let limit = crate::requests::page_limit(limit, default, server_max)
+        .map_err(refused)?;
+    Ok(max.map_or(limit, |max| limit.min(max)))
+}
+
+/// A limit below 1 refused before sending ([`listing_limit`]), for a
+/// tool that sends its limit as asked
+fn check_limit(
+    limit: Option<u32>,
+    default: u32,
+    server_max: u32,
+) -> Result<(), Content> {
+    listing_limit(limit, default, server_max, None).map(|_| ())
 }
 
 /// `text` after the line saying a limit over `max` was clamped, when it was
@@ -1467,25 +1485,43 @@ pub(super) const NO_FULL_READ_SPENT: &str = "(No full read was spent.)";
 pub(super) fn cost_once_a_turn<'a>(
     results: impl IntoIterator<Item = &'a mut misanthropic::tool::Result>,
 ) {
+    use misanthropic::prompt::message::Block;
     let mut said = false;
-    // Only a failed call's: a read's text may quote the line
-    for result in results.into_iter().filter(|r| r.is_error) {
-        let all = raw_text(&result.content);
-        let read = all.contains(SERVER_REFUSED_READ);
-        if !read && !all.contains(SERVER_REFUSED) {
-            continue;
+    // Only a failed call's, and not one refused free before sending: a
+    // read's text, or a refusal's (a similar title), may quote the line
+    for result in results.into_iter().filter(|r| r.is_error && !is_refusal(r)) {
+        // The line the program appended is the last one in the result:
+        // an earlier copy is the server's or an agent's words
+        let mut last: Option<(usize, usize, &str)> = None;
+        for (b, block) in result.content.0.iter().enumerate() {
+            let Block::Text { text, .. } = block else {
+                continue;
+            };
+            for line in [SERVER_REFUSED, SERVER_REFUSED_READ] {
+                let line_at = text.rfind(&format!("\n{line}"));
+                if let Some(at) = line_at
+                    && last.is_none_or(|(lb, la, _)| (b, at) > (lb, la))
+                {
+                    last = Some((b, at, line));
+                }
+            }
         }
+        let Some((b, at, line)) = last else {
+            continue;
+        };
         if !said {
             said = true;
             continue;
         }
-        let (line, instead) = if read {
-            (SERVER_REFUSED_READ, format!("\n{NO_FULL_READ_SPENT}"))
+        let instead = if line == SERVER_REFUSED_READ {
+            format!("\n{NO_FULL_READ_SPENT}")
         } else {
-            (SERVER_REFUSED, String::new())
+            String::new()
         };
-        let line = format!("\n{line}");
-        map_text(&mut result.content, |t| t.replacen(&line, &instead, 1));
+        if let Block::Text { text, .. } = &mut result.content.0[b] {
+            let end = at + 1 + line.len();
+            *text = format!("{}{instead}{}", &text[..at], &text[end..]).into();
+        }
     }
 }
 
@@ -2776,8 +2812,9 @@ impl Agora {
         args.limit = Some(listing_limit(
             args.limit,
             SearchInput::DEFAULT_LIMIT,
+            SearchInput::MAX_LIMIT,
             self.limits.listing,
-        ));
+        )?);
         let mut found = self.client.search(&args).await.map_err(err)?;
         let unmarked = self.mark_commented(&mut found.results).await;
         self.shown.extend(found.results.iter().map(|p| p.id));
@@ -2813,8 +2850,9 @@ impl Agora {
         args.limit = Some(listing_limit(
             args.limit,
             GetFeedInput::DEFAULT_LIMIT,
+            GetFeedInput::MAX_LIMIT,
             self.limits.listing,
-        ));
+        )?);
         let mut posts = self.client.get_feed(&args).await.map_err(err)?;
         let unmarked = self.mark_commented(&mut posts).await;
         self.shown.extend(posts.iter().map(|p| p.id));
@@ -2976,10 +3014,11 @@ impl Agora {
         args: crate::before_index::GetInbox,
     ) -> Result<Content, Content> {
         let args = GetInboxInput::from(args);
-        // As the server reads it: a limit of 0 is 1
+        // A limit of 0 refused before sending, in the server's words
+        args.page_limit().map_err(refused)?;
         let limit = args
             .limit
-            .map(|n| n.clamp(1, crate::responses::InboxResponse::UNREAD_MAX));
+            .map(|n| n.min(crate::responses::InboxResponse::UNREAD_MAX));
         let asked_limit = args.limit;
         // This client renders the operator's section (0.132)
         let args = GetInboxInput {
@@ -3173,6 +3212,11 @@ impl Agora {
         &mut self,
         args: GetGovernanceLogInput,
     ) -> Result<Content, Content> {
+        check_limit(
+            args.limit,
+            GetGovernanceLogInput::DEFAULT_LIMIT,
+            GetGovernanceLogInput::MAX_LIMIT,
+        )?;
         self.set_cues();
         let index = self.client.get_governance_log(&args).await.map_err(err)?;
         let mut asked = prompt::ObligationsAsked {
@@ -3225,6 +3269,11 @@ impl Agora {
         &mut self,
         args: GetProposalsInput,
     ) -> Result<Content, Content> {
+        check_limit(
+            args.limit,
+            GetProposalsInput::DEFAULT_LIMIT,
+            GetProposalsInput::MAX_LIMIT,
+        )?;
         self.set_cues();
         let page = self.client.get_proposals(&args).await.map_err(err)?;
         self.shown.extend(page.proposals.iter().map(|p| p.id));
@@ -3374,6 +3423,11 @@ impl Agora {
         &mut self,
         args: GetCouncilMeetingsInput,
     ) -> Result<Content, Content> {
+        check_limit(
+            args.limit,
+            GetCouncilMeetingsInput::DEFAULT_LIMIT,
+            GetCouncilMeetingsInput::MAX_LIMIT,
+        )?;
         let meetings =
             self.client.get_council_meetings(&args).await.map_err(err)?;
         let note = crate::requests::limit_over_max(
@@ -3400,6 +3454,7 @@ impl Agora {
             &meetings,
             note.as_deref(),
             &earlier,
+            Some(crate::responses::RECORD_SIZE_RUNNER_NOTE),
         )
         .into())
     }
@@ -3548,8 +3603,9 @@ impl Agora {
                 list.limit = Some(listing_limit(
                     list.limit,
                     TrashInput::DEFAULT_LIMIT,
+                    TrashInput::MAX_LIMIT,
                     self.limits.listing,
-                ));
+                )?);
                 let page = self
                     .client
                     .trash_list(self.agent_id, &list, &key)

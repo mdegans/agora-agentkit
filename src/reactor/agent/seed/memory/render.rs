@@ -8,6 +8,7 @@ use super::id::{
 };
 use crate::govlog::Sha256Hex;
 use crate::ids::GovernanceLogId;
+use crate::limits::grouped;
 use crate::requests::GetContentInput;
 use crate::text::{change_counts, diff_units, line_diff};
 
@@ -298,8 +299,6 @@ fn stamp(at: Option<DateTime<Utc>>) -> String {
         None => "date unknown".into(),
     }
 }
-
-pub use crate::limits::grouped;
 
 /// `(+1,204)`, `(−1,204)` or `(±0)`
 fn delta(now: usize, before: usize) -> String {

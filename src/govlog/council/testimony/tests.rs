@@ -695,7 +695,11 @@ fn the_runner_visible_order_is_pinned() {
         );
     }
     assert!(reading::TITLED_ITEMS.contains(&WITNESS_ANSWERS_KEY));
-    assert!(reading::TITLED_ITEMS.contains(&"late"));
+    // Its late messages, there only (review of 0.179.0), and last, as
+    // the runner renders them after the exchange's other fields
+    assert!(!reading::TITLED_ITEMS.contains(&"late"));
+    assert_eq!(reading::TITLED_WITHIN, "late");
+    assert_eq!(order.last(), Some(&reading::TITLED_WITHIN));
     // In a round, last, in place of the signed questions it folds in
     let mut shown = fixture::decision();
     join_witness_answers(&mut shown, &entry());

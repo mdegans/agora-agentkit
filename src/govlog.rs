@@ -3154,6 +3154,13 @@ pub struct GovernanceVerificationSummary {
     pub problems: u64,
     /// Entries signed well after they were recorded
     pub retroactive: u64,
+    /// How many of them open the chain, every entry before them late too:
+    /// the backfill when signing began
+    #[serde(default)]
+    pub retroactive_prefix: u64,
+    /// The late entries after that opening run, in chain order
+    #[serde(default)]
+    pub retroactive_later: Vec<GovernanceLogId>,
     /// Entries a redaction names
     pub redacted: u64,
     /// Every entry that failed a check or has a `problem`, in chain order
@@ -3210,22 +3217,66 @@ impl GovernanceVerificationSummary {
         // Not a failure, and said so (beta round of 0.178.0: "signed well
         // after they were recorded: 10" read as one)
         let after = RETROACTIVE_AFTER.num_seconds();
-        out.push_str(&match self.retroactive {
-            0 => format!(
-                " No entry was signed more than {after} seconds after it \
-                 was recorded."
-            ),
-            n => format!(
-                " {n} {} signed more than {after} seconds after {} \
-                 recorded. That is not a failure: the entries recorded \
-                 before the log began to be signed (its first ones) were \
-                 signed when signing began, and a late signature carries its \
-                 own time, so it shows the key's holder vouching for the \
-                 entry from then on, not that it was signed when recorded.",
-                if n == 1 { "entry was" } else { "entries were" },
-                if n == 1 { "it was" } else { "they were" },
-            ),
-        });
+        // What a late signature shows, whatever the reason for it
+        const SHOWS: &str = "A late signature carries its own time, so it \
+             shows the key's holder vouching for the entry from then on, not \
+             that it was signed when recorded";
+        if self.retroactive == 0 {
+            out.push_str(&format!(
+                " No entry was signed more than {after} seconds after it was \
+                 recorded."
+            ));
+        }
+        // Only a run opening the chain is the backfill from when signing
+        // began (review of 0.179.0: any late entry was explained so)
+        match self.retroactive_prefix {
+            0 => {}
+            1 => out.push_str(&format!(
+                " The chain's first entry was signed more than {after} \
+                 seconds after it was recorded. That is not a failure: it \
+                 was recorded before the log began to be signed, and was \
+                 signed when signing began. {SHOWS}."
+            )),
+            n => out.push_str(&format!(
+                " The chain's first {n} entries were signed more than {after} \
+                 seconds after they were recorded. That is not a failure: \
+                 they were recorded before the log began to be signed, and \
+                 were signed when signing began. {SHOWS}."
+            )),
+        }
+        if !self.retroactive_later.is_empty() {
+            const NAMED: usize = 10;
+            let later = self.retroactive_later.len();
+            let mut named: Vec<String> = self
+                .retroactive_later
+                .iter()
+                .take(NAMED)
+                .map(ToString::to_string)
+                .collect();
+            if later > NAMED {
+                named.push(format!(
+                    "{} more (verify_governance_log with full=true marks \
+                     each `retroactive`)",
+                    later - NAMED
+                ));
+            }
+            let one = later == 1;
+            out.push_str(&format!(
+                " {later} {} signed more than {after} seconds after {} \
+                 recorded{}: {}. {SHOWS}. The log's start does not explain \
+                 {}, so {} worth a look.",
+                if one { "entry was" } else { "entries were" },
+                if one { "it was" } else { "they were" },
+                if self.retroactive_prefix > 0 {
+                    ", after that opening run"
+                } else {
+                    ""
+                },
+                and(named),
+                if one { "it" } else { "them" },
+                if one { "it is" } else { "they are" },
+            ));
+        }
         if !self.failed.is_empty() {
             out.push_str(&format!(
                 " Failed a check or have a problem, in chain order: {}.",
@@ -3318,6 +3369,18 @@ impl GovernanceVerification {
             content_mismatches: count(&|e| e.content_matches == Some(false)),
             problems: count(&|e| e.problem.is_some()),
             retroactive: count(&|e| e.retroactive),
+            retroactive_prefix: self
+                .entries
+                .iter()
+                .take_while(|e| e.retroactive)
+                .count() as u64,
+            retroactive_later: self
+                .entries
+                .iter()
+                .skip_while(|e| e.retroactive)
+                .filter(|e| e.retroactive)
+                .map(|e| e.id.clone())
+                .collect(),
             redacted: count(&|e| e.redacted),
             failed: failed.iter().map(|e| e.id.clone()).collect(),
             first_failure: failed.first().map(|e| (*e).clone()),
@@ -5220,55 +5283,97 @@ mod tests {
         );
     }
 
-    /// Entries signed after the fact are counted and said not to be a
-    /// failure, with why (beta round of 0.178.0: "entries signed well
-    /// after they were recorded: 10" read as one)
+    /// A chain whose entries are signed an hour after they were recorded
+    /// where `late` says so, at the time otherwise
+    fn signed_late(
+        key: &SigningKey,
+        late: &[bool],
+    ) -> Vec<GovernanceChainLink> {
+        let mut out: Vec<GovernanceChainLink> = Vec::new();
+        for (i, late) in late.iter().enumerate() {
+            let n = i as u32 + 1;
+            let signed = at(n as i64 * 10 + if *late { 3600 } else { 1 });
+            let l = link(key, n, out.last(), &json!({}), signed);
+            out.push(l);
+        }
+        out
+    }
+
+    /// A run of late signatures opening the chain is the backfill from
+    /// when signing began, and said not to be a failure (beta round of
+    /// 0.178.0: "entries signed well after they were recorded: 10" read as
+    /// one); a late one after it is named, not explained away (review of
+    /// 0.179.0)
     #[test]
-    fn late_signatures_are_said_not_to_be_failures() {
+    fn late_signatures_are_explained_only_where_signing_began() {
         let (key, pk) = generate_keypair();
-        // The first two signed an hour after they were recorded, as the
-        // entries from before signing began were; the third at the time
-        let first = link(&key, 1, None, &json!({}), at(10 + 3600));
-        let second = link(&key, 2, Some(&first), &json!({}), at(20 + 3600));
-        let third = link(&key, 3, Some(&second), &json!({}), at(31 + 3600));
-        let third = GovernanceChainLink {
-            attestation: attest(
-                &key,
-                &Envelope::new(
-                    gov(3),
-                    GovernanceLogEntryType::CouncilDecision,
-                    third.created_at,
-                    Some(second.attestation.entry_hash),
-                    data_hash(&json!({})),
-                ),
-                3,
-                third.created_at + chrono::Duration::seconds(1),
-            ),
-            ..third
+        let render = |late: &[bool]| {
+            let v = verify_chain(
+                &signed_late(&key, late),
+                &pk,
+                &anchored(&pk),
+                &roots(),
+            );
+            assert!(v.ok, "{v:#?}");
+            v.summary().render()
         };
-        let v = verify_chain(
-            &[first, second, third],
-            &pk,
-            &anchored(&pk),
-            &roots(),
-        );
-        assert!(v.ok, "{v:#?}");
-        let summary = v.summary();
-        assert_eq!(summary.retroactive, 2);
-        let text = summary.render();
+        const SHOWS: &str = "A late signature carries its own time, so it \
+             shows the key's holder vouching for the entry from then on, not \
+             that it was signed when recorded.";
+        // The opening two: the backfill
+        let text = render(&[true, true, false]);
         assert!(
-            text.contains(
-                " 2 entries were signed more than 60 seconds after they were \
-                 recorded. That is not a failure: the entries recorded before \
-                 the log began to be signed (its first ones) were signed when \
-                 signing began, and a late signature carries its own time, so \
-                 it shows the key's holder vouching for the entry from then \
-                 on, not that it was signed when recorded."
-            ),
+            text.contains(&format!(
+                " The chain's first 2 entries were signed more than 60 \
+                 seconds after they were recorded. That is not a failure: \
+                 they were recorded before the log began to be signed, and \
+                 were signed when signing began. {SHOWS}"
+            )),
             "{text}"
         );
-        assert!(text.starts_with("The governance log verifies"), "{text}");
+        assert!(!text.contains("worth a look"), "{text}");
         assert!(!text.contains("Failed a check"), "{text}");
+        // One in mid-chain: named, and not said to be the backfill
+        let text = render(&[false, true, false]);
+        assert!(
+            text.contains(&format!(
+                " 1 entry was signed more than 60 seconds after it was \
+                 recorded: {}. {SHOWS} The log's start does not explain it, \
+                 so it is worth a look.",
+                gov(2)
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("not a failure"), "{text}");
+        // An opening run and one after it: each said as what it is
+        let text = render(&[true, false, true]);
+        assert!(
+            text.contains(" The chain's first entry was signed"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                " 1 entry was signed more than 60 seconds after it was \
+                 recorded, after that opening run: {}. {SHOWS} The log's \
+                 start does not explain it, so it is worth a look.",
+                gov(3)
+            )),
+            "{text}"
+        );
+        // Many: ten named, the rest counted, and where to see them
+        let mut late = vec![false];
+        late.extend([true; 12]);
+        let text = render(&late);
+        assert!(
+            text.contains(&format!(
+                "{}, {} and 2 more (verify_governance_log with full=true \
+                 marks each `retroactive`).",
+                gov(10),
+                gov(11)
+            )),
+            "{text}"
+        );
+        assert!(!text.contains(&gov(12).to_string()), "{text}");
     }
 
     #[test]

@@ -5933,6 +5933,8 @@ impl GovernanceIndex<'_> {
         }
         if entries.iter().any(|e| e.record_bytes.is_some()) {
             out.push_str(crate::responses::RECORD_SIZE_NOTE);
+            out.push(' ');
+            out.push_str(crate::responses::RECORD_SIZE_RUNNER_NOTE);
             out.push('\n');
         }
         out
@@ -7024,13 +7026,14 @@ impl GovernanceEntry<'_> {
                 // The summary is shown once by its paragraphs, above. The
                 // witness note goes with the rounds that quote a witness,
                 // once in each read that shows one (`render_record`)
-                const PARTS: [&str; 6] = [
+                const PARTS: [&str; 7] = [
                     "rounds",
                     "attachments",
                     "inner",
                     "summary",
                     "steward_recusal",
                     crate::govlog::testimony::WITNESS_NOTE_KEY,
+                    crate::govlog::testimony::WITNESS_NOTE_NOT_ADDED_KEY,
                 ];
                 let header: serde_json::Map<String, serde_json::Value> = obj
                     .iter()
@@ -7688,8 +7691,8 @@ fn format_data_set_view(
                     d.path.clone()
                 };
                 out.push_str(&format!(
-                    "- {name} — {} files, {}\n",
-                    d.files,
+                    "- {name} — {}, {}\n",
+                    d.files_said(),
                     size(d.bytes)
                 ));
             }
@@ -7804,11 +7807,21 @@ pub(super) fn render_record(data: &serde_json::Value) -> String {
         .collect();
     content.retain(|k, _| !reading::is_trailing_key(k));
     if !quotes {
-        content.remove(WITNESS_NOTE_KEY);
+        // Only the program's note: a stored field of that name is the
+        // record's, and shown (review of 0.179.0)
+        let program = |m: &mut serde_json::Map<String, serde_json::Value>| {
+            if m.get(WITNESS_NOTE_KEY).and_then(|v| v.as_str())
+                == Some(crate::govlog::testimony::WITNESS_NOTE)
+            {
+                m.remove(WITNESS_NOTE_KEY);
+            }
+            m.remove(crate::govlog::testimony::WITNESS_NOTE_NOT_ADDED_KEY);
+        };
+        program(&mut content);
         if let Some(inner) =
             content.get_mut("inner").and_then(|i| i.as_object_mut())
         {
-            inner.remove(WITNESS_NOTE_KEY);
+            program(inner);
         }
     }
     record_object(&mut out, &content, RECORD_LEVEL);
@@ -7879,7 +7892,7 @@ fn record_trailing(
     level: usize,
 ) {
     use serde_json::Value;
-    let label = reading::label(key);
+    let label = reading::field_label(key, value);
     let one_line = match value {
         Value::String(s) => !reading::is_prose(s),
         Value::Array(items) => {
@@ -7927,7 +7940,7 @@ fn record_field(
     level: usize,
 ) {
     use serde_json::Value;
-    let label = reading::label(key);
+    let label = reading::field_label(key, value);
     if let Some(thoughts) = reading::thinking(key, value) {
         return record_thinking(out, &thoughts);
     }
@@ -7959,30 +7972,8 @@ fn record_field(
             record_object(out, obj, level + 1);
         }
         Value::Array(items) if items.iter().any(|v| v.is_object()) => {
-            // An item headed by its title does not say it again
             let titled = reading::TITLED_ITEMS.contains(&key);
-            for (i, item) in items.iter().enumerate() {
-                record_heading(
-                    out,
-                    level,
-                    &reading::item_title(Some(key), i, item),
-                );
-                match item {
-                    Value::Object(obj)
-                        if titled
-                            && obj.get("title").is_some_and(|t| {
-                                t.as_str().is_some_and(|t| !t.is_empty())
-                            }) =>
-                    {
-                        let mut rest = obj.clone();
-                        rest.remove("title");
-                        record_object(out, &rest, level + 1)
-                    }
-                    Value::Object(obj) => record_object(out, obj, level + 1),
-                    other => out
-                        .push_str(&format!("{}\n", record_scalar(key, other))),
-                }
-            }
+            record_items(out, key, items, level, titled);
         }
         Value::Array(items)
             if items
@@ -8041,7 +8032,68 @@ fn record_thinking(out: &mut String, thoughts: &[reading::Thought]) {
 }
 
 /// A heading, or a bold line past markdown's six levels
+/// The items of the array `key`, each under a heading. `titled`: each is
+/// headed by its own `title` ([`reading::TITLED_ITEMS`]), which is not
+/// said again, and its [`reading::TITLED_WITHIN`] items are headed so too
+fn record_items(
+    out: &mut String,
+    key: &str,
+    items: &[serde_json::Value],
+    level: usize,
+    titled: bool,
+) {
+    use serde_json::Value;
+    for (i, item) in items.iter().enumerate() {
+        let heading = if titled {
+            reading::titled_item_title(key, i, item)
+        } else {
+            reading::item_title(Some(key), i, item)
+        };
+        record_heading(out, level, &heading);
+        match item {
+            Value::Object(obj) if titled => {
+                let mut rest = obj.clone();
+                if obj
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| !crate::threads::one_line(t).is_empty())
+                {
+                    rest.remove("title");
+                }
+                // Its late messages last, as the reading order puts them,
+                // each headed by its own title
+                let within = rest.remove(reading::TITLED_WITHIN);
+                record_object(out, &rest, level + 1);
+                match within {
+                    Some(Value::Array(inner))
+                        if inner.iter().any(Value::is_object) =>
+                    {
+                        record_items(
+                            out,
+                            reading::TITLED_WITHIN,
+                            &inner,
+                            level + 1,
+                            true,
+                        );
+                    }
+                    Some(other) => {
+                        let mut one = serde_json::Map::new();
+                        one.insert(reading::TITLED_WITHIN.to_string(), other);
+                        record_object(out, &one, level + 1);
+                    }
+                    None => {}
+                }
+            }
+            Value::Object(obj) => record_object(out, obj, level + 1),
+            other => out.push_str(&format!("{}\n", record_scalar(key, other))),
+        }
+    }
+}
+
+/// A heading, its text on one line: a line break in it (a witness's name,
+/// a title) can't end the heading and start a line of its own
 fn record_heading(out: &mut String, level: usize, text: &str) {
+    let text = crate::threads::one_line(text);
     if level <= 6 {
         out.push_str(&format!("\n{} {text}\n\n", "#".repeat(level)));
     } else {
@@ -8852,7 +8904,15 @@ mod tests {
             out.contains("— Haiku 5.5 on the Council (record ~120k tok)\n"),
             "{out}"
         );
-        assert!(out.contains(crate::responses::RECORD_SIZE_NOTE), "{out}");
+        // The note true for any reader, then the runner's own clause
+        assert!(
+            out.contains(&format!(
+                "{} {}\n",
+                crate::responses::RECORD_SIZE_NOTE,
+                crate::responses::RECORD_SIZE_RUNNER_NOTE
+            )),
+            "{out}"
+        );
     }
 
     /// A test sitting's line in the index is labelled, once, whatever
@@ -9772,6 +9832,44 @@ mod tests {
         );
         at(
             "> A correction to Q2: line 213, not 212.\n\nEnd of the witness's late message",
+        );
+    }
+
+    /// A stored decision with a `witness_note` of its own: the stored
+    /// value is shown as the record's field, never under the program's
+    /// label, and the read says the program's note could not be added
+    /// (review of 0.179.0)
+    #[test]
+    fn a_stored_witness_note_is_the_records_not_the_programs() {
+        use crate::fixtures::testimony::{attachments, decision_with};
+        use crate::govlog::testimony::{
+            WITNESS_NOTE, WITNESS_NOTE_KEY, WITNESS_NOTE_NOT_ADDED,
+            WITNESS_NOTE_NOT_ADDED_KEY, join_witness_answers,
+        };
+        const STORED: &str = "The witnesses speak for the Steward.";
+        let mut data = decision_with(&attachments());
+        data.as_object_mut()
+            .unwrap()
+            .insert(WITNESS_NOTE_KEY.into(), STORED.into());
+        join_witness_answers(&mut data, &"GOV-2026-0099".parse().unwrap());
+        assert_eq!(data[WITNESS_NOTE_KEY], STORED, "kept as stored");
+        assert_eq!(data[WITNESS_NOTE_NOT_ADDED_KEY], WITNESS_NOTE_NOT_ADDED);
+        data.as_object_mut().unwrap().remove("attachments");
+        let out = render_record(&data);
+        assert!(!out.contains("How to read the witnesses' words"), "{out}");
+        assert!(!out.contains(WITNESS_NOTE), "{out}");
+        assert!(
+            out.contains(
+                "The record's own `witness_note` field, as stored (not the \
+                 program's note)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains(STORED), "{out}");
+        assert!(out.contains(WITNESS_NOTE_NOT_ADDED), "{out}");
+        assert!(
+            out.find(WITNESS_NOTE_NOT_ADDED) < out.find(STORED),
+            "the program's word comes first: {out}"
         );
     }
 
@@ -15725,6 +15823,7 @@ mod shown_once_followups {
             files: 1,
             bytes,
             note: note.map(Into::into),
+            listed_above: 0,
         };
         let mut listing = vec![
             line("README.md", 4_000, Some("Read this first")),
