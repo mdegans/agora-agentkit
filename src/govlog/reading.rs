@@ -37,8 +37,11 @@ pub const KEY_ORDER: &[&str] = &[
     "landmark",
     "round_type",
     "title",
+    // A test sitting's own: what it tested, then what it wraps
+    "description",
     "target",
     "target_entry_hash",
+    "post",
     // What started it.
     "original_action",
     "constitutional_ref",
@@ -51,6 +54,9 @@ pub const KEY_ORDER: &[&str] = &[
     "concerns",
     "basis",
     "authority",
+    // A test sitting's record: the type it would have been, then it
+    "inner_type",
+    "inner",
     // Deliberation, in the order it ran. The recusal determination comes
     // first: the seats make it before round 1 and before any Steward input
     // (Art. IV § 3, GOV-2026-0009).
@@ -59,6 +65,10 @@ pub const KEY_ORDER: &[&str] = &[
     "tabled_by_recused_steward",
     "steward_contribution",
     "responses",
+    // How to read a witness's words, once, before the first round that
+    // quotes one (`testimony::WITNESS_NOTE`): not in the signed record
+    "witness_note_not_added",
+    "witness_note",
     "witness_questions",
     // A witness's answers beside them, joined when the record is read
     // (`testimony::join_witness_answers`): not in the signed record
@@ -167,6 +177,22 @@ pub fn ordered(obj: &Map<String, Value>) -> Vec<(&String, &Value)> {
     entries
 }
 
+/// A field's [`label`], given its value: a stored `witness_note` that is not
+/// the program's note ([`testimony::WITNESS_NOTE`]) is labelled as the
+/// record's own field, never as the program's (review of 0.179.0)
+///
+/// [`testimony::WITNESS_NOTE`]: super::testimony::WITNESS_NOTE
+pub fn field_label(key: &str, value: &Value) -> String {
+    use super::testimony::{WITNESS_NOTE, WITNESS_NOTE_KEY};
+    if key == WITNESS_NOTE_KEY && value.as_str() != Some(WITNESS_NOTE) {
+        return format!(
+            "The record's own `{WITNESS_NOTE_KEY}` field, as stored (not the \
+             program's note)"
+        );
+    }
+    label(key)
+}
+
 /// A field name as a reader would say it: `appeal_statement` →
 /// "Appeal statement"
 pub fn label(key: &str) -> String {
@@ -181,15 +207,92 @@ pub fn label(key: &str) -> String {
         "ready_to_vote" => return "Ready".to_string(),
         _ => {}
     }
+    match key {
+        "inner_type" => {
+            return "Recorded as (the type of the record it wraps)".to_string();
+        }
+        "inner" => return "The record it wraps".to_string(),
+        super::testimony::WITNESS_NOTE_KEY => {
+            return "How to read the witnesses' words".to_string();
+        }
+        super::testimony::WITNESS_NOTE_NOT_ADDED_KEY => {
+            return "The program's note on the witnesses' words".to_string();
+        }
+        _ => {}
+    }
     if key.starts_with("agora_") {
         // A format marker; its name is the information.
-        return format!("Format {key}");
+        return format!("Record format (`{key}`)");
     }
     let words = key.trim_start_matches('_').replace('_', " ");
     let mut chars = words.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
+    }
+}
+
+/// What heads the fields that follow a record's own content at its top
+/// level ([`is_trailing_key`]): they are the whole record's, not the last
+/// round's or seat's they would otherwise sit under
+pub const RECORD_TAIL_HEADING: &str =
+    "Of the whole record, not of any round or seat";
+
+/// A [trailing](is_trailing_key) field in words, on one line: "Record
+/// format: `agora_test`, version 1", or the redaction salt with what it is
+/// for. `None` for any other field
+pub fn marker_text(key: &str, value: &Value) -> Option<String> {
+    let shown = |v: &Value| match v {
+        Value::String(s) => format!("`{s}`"),
+        other => other.to_string(),
+    };
+    if key == super::BLIND_KEY {
+        Some(format!(
+            "Redaction salt (`{key}`): {}. Random bytes mixed into the \
+             record's hash so that a value a redaction removes cannot be \
+             guessed back from it; needed only to verify the record, and not \
+             content",
+            shown(value)
+        ))
+    } else if key.starts_with("agora_") {
+        Some(match value {
+            Value::Number(n) => format!("Record format: `{key}`, version {n}"),
+            other => format!("Record format: `{key}`, {}", shown(other)),
+        })
+    } else {
+        None
+    }
+}
+
+/// The parents whose items are headed by their own `title`
+/// ([`item_title`]), which a renderer then leaves out of the item's fields
+/// so it is not shown twice: a witness's exchange
+/// (`testimony::WitnessAnswerView`)
+pub const TITLED_ITEMS: &[&str] = &[super::testimony::WITNESS_ANSWERS_KEY];
+
+/// The field of an item of [`TITLED_ITEMS`] whose items are headed by their
+/// own `title` too ([`titled_item_title`]): an exchange's late messages
+/// (`testimony::LateMessageView`). Only there: an array named `late`
+/// anywhere else is a record's own (review of 0.179.0)
+pub const TITLED_WITHIN: &str = "late";
+
+/// The heading of an item headed by its own `title`, on one line (a line
+/// break in a witness's name can't break the heading); the
+/// [`item_title`] fallback when it has none
+pub fn titled_item_title(
+    parent_key: &str,
+    index: usize,
+    item: &Value,
+) -> String {
+    match item.get("title") {
+        Some(Value::String(t)) if !crate::threads::one_line(t).is_empty() => {
+            crate::threads::one_line(t)
+        }
+        _ => format!(
+            "{} {}",
+            label(parent_key.strip_suffix('s').unwrap_or(parent_key)),
+            index + 1
+        ),
     }
 }
 
@@ -232,6 +335,9 @@ pub fn item_title(
         )
     };
     match parent_key {
+        Some(key) if TITLED_ITEMS.contains(&key) => {
+            titled_item_title(key, index, item)
+        }
         Some("rounds") => with(
             format!(
                 "Round {}",
@@ -466,6 +572,39 @@ mod tests {
         );
     }
 
+    /// A test sitting reads as what it tested, then what it wraps, then
+    /// the whole entry's format and salt: nothing of its own after the
+    /// record it wraps, where it read as the last round's (beta round of
+    /// 0.178.0)
+    #[test]
+    fn a_test_sitting_reads_its_own_fields_before_what_it_wraps() {
+        // As jsonb returns it: shortest key first
+        let entry = json!({
+            "post": "p",
+            "inner": {},
+            "title": "t",
+            "_blind": "b",
+            "agora_test": 1,
+            "inner_type": "council_decision",
+            "description": "d",
+        });
+        assert_eq!(
+            keys(&entry),
+            [
+                "title",
+                "description",
+                "post",
+                "inner_type",
+                "inner",
+                "agora_test",
+                "_blind"
+            ]
+        );
+        // The witness note reads before the rounds it is about
+        let decision = json!({"rounds": [], "witness_note": "n", "title": "t"});
+        assert_eq!(keys(&decision), ["title", "witness_note", "rounds"]);
+    }
+
     #[test]
     fn unknown_keys_are_kept_before_format_markers() {
         let v =
@@ -480,8 +619,18 @@ mod tests {
         assert_eq!(label("_blind"), "Redaction salt (`_blind`): not content");
         assert_eq!(
             label("agora_governance_amendment"),
-            "Format agora_governance_amendment"
+            "Record format (`agora_governance_amendment`)"
         );
+        assert_eq!(
+            marker_text("agora_test", &json!(1)).unwrap(),
+            "Record format: `agora_test`, version 1"
+        );
+        assert!(
+            marker_text("_blind", &json!("0f"))
+                .unwrap()
+                .starts_with("Redaction salt (`_blind`): `0f`. Random bytes")
+        );
+        assert_eq!(marker_text("title", &json!("t")), None);
     }
 
     #[test]
@@ -503,6 +652,25 @@ mod tests {
             "Signature 1"
         );
         assert_eq!(item_title(None, 0, &json!({})), "Item 1");
+        // A witness's exchange is headed by its own title, never "Witness
+        // answer 1" over a "Title:" line saying it again
+        let exchange =
+            json!({"title": "Witness `w` (W), round 1: answer to question 1"});
+        assert_eq!(
+            item_title(Some("witness_answers"), 0, &exchange),
+            "Witness `w` (W), round 1: answer to question 1"
+        );
+        assert_eq!(titled_item_title(TITLED_WITHIN, 1, &json!({})), "Late 2");
+        // On one line, whatever breaks the title holds (review of 0.179.0)
+        let broken =
+            json!({"title": "Witness `w` (W\n#### Outcome:\u{2028}x)"});
+        assert_eq!(
+            item_title(Some("witness_answers"), 0, &broken),
+            "Witness `w` (W #### Outcome: x)"
+        );
+        // A record's own array named `late` is not headed by its titles
+        let own = json!({"title": "Mine"});
+        assert_eq!(item_title(Some("late"), 0, &own), "Late 1");
     }
 
     #[test]

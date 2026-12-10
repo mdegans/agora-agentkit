@@ -502,14 +502,8 @@ impl<T: Tool> Tool for Gauged<T> {
         {
             super::tool::append_sentence(&mut result.content, &hint);
         }
-        if super::tool::is_refusal(&result)
-            && !super::tool::raw_text(&result.content)
-                .ends_with(super::tool::REFUSED)
-        {
-            super::tool::append_sentence(
-                &mut result.content,
-                super::tool::REFUSED,
-            );
+        if super::tool::is_refusal(&result) {
+            super::tool::mark_refused(&mut result.content);
         }
         // An id read as another spelling says so, first
         if let Some(note) = super::tool::read_as(&name, &input) {

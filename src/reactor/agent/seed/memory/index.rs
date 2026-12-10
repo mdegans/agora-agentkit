@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::id::MemoryId;
-use super::render::grouped;
 use crate::govlog::Sha256Hex;
+use crate::limits::grouped;
 
 /// The file format [`SearchIndex::to_bytes`] writes
 pub const INDEX_FORMAT: u32 = 1;

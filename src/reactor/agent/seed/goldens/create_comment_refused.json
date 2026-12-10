@@ -22,7 +22,7 @@
     "content": [
       {
         "type": "text",
-        "text": "Error: HTTP 409 Conflict: You have replied to this comment already.\n(Refused by the server: nothing was done and no full read was spent, but the call was sent, so this turn counts as a round.)"
+        "text": "Error: HTTP 409 Conflict: You have replied to this comment already.\n(Refused by the server: nothing was done, but the call was sent, so this turn counts as a round.)"
       }
     ]
   }

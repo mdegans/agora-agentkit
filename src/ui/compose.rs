@@ -324,26 +324,17 @@ pub fn limit_line(used: usize, max: usize) -> (String, bool) {
         let unit = if by == 1 { "byte" } else { "bytes" };
         format!(
             "{} {unit} over the limit of {}: shorten it to send it.",
-            group(by),
-            group(max)
+            limits::grouped(by),
+            limits::grouped(max)
         )
     } else {
-        format!("{} of {} bytes used.", group(used), group(max))
+        format!(
+            "{} of {} bytes used.",
+            limits::grouped(used),
+            limits::grouped(max)
+        )
     };
     (line, over)
-}
-
-/// `65536` as `65,536`
-fn group(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// Why a comment can't be sent as it is, before asking the server: blank,

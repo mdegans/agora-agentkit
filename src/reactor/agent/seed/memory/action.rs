@@ -259,10 +259,10 @@ fn adjust(
     let used = asked.clamp(min, max);
     let note = match asked.cmp(&used) {
         std::cmp::Ordering::Less => {
-            Some(raised(&super::render::grouped(used as usize)))
+            Some(raised(&crate::limits::grouped(used as usize)))
         }
         std::cmp::Ordering::Greater => {
-            Some(lowered(&super::render::grouped(used as usize)))
+            Some(lowered(&crate::limits::grouped(used as usize)))
         }
         std::cmp::Ordering::Equal => None,
     };

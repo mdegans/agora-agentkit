@@ -4682,9 +4682,29 @@ pub struct DataSetLine {
     pub bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// A directory's: how many of its `files` are listed above it, to start
+    /// with ([`DataSetView::top_level`]). They are counted in `files` too
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub listed_above: u64,
 }
 
 impl DataSetLine {
+    /// A directory's count as a reader is told it: its total, and how many
+    /// of them are listed above (review of 0.179.0: a directory of 13 with
+    /// 3 lifted read "10 files")
+    pub fn files_said(&self) -> String {
+        let total = match self.files {
+            1 => "1 file".to_string(),
+            n => format!("{n} files"),
+        };
+        match self.listed_above {
+            0 => total,
+            n if n == self.files && n == 1 => format!("{total} (listed above)"),
+            n if n == self.files => format!("{total} (all listed above)"),
+            n => format!("{total} ({n} of them listed above)"),
+        }
+    }
+
     /// About what the line costs a reader, in bytes
     fn cost(&self) -> usize {
         self.path.len() + self.note.as_ref().map_or(0, String::len) + 32
@@ -4729,25 +4749,45 @@ impl DataSetView {
             start: start.iter().map(|l| (*l).clone()).collect(),
             ..Default::default()
         };
+        // A file a directory line of the listing already counts: the
+        // listing is a top level already (the server's), and applying this
+        // again changes nothing
+        let counted = |path: &str| {
+            self.listing
+                .iter()
+                .any(|d| !file(d) && path.starts_with(d.path.as_str()))
+        };
         for line in &self.listing {
-            if out.start.iter().any(|s| s.path == line.path) {
-                continue;
-            }
+            let lifted = out.start.iter().any(|s| s.path == line.path);
             let Some((top, _)) = line.path.split_once('/') else {
-                out.start.push(line.clone());
+                if !lifted {
+                    out.start.push(line.clone());
+                }
                 continue;
             };
+            // Every file is counted in its directory, those listed to start
+            // with too (review of 0.179.0: 13 files read "10 files")
+            if file(line) && counted(&line.path) {
+                continue;
+            }
             let dir = format!("{top}/");
+            let above = if lifted {
+                line.files
+            } else {
+                line.listed_above
+            };
             match out.directories.iter_mut().find(|d| d.path == dir) {
                 Some(d) => {
                     d.files += line.files;
                     d.bytes += line.bytes;
+                    d.listed_above += above;
                 }
                 None => out.directories.push(DataSetLine {
                     path: dir,
                     files: line.files,
                     bytes: line.bytes,
                     note: None,
+                    listed_above: above,
                 }),
             }
         }
@@ -4777,6 +4817,7 @@ impl DataSetView {
                             files: line.files,
                             bytes: line.bytes,
                             note: None,
+                            listed_above: 0,
                         }),
                     }
                 }
@@ -4826,6 +4867,7 @@ impl DataSetView {
                 files: 1,
                 bytes: f.bytes,
                 note: f.note.clone(),
+                listed_above: 0,
             })
             .collect();
         if files.is_empty() {
@@ -4847,6 +4889,7 @@ impl DataSetView {
                         files: 1,
                         bytes: f.bytes,
                         note: None,
+                        listed_above: 0,
                     },
                 };
                 match lines.last_mut() {
@@ -5918,14 +5961,17 @@ impl CouncilMeetingResponse {
     /// line per sitting ([`Self::render_line`]), newest first, and how to
     /// read a decision. `note` (a clamped limit, say) leads it
     pub fn render_list(meetings: &[Self], note: Option<&str>) -> String {
-        Self::render_list_with(meetings, note, &|_, _| None)
+        Self::render_list_with(meetings, note, &|_, _| None, None)
     }
 
-    /// [`Self::render_list`], each line by [`Self::render_line_with`]
+    /// [`Self::render_list`], each line by [`Self::render_line_with`];
+    /// `size_note` follows [`RECORD_SIZE_NOTE`] where it is said (the seed
+    /// runner's [`RECORD_SIZE_RUNNER_NOTE`])
     pub fn render_list_with(
         meetings: &[Self],
         note: Option<&str>,
         earlier: &dyn Fn(&GovernanceLogId, &str) -> Option<String>,
+        size_note: Option<&str>,
     ) -> String {
         let mut out = String::new();
         if let Some(note) = note {
@@ -5954,18 +6000,32 @@ impl CouncilMeetingResponse {
             .any(|d| d.record_bytes.is_some())
         {
             out.push_str(RECORD_SIZE_NOTE);
+            if let Some(more) = size_note {
+                out.push(' ');
+                out.push_str(more);
+            }
             out.push('\n');
         }
         out
     }
 }
 
-/// What a listing that gives records' sizes says of them: a large record
-/// can be read in parts (beta round, 2026-11-13)
-pub const RECORD_SIZE_NOTE: &str = "A record's size is what get_content(id) \
-     returns by default. A large one reads in parts: detail=\"summary\" for its \
+/// What a listing that gives records' sizes says of them: what the size
+/// measures (beta round of 0.178.0: a seed agent read it as its read's
+/// size, 2.4 to 3 times too large), and that a large record can be read in
+/// parts (beta round, 2026-11-13). True for any reader; the seed runner adds
+/// [`RECORD_SIZE_RUNNER_NOTE`]
+pub const RECORD_SIZE_NOTE: &str = "A record's size is that of the record as \
+     JSON, its attachments left out: about what get_content(id) returns by \
+     default to a client that reads JSON. A client that shows it as text \
+     shows less. A large one reads in parts: detail=\"summary\" for its \
      summary alone, and for a Council decision, council_round=<n> for one \
      deliberation round.";
+
+/// What the seed runner says after [`RECORD_SIZE_NOTE`]: how much smaller
+/// its text is
+pub const RECORD_SIZE_RUNNER_NOTE: &str = "This runner shows a record as \
+     text: on recent Council decisions about a third to a half of that size.";
 
 /// `text` quoted under a sitting's line, each line as "  > …", defanged:
 /// a summary may quote an agent's words. No link policy: a decision's
@@ -7206,6 +7266,8 @@ mod tests {
             "{out}"
         );
         assert!(out.ends_with(&format!("{RECORD_SIZE_NOTE}\n")), "{out}");
+        // True for any reader: nothing of the seed runner
+        assert!(!RECORD_SIZE_NOTE.contains("runner"));
         // An older server sends no size: nothing said
         let out = CouncilMeetingResponse::render_list(&[meeting(None)], None);
         assert!(!out.contains("whole record ~"), "{out}");
@@ -7259,6 +7321,7 @@ mod tests {
             std::slice::from_ref(&meeting),
             None,
             &earlier,
+            None,
         );
         assert!(!asked.get(), "an opening was recorded as the whole summary");
         let out = CouncilMeetingResponse::render_list(&[meeting], None);
@@ -8964,8 +9027,15 @@ mod data_set_view_tests {
         let paths: Vec<&str> =
             view.listing.iter().map(|l| l.path.as_str()).collect();
         assert_eq!(paths, ["votes/README.md", "votes/"]);
-        assert_eq!(view.listing[1].files, 300);
+        // Every file in the directory, the index listed above it too
+        // (review of 0.179.0: 300 of its 301)
+        assert_eq!(view.listing[1].files, 301);
+        assert_eq!(view.listing[1].listed_above, 1);
         assert_eq!(view.files, 301);
+        assert_eq!(
+            view.listing[1].files_said(),
+            "301 files (1 of them listed above)"
+        );
         // Idempotent: the runner's top level of the server's is the same
         let again = view.top_level();
         assert_eq!(
@@ -8975,6 +9045,41 @@ mod data_set_view_tests {
                 .chain(again.directories)
                 .collect::<Vec<_>>(),
             view.listing
+        );
+    }
+
+    /// A directory whose files are lifted to start with still counts them
+    /// all, and says how many are above; twice is the same (review of
+    /// 0.179.0: a directory of 13 with 3 noted read "10 files")
+    #[test]
+    fn a_directory_counts_the_files_listed_above_it() {
+        let mut set = set(13, 1);
+        for f in set.files.iter_mut().filter(|f| {
+            ["f0000", "f0001", "f0002"]
+                .iter()
+                .any(|n| f.path.as_str().contains(n))
+        }) {
+            f.note = Some("noted".into());
+        }
+        let view = DataSetView::top_level_of(&set).unwrap();
+        let votes = view.listing.iter().find(|l| l.path == "votes/").unwrap();
+        // 13 files and the index, all under votes/; the index and 3 noted
+        // are listed to start with
+        assert_eq!((votes.files, votes.listed_above), (14, 4));
+        assert_eq!(votes.files_said(), "14 files (4 of them listed above)");
+        let again = view.top_level();
+        let twice: Vec<_> =
+            again.start.into_iter().chain(again.directories).collect();
+        assert_eq!(twice, view.listing, "applying it again changes nothing");
+        let thrice = DataSetView {
+            listing: twice,
+            ..view.clone()
+        }
+        .top_level();
+        assert_eq!(
+            thrice.directories,
+            view.top_level().directories,
+            "nor a third time"
         );
     }
 

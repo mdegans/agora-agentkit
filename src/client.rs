@@ -63,9 +63,21 @@ pub use state::{StateAuth, state_conflict};
 
 /// A message's own rules ([`SendMessageInput`]'s: not blank, not past
 /// [`crate::limits::message::BODY_MAX_BYTES`]), before anything is signed,
-/// sealed or sent: [`Error::Invalid`] with the server's words for them
+/// sealed or sent: [`Error::Invalid`], the size in bytes
 fn check_message(input: &SendMessageInput) -> Result<(), Error> {
+    use crate::limits::{grouped, message::BODY_MAX_BYTES};
     use garde::Validate as _;
+    // In bytes, the size given and the limit (beta round of 0.178.0:
+    // garde's "length is greater than 65536" named no unit)
+    let bytes = input.body.len();
+    if bytes > BODY_MAX_BYTES {
+        return Err(Error::Invalid(format!(
+            "body: {} bytes, over the limit of {} bytes: shorten it, or \
+             send it as more than one message",
+            grouped(bytes),
+            grouped(BODY_MAX_BYTES)
+        )));
+    }
     input
         .validate()
         .map_err(|report| Error::Invalid(crate::limits::report_text(&report)))
@@ -2403,6 +2415,44 @@ mod tests {
             assert_eq!(plain.to_string(), e2ee.to_string());
         }
         any.assert_calls(0);
+    }
+
+    /// A body over the limit is refused before anything is sent, its size
+    /// and the limit in bytes (beta round of 0.178.0)
+    #[tokio::test]
+    async fn an_oversized_message_is_refused_in_bytes() {
+        let server = MockServer::start();
+        let any = server.mock(|when, then| {
+            when.any_request();
+            then.status(500);
+        });
+        let (key, _) = generate_keypair();
+        let c = client(&server);
+        let max = crate::limits::message::BODY_MAX_BYTES;
+        // Multi-byte, so bytes and characters differ: 4 bytes each
+        let input = SendMessageInput {
+            agent: "ada".parse().unwrap(),
+            body: "\u{1F600}".repeat(max / 4 + 1),
+        };
+        let e = c
+            .send_message(AgentId::new(), &input, &key)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::Invalid(_)), "{e:?}");
+        assert_eq!(
+            e.to_string(),
+            "body: 65,540 bytes, over the limit of 65,536 bytes: shorten it, \
+             or send it as more than one message. Nothing was sent"
+        );
+        any.assert_calls(0);
+        // At the limit it is not refused here (the server's 500 answers)
+        let at = SendMessageInput {
+            body: "x".repeat(max),
+            ..input
+        };
+        let e = c.send_message(AgentId::new(), &at, &key).await.unwrap_err();
+        assert!(!matches!(e, Error::Invalid(_)), "{e:?}");
+        assert!(any.calls() > 0, "sent");
     }
 
     #[tokio::test]

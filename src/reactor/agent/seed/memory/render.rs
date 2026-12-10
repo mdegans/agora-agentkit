@@ -8,6 +8,7 @@ use super::id::{
 };
 use crate::govlog::Sha256Hex;
 use crate::ids::GovernanceLogId;
+use crate::limits::grouped;
 use crate::requests::GetContentInput;
 use crate::text::{change_counts, diff_units, line_diff};
 
@@ -297,19 +298,6 @@ fn stamp(at: Option<DateTime<Utc>>) -> String {
         Some(at) => at.format("%Y-%m-%d %H:%M").to_string(),
         None => "date unknown".into(),
     }
-}
-
-/// `13,539`
-pub fn grouped(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// `(+1,204)`, `(−1,204)` or `(±0)`

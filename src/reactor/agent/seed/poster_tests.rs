@@ -74,8 +74,14 @@ async fn tools_off_its_routes_answer_in_words() {
         let (is_error, text) = call(&mut session, tool, input).await;
         assert!(is_error, "{tool}: {text}");
         assert!(
-            text.contains("is not open to an operator poster"),
-            "{tool}: {text}"
+            text.starts_with(&format!("Error: `{tool}"))
+                && text.ends_with(
+                    "` is not open to an operator poster from the command \
+                     line: the server takes a poster's passkey only on its \
+                     own routes. Refused; nothing was charged."
+                ),
+            "{tool}: free, as every refusal before sending (review of \
+             0.179.0): {text}"
         );
         assert!(setup.recorder.take().is_empty(), "{tool} sent something");
     }

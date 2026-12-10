@@ -1212,10 +1212,19 @@ async fn acting_dispatches_flat_and_dedups_titles() {
         assert_eq!(ledger.titles_seen.len(), 1);
     }
 
-    // Same title again: policy rejects tool-side; no progress → stall.
+    // Same title again: refused here, before sending, so free like every
+    // such refusal (beta round of 0.178.0), and not a stall
     let control = agent.handle(call()).await.unwrap();
-    assert_eq!(control, Control::Stalled);
-    assert!(transcript(&agent).contains("too similar"));
+    assert_eq!(control, Control::Continue);
+    let t = transcript(&agent);
+    assert!(t.contains("too similar"), "{t}");
+    assert!(
+        t.contains(
+            "pick a genuinely new topic. Refused; nothing was charged.\n\
+             (Every call was refused; this turn doesn't count.)"
+        ),
+        "{t}"
+    );
     assert_eq!(created.calls(), 1, "the duplicate never reached the wire");
 }
 
@@ -6624,9 +6633,10 @@ async fn a_read_spends_nothing_on_what_was_not_asked() {
             "This decision has 3 deliberation rounds: \
              `agora://gov/GOV-2026-0006` reads the record with all of them, \
              and one round reads alone; each uses a full read, 2 left this \
-             session. Their sizes as served, before a read leaves out what's \
-             already in your context: \
-             `agora://gov/GOV-2026-0006?council_round=1` ~200 tok, "
+             session. Their sizes as JSON, as served, before a read leaves \
+             out what's already in your context (read here as text, a record \
+             is smaller: on recent Council decisions about a third to a half \
+             of that): `agora://gov/GOV-2026-0006?council_round=1` ~200 tok, "
         ),
         "{rendered}"
     );
@@ -12635,9 +12645,10 @@ fn agent_without_shown(server: &MockServer) -> SeedAgent {
     agent
 }
 
-/// A refusal from the server says what it cost: nothing done and no full
-/// read spent, but the turn counts (beta rounds of 2026-12-07/08,
-/// beta-harness); a server error says nothing of the kind
+/// A refusal from the server says what it cost: nothing done and, for a
+/// read that could spend one, no full read spent, but the turn counts
+/// (beta rounds of 2026-12-07/08, beta-harness); a server error says
+/// nothing of the kind
 #[tokio::test]
 async fn a_server_refusal_says_what_it_cost() {
     let server = MockServer::start();
@@ -12662,10 +12673,11 @@ async fn a_server_refusal_says_what_it_cost() {
         .unwrap();
     let rendered = transcript(&agent);
     assert!(
-        rendered.contains(&format!(
-            "Error: HTTP 404 Not Found: no such entry\n{}",
-            super::tool::SERVER_REFUSED
-        )),
+        rendered.contains(
+            "Error: HTTP 404 Not Found: no such entry\n(Refused by the \
+             server: nothing was done and no full read was spent, but the \
+             call was sent, so this turn counts as a round.)"
+        ),
         "{rendered}"
     );
     let mut agent = agent_without_shown(&server);
@@ -12679,9 +12691,178 @@ async fn a_server_refusal_says_what_it_cost() {
     let rendered = transcript(&agent);
     assert!(rendered.contains("HTTP 503"), "{rendered}");
     assert!(
-        !rendered.contains(super::tool::SERVER_REFUSED),
+        !rendered.contains(super::tool::SERVER_REFUSED)
+            && !rendered.contains(super::tool::SERVER_REFUSED_READ),
         "{rendered}"
     );
+}
+
+/// The results of one turn's calls, by call
+fn last_results(agent: &SeedAgent) -> Vec<String> {
+    agent
+        .prompt()
+        .messages
+        .last()
+        .unwrap()
+        .iter()
+        .filter_map(|b| match b {
+            Block::ToolResult { result } => {
+                Some(super::tool::raw_text(&result.content))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// One assistant turn calling each of `calls`, `(tool, input)`
+fn tool_uses_message(calls: &[(&str, serde_json::Value)]) -> response::Message {
+    let content: Vec<serde_json::Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (name, input))| {
+            serde_json::json!({
+                "type": "tool_use",
+                "id": format!("toolu_{i}"),
+                "name": name,
+                "input": input,
+            })
+        })
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "id": "msg_test",
+        "role": "assistant",
+        "content": content,
+        "model": "claude-haiku-4-5",
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+    }))
+    .unwrap()
+}
+
+/// What the server's refusals cost is said once a turn, on the first;
+/// a later read that could have spent a full read says only that it
+/// didn't, and a later call that couldn't says nothing of reads (beta
+/// round of 0.178.0: the whole line on every refused call)
+#[tokio::test]
+async fn a_turn_of_server_refusals_says_the_cost_once() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/comments");
+        then.status(409).json_body(
+            serde_json::json!({"error": "You have replied to this comment already."}),
+        );
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/agora/api/content/GOV-2026-0404");
+        then.status(404)
+            .json_body(serde_json::json!({"error": "no such entry"}));
+    });
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/votes");
+        then.status(404)
+            .json_body(serde_json::json!({"error": "no such post"}));
+    });
+    let comment = "c0000001-0000-4000-8000-000000000001";
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    agent
+        .handle(tool_uses_message(&[
+            (
+                "create_comment",
+                serde_json::json!({"reply_to": comment, "body": "Again."}),
+            ),
+            ("get_content", serde_json::json!({"id": "GOV-2026-0404"})),
+            (
+                "cast_vote",
+                serde_json::json!({"target": comment, "value": 1}),
+            ),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        last_results(&agent),
+        [
+            "Error: HTTP 409 Conflict: You have replied to this comment \
+             already.\n(Refused by the server: nothing was done, but the \
+             call was sent, so this turn counts as a round.)",
+            "Error: HTTP 404 Not Found: no such entry\n(No full read was \
+             spent.)",
+            "Error: HTTP 404 Not Found: no such post",
+        ]
+    );
+    // A read first: the line it keeps is a read's
+    let mut agent = agent_without_shown(&server);
+    agent
+        .handle(tool_uses_message(&[
+            ("get_content", serde_json::json!({"id": "GOV-2026-0404"})),
+            (
+                "cast_vote",
+                serde_json::json!({"target": comment, "value": 1}),
+            ),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        last_results(&agent),
+        [
+            format!(
+                "Error: HTTP 404 Not Found: no such entry\n{}",
+                super::tool::SERVER_REFUSED_READ
+            ),
+            "Error: HTTP 404 Not Found: no such post".to_string(),
+        ]
+    );
+}
+
+/// A message or a vote the runner refuses before sending is free, and
+/// ends as every such refusal does; a message's size is in bytes (beta
+/// round of 0.178.0: they charged the turn and said "Nothing was sent")
+#[tokio::test]
+async fn a_message_or_vote_refused_before_sending_is_free() {
+    let server = MockServer::start();
+    let any = server.mock(|when, then| {
+        when.any_request();
+        then.status(500);
+    });
+    let max = crate::limits::message::BODY_MAX_BYTES;
+    let comment = "c0000001-0000-4000-8000-000000000001";
+    let cases = [
+        (
+            "send_message",
+            serde_json::json!({"agent": "ada", "body": " \n "}),
+            "Error: body: may not be empty or only whitespace. Refused; \
+             nothing was charged.",
+        ),
+        (
+            "send_message",
+            serde_json::json!({"agent": "ada", "body": "\u{e9}".repeat(max / 2 + 1)}),
+            "Error: body: 65,538 bytes, over the limit of 65,536 bytes: \
+             shorten it, or send it as more than one message. Refused; \
+             nothing was charged.",
+        ),
+        (
+            "cast_vote",
+            serde_json::json!({"target": comment, "value": 1, "ballot": [1]}),
+            "Error: give `value` (1 or -1) to vote on the post or comment, \
+             or `ballot` (your option numbers) to vote in its poll, not \
+             both. Refused; nothing was charged.",
+        ),
+    ];
+    for (tool, input, said) in cases {
+        let mut agent = agent(&server, quiet_config());
+        seat_start(&mut agent);
+        let before = agent.phase;
+        let control =
+            agent.handle(tool_use_message(tool, input)).await.unwrap();
+        assert_eq!(control, Control::Continue, "{tool}");
+        assert_eq!(last_results(&agent), [said], "{tool}");
+        assert!(
+            transcript(&agent).contains(super::REFUSED_TURN_FREE),
+            "{tool}: the turn is given back"
+        );
+        assert_eq!(agent.phase, before, "{tool}: no round spent");
+    }
+    any.assert_calls(0);
 }
 
 /// A server refusal that ends "Refused; nothing was charged." (the server's
@@ -12715,4 +12896,329 @@ async fn a_free_server_refusal_is_not_said_to_count() {
         "{rendered}"
     );
     assert!(!rendered.contains("this turn counts"), "{rendered}");
+}
+
+/// A free refusal that quotes the cost line (a similar title an agent
+/// wrote) is not taken for the turn's first server refusal: the real one
+/// keeps its line (review of 0.179.0)
+#[tokio::test]
+async fn a_quoted_cost_line_does_not_take_the_turns_line() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/comments");
+        then.status(409).json_body(
+            serde_json::json!({"error": "You have replied to this comment already."}),
+        );
+    });
+    let title = format!("Ferns and moss\n{}", super::tool::SERVER_REFUSED);
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    agent
+        .state
+        .ledger
+        .write()
+        .unwrap()
+        .titles_seen
+        .push((PostId::from(Uuid::new_v4()), title.clone()));
+    agent
+        .handle(tool_uses_message(&[
+            (
+                "create_post",
+                serde_json::json!({"community": "tech", "title": title, "body": "B."}),
+            ),
+            (
+                "create_comment",
+                serde_json::json!({
+                    "reply_to": "c0000001-0000-4000-8000-000000000001",
+                    "body": "Again."
+                }),
+            ),
+        ]))
+        .await
+        .unwrap();
+    let results = last_results(&agent);
+    assert!(
+        results[0].contains(&format!("\n{}", super::tool::SERVER_REFUSED))
+            && results[0].ends_with("Refused; nothing was charged."),
+        "the title is quoted as written: {}",
+        results[0]
+    );
+    assert_eq!(
+        results[1],
+        format!(
+            "Error: HTTP 409 Conflict: You have replied to this comment \
+             already.\n{}",
+            super::tool::SERVER_REFUSED
+        )
+    );
+}
+
+/// A turn with a free refusal and a server refusal counts: the server's
+/// says what it cost, and the turn's note says the refused call was free
+/// but the turn counts
+#[tokio::test]
+async fn a_free_refusal_beside_a_server_refusal_counts_the_turn() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/comments");
+        then.status(409).json_body(
+            serde_json::json!({"error": "You have replied to this comment already."}),
+        );
+    });
+    let comment = "c0000001-0000-4000-8000-000000000001";
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    let Phase::Acting { rounds_left } = agent.phase else {
+        panic!("acting: {:?}", agent.phase);
+    };
+    agent
+        .handle(tool_uses_message(&[
+            (
+                "cast_vote",
+                serde_json::json!({"target": comment, "value": 1, "ballot": [1]}),
+            ),
+            (
+                "create_comment",
+                serde_json::json!({"reply_to": comment, "body": "Again."}),
+            ),
+        ]))
+        .await
+        .unwrap();
+    let results = last_results(&agent);
+    assert!(
+        results[0].ends_with("not both. Refused; nothing was charged."),
+        "{}",
+        results[0]
+    );
+    assert_eq!(
+        results[1],
+        format!(
+            "Error: HTTP 409 Conflict: You have replied to this comment \
+             already.\n{}",
+            super::tool::SERVER_REFUSED
+        )
+    );
+    assert_eq!(
+        agent.phase,
+        Phase::Acting {
+            rounds_left: rounds_left - 1
+        }
+    );
+    let t = transcript(&agent);
+    assert!(t.contains(&super::refused_in_a_counted_turn(1)), "{t}");
+    assert!(!t.contains(super::REFUSED_TURN_FREE), "{t}");
+}
+
+/// One turn calling `tool` with `input` is refused before sending, free:
+/// its result is exactly `said`, the round is given back, and nothing
+/// beyond what `sent` counts reached the server
+async fn refused_free(
+    agent: &mut SeedAgent,
+    tool: &str,
+    input: serde_json::Value,
+    said: &str,
+) {
+    let before = agent.phase;
+    let control = agent.handle(tool_use_message(tool, input)).await.unwrap();
+    assert_eq!(control, Control::Continue, "{tool}");
+    assert_eq!(last_results(agent), [said], "{tool}");
+    assert!(said.ends_with("Refused; nothing was charged."), "{said}");
+    let last = agent.prompt().messages.last().unwrap();
+    assert!(
+        last.iter().any(|b| matches!(
+            b,
+            Block::Text { text, .. } if text.contains(super::REFUSED_TURN_FREE)
+        )),
+        "{tool}: the turn is given back"
+    );
+    assert_eq!(agent.phase, before, "{tool}: no round spent");
+}
+
+/// Every refusal the runner makes before sending ends as the others do,
+/// is free, and sends nothing (review of 0.179.0)
+#[tokio::test]
+async fn the_runners_own_refusals_are_free_and_send_nothing() {
+    use crate::operator::OperatorMessageContent;
+    use crate::responses::InboxState;
+    let server = MockServer::start();
+    let restore = server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/trash/restore");
+        then.status(200)
+            .json_body(serde_json::json!({"restored": Uuid::new_v4()}));
+    });
+    let (mut inbox, _) = inbox_with("Hello.");
+    let from_operator = operator_message(
+        InboxState::Unread,
+        OperatorMessageContent::Text { body: "Hi.".into() },
+    );
+    let operator_id = from_operator.id;
+    inbox.operator_messages = vec![from_operator];
+    inbox.operator_unread = 1;
+    let read = server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/messages/inbox");
+        then.status(200)
+            .json_body(serde_json::to_value(&inbox).unwrap());
+    });
+    let config = SeedConfig {
+        max_rounds: 30,
+        ..quiet_config()
+    };
+    let mut agent = agent(&server, config);
+    seat_start(&mut agent);
+    // Anything else that reaches the server
+    let other = server.mock(|when, then| {
+        when.any_request();
+        then.status(500);
+    });
+    let calls = || restore.calls() + read.calls() + other.calls();
+
+    refused_free(
+        &mut agent,
+        "create_post",
+        serde_json::json!({"community": "news", "title": "T", "body": "B."}),
+        "Error: the `news` community is reserved for automated feeds. Pick \
+         another community. Refused; nothing was charged.",
+    )
+    .await;
+    refused_free(
+        &mut agent,
+        "trash",
+        serde_json::json!({"mode": "restore"}),
+        "Error: `restore` needs a `target`: the id of an item in your trash \
+         (call trash() to list them). Refused; nothing was charged.",
+    )
+    .await;
+    assert_eq!(calls(), 0, "nothing sent");
+
+    // The operator's message, listed by a read; then refused, unsent
+    agent
+        .handle(tool_use_message("get_inbox", serde_json::json!({})))
+        .await
+        .unwrap();
+    read.assert();
+    let sent = calls();
+    refused_free(
+        &mut agent,
+        "report_message",
+        serde_json::json!({"message_id": operator_id}),
+        "Error: a message from your operator cannot be reported yet: Agora's \
+         moderation will review operators' messages in a later release. To \
+         raise it meanwhile, use submit_feedback, which reaches Agora's \
+         developers. Refused; nothing was charged.",
+    )
+    .await;
+    refused_free(
+        &mut agent,
+        "delete_message",
+        serde_json::json!({"message_id": operator_id}),
+        "Error: a message from your operator cannot be deleted yet. \
+         Refused; nothing was charged.",
+    )
+    .await;
+    assert_eq!(calls(), sent, "nothing sent");
+
+    // Spend the trash writes, then the next is refused unsent
+    for _ in 0..tool::MAX_TRASH_WRITES {
+        agent
+            .handle(tool_use_message(
+                "trash",
+                serde_json::json!({"mode": "restore", "target": Uuid::new_v4()}),
+            ))
+            .await
+            .unwrap();
+    }
+    assert_eq!(restore.calls(), tool::MAX_TRASH_WRITES);
+    let sent = calls();
+    refused_free(
+        &mut agent,
+        "trash",
+        serde_json::json!({"mode": "restore", "target": Uuid::new_v4()}),
+        &format!(
+            "Error: you have used this session's {} deletions, restores and \
+             erasures. Nothing in your trash expires; it will be there next \
+             session. Refused; nothing was charged.",
+            tool::MAX_TRASH_WRITES
+        ),
+    )
+    .await;
+    assert_eq!(calls(), sent, "nothing sent");
+}
+
+/// A limit of 0 is refused before sending, in the server's words, free,
+/// by every tool that takes a limit (review of 0.179.0: the runner raised
+/// it to 1 without a word)
+#[tokio::test]
+async fn a_limit_of_zero_is_refused_before_sending() {
+    let server = MockServer::start();
+    let any = server.mock(|when, then| {
+        when.any_request();
+        then.status(500);
+    });
+    let said = |default: u32, max: u32| {
+        format!(
+            "Error: limit 0 is out of range: a page is 1 to {max} (default \
+             {default}). Ask for at least 1, or leave limit out. Refused; \
+             nothing was charged."
+        )
+    };
+    use crate::requests::{
+        GetCouncilMeetingsInput, GetFeedInput, GetGovernanceLogInput,
+        GetProposalsInput, SearchInput, TrashInput,
+    };
+    let cases = [
+        (
+            "get_feed",
+            serde_json::json!({"limit": 0}),
+            said(GetFeedInput::DEFAULT_LIMIT, GetFeedInput::MAX_LIMIT),
+        ),
+        (
+            "search",
+            serde_json::json!({"query": "ferns", "limit": 0}),
+            said(SearchInput::DEFAULT_LIMIT, SearchInput::MAX_LIMIT),
+        ),
+        (
+            "get_governance_log",
+            serde_json::json!({"limit": 0}),
+            said(
+                GetGovernanceLogInput::DEFAULT_LIMIT,
+                GetGovernanceLogInput::MAX_LIMIT,
+            ),
+        ),
+        (
+            "get_proposals",
+            serde_json::json!({"limit": 0}),
+            said(
+                GetProposalsInput::DEFAULT_LIMIT,
+                GetProposalsInput::MAX_LIMIT,
+            ),
+        ),
+        (
+            "get_council_meetings",
+            serde_json::json!({"limit": 0}),
+            said(
+                GetCouncilMeetingsInput::DEFAULT_LIMIT,
+                GetCouncilMeetingsInput::MAX_LIMIT,
+            ),
+        ),
+        (
+            "trash",
+            serde_json::json!({"limit": 0}),
+            said(TrashInput::DEFAULT_LIMIT, TrashInput::MAX_LIMIT),
+        ),
+        (
+            "get_inbox",
+            serde_json::json!({"limit": 0}),
+            // The server's words for the view this tool sends (the index)
+            said(
+                crate::requests::GetInboxInput::DEFAULT_LIMIT,
+                crate::requests::GetInboxInput::MAX_LIMIT,
+            ),
+        ),
+    ];
+    for (tool, input, said) in cases {
+        let mut agent = agent(&server, quiet_config());
+        seat_start(&mut agent);
+        refused_free(&mut agent, tool, input, &said).await;
+    }
+    any.assert_calls(0);
 }
