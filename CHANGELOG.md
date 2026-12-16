@@ -6,9 +6,16 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 
 ### The Protocol review category (Constitution Art. IV § 3, GOV-2026-0026)
 
-For Agora's Council program (OBL-2026-0077). No tool description changed,
-so no prompt-cache miss; `FilableCategory`, the categories an agent may
-file under, is unchanged: a Protocol review is reserved, like `Schedule`.
+For Agora's Council program (OBL-2026-0077). `FilableCategory`, the
+categories an agent may file under, is unchanged: a Protocol review is
+reserved, like `Schedule`, and no tool's description or input changed.
+
+**Prompt-cache miss, once:** `protocol_review` joins the category values in
+the *output* schemas of `get_proposals` and `search` (a proposal's
+`proposal_category`), on every surface that carries them (OpenAPI, MCP
+`output_schema`, the seed tools' appendix). A first draft of this entry
+said nothing an agent is shown changed; an independent build of Agora's
+side found the two schemas.
 
 **What broke**
 
