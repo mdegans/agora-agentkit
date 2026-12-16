@@ -139,6 +139,10 @@ pub enum StewardVote {
     /// no vote and no veto (Art. IV § 3, GOV-2026-0009). Written only from
     /// a recorded determination.
     Recused,
+    /// On a Protocol review: no vote and no veto, by the Constitution
+    /// itself (Art. IV § 3, GOV-2026-0026). Written only on an item of
+    /// that category. (0.180)
+    NotVoting,
 }
 
 impl From<&StewardVote> for CouncilVote {
@@ -150,6 +154,7 @@ impl From<&StewardVote> for CouncilVote {
             StewardVote::Abstain { .. } => Self::Abstain,
             StewardVote::Veto { .. } => Self::Veto,
             StewardVote::Recused => Self::Recused,
+            StewardVote::NotVoting => Self::NotVoting,
         }
     }
 }
@@ -198,7 +203,8 @@ impl TryFrom<CouncilVote> for SeatChoice {
             other @ (CouncilVote::Concur
             | CouncilVote::Veto
             | CouncilVote::Ranked
-            | CouncilVote::Recused) => Err(NotASeatChoice(other)),
+            | CouncilVote::Recused
+            | CouncilVote::NotVoting) => Err(NotASeatChoice(other)),
         }
     }
 }
@@ -396,6 +402,14 @@ impl FinalVotes {
         self.steward == CouncilVote::Recused
     }
 
+    /// Whether the Steward takes no part in deciding the item: recused by
+    /// the seats' determination, or not voting on a Protocol review
+    /// ([`CouncilVote::stands_aside`]). The seats, not he, then accept the
+    /// decision's summary. (0.180)
+    pub fn steward_stands_aside(&self) -> bool {
+        self.steward.stands_aside()
+    }
+
     /// Members voting: everyone but abstainers and a recused Steward.
     ///
     /// Constitution Art. IV § 3, "Abstention and Recusal" (GOV-2026-0009):
@@ -407,7 +421,12 @@ impl FinalVotes {
         self.all()
             .iter()
             .filter(|v| {
-                !matches!(v, CouncilVote::Abstain | CouncilVote::Recused)
+                !matches!(
+                    v,
+                    CouncilVote::Abstain
+                        | CouncilVote::Recused
+                        | CouncilVote::NotVoting
+                )
             })
             .count()
     }
@@ -436,6 +455,12 @@ impl FinalVotes {
                 self.yes_count(),
                 self.no_count()
             )
+        } else if self.steward == CouncilVote::NotVoting {
+            format!(
+                "{}-{}{defer} (Steward not voting)",
+                self.yes_count(),
+                self.no_count()
+            )
         } else {
             format!("{}-{}{defer}", self.yes_count(), self.no_count())
         }
@@ -457,6 +482,26 @@ impl FinalVotes {
             true => DecisionOutcome::Approved,
             false => DecisionOutcome::Rejected,
         };
+
+        // A Protocol review is the four seats' alone (Art. IV § 3,
+        // GOV-2026-0026): whatever is recorded for the Steward, it is
+        // neither a vote nor a veto here, so it is decided before the veto
+        // is looked at. Two seats voting `defer` defer it, as on any item
+        // the seats vote on; otherwise three `yes` among the four pass it.
+        let review = || {
+            if self.defer_count() >= DEFERRING_SEATS {
+                return DecisionOutcome::Deferred;
+            }
+            let yes = self
+                .seats()
+                .iter()
+                .filter(|v| **v == CouncilVote::Yes)
+                .count();
+            passes(yes >= 3)
+        };
+        if category == DecisionCategory::ProtocolReview {
+            return review();
+        }
 
         // A veto rejects regardless of tally (Art. IV § 2). A recused
         // Steward holds no veto (GOV-2026-0009), and recusal and veto are
@@ -519,6 +564,8 @@ impl FinalVotes {
                 CouncilVote::Yes | CouncilVote::Concur
             )),
             DecisionCategory::Schedule => DecisionOutcome::Deferred,
+            // Decided above, before the veto
+            DecisionCategory::ProtocolReview => review(),
         }
     }
 }

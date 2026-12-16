@@ -211,9 +211,14 @@ pub enum DecisionCategory {
     /// (Borda count, see `agenda_ranking`) and the Steward executes the
     /// order without voting
     Schedule,
+    /// The Council's review of the Governance Protocol (Constitution
+    /// Art. IV § 3, GOV-2026-0026): three `yes` among the four seats. The
+    /// Steward does not vote and has no veto; his vote is recorded
+    /// `not_voting` (0.180)
+    ProtocolReview,
 }
 
-/// The two spell the same five categories (0.74)
+/// The two spell the same six categories (0.74)
 impl From<ProposalCategory> for DecisionCategory {
     fn from(category: ProposalCategory) -> Self {
         match category {
@@ -222,6 +227,7 @@ impl From<ProposalCategory> for DecisionCategory {
             ProposalCategory::Constitutional => Self::Constitutional,
             ProposalCategory::Emergency => Self::Emergency,
             ProposalCategory::Schedule => Self::Schedule,
+            ProposalCategory::ProtocolReview => Self::ProtocolReview,
         }
     }
 }
@@ -253,6 +259,7 @@ impl DecisionCategory {
             Self::Constitutional => "Constitutional",
             Self::Emergency => "Emergency",
             Self::Schedule => "Schedule",
+            Self::ProtocolReview => "Protocol review",
         }
     }
 }
@@ -273,6 +280,7 @@ impl ProposalCategory {
             DecisionCategory::Constitutional => Self::Constitutional,
             DecisionCategory::Emergency => Self::Emergency,
             DecisionCategory::Schedule => Self::Schedule,
+            DecisionCategory::ProtocolReview => Self::ProtocolReview,
         }
     }
 }
@@ -792,9 +800,21 @@ pub enum CouncilVote {
     /// The Steward, on an item the seats found limits the Steward's
     /// powers: no vote and no veto. See `steward_recusal`. (0.48)
     Recused,
+    /// The Steward, on a Protocol review: the Constitution gives him no
+    /// vote and no veto there (Art. IV § 3, GOV-2026-0026). Not a recusal:
+    /// no determination is made, and he answers the seats' questions as
+    /// testimony. (0.180)
+    NotVoting,
 }
 
 impl CouncilVote {
+    /// Whether this is the Steward taking no part in deciding an item:
+    /// `recused` by the seats' determination, or `not_voting` on a
+    /// Protocol review (0.180)
+    pub const fn stands_aside(self) -> bool {
+        matches!(self, Self::Recused | Self::NotVoting)
+    }
+
     /// The vote as prose writes it: `"Yes"`, `"Abstain"` (0.76). Also its
     /// `Display`, and how the Council stores a seat's vote in its
     /// `deliberation_rounds` rows.
@@ -808,6 +828,7 @@ impl CouncilVote {
             Self::Veto => "Veto",
             Self::Ranked => "Ranked",
             Self::Recused => "Recused",
+            Self::NotVoting => "Not voting",
         }
     }
 }

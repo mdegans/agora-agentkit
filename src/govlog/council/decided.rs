@@ -153,7 +153,7 @@ impl CouncilDecisionRecord {
     /// this item: the Steward, or with `final_votes` recording the Steward
     /// `recused`, the other three seats (0.96)
     pub fn with_summary(mut self, text: impl Into<String>) -> Self {
-        let recused = self.final_votes.steward == CouncilVote::Recused;
+        let recused = self.final_votes.steward.stands_aside();
         self.summary = Some(super::DecisionSummary::by_lawyer(text, recused));
         self
     }
