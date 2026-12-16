@@ -150,7 +150,7 @@ impl DecisionSummary {
         {
             return Err(RecordRuleError::BlankSummary);
         }
-        let recused = steward == Some(CouncilVote::Recused);
+        let recused = steward.is_some_and(CouncilVote::stands_aside);
         if self.accepted_by != SummaryAcceptance::for_item(recused) {
             return Err(RecordRuleError::SummaryAcceptance { recused });
         }

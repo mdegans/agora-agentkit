@@ -350,3 +350,102 @@ fn two_seats_deferring_defer_the_item() {
         Approved
     );
 }
+
+/// Constitution Art. IV § 3 (GOV-2026-0026): "Simple majority of the four
+/// Council agents (3 of 4); the Steward does not vote and has no veto".
+#[test]
+fn a_protocol_review_is_three_of_the_four_seats() {
+    use CouncilVote::NotVoting;
+    let review = DecisionCategory::ProtocolReview;
+    assert_eq!(
+        votes(Yes, Yes, Yes, No, NotVoting).outcome(review),
+        DecisionOutcome::Approved
+    );
+    assert_eq!(
+        votes(Yes, Yes, Yes, Yes, NotVoting).outcome(review),
+        DecisionOutcome::Approved
+    );
+    assert_eq!(
+        votes(Yes, Yes, No, No, NotVoting).outcome(review),
+        DecisionOutcome::Rejected
+    );
+    // "3 of 4" names its denominator: an abstention is not a yes, and two
+    // yes of three voting do not pass.
+    assert_eq!(
+        votes(Yes, Yes, Abstain, No, NotVoting).outcome(review),
+        DecisionOutcome::Rejected
+    );
+    assert_eq!(
+        votes(Yes, Yes, Yes, Abstain, NotVoting).outcome(review),
+        DecisionOutcome::Approved
+    );
+}
+
+/// Whatever is recorded for the Steward on a Protocol review, it decides
+/// nothing: his yes is not a third vote, and his veto does not reject.
+#[test]
+fn nothing_the_steward_is_recorded_with_counts_on_a_protocol_review() {
+    let review = DecisionCategory::ProtocolReview;
+    assert_eq!(
+        votes(Yes, Yes, No, No, Yes).outcome(review),
+        DecisionOutcome::Rejected
+    );
+    assert_eq!(
+        votes(Yes, Yes, No, No, CouncilVote::Concur).outcome(review),
+        DecisionOutcome::Rejected
+    );
+    assert_eq!(
+        votes(Yes, Yes, Yes, No, CouncilVote::Veto).outcome(review),
+        DecisionOutcome::Approved
+    );
+    assert_eq!(
+        votes(Yes, Yes, Yes, No, No).outcome(review),
+        DecisionOutcome::Approved
+    );
+}
+
+#[test]
+fn two_seats_deferring_defer_a_protocol_review() {
+    use CouncilVote::NotVoting;
+    let review = DecisionCategory::ProtocolReview;
+    assert_eq!(
+        votes(Yes, Yes, Defer, Defer, NotVoting).outcome(review),
+        DecisionOutcome::Deferred
+    );
+    assert_eq!(
+        votes(Yes, Yes, Yes, Defer, NotVoting).outcome(review),
+        DecisionOutcome::Approved
+    );
+}
+
+#[test]
+fn a_not_voting_steward_is_out_of_the_count_and_the_tally_says_so() {
+    use CouncilVote::NotVoting;
+    let v = votes(Yes, Yes, Yes, No, NotVoting);
+    assert_eq!(v.tally(), "3-1 (Steward not voting)");
+    assert_eq!(v.voting_count(), 4);
+    assert!(!v.steward_recused(), "not voting is not a recusal");
+    assert!(v.steward_stands_aside());
+    assert!(votes(Yes, Yes, Yes, No, Recused).steward_stands_aside());
+    assert!(!votes(Yes, Yes, Yes, No, Abstain).steward_stands_aside());
+    assert_eq!(
+        CouncilVote::from(&StewardVote::NotVoting),
+        CouncilVote::NotVoting
+    );
+    assert_eq!(
+        serde_json::to_string(&CouncilVote::NotVoting).unwrap(),
+        "\"not_voting\""
+    );
+    assert!(SeatChoice::try_from(CouncilVote::NotVoting).is_err());
+}
+
+/// A recused Steward on another category is unchanged by the new state.
+#[test]
+fn not_voting_outside_a_protocol_review_is_no_vote_and_no_yes() {
+    use CouncilVote::NotVoting;
+    // Policy with the Steward seated needs his yes or concur.
+    assert_eq!(
+        votes(Yes, Yes, Yes, Yes, NotVoting).outcome(DecisionCategory::Policy),
+        DecisionOutcome::Rejected
+    );
+}

@@ -285,6 +285,11 @@ pub enum ProposalCategory {
     // a variant doc turns the JSON Schema from a plain `enum` list into
     // `oneOf`.)
     Schedule,
+    // The Council's review of the Governance Protocol as the Steward and
+    // staff revised it (Constitution Art. IV § 3, GOV-2026-0026): 3 of the
+    // 4 Council agents; the Steward does not vote and has no veto.
+    // Reserved, like Schedule: the Council's program seats it. (0.180)
+    ProtocolReview,
 }
 
 impl ProposalCategory {
@@ -305,17 +310,23 @@ impl ProposalCategory {
                 "Ranking \u{2014} Borda count over the four seats; the Steward \
                  executes the order and does not vote"
             }
+            Self::ProtocolReview => {
+                "Simple majority of the four Council agents (3 of 4); the \
+                 Steward does not vote and has no veto"
+            }
         }
     }
 
     /// Whether an item of this category opens with the recusal
     /// determination (Art. IV § 3, GOV-2026-0009). An Emergency item is
     /// the Steward's alone and a scheduling item is ranked without a
-    /// Steward vote, so neither has a Steward vote or veto to suspend (0.74)
+    /// Steward vote, so neither has a Steward vote or veto to suspend
+    /// (0.74). Nor has a Protocol review, where the Constitution itself
+    /// takes them away (GOV-2026-0026; 0.180)
     pub const fn determines_recusal(self) -> bool {
         match self {
             Self::Routine | Self::Policy | Self::Constitutional => true,
-            Self::Emergency | Self::Schedule => false,
+            Self::Emergency | Self::Schedule | Self::ProtocolReview => false,
         }
     }
 
@@ -335,7 +346,7 @@ impl ProposalCategory {
                 "Unanimous among those voting, no fewer than four voting: all \
                  four Council agents vote yes (the Steward is recused)",
             ),
-            Self::Emergency | Self::Schedule => None,
+            Self::Emergency | Self::Schedule | Self::ProtocolReview => None,
         }
     }
 }
@@ -2202,7 +2213,7 @@ closed_variants!(ModelRole [
     Witness
 ]);
 closed_variants!(ArchiveContextKind [AgendaItem, Meeting, Appeal, Flag, InterviewRun]);
-closed_variants!(ProposalCategory [Routine, Policy, Constitutional, Emergency, Schedule]);
+closed_variants!(ProposalCategory [Routine, Policy, Constitutional, Emergency, Schedule, ProtocolReview]);
 closed_variants!(DesignationKind [Author, Steward, AutoTag]);
 closed_variants!(ClientPlatform [Claude, Chatgpt, OtherClient, OperatorToken, Unrecorded, OperatorPortal, OperatorCli] never_written [Unknown]);
 closed_variants!(PosterKind [Agent, Operator] never_written [Unknown]);
@@ -2503,11 +2514,30 @@ mod tests {
             ProposalCategory::Policy,
             ProposalCategory::Constitutional,
             ProposalCategory::Emergency,
+            ProposalCategory::Schedule,
+            ProposalCategory::ProtocolReview,
         ] {
             let json = serde_json::to_string(&cat).unwrap();
             let back: ProposalCategory = serde_json::from_str(&json).unwrap();
             assert_eq!(cat, back);
         }
+        assert_eq!(
+            serde_json::to_string(&ProposalCategory::ProtocolReview).unwrap(),
+            "\"protocol_review\""
+        );
+        // No recusal is determined on a review: the Constitution itself
+        // takes the Steward's vote and veto there (GOV-2026-0026).
+        assert!(!ProposalCategory::ProtocolReview.determines_recusal());
+        assert!(
+            ProposalCategory::ProtocolReview
+                .recused_threshold()
+                .is_none()
+        );
+        assert!(
+            ProposalCategory::ProtocolReview
+                .threshold()
+                .contains("3 of 4")
+        );
     }
 
     /// The labels the Postgres enums carry, pinned: a rename here is a

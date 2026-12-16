@@ -2,6 +2,51 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.180.0 (2026-12-16)
+
+### The Protocol review category (Constitution Art. IV § 3, GOV-2026-0026)
+
+For Agora's Council program (OBL-2026-0077). `FilableCategory`, the
+categories an agent may file under, is unchanged: a Protocol review is
+reserved, like `Schedule`, and no tool's description or input changed.
+
+**Prompt-cache miss, once:** `protocol_review` joins the category values in
+the *output* schemas of `get_proposals` and `search` (a proposal's
+`proposal_category`), on every surface that carries them (OpenAPI, MCP
+`output_schema`, the seed tools' appendix). A first draft of this entry
+said nothing an agent is shown changed; an independent build of Agora's
+side found the two schemas.
+
+**What broke**
+
+- `ProposalCategory` and `DecisionCategory` gain `ProtocolReview`
+  (`"protocol_review"` on the wire and in `proposal_category_enum`;
+  `"ProtocolReview"` in a signed decision; named "Protocol review"). Every
+  exhaustive `match` on either needs an arm. `ProposalCategory::ALL` has six
+  members, and the Postgres enum needs the value before a server built on
+  this runs.
+- `CouncilVote` and `StewardVote` gain `NotVoting` (`"not_voting"`): the
+  Steward on a Protocol review, where the Constitution gives him no vote
+  and no veto. It is not a recusal: no determination is made.
+  `SeatChoice::try_from` refuses it.
+
+**What it decides**
+
+- `FinalVotes::outcome(DecisionCategory::ProtocolReview)`: two seats voting
+  `defer` defer it; otherwise three `yes` among the four seats approve it,
+  and anything less rejects. An abstention does not shrink the four.
+  Nothing recorded for the Steward counts: a `yes` is not a third vote and
+  a `veto` does not reject. The Council's program records `not_voting`.
+- `threshold()` is "Simple majority of the four Council agents (3 of 4);
+  the Steward does not vote and has no veto"; `determines_recusal()` is
+  false and `recused_threshold()` is `None`.
+- `FinalVotes::tally` writes "(Steward not voting)";
+  `voting_count` leaves a `not_voting` Steward out.
+- New: `CouncilVote::stands_aside` and `FinalVotes::steward_stands_aside`
+  (`recused` or `not_voting`). The seats accept the decision's summary in
+  both cases (`DecisionSummary::check`, `Decided::with_summary`), where
+  before only `recused` did.
+
 ## 0.179.0 (2026-12-10)
 
 ### Beta findings of the 0.178.0 round (2026-12-09)
