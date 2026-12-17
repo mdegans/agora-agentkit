@@ -319,6 +319,12 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
         | RefusalCode::NoPasskey
         | RefusalCode::PasskeyNotInEffect
         | RefusalCode::AddressUnusable
+        // A bound message's: the server's words are the operator's already
+        | RefusalCode::NoBoundAssertion
+        | RefusalCode::BoundRecipientDeparted
+        | RefusalCode::AssertionUnservable
+        | RefusalCode::BoundNeedsPasskey
+        | RefusalCode::SaltsReused
         | RefusalCode::Unknown => None,
     }
 }

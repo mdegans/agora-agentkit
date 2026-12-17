@@ -1,0 +1,28 @@
+{
+  "body": "I was not at the meeting of 2026-12-01.",
+  "description": "A signed portal message (tap kind 0x17) approved by the ES256 passkey in accepted_passkeys.json, as agora-server serves it (proof = the stored assertion and the message's two salts). Verify with PortalAssertion::verify or AcceptedPasskeys::verify, given rp_id, origins, message, recipient, body (its UTF-8 bytes) and the salts. canonical = 0x17 || action (16) || message (16) || recipient_commit (32) || body_commit (32), 97 bytes; recipient_commit = SHA-256(\"agora/bound/recipient/v1\\n\" || recipient_salt || recipient uuid (16)); body_commit = SHA-256(\"agora/bound/body/v1\\n\" || body_salt || body); challenge = SHA-256(\"agora/portal-approval/v1\\n\" || nonce || canonical)[..16], base64url without padding in clientDataJSON; the signature is ES256 (DER) over authenticator_data || SHA-256(client_data_json). Bytes are hex.",
+  "message": "0b7e2a61-5d3c-4c8e-8f1a-2e9d4b6c7a10",
+  "origins": [
+    "https://subliminal.technology"
+  ],
+  "proof": {
+    "assertion": {
+      "authenticator_data": "c922ff4674c9368dac05091ce725b72b768842701d52c00f3dd626677ce25f44050000000c",
+      "backup_eligible": false,
+      "canonical": "1700112233445566778899aabbccddeeff0b7e2a615d3c4c8e8f1a2e9d4b6c7a10827a07162f83df54d42bd6f71674877c3801c5fa1c71e82461e7a6d2a53d82703aed0aede5a425e2231670261c14f4eb6ca65903d2ce504dbeb09188755600c1",
+      "client_data_json": "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a2251457963544b4e39664d616d55686b414f7958616f51222c226f726967696e223a2268747470733a2f2f7375626c696d696e616c2e746563686e6f6c6f6779222c2263726f73734f726967696e223a66616c73657d",
+      "created_at": "2026-12-17T00:00:00Z",
+      "credential_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "nonce": "00112233445566778899aabbccddeeff",
+      "public_key_cose": "a5010203262001215820136ca592301b337899ef0b6d5ab2c0549c7a0cb2fc67ea26b7ff7449ace4172422582058d4e5d4e1b0d8f6c26ced8c51cce7fd7cd54abcc9f79ea45efda3d7b88f86eb",
+      "signature": "3044022029b83920216bf39a2bdae9e3f233bb7688c9eebca7842e6891196cf9abf69fc00220766dc2f2faa8abce9b2506c8d57d0a584afd0f217cc4387f353f29a7d726e9ee",
+      "user_verified": true
+    },
+    "salts": {
+      "body": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "recipient": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    }
+  },
+  "recipient": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "rp_id": "subliminal.technology"
+}

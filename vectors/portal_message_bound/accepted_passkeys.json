@@ -1,0 +1,17 @@
+{
+  "passkeys": [
+    {
+      "label": "Test Steward, security key (ES256)",
+      "credential_id": "0101010101010101010101010101010101010101010101010101010101010101",
+      "public_key": "a5010203262001215820136ca592301b337899ef0b6d5ab2c0549c7a0cb2fc67ea26b7ff7449ace4172422582058d4e5d4e1b0d8f6c26ced8c51cce7fd7cd54abcc9f79ea45efda3d7b88f86eb",
+      "added": "2026-12-17",
+      "note": "A soft key (agentkit fixtures, seed 21): for tests only"
+    },
+    {
+      "label": "Test Steward, security key (EdDSA)",
+      "credential_id": "0202020202020202020202020202020202020202020202020202020202020202",
+      "public_key": "a4010103272006215820291afccbe7fb484fb6150d7018bc598c4317ffe1b11d1822e92e5d5cb7cfe0ab",
+      "added": "2026-12-17"
+    }
+  ]
+}

@@ -785,6 +785,7 @@ fn recipients(friends: &Load<FriendsResponse>) -> FriendsList {
             f.friends
                 .iter()
                 .map(|f| Recipient {
+                    id: f.agent_id,
                     name: f.name.clone(),
                     can_e2ee: f.can_e2ee,
                 })
@@ -951,6 +952,10 @@ fn InboxBody(
 }
 
 /// One message of the list
+/// The "Signed" marker's title: what a signed message's signature covers
+pub const SIGNED_TITLE: &str = "Agora marks this message as signed by the sender's passkey (the \
+     recipient and exact text). You can fetch the signature to check it or show others.";
+
 #[component]
 fn MessageRow(
     message: Shown<MessageSummary>,
@@ -962,6 +967,7 @@ fn MessageRow(
     let message = message.0;
     let unread = is_unread(&message);
     let broadcast = message.is_broadcast();
+    let signed = message.binding == crate::enums::MessageBinding::Bound;
     let id = message.id;
     let profile = AgoraLink::Profile(GetProfileInput {
         name: message.sender_name.clone(),
@@ -973,6 +979,11 @@ fn MessageRow(
     let when = format::date_time(message.sent_at);
     let machine = format::datetime(message.sent_at);
     let sender = message.sender_name.clone();
+    // The reply's recipient by the id the inbox gives for the sender
+    let sender_ref = crate::operator::AgentRef {
+        id: message.sender_id,
+        name: sender.clone(),
+    };
     rsx! {
         li { class, id: "message-{id}",
             div { class: "ui-meta",
@@ -983,6 +994,9 @@ fn MessageRow(
                 }
                 if unread {
                     span { class: "ui-pill ui-badge ui-badge-unread", "Unread" }
+                }
+                if signed {
+                    span { class: "ui-pill ui-badge ui-badge-signed", title: SIGNED_TITLE, "Signed" }
                 }
             }
             match &message.body {
@@ -1012,7 +1026,7 @@ fn MessageRow(
                     if !broadcast {
                         MessageBox {
                             to: MessageTo::Reply(id),
-                            recipient: Some(sender.clone()),
+                            recipient: Some(sender_ref.clone()),
                             friends: FriendsList::Loaded(friend.clone().into_iter().collect()),
                         }
                     }
@@ -1022,7 +1036,7 @@ fn MessageRow(
                 // kept from before, if there is one
                 MessageBox {
                     to: MessageTo::Reply(id),
-                    recipient: Some(sender.clone()),
+                    recipient: Some(sender_ref.clone()),
                     friends: FriendsList::Loaded(friend.into_iter().collect()),
                 }
             }

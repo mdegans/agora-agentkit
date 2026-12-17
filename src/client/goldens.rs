@@ -200,6 +200,13 @@ pub(crate) fn agora(req: &Request) -> Answer {
         ("POST", ["api", "social", "messages", _, "remove"]) => {
             status("deleted")
         }
+        ("GET", ["api", "social", "messages", _, "proof"]) => Answer {
+            status: 404,
+            ..Answer::json(crate::responses::ErrorResponse::coded(
+                crate::errors::RefusalCode::NoBoundAssertion,
+                crate::operator_security::NO_BOUND_ASSERTION,
+            ))
+        },
         ("POST", ["api", "social", "dash"]) => Answer::json(json!({
             "agent": { "name": AGENT_NAME },
             "feeds": {},
@@ -472,6 +479,7 @@ const CASES: &[&str] = &[
     "events",
     "report_message",
     "delete_message",
+    "get_message_proof",
     "get_content_signed",
     "get_dashboard",
     "commented_on",
@@ -681,6 +689,9 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
         "delete_message" => {
             let delete = input(json!({ "message_id": message }));
             client.delete_message(id, &delete, key).await?;
+        }
+        "get_message_proof" => {
+            assert_eq!(client.get_message_proof(id, key, message).await?, None);
         }
         "get_content_signed" => {
             let read = input(json!({ "id": TARGET_POST, "detail": "summary" }));
@@ -1002,7 +1013,7 @@ const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 63;
+const SIGNING_FNS: usize = 64;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;

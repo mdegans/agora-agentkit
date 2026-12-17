@@ -65,6 +65,113 @@ impl PasskeyPublicKey {
             .ok_or(KeyError::InvalidEd25519Point)
     }
 
+    /// From a COSE_Key (RFC 9052 § 7): one definite-length CBOR map with
+    /// integer labels and nothing after it. ES256 is `{1: 2, 3: -7, -1: 1,
+    /// -2: x, -3: y}`, `y` its 32 bytes or the sign bit (RFC 9053 7.1.1's
+    /// compressed form, which agora-server writes for a passkey that kept
+    /// no registration evidence); EdDSA is `{1: 1, 3: -8, -1: 6, -2: x}`.
+    /// Any other label, a label twice, or another algorithm is refused
+    pub fn from_cose(bytes: &[u8]) -> Result<Self, CoseKeyError> {
+        use crate::operator_signer::cbor::{cbor_head, cbor_item_len};
+        if cbor_item_len(bytes, 0) != Some(bytes.len()) {
+            return Err(CoseKeyError::NotOneItem);
+        }
+        let (major, count, mut at) =
+            cbor_head(bytes).ok_or(CoseKeyError::NotOneItem)?;
+        if major != 5 {
+            return Err(CoseKeyError::NotAMap);
+        }
+        // CBOR integers: major 0 is n, major 1 is -1 - n
+        let int = |at: &mut usize| -> Option<i64> {
+            let (major, n, head) = cbor_head(&bytes[*at..])?;
+            let n = i64::try_from(n).ok()?;
+            *at += head;
+            match major {
+                0 => Some(n),
+                1 => Some(-1 - n),
+                _ => None,
+            }
+        };
+        let (mut kty, mut alg, mut crv) = (None, None, None);
+        let (mut x, mut y): (Option<&[u8]>, Option<CoseY<'_>>) = (None, None);
+        for _ in 0..count {
+            let label = int(&mut at).ok_or(CoseKeyError::Label)?;
+            let len = cbor_item_len(&bytes[at..], 0)
+                .ok_or(CoseKeyError::NotOneItem)?;
+            let value = &bytes[at..at + len];
+            at += len;
+            let (major, n, head) =
+                cbor_head(value).ok_or(CoseKeyError::NotOneItem)?;
+            let as_int = || match major {
+                0 => i64::try_from(n).ok(),
+                1 => i64::try_from(n).ok().map(|n| -1 - n),
+                _ => None,
+            };
+            let as_bytes = || (major == 2).then(|| &value[head..]);
+            let fresh = |slot_full: bool| {
+                if slot_full {
+                    Err(CoseKeyError::Duplicate { label })
+                } else {
+                    Ok(())
+                }
+            };
+            let bad = CoseKeyError::Value { label };
+            match label {
+                1 => {
+                    fresh(kty.is_some())?;
+                    kty = Some(as_int().ok_or(bad)?);
+                }
+                3 => {
+                    fresh(alg.is_some())?;
+                    alg = Some(as_int().ok_or(bad)?);
+                }
+                -1 => {
+                    fresh(crv.is_some())?;
+                    crv = Some(as_int().ok_or(bad)?);
+                }
+                -2 => {
+                    fresh(x.is_some())?;
+                    x = Some(as_bytes().ok_or(bad)?);
+                }
+                -3 => {
+                    fresh(y.is_some())?;
+                    y = Some(match value {
+                        [0xf4] => CoseY::Sign(false),
+                        [0xf5] => CoseY::Sign(true),
+                        _ => CoseY::Bytes(as_bytes().ok_or(bad)?),
+                    });
+                }
+                _ => return Err(CoseKeyError::UnknownLabel { label }),
+            }
+        }
+        let missing = |label| CoseKeyError::Missing { label };
+        let (kty, alg, crv) = (
+            kty.ok_or(missing(1))?,
+            alg.ok_or(missing(3))?,
+            crv.ok_or(missing(-1))?,
+        );
+        let x: &[u8; 32] = x
+            .ok_or(missing(-2))?
+            .try_into()
+            .map_err(|_| CoseKeyError::Value { label: -2 })?;
+        match (kty, alg, crv) {
+            (2, -7, 1) => match y.ok_or(missing(-3))? {
+                CoseY::Sign(odd) => Self::es256_compressed(x, odd),
+                CoseY::Bytes(y) => Self::es256(
+                    x,
+                    y.try_into()
+                        .map_err(|_| CoseKeyError::Value { label: -3 })?,
+                ),
+            }
+            .map_err(CoseKeyError::Key),
+            (1, -8, 6) => match y {
+                Some(_) => Err(CoseKeyError::UnknownLabel { label: -3 }),
+                None => Self::ed25519(x).map_err(CoseKeyError::Key),
+            },
+            _ => Err(CoseKeyError::Unsupported { kty, alg, crv }),
+        }
+    }
+
     pub const fn algorithm(&self) -> SignatureAlgorithm {
         match self {
             Self::Es256(_) => SignatureAlgorithm::EcdsaP256,
@@ -75,7 +182,7 @@ impl PasskeyPublicKey {
     /// Check `signature` over `authenticator_data ‖ client_data_hash`. ES256
     /// is DER (strict) with `r` and `s` in `[1, n)`, a high `s` accepted, as
     /// WebAuthn signatures are not normalized; Ed25519 is checked strictly
-    fn verify_signature(
+    pub(crate) fn verify_signature(
         &self,
         authenticator_data: &AuthenticatorData,
         client_data_hash: &[u8; 32],
@@ -107,6 +214,42 @@ impl PasskeyPublicKey {
             }
         }
     }
+}
+
+/// A COSE key's `y`: its bytes, or only its sign
+enum CoseY<'a> {
+    Bytes(&'a [u8]),
+    Sign(bool),
+}
+
+/// Why [`PasskeyPublicKey::from_cose`] refused a COSE key
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CoseKeyError {
+    #[error("a COSE key is one definite-length CBOR item and nothing after it")]
+    NotOneItem,
+    #[error("a COSE key is a CBOR map")]
+    NotAMap,
+    #[error("a COSE key's labels here are integers")]
+    Label,
+    #[error("the COSE key has label {label} twice")]
+    Duplicate { label: i64 },
+    #[error(
+        "the COSE key's label {label} is not one an ES256 or EdDSA key has"
+    )]
+    UnknownLabel { label: i64 },
+    #[error(
+        "the COSE key's label {label} has a value of the wrong type or length"
+    )]
+    Value { label: i64 },
+    #[error("the COSE key has no label {label}")]
+    Missing { label: i64 },
+    #[error(
+        "the COSE key is kty {kty}, alg {alg}, crv {crv}: only ES256 on P-256 \
+         (2, -7, 1) and EdDSA on Ed25519 (1, -8, 6) are read"
+    )]
+    Unsupported { kty: i64, alg: i64, crv: i64 },
+    #[error("the COSE key's point is no key: {0}")]
+    Key(KeyError),
 }
 
 /// Why an assertion was refused: for the server's log only. On the wire
@@ -1282,5 +1425,220 @@ mod tests {
             assert!(PasskeyPublicKey::es256(&x, &c).is_err());
             assert!(PasskeyPublicKey::es256(&c, &y).is_err());
         }
+    }
+
+    /// COSE keys in every form agora-server stores: ES256 with both
+    /// coordinates (an authenticator's own) or y's sign (RFC 9053 7.1.1,
+    /// what the server writes from the library's key), and EdDSA. The
+    /// bytes are written out by hand from RFC 9052's labels
+    #[test]
+    fn cose_keys_read() {
+        for seed in 0..8 {
+            let soft = SoftSecurityKey::es256(seed);
+            let (x, y) = soft.es256_point().unwrap();
+            let head = [0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32];
+            let full = [&head[..], &x, &[0x22, 0x58, 32], &y].concat();
+            let sign = if y[31] & 1 == 1 { 0xf5 } else { 0xf4 };
+            let compressed = [&head[..], &x, &[0x22, sign]].concat();
+            assert_eq!(
+                PasskeyPublicKey::from_cose(&full),
+                Ok(soft.public_key())
+            );
+            assert_eq!(
+                PasskeyPublicKey::from_cose(&compressed),
+                Ok(soft.public_key())
+            );
+            // The other sign is the other point
+            let flipped = [&head[..], &x, &[0x22, sign ^ 1]].concat();
+            assert_ne!(
+                PasskeyPublicKey::from_cose(&flipped).unwrap(),
+                soft.public_key()
+            );
+            // The labels in another order are the same key
+            let reordered = [
+                &[0xa5, 0x22, 0x58, 32][..],
+                &y,
+                &[1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32],
+                &x,
+            ]
+            .concat();
+            assert_eq!(
+                PasskeyPublicKey::from_cose(&reordered),
+                Ok(soft.public_key())
+            );
+        }
+        let soft = SoftSecurityKey::ed25519(3);
+        let PasskeyPublicKey::Ed25519(key) = soft.public_key() else {
+            unreachable!()
+        };
+        let ed = [
+            &[0xa4, 1, 1, 3, 0x27, 0x20, 6, 0x21, 0x58, 32][..],
+            key.as_bytes(),
+        ]
+        .concat();
+        assert_eq!(PasskeyPublicKey::from_cose(&ed), Ok(soft.public_key()));
+    }
+
+    #[test]
+    fn cose_keys_refused() {
+        let soft = SoftSecurityKey::es256(1);
+        let (x, y) = soft.es256_point().unwrap();
+        let key = |head: &[u8],
+                   tail: &[u8]|
+         -> Result<PasskeyPublicKey, CoseKeyError> {
+            PasskeyPublicKey::from_cose(&[head, &x, tail].concat())
+        };
+        let head = [0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32];
+        let y_full = [&[0x22, 0x58, 32][..], &y].concat();
+        assert!(key(&head, &y_full).is_ok());
+        // A byte after the map, or a map that runs out
+        assert_eq!(
+            key(&head, &[&y_full[..], &[0]].concat()),
+            Err(CoseKeyError::NotOneItem)
+        );
+        assert_eq!(key(&head, &y_full[..34]), Err(CoseKeyError::NotOneItem));
+        assert_eq!(
+            PasskeyPublicKey::from_cose(&[0x80]),
+            Err(CoseKeyError::NotAMap)
+        );
+        assert_eq!(
+            PasskeyPublicKey::from_cose(&[]),
+            Err(CoseKeyError::NotOneItem)
+        );
+        // A text label
+        assert_eq!(
+            PasskeyPublicKey::from_cose(&[0xa1, 0x61, b'a', 1]),
+            Err(CoseKeyError::Label)
+        );
+        // kty twice (six pairs)
+        let twice = [
+            &[0xa6, 1, 2, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32][..],
+            &x,
+        ]
+        .concat();
+        assert_eq!(
+            PasskeyPublicKey::from_cose(&[&twice[..], &y_full].concat()),
+            Err(CoseKeyError::Duplicate { label: 1 })
+        );
+        // A kid (label 2) beside the rest
+        let with_kid = [
+            &[0xa6, 2, 0x41, 7, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32][..],
+            &x,
+        ]
+        .concat();
+        assert_eq!(
+            PasskeyPublicKey::from_cose(&[&with_kid[..], &y_full].concat()),
+            Err(CoseKeyError::UnknownLabel { label: 2 })
+        );
+        // No y; no alg
+        assert_eq!(
+            PasskeyPublicKey::from_cose(
+                &[&[0xa4, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32][..], &x]
+                    .concat()
+            ),
+            Err(CoseKeyError::Missing { label: -3 })
+        );
+        assert_eq!(
+            PasskeyPublicKey::from_cose(
+                &[&[0xa4, 1, 2, 0x20, 1, 0x21, 0x58, 32][..], &x, &y_full]
+                    .concat()
+            ),
+            Err(CoseKeyError::Missing { label: 3 })
+        );
+        // ES384 (-35, curve 2), and RS256 (-257): not read
+        assert_eq!(
+            key(&[0xa5, 1, 2, 3, 0x38, 34, 0x20, 2, 0x21, 0x58, 32], &y_full),
+            Err(CoseKeyError::Unsupported {
+                kty: 2,
+                alg: -35,
+                crv: 2
+            })
+        );
+        // ES256 on another curve's number
+        assert_eq!(
+            key(&[0xa5, 1, 2, 3, 0x26, 0x20, 2, 0x21, 0x58, 32], &y_full),
+            Err(CoseKeyError::Unsupported {
+                kty: 2,
+                alg: -7,
+                crv: 2
+            })
+        );
+        // y of 31 bytes; y a text string; x of 33
+        assert_eq!(
+            key(&head, &[&[0x22, 0x58, 31][..], &y[..31]].concat()),
+            Err(CoseKeyError::Value { label: -3 })
+        );
+        assert_eq!(
+            key(&head, &[0x22, 0x61, b'y']),
+            Err(CoseKeyError::Value { label: -3 })
+        );
+        assert_eq!(
+            PasskeyPublicKey::from_cose(
+                &[
+                    &[0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 33, 0][..],
+                    &x,
+                    &y_full
+                ]
+                .concat()
+            ),
+            Err(CoseKeyError::Value { label: -2 })
+        );
+        // A point off the curve
+        let mut off = y;
+        off[31] ^= 1;
+        assert_eq!(
+            key(&head, &[&[0x22, 0x58, 32][..], &off].concat()),
+            Err(CoseKeyError::Key(KeyError::InvalidP256Point))
+        );
+        // EdDSA with a y, and with a small-order point
+        let ed = [0xa4, 1, 1, 3, 0x27, 0x20, 6, 0x21, 0x58, 32];
+        let mut small = [0u8; 32];
+        small[0] = 1;
+        assert_eq!(
+            PasskeyPublicKey::from_cose(&[&ed[..], &small].concat()),
+            Err(CoseKeyError::Key(KeyError::InvalidEd25519Point))
+        );
+        let mut ed_y = ed;
+        ed_y[0] = 0xa5;
+        assert_eq!(
+            PasskeyPublicKey::from_cose(
+                &[&ed_y[..], &x, &[0x22, 0xf4]].concat()
+            ),
+            Err(CoseKeyError::UnknownLabel { label: -3 })
+        );
+        // Nested too deep for a key
+        let deep = [&[0xa1, 1][..], &[0x81; 20], &[0]].concat();
+        assert_eq!(
+            PasskeyPublicKey::from_cose(&deep),
+            Err(CoseKeyError::NotOneItem)
+        );
+    }
+
+    /// Labels and integers in a longer CBOR head than they need (`1` as
+    /// `0x18 0x01`, `-1` as `0x38 0x00`) are read as their value: accepted,
+    /// as CTAP2's canonical form is not required of a stored key. Pinned so
+    /// a change is a decision. A duplicate hidden that way is still one
+    #[test]
+    fn cose_non_minimal_heads_are_read_as_their_value() {
+        let soft = SoftSecurityKey::es256(1);
+        let (x, y) = soft.es256_point().unwrap();
+        let tail = [&[0x22, 0x58, 32][..], &y].concat();
+        let long = [
+            &[0xa5, 0x18, 1, 0x18, 2, 3, 0x26, 0x38, 0, 1, 0x21, 0x58, 32][..],
+            &x,
+            &tail,
+        ]
+        .concat();
+        assert_eq!(PasskeyPublicKey::from_cose(&long), Ok(soft.public_key()));
+        let twice = [
+            &[0xa6, 1, 2, 0x18, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32][..],
+            &x,
+            &tail,
+        ]
+        .concat();
+        assert_eq!(
+            PasskeyPublicKey::from_cose(&twice),
+            Err(CoseKeyError::Duplicate { label: 1 })
+        );
     }
 }

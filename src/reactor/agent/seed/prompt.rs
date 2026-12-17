@@ -2291,6 +2291,8 @@ impl Inbox<'_> {
                 date: Some(m.sent_at.format("%Y-%m-%d %H:%MZ").to_string()),
                 state: Some(state),
                 encryption,
+                signed: (m.binding == crate::enums::MessageBinding::Bound)
+                    .then_some("passkey"),
                 body: Some(&body),
                 ..El::default()
             };

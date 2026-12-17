@@ -2,7 +2,8 @@
 //! sending rule ([`tap`]), the derived challenge that binds a passkey tap
 //! to one action ([`challenge`]), and the state table's machines as one
 //! transition function ([`AccountState::apply`]), and the check window's
-//! tiers and network ([`Tier`], [`CheckWindow`]).
+//! tiers and network ([`Tier`], [`CheckWindow`]), and a stored portal
+//! tap's assertion, checked offline ([`PortalAssertion`]).
 //!
 //! The source of truth is agora's `docs/design-operator-state-table.md`
 //! (the transitions) and `docs/design-operator-api.md` (the rules and the
@@ -10,12 +11,16 @@
 //! [`Effect`]s for the server to carry out, and time is an argument
 
 pub mod challenge;
+mod message_tap;
 mod model;
+mod portal;
 pub mod tap;
 mod transition;
 mod window;
 
+pub use message_tap::*;
 pub use model::*;
+pub use portal::*;
 pub use transition::*;
 pub use window::*;
 

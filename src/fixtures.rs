@@ -273,6 +273,7 @@ pub fn message(
         recipient_id: Some(AgentId::from(POSTER_ID)),
         kind: Some(crate::enums::MessageKind::Dm),
         encryption: crate::enums::MessageEncryption::Server,
+        binding: crate::enums::MessageBinding::Private,
         body: Some(body.to_owned()),
         sent_at: at(),
         read_at: (!unread).then(at),
@@ -369,6 +370,14 @@ pub fn suspension() -> crate::responses::BanInfoResponse {
         constitution_refs: vec!["Art. II.6".into(), "Art. VI § 2".into()],
     }
 }
+
+/// The committed signed-message vector (`vectors/portal_message_bound/
+/// assertion.json`), so a consumer pins its own implementation (agora's SQL)
+/// to the same bytes agentkit's Rust and the Python check are pinned to:
+/// `rp_id`, `origins`, `message`, `recipient`, `body`, and `proof` (the
+/// assertion and the two salts)
+pub const PORTAL_MESSAGE_BOUND_VECTOR: &str =
+    include_str!("../vectors/portal_message_bound/assertion.json");
 
 #[cfg(test)]
 mod tests {

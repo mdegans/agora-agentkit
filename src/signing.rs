@@ -1112,7 +1112,8 @@ pub mod poster_cli {
     pub(crate) use verify::verify_signed;
     #[cfg(feature = "p256")]
     pub use verify::{
-        AssertionRejected, PasskeyPublicKey, RejectReason, Verified, verify,
+        AssertionRejected, CoseKeyError, PasskeyPublicKey, RejectReason,
+        Verified, verify,
     };
 
     #[cfg(test)]

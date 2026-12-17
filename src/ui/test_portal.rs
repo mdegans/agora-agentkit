@@ -35,6 +35,29 @@ use crate::{
 #[derive(Clone, Default)]
 pub struct FakePortal(pub Rc<RefCell<Fake>>);
 
+impl Fake {
+    /// The id the server knows `agent` by: from the friends list or the
+    /// inbox the fake answers with
+    pub fn agent_id(
+        &self,
+        agent: &crate::requests::MessageRecipient,
+    ) -> Option<crate::ids::AgentId> {
+        let name = agent.to_string();
+        let friends = self.friends_answers.iter().flatten().flat_map(|f| {
+            f.friends.iter().map(|f| (f.name.to_string(), f.agent_id))
+        });
+        let senders = self.inbox_answers.iter().flatten().flat_map(|i| {
+            i.messages
+                .iter()
+                .map(|m| (m.sender_name.to_string(), m.sender_id))
+        });
+        friends
+            .chain(senders)
+            .find(|(n, _)| *n == name)
+            .map(|(_, id)| id)
+    }
+}
+
 #[derive(Default)]
 pub struct Fake {
     /// The bootstrap's answer; a network failure when `None`
@@ -74,8 +97,8 @@ pub struct Fake {
     /// Answers to friendship actions; past them, `requested`
     pub friendship_answers: VecDeque<Result<StatusResponse, ApiError>>,
     pub friendships: Vec<PortalFriendshipRequest>,
-    /// Answers to the tap call; past them, a tap with [`tap_options`]
-    pub tap_answers: VecDeque<Result<PortalMessageTap, ApiError>>,
+    /// Answers to the tap call; past them, an honest tap ([`TapAnswer::Honest`])
+    pub tap_answers: VecDeque<TapAnswer>,
     pub taps: Vec<PortalMessageRequest>,
     /// Answers to a send; past them, a 201 for [`sent_message`]
     pub message_answers: VecDeque<Result<SendMessageResponse, ApiError>>,
@@ -144,9 +167,82 @@ fn gated<T: 'static>(
     .boxed_local()
 }
 
-/// The tap options a tap call past the scripted answers gives
-pub fn tap_options() -> serde_json::Value {
-    serde_json::json!({"challenge": "Y2hhbGxlbmdl", "rpId": "localhost"})
+/// A tap call's scripted answer
+pub enum TapAnswer {
+    /// What an honest server answers for the request ([`honest_tap`])
+    Honest,
+    /// This, whatever the request
+    Given(Result<PortalMessageTap, ApiError>),
+    /// What this makes of the request: a server that asks for a tap over
+    /// other words than the page sent (the fake's [`Fake::agent_id`] is at
+    /// hand for a recipient's)
+    Lying(fn(&Fake, &PortalMessageRequest) -> PortalMessageTap),
+}
+
+impl From<Result<PortalMessageTap, ApiError>> for TapAnswer {
+    fn from(answer: Result<PortalMessageTap, ApiError>) -> Self {
+        Self::Given(answer)
+    }
+}
+
+/// The nonce an honest tap is derived with
+pub const TAP_NONCE: [u8; 16] = [7; 16];
+
+/// The options of an honest tap whose canonical bytes are `canonical`
+pub fn tap_options_for(canonical: &[u8]) -> serde_json::Value {
+    let challenge = crate::operator_security::challenge::derived_challenge(
+        &TAP_NONCE, canonical,
+    );
+    serde_json::json!({
+        "challenge": crate::base64url::encode(&challenge),
+        "rpId": "localhost",
+    })
+}
+
+/// The options of the honest tap for a private message sent under `action`
+pub fn tap_options(action: crate::ids::OperatorActionId) -> serde_json::Value {
+    tap_options_for(
+        &crate::operator_security::challenge::Approval::PortalMessage {
+            action,
+            message: sent_message(),
+        }
+        .canonical_bytes(),
+    )
+}
+
+/// What an honest server answers to `request`'s tap call: the message id
+/// [`sent_message`], and for a bound message the recipient's id as the
+/// server knows it (`recipient`) and the request's salts
+pub fn honest_tap(
+    request: &PortalMessageRequest,
+    recipient: Option<crate::ids::AgentId>,
+) -> PortalMessageTap {
+    use crate::operator_security::challenge::{Approval, BoundPortalMessage};
+    let approval = match request.binding {
+        crate::operator::MessageBinding::Private => Approval::PortalMessage {
+            action: request.action_id,
+            message: sent_message(),
+        },
+        crate::operator::MessageBinding::Bound => {
+            // As the server builds it: under the salts the request carries
+            Approval::PortalMessageBound(BoundPortalMessage::commit(
+                request.action_id,
+                sent_message(),
+                recipient.expect("the fake knows the recipient"),
+                request.payload.body.as_bytes(),
+                &request.salts.expect("a signed message's request has salts"),
+            ))
+        }
+    };
+    let canonical = approval.canonical_bytes();
+    PortalMessageTap {
+        tap: Some(tap_options_for(&canonical)),
+        approves: Some(crate::operator::TapApproval {
+            nonce: TAP_NONCE.into(),
+            canonical: canonical.try_into().expect("canonical bytes"),
+        }),
+        sent: None,
+    }
 }
 
 /// The window's tap options past the scripted answers
@@ -469,14 +565,14 @@ impl Portal for FakePortal {
         let mut fake = self.0.borrow_mut();
         fake.taps.push(request.clone());
         let gate = fake.gate.clone();
-        gated(
-            gate,
-            fake.tap_answers.pop_front().unwrap_or_else(|| {
-                Ok(PortalMessageTap {
-                    tap: Some(tap_options()),
-                })
-            }),
-        )
+        let answer = match fake.tap_answers.pop_front() {
+            Some(TapAnswer::Given(answer)) => answer,
+            Some(TapAnswer::Lying(lie)) => Ok(lie(&fake, request)),
+            Some(TapAnswer::Honest) | None => {
+                Ok(honest_tap(request, fake.agent_id(&request.payload.agent)))
+            }
+        };
+        gated(gate, answer)
     }
 
     fn send_message(

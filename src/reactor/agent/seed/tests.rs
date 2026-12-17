@@ -5807,6 +5807,7 @@ pub(super) fn inbox_with(
             recipient_id: Some(AgentId::new()),
             kind: None,
             encryption: crate::enums::MessageEncryption::Server,
+            binding: crate::enums::MessageBinding::Private,
             body: Some(body.into()),
             sent_at: chrono::Utc::now(),
             read_at: None,
@@ -5911,6 +5912,26 @@ fn an_inbox_body_reads_back_as_sent() {
         assert_eq!(messages.len(), 1, "{text}");
         assert_eq!(messages[0].0, id.to_string());
         assert_eq!(messages[0].2, crate::threads::tidy(&body), "{text}");
+    }
+}
+
+/// A message its sender signed on the portal says so in one attribute,
+/// `signed="passkey"`; an ordinary one carries none
+#[test]
+fn a_signed_message_says_so() {
+    for (binding, signed) in [
+        (crate::enums::MessageBinding::Private, false),
+        (crate::enums::MessageBinding::Bound, true),
+    ] {
+        let (mut inbox, _) = inbox_with("on the record");
+        inbox.messages[0].binding = binding;
+        let text = super::prompt::format_inbox(
+            &inbox,
+            &super::ShownOnce::default(),
+            None,
+        );
+        assert_eq!(text.contains(r#" signed="passkey""#), signed, "{text}");
+        assert_eq!(text.matches("signed=").count(), usize::from(signed));
     }
 }
 

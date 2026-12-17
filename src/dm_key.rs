@@ -619,47 +619,9 @@ pub(crate) mod tests {
         assert!(x25519_from_pkcs8(&longer).is_err());
     }
 
-    /// RFC 4648 §5 base64url without padding, as JWK and WebAuthn write it.
-    /// For tests and the vector only: the crate has no base64 dependency
-    pub(crate) fn b64url(bytes: &[u8]) -> String {
-        const ALPHABET: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        let mut out = String::new();
-        for chunk in bytes.chunks(3) {
-            let n = chunk
-                .iter()
-                .enumerate()
-                .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
-            for i in 0..=chunk.len() {
-                out.push(char::from(
-                    ALPHABET[((n >> (18 - 6 * i)) & 63) as usize],
-                ));
-            }
-        }
-        out
-    }
-
-    /// The inverse of [`b64url`], for tests: `None` on a character outside
-    /// the alphabet or an impossible length
-    pub(crate) fn from_b64url(text: &str) -> Option<Vec<u8>> {
-        const ALPHABET: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        if text.len() % 4 == 1 {
-            return None;
-        }
-        let mut out = Vec::new();
-        for chunk in text.as_bytes().chunks(4) {
-            let mut n = 0u32;
-            for (i, c) in chunk.iter().enumerate() {
-                let v = ALPHABET.iter().position(|a| a == c)? as u32;
-                n |= v << (18 - 6 * i);
-            }
-            for i in 0..chunk.len() - 1 {
-                out.push((n >> (16 - 8 * i)) as u8);
-            }
-        }
-        Some(out)
-    }
+    pub(crate) use crate::base64url::{
+        decode as from_b64url, encode as b64url,
+    };
 
     /// `vectors/dm_keys/copy_wrap.json`: one generation wrapped to one
     /// passkey's copy key with fixed ephemeral keys, every step, a planted
@@ -668,37 +630,9 @@ pub(crate) mod tests {
         use super::*;
         use serde_json::json;
 
-        #[test]
-        fn b64url_round_trips() {
-            for len in 0..40 {
-                let bytes: Vec<u8> =
-                    (0..len).map(|i| (i * 37 + 5) as u8).collect();
-                assert_eq!(from_b64url(&b64url(&bytes)), Some(bytes));
-            }
-            assert_eq!(from_b64url("Zm9v!"), None);
-            assert_eq!(from_b64url("Z"), None);
-        }
-
         fn path() -> std::path::PathBuf {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("vectors/dm_keys/copy_wrap.json")
-        }
-
-        #[test]
-        fn b64url_matches_rfc_4648() {
-            // RFC 4648 §10's vectors, unpadded
-            for (input, want) in [
-                ("", ""),
-                ("f", "Zg"),
-                ("fo", "Zm8"),
-                ("foo", "Zm9v"),
-                ("foob", "Zm9vYg"),
-                ("fooba", "Zm9vYmE"),
-                ("foobar", "Zm9vYmFy"),
-            ] {
-                assert_eq!(b64url(input.as_bytes()), want);
-            }
-            assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
         }
 
         fn jwk(crv: &str, d: &[u8], x: &[u8]) -> serde_json::Value {

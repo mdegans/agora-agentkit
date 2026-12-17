@@ -4,14 +4,14 @@ use super::*;
 use crate::{
     errors::RefusalCode,
     fixtures,
-    operator::{PortalMessageTap, PortalSessionResponse},
+    operator::{MessageBinding, PortalMessageTap, PortalSessionResponse},
     responses::ErrorResponse,
     responses::StatusResponse,
     ui::{
         ClientSlots,
         compose::tests::controls,
         session::{self, TapFailed},
-        test_portal::{FakePortal, assertion, tap_options},
+        test_portal::{FakePortal, TapAnswer, assertion, tap_options},
     },
 };
 
@@ -333,7 +333,7 @@ async fn a_message_goes_with_its_tap() {
     let fake = portal.0.borrow();
     assert_eq!(fake.taps.len(), 1);
     assert_eq!(fake.taps[0].assertion, None);
-    assert_eq!(fake.prompts, vec![tap_options()]);
+    assert_eq!(fake.prompts, vec![tap_options(fake.taps[0].action_id)]);
     assert_eq!(fake.messages.len(), 1);
     let sent = &fake.messages[0];
     assert_eq!(sent.action_id, fake.taps[0].action_id);
@@ -388,11 +388,15 @@ async fn an_unknown_outcome_is_retried_under_the_same_id() {
         let mut fake = portal.0.borrow_mut();
         fake.message_answers
             .push_back(Err(ApiError::Network("offline".into())));
-        fake.tap_answers.push_back(Ok(PortalMessageTap {
-            tap: Some(tap_options()),
-        }));
-        fake.tap_answers
-            .push_back(Ok(PortalMessageTap { tap: None }));
+        fake.tap_answers.push_back(TapAnswer::Honest);
+        fake.tap_answers.push_back(
+            Ok(PortalMessageTap {
+                tap: None,
+                approves: None,
+                sent: Some(crate::ids::MessageId::new()),
+            })
+            .into(),
+        );
     }
     let (mut h, _) = Harness::new(&portal).await;
     new_message(&mut h, "maybe").await;
@@ -440,11 +444,14 @@ async fn cancel_before_the_tap_sends_nothing() {
 #[tokio::test]
 async fn no_tap_asked_sends_without_one() {
     let portal = with(vec![], ada());
-    portal
-        .0
-        .borrow_mut()
-        .tap_answers
-        .push_back(Ok(PortalMessageTap { tap: None }));
+    portal.0.borrow_mut().tap_answers.push_back(
+        Ok(PortalMessageTap {
+            tap: None,
+            approves: None,
+            sent: None,
+        })
+        .into(),
+    );
     let (mut h, _) = Harness::new(&portal).await;
     new_message(&mut h, "no tap").await;
     h.act(|| controls::message(MessageTo::New).send());
@@ -493,7 +500,11 @@ async fn refusals_are_said_and_keep_the_draft() {
         ),
     ] {
         let portal = with(vec![], ada());
-        portal.0.borrow_mut().tap_answers.push_back(Err(refusal));
+        portal
+            .0
+            .borrow_mut()
+            .tap_answers
+            .push_back(Err(refusal).into());
         let (mut h, _) = Harness::new(&portal).await;
         new_message(&mut h, "refused").await;
         h.act(|| controls::message(MessageTo::New).send());
@@ -539,11 +550,14 @@ async fn refusals_are_said_and_keep_the_draft() {
 async fn a_reply_goes_to_the_sender() {
     let from_ada = fixtures::message(1, "ada", "hi", true);
     let portal = with(vec![from_ada.clone()], ada());
-    portal
-        .0
-        .borrow_mut()
-        .tap_answers
-        .push_back(Ok(PortalMessageTap { tap: None }));
+    portal.0.borrow_mut().tap_answers.push_back(
+        Ok(PortalMessageTap {
+            tap: None,
+            approves: None,
+            sent: None,
+        })
+        .into(),
+    );
     let (mut h, _) = Harness::new(&portal).await;
     let to = MessageTo::Reply(from_ada.id);
     h.act(|| controls::message(to).open());
@@ -557,6 +571,282 @@ async fn a_reply_goes_to_the_sender() {
     let fake = portal.0.borrow();
     assert_eq!(fake.messages[0].payload.agent.to_string(), "ada");
     assert_eq!(fake.messages[0].payload.body, "hi back");
+}
+
+/// The bound option is offered, described and off: an ordinary message
+/// goes private, with no `binding` on the wire, as before
+#[tokio::test]
+async fn the_bound_option_is_off_by_default() {
+    use crate::ui::compose::{BOUND_HELP, BOUND_LABEL};
+    let portal = with(vec![], ada());
+    let (mut h, _) = Harness::new(&portal).await;
+    let html = new_message(&mut h, "hello ada").await;
+    assert!(html.contains(BOUND_LABEL), "{html}");
+    assert!(html.contains(BOUND_HELP), "{html}");
+    let checkbox = html
+        .split("<input")
+        .find(|i| i.contains("name=\"bound\""))
+        .unwrap_or_else(|| panic!("no bound checkbox: {html}"));
+    let checkbox = &checkbox[..checkbox.find('>').unwrap()];
+    assert!(!checkbox.contains("checked"), "{checkbox}");
+    assert!(checkbox.contains("type=\"checkbox\""), "{checkbox}");
+    assert!(
+        checkbox.contains("aria-describedby=\"ui-message-new-bound-help\""),
+        "{checkbox}"
+    );
+    assert!(html.contains("id=\"ui-message-new-bound-help\""), "{html}");
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await;
+    assert!(!html.contains("Your passkey will sign"), "{html}");
+    h.act(|| controls::message(MessageTo::New).confirm());
+    let html = h.settle().await;
+    assert!(html.contains("Sent to ada."), "{html}");
+    let fake = portal.0.borrow();
+    for request in [&fake.taps[0], &fake.messages[0]] {
+        assert_eq!(request.binding, MessageBinding::Private);
+        let wire = serde_json::to_value(request).unwrap();
+        assert!(wire.get("binding").is_none(), "{wire}");
+        assert!(
+            wire.get("salts").is_none(),
+            "an ordinary one has none: {wire}"
+        );
+    }
+}
+
+/// Bound: both calls say so, the body goes exactly as typed, the tap's
+/// recipient is shown by name and id before the tap, and the tap the page
+/// checked is the one the prompt opens with
+#[tokio::test]
+async fn a_bound_message_is_signed_as_written() {
+    let body = "  On the record: yes.\n";
+    let portal = with(vec![], ada());
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, body).await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await;
+    let friend = fixtures::friend("ada", true).agent_id;
+    let note = crate::ui::compose::bound_tap_note(&name("ada"), friend);
+    assert!(html.contains("Tap your passkey to send"), "{html}");
+    assert!(html.contains(&note), "{note}: {html}");
+    h.act(|| controls::message(MessageTo::New).confirm());
+    let html = h.settle().await;
+    assert!(html.contains("Sent to ada."), "{html}");
+    assert!(!html.contains("role=\"alert\""), "{html}");
+    let fake = portal.0.borrow();
+    let (tap, sent) = (&fake.taps[0], &fake.messages[0]);
+    assert_eq!(tap.binding, MessageBinding::Bound);
+    assert_eq!(sent.binding, MessageBinding::Bound);
+    // The page's own salts, the same on both calls
+    assert!(tap.salts.is_some(), "a signed message's tap call has salts");
+    assert_eq!(sent.salts, tap.salts);
+    assert_eq!(sent.payload.body, body, "untrimmed");
+    assert_eq!(sent.action_id, tap.action_id);
+    let honest = crate::ui::test_portal::honest_tap(tap, Some(friend));
+    assert_eq!(fake.prompts, vec![honest.tap.unwrap()]);
+}
+
+/// A reply, bound, names the sender by the id the inbox gives for it
+#[tokio::test]
+async fn a_bound_reply_names_the_sender_by_the_inbox_id() {
+    let from_ada = fixtures::message(1, "ada", "hi", true);
+    let friend = FriendSummary {
+        agent_id: from_ada.sender_id,
+        ..fixtures::friend("ada", true)
+    };
+    let portal = with(vec![from_ada.clone()], vec![friend]);
+    let (mut h, _) = Harness::new(&portal).await;
+    let to = MessageTo::Reply(from_ada.id);
+    h.act(|| controls::message(to).open());
+    h.settle().await;
+    h.act(|| controls::message(to).input("yes"));
+    h.act(|| controls::message(to).bind(true));
+    h.act(|| controls::message(to).send());
+    let html = h.settle().await;
+    let note =
+        crate::ui::compose::bound_tap_note(&name("ada"), from_ada.sender_id);
+    assert!(html.contains(&note), "{html}");
+    h.act(|| controls::message(to).confirm());
+    let html = h.settle().await;
+    assert!(html.contains("Sent to ada."), "{html}");
+}
+
+/// A server that asks for a tap over other words than the page sent, or
+/// says nothing of what the tap approves: refused before the prompt opens,
+/// said, nothing sent, the draft kept
+#[tokio::test]
+async fn a_tap_over_other_words_is_refused_before_the_prompt() {
+    use crate::{
+        operator::PortalMessageRequest,
+        ui::test_portal::{Fake, honest_tap},
+    };
+    fn other_body(fake: &Fake, r: &PortalMessageRequest) -> PortalMessageTap {
+        let mut r = r.clone();
+        r.payload.body.push('!');
+        honest_tap(&r, fake.agent_id(&r.payload.agent))
+    }
+    fn other_recipient(
+        fake: &Fake,
+        r: &PortalMessageRequest,
+    ) -> PortalMessageTap {
+        let mut r = r.clone();
+        r.payload.agent = crate::requests::MessageRecipient::Agent(name("bea"));
+        honest_tap(&r, fake.agent_id(&r.payload.agent))
+    }
+    fn private_for_bound(
+        _: &Fake,
+        r: &PortalMessageRequest,
+    ) -> PortalMessageTap {
+        let mut r = r.clone();
+        r.binding = MessageBinding::Private;
+        honest_tap(&r, None)
+    }
+    fn other_challenge(
+        fake: &Fake,
+        r: &PortalMessageRequest,
+    ) -> PortalMessageTap {
+        let mut tap = honest_tap(r, fake.agent_id(&r.payload.agent));
+        tap.tap = Some(crate::ui::test_portal::tap_options_for(b"other"));
+        tap
+    }
+    fn unsaid(fake: &Fake, r: &PortalMessageRequest) -> PortalMessageTap {
+        let mut tap = honest_tap(r, fake.agent_id(&r.payload.agent));
+        tap.approves = None;
+        tap
+    }
+    type Lie = fn(&Fake, &PortalMessageRequest) -> PortalMessageTap;
+    let cases: [(Lie, &str); 5] = [
+        (other_body, "named other text than yours"),
+        (other_recipient, "named another recipient"),
+        (
+            private_for_bound,
+            "asked for an ordinary message where you chose a signed one",
+        ),
+        (
+            other_challenge,
+            "sent a passkey request that doesn't match what it named",
+        ),
+        (unsaid, "didn't say what the tap would approve"),
+    ];
+    for (lie, cause) in cases {
+        let portal = with(vec![], {
+            let mut friends = ada();
+            friends.push(fixtures::friend("bea", true));
+            friends
+        });
+        portal
+            .0
+            .borrow_mut()
+            .tap_answers
+            .push_back(TapAnswer::Lying(lie));
+        let (mut h, _) = Harness::new(&portal).await;
+        new_message(&mut h, "kept").await;
+        h.act(|| controls::message(MessageTo::New).bind(true));
+        h.act(|| controls::message(MessageTo::New).send());
+        let html = h.settle().await.replace("&#39;", "'");
+        // Pressing the tap's button, were it there, opens nothing
+        h.act(|| controls::message(MessageTo::New).confirm());
+        h.settle().await;
+        let words = crate::ui::compose::tap_mismatch_words(cause);
+        assert!(html.contains(&words), "{words}: {html}");
+        assert!(!html.contains("Tap your passkey to send"), "{html}");
+        assert!(
+            html.contains(">kept</textarea>")
+                || html.contains("value=\"kept\""),
+            "{html}"
+        );
+        let fake = portal.0.borrow();
+        assert!(fake.prompts.is_empty(), "{cause}: the passkey wasn't asked");
+        assert!(fake.messages.is_empty(), "{cause}: nothing sent");
+    }
+    // A private message's tap is checked too
+    let portal = with(vec![], ada());
+    portal
+        .0
+        .borrow_mut()
+        .tap_answers
+        .push_back(TapAnswer::Lying(other_challenge));
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "private").await;
+    h.act(|| controls::message(MessageTo::New).send());
+    h.settle().await;
+    assert!(portal.0.borrow().prompts.is_empty());
+}
+
+/// The server's refusal of a bound message (no passkey that can sign it)
+/// is said in its words, on the tap call: nothing asked of the passkey,
+/// nothing sent
+#[tokio::test]
+async fn bound_needs_passkey_is_said_and_nothing_sent() {
+    use crate::operator_security::BOUND_NEEDS_PASSKEY;
+    let portal = with(vec![], ada());
+    portal.0.borrow_mut().tap_answers.push_back(
+        Err(ApiError::refused(
+            400,
+            ErrorResponse::coded(
+                RefusalCode::BoundNeedsPasskey,
+                BOUND_NEEDS_PASSKEY,
+            )
+            .into(),
+        ))
+        .into(),
+    );
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "on the record").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await;
+    assert!(html.contains(BOUND_NEEDS_PASSKEY), "{html}");
+    assert!(!html.contains("Sent to"), "{html}");
+    let fake = portal.0.borrow();
+    assert_eq!(fake.taps[0].binding, MessageBinding::Bound);
+    assert!(fake.prompts.is_empty() && fake.messages.is_empty());
+}
+
+/// Bound to a name the page has no id for (off the friends list): held
+/// back, nothing asked of the server
+#[tokio::test]
+async fn a_bound_message_needs_a_known_recipient() {
+    let portal = with(vec![], ada());
+    let (mut h, _) = Harness::new(&portal).await;
+    h.act(|| controls::message(MessageTo::New).open());
+    h.settle().await;
+    h.act(|| controls::message(MessageTo::New).choose("zed"));
+    h.act(|| controls::message(MessageTo::New).input("hello"));
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await.replace("&#39;", "'");
+    assert!(
+        html.contains("this page doesn't have zed's: choose them"),
+        "{html}"
+    );
+    assert!(portal.0.borrow().taps.is_empty());
+}
+
+/// Stored under another id than the tap approved: sent, and said
+#[tokio::test]
+async fn a_message_stored_under_another_id_says_so() {
+    let portal = with(vec![], ada());
+    portal.0.borrow_mut().message_answers.push_back(Ok(
+        crate::responses::SendMessageResponse {
+            id: MessageId::from(uuid::Uuid::from_u128(0xee)),
+            encryption: crate::enums::MessageEncryption::Server,
+            sent_at: None,
+            notice: None,
+            warning: None,
+        },
+    ));
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "hello").await;
+    h.act(|| controls::message(MessageTo::New).send());
+    h.settle().await;
+    h.act(|| controls::message(MessageTo::New).confirm());
+    let html = h.settle().await;
+    assert!(html.contains("Sent to ada."), "{html}");
+    assert!(
+        html.contains(crate::ui::compose::STORED_UNDER_OTHER_ID),
+        "{html}"
+    );
 }
 
 /// Requests with Accept and Decline, a friend request by name, and what
@@ -908,10 +1198,8 @@ async fn a_failed_tap_call_while_unsure_says_what_this_attempt_did() {
             let mut fake = portal.0.borrow_mut();
             fake.message_answers
                 .push_back(Err(ApiError::Network("offline".into())));
-            fake.tap_answers.push_back(Ok(PortalMessageTap {
-                tap: Some(tap_options()),
-            }));
-            fake.tap_answers.push_back(Err(failure));
+            fake.tap_answers.push_back(TapAnswer::Honest);
+            fake.tap_answers.push_back(Err(failure).into());
         }
         let (mut h, _) = Harness::new(&portal).await;
         new_message(&mut h, "unsure").await;
@@ -1262,7 +1550,7 @@ async fn a_message_refused_check_needed_keeps_its_draft() {
         .0
         .borrow_mut()
         .tap_answers
-        .push_back(Err(crate::ui::test_portal::check_needed()));
+        .push_back(Err(crate::ui::test_portal::check_needed()).into());
     let (mut h, _) = Harness::new(&portal).await;
     new_message(&mut h, "kept for later").await;
     h.act(|| controls::message(MessageTo::New).send());
@@ -1511,4 +1799,162 @@ async fn an_unusable_address_never_asks_to_confirm() {
     assert!(html.contains("public address"), "{html}");
     assert!(!html.to_lowercase().contains("confirm"), "{html}");
     assert!(html.contains("Your drafts stay in this tab"), "{html}");
+}
+
+/// A signed message is always tapped: an answer with no tap that is not a
+/// replay (no `sent`) is refused before anything is sent, in the page's
+/// words; a private message's may go without one (a check window), and a
+/// signed message's replay (with `sent`) goes as the server replays it
+#[tokio::test]
+async fn a_signed_message_never_goes_untapped() {
+    use crate::operator::MessageBinding;
+    use crate::operator_security::TapMismatch;
+    let untapped = || PortalMessageTap {
+        tap: None,
+        approves: None,
+        sent: None,
+    };
+    let portal = with(vec![], ada());
+    portal
+        .0
+        .borrow_mut()
+        .tap_answers
+        .push_back(Ok(untapped()).into());
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "on the record").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await.replace("&#39;", "'");
+    let words = crate::ui::compose::tap_mismatch_words(
+        TapMismatch::BoundUntapped.for_a_person(MessageBinding::Bound),
+    );
+    assert!(html.contains(&words), "{words}: {html}");
+    {
+        let fake = portal.0.borrow();
+        assert!(fake.prompts.is_empty() && fake.messages.is_empty());
+    }
+
+    // A replay of a signed send already made goes as it was
+    let portal = with(vec![], ada());
+    portal.0.borrow_mut().tap_answers.push_back(
+        Ok(PortalMessageTap {
+            sent: Some(crate::ids::MessageId::new()),
+            ..untapped()
+        })
+        .into(),
+    );
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "on the record").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await;
+    assert!(html.contains("Sent to ada."), "{html}");
+    assert_eq!(portal.0.borrow().messages.len(), 1);
+}
+
+/// A message its sender signed carries a "Signed" marker, with what the
+/// signature covers as its title; an ordinary one carries none
+#[tokio::test]
+async fn a_signed_message_is_marked() {
+    let signed = crate::responses::MessageSummary {
+        binding: crate::enums::MessageBinding::Bound,
+        ..fixtures::message(1, "ada", "on the record", true)
+    };
+    let plain = fixtures::message(2, "bea", "between us", true);
+    let portal = with(vec![signed.clone(), plain.clone()], ada());
+    let (_, html) = Harness::new(&portal).await;
+    assert_eq!(html.matches("ui-badge-signed").count(), 1, "{html}");
+    let item = |id: crate::ids::MessageId| {
+        let start = html.find(&format!("id=\"message-{id}\"")).unwrap();
+        let end = html[start..].find("</li>").unwrap() + start;
+        &html[start..end]
+    };
+    let marked = item(signed.id);
+    assert!(marked.contains("ui-badge-signed"), "{marked}");
+    assert!(
+        marked
+            .contains(&format!("title=\"{}\"", crate::ui::inbox::SIGNED_TITLE)),
+        "{marked}"
+    );
+    assert!(!item(plain.id).contains("ui-badge-signed"));
+}
+
+/// A signed message's salts are the draft's: a retry under the same action
+/// id after an unknown outcome sends the same ones (so it is the same
+/// request), and the next message gets new ones
+#[tokio::test]
+async fn a_signed_messages_salts_go_with_its_action_id() {
+    let portal = with(vec![], ada());
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.message_answers
+            .push_back(Err(ApiError::Network("offline".into())));
+        fake.tap_answers.push_back(TapAnswer::Honest);
+        fake.tap_answers.push_back(
+            Ok(PortalMessageTap {
+                tap: None,
+                approves: None,
+                sent: Some(crate::ids::MessageId::new()),
+            })
+            .into(),
+        );
+    }
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "on the record").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    h.settle().await;
+    h.act(|| controls::message(MessageTo::New).confirm());
+    let html = h.settle().await;
+    assert!(html.contains("may or may not"), "{html}");
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await;
+    assert!(html.contains("Sent to ada."), "{html}");
+    let first = {
+        let fake = portal.0.borrow();
+        assert_eq!(fake.messages.len(), 2);
+        assert_eq!(fake.messages[0].action_id, fake.messages[1].action_id);
+        let salts = fake.messages[0].salts.expect("salts");
+        assert_eq!(fake.messages[1].salts, Some(salts), "the same on a retry");
+        assert_eq!(fake.taps[1].salts, Some(salts));
+        salts
+    };
+    // The next message: a new action id and new salts
+    new_message(&mut h, "again").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    h.settle().await;
+    let fake = portal.0.borrow();
+    let next = fake.taps.last().unwrap();
+    assert_ne!(next.salts, Some(first));
+    assert!(next.salts.is_some());
+}
+
+/// Salts the server says were used before: nothing sent, and the next try
+/// goes with new ones
+#[tokio::test]
+async fn reused_salts_are_drawn_again() {
+    use crate::operator_security::SALTS_REUSED;
+    let portal = with(vec![], ada());
+    portal.0.borrow_mut().tap_answers.push_back(
+        Err(ApiError::refused(
+            409,
+            ErrorResponse::coded(RefusalCode::SaltsReused, SALTS_REUSED).into(),
+        ))
+        .into(),
+    );
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "on the record").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await;
+    assert!(portal.0.borrow().messages.is_empty());
+    let _ = html;
+    h.act(|| controls::message(MessageTo::New).send());
+    h.settle().await;
+    let fake = portal.0.borrow();
+    assert_eq!(fake.taps.len(), 2);
+    assert!(fake.taps[0].salts.is_some() && fake.taps[1].salts.is_some());
+    assert_ne!(fake.taps[0].salts, fake.taps[1].salts, "drawn again");
+    assert_eq!(fake.taps[0].action_id, fake.taps[1].action_id);
 }
