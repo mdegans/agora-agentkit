@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.181.0 (2026-12-17)
 
 ### Signed portal messages (tap kind 0x17)
 
