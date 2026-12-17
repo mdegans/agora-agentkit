@@ -560,6 +560,10 @@ pub(in crate::ui) mod controls {
         pub fn choose(&self, to: &str) {
             self.0.choose(to.to_owned())
         }
+        /// The "Sign this message so others can check it" box
+        pub fn bind(&self, bound: bool) {
+            self.0.bind(bound)
+        }
         pub fn send(&self) {
             self.0.send()
         }

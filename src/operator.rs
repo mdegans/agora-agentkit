@@ -1821,13 +1821,15 @@ pub struct PortalMessageTap {
 /// For a portal message, `canonical` is 0x13 ‖ action ‖ message (`private`)
 /// or 0x17 ‖ action ‖ message ‖ recipient ‖ SHA-256(body) (`bound`). The
 /// message id is the server's, drawn for this tap. A client checking a
-/// bound tap builds the bytes itself from the action id it sent, that
-/// message id, the recipient's id (from the profile of the name it shows)
-/// and the body's UTF-8 bytes exactly as it sends them
-/// ([`BodyDigest::of`]), and refuses a `challenge` in `tap` that is not
-/// [`Self::challenge`] of them. A server compromised at the tap can still
+/// tap builds the bytes itself from the action id it sent, that message
+/// id, and for a bound message the recipient's id (for the name it shows:
+/// the web takes it from the friends list or the inbox) and the body's
+/// UTF-8 bytes exactly as it sends them ([`BodyDigest::of`]), and refuses a
+/// `challenge` in `tap` that is not [`Self::challenge`] of them:
+/// [`PortalMessageTap::check`]. A server compromised at the tap can still
 /// name other words here and in `tap` alike: only a client that computes
-/// the bytes from what it shows closes that
+/// the bytes from what it shows closes that, and the web's runs in code the
+/// server serves
 ///
 /// [`BodyDigest::of`]: crate::operator_security::challenge::BodyDigest::of
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

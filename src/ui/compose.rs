@@ -109,9 +109,10 @@ use crate::{
     links::AgoraLink,
     names::{AgentName, CommunityName},
     operator::{
-        AgentRef, PortalCommentRequest, PortalMessageRequest, PortalMessageTap,
-        PortalPostRequest,
+        AgentRef, MessageBinding, PortalCommentRequest, PortalMessageRequest,
+        PortalMessageTap, PortalPostRequest,
     },
+    operator_security::{ApprovedMessage, ExpectedMessage, ExpectedTap},
     requests::{
         CreateCommentInput, CreatePostPayload, GetFeedInput, GetInboxInput,
         MessageRecipient, SendMessageInput,
@@ -536,8 +537,13 @@ enum Said {
     /// "Send as new" choice
     Reused(String),
     /// A private message went: to whom, and what the server said besides
-    /// (its `notice` and `warning`, shown as they came)
-    Sent { to: String, also: Vec<String> },
+    /// (its `notice` and `warning`, shown as they came), and what the page
+    /// found wrong with the answer ([`STORED_UNDER_OTHER_ID`])
+    Sent {
+        to: String,
+        also: Vec<String>,
+        alert: Option<String>,
+    },
     /// A private message's pending tap was withdrawn: a tap was asked for
     /// another message, and the server keeps one passkey request per
     /// operator ([`Drafts::withdraw_taps`]). Nothing was sent; the draft
@@ -676,8 +682,14 @@ struct PendingTap {
     action: OperatorActionId,
     to: AgentName,
     body: String,
+    binding: MessageBinding,
+    /// A bound message's recipient's id, shown before the tap
+    recipient: Option<AgentId>,
     options: serde_json::Value,
     sent: String,
+    /// The tap, checked against what the page shows
+    /// ([`PortalMessageTap::check`]): the message id it approves
+    approved: ApprovedMessage,
 }
 
 impl<T> Draft<T> {
@@ -902,7 +914,7 @@ impl Drafts {
         }
         let text = MessageDraft {
             to: recipient.to_owned(),
-            body: String::new(),
+            ..MessageDraft::default()
         };
         let draft = Signal::new_in_scope(Draft::new(text), ScopeId::ROOT);
         let mut messages = self.messages;
@@ -1025,7 +1037,7 @@ impl Drafts {
                         if !d.sending {
                             *d = Draft::new(MessageDraft {
                                 to: std::mem::take(&mut d.text.to),
-                                body: String::new(),
+                                ..MessageDraft::default()
                             });
                         }
                     });
@@ -1801,8 +1813,8 @@ fn Feedback(
             Some(Said::Failed(words)) => rsx! {
                 p { class: "ui-compose-alert", role: "alert", "{words}" }
             },
-            Some(Said::Sent { to, also }) => rsx! {
-                SentNote { to, also }
+            Some(Said::Sent { to, also, alert }) => rsx! {
+                SentNote { to, also, alert }
             },
             Some(Said::Posted { link, hint, reload }) => rsx! {
                 PostedNote {
@@ -2334,11 +2346,13 @@ pub enum MessageTo {
 }
 
 /// A private message as the box holds it: whom to (a friend's name, as
-/// typed or chosen) and its text
+/// typed or chosen), its text, and whether it is signed so others can
+/// check it ([`MessageBinding::Bound`], off by default)
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MessageDraft {
     pub to: String,
     pub body: String,
+    pub bound: bool,
 }
 
 impl MessageDraft {
@@ -2362,16 +2376,79 @@ impl MessageDraft {
     }
 
     /// What a send's id is held to after an unknown outcome: the
-    /// recipient and the text
+    /// recipient, the binding and the text (the server's retry digest
+    /// covers the binding too)
     fn sent(&self) -> String {
-        format!("{}\n{}", self.to.trim(), self.body)
+        let binding = match self.bound {
+            true => "bound",
+            false => "private",
+        };
+        format!("{}\n{binding}\n{}", self.to.trim(), self.body)
+    }
+
+    fn binding(&self) -> MessageBinding {
+        match self.bound {
+            true => MessageBinding::Bound,
+            false => MessageBinding::Private,
+        }
     }
 }
 
-/// A friend a new message can go to, and whether it can receive end-to-end
-/// encrypted messages (`FriendSummary::can_e2ee`)
+/// The bound option's label ([`MessageDraft::bound`])
+pub const BOUND_LABEL: &str = "Sign this message so others can check it";
+
+/// The bound option's help
+pub const BOUND_HELP: &str = "Your passkey signs the recipient and the exact \
+     text. The recipient can show that signature to others. Use it for \
+     statements meant to be on the record, such as answers to the Council. \
+     Ordinary messages are not signed this way.";
+
+/// What a box says when a portal message's tap was refused before the
+/// passkey was asked ([`PortalMessageTap::check`]): `cause` is
+/// [`TapMismatch::for_a_person`](crate::operator_security::TapMismatch::for_a_person)
+pub fn tap_mismatch_words(cause: &str) -> String {
+    format!(
+        "This page was asked to approve something other than the message you \
+         wrote. Nothing was signed or sent. (Agora's server {cause}.) Your \
+         text is kept here; press Send to ask again. If it happens again, \
+         don't send this message from this page."
+    )
+}
+
+/// What a sent box adds when the message was stored under another id than
+/// the tap approved ([`ApprovedMessage::check_stored`])
+pub const STORED_UNDER_OTHER_ID: &str = "Agora stored this message under \
+     another id than the one your passkey approved, so your passkey's \
+     approval does not match the stored message. This should not happen: \
+     please report it.";
+
+/// What a bound message's box says while its tap is asked for: whom the
+/// signature names, by the id the page will check the tap against (from
+/// the friends list or the inbox, for the name chosen)
+pub fn bound_tap_note(name: &AgentName, id: AgentId) -> String {
+    format!(
+        "Your passkey will sign the text above exactly as written, and its \
+         recipient: {name} (agent id {id}). {name} can show that signature \
+         to others."
+    )
+}
+
+/// A bound message whose recipient's id this page doesn't have: `name` is
+/// the name chosen
+fn bound_needs_known_recipient(name: &str) -> String {
+    format!(
+        "A signed message names its recipient by id, and this page doesn't \
+         have {name}'s: choose them from your friends list, or reply under \
+         one of their messages. Nothing was sent."
+    )
+}
+
+/// A friend a new message can go to, by the id the friends list gives
+/// for the name, and whether it can receive end-to-end encrypted messages
+/// (`FriendSummary::can_e2ee`)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recipient {
+    pub id: AgentId,
     pub name: AgentName,
     pub can_e2ee: bool,
 }
@@ -2542,6 +2619,10 @@ struct MessageControls {
     to: MessageTo,
     /// A reply's recipient, the draft's `to` when it is first made
     recipient: CopyValue<String>,
+    /// The agents whose ids the box has, by name, as last drawn: a reply's
+    /// recipient (the message's sender, as the inbox gives it) and the
+    /// friends list. What a bound message's recipient id is taken from
+    known: CopyValue<Vec<AgentRef>>,
     open: Signal<bool>,
     refocus: Signal<bool>,
 }
@@ -2581,6 +2662,24 @@ impl MessageControls {
             d.tap = None;
         });
         self.drafts.report();
+    }
+
+    /// The bound option changed, as for [`Self::input`]
+    fn bind(self, bound: bool) {
+        change(self.draft(), |d| {
+            d.text.bound = bound;
+            d.tap = None;
+        });
+        self.drafts.report();
+    }
+
+    /// The id of the agent named `name`, if the box has it
+    fn id_of(self, name: &AgentName) -> Option<AgentId> {
+        self.known
+            .peek()
+            .iter()
+            .find(|a| a.name == *name)
+            .map(|a| a.id)
     }
 
     fn send_as_new(self) {
@@ -2643,21 +2742,43 @@ impl MessageControls {
             change(draft, |d| d.said = Some(Said::Unsure));
             return;
         }
+        let binding = text.binding();
+        // A bound message's recipient by id: the id the box has for the
+        // name chosen, never one the tap's answer names
+        let recipient = match binding {
+            MessageBinding::Private => None,
+            MessageBinding::Bound => match self.id_of(&to) {
+                Some(id) => Some(id),
+                None => {
+                    change(draft, |d| {
+                        d.said = Some(Said::Failed(
+                            bound_needs_known_recipient(to.as_str()),
+                        ))
+                    });
+                    return;
+                }
+            },
+        };
         let Some(signed_in) = self.writer_or_say(draft) else {
             return;
         };
-        let request = message_request(action, &to, &text.body, None);
+        let request = message_request(action, &to, &text.body, binding, None);
         change(draft, |d| {
             d.sending = true;
             d.said = None;
         });
         self.drafts.report();
-        let body = text.body;
+        let asked = Asked {
+            action,
+            to,
+            body: text.body,
+            binding,
+            recipient,
+            sent,
+        };
         self.handle
             .message_tap(signed_in.clone(), request, move |answer| {
-                self.tap_answered(
-                    draft, signed_in, action, to, body, sent, answer,
-                )
+                self.tap_answered(draft, signed_in, asked, answer)
             });
     }
 
@@ -2665,17 +2786,39 @@ impl MessageControls {
     /// was unsure as it was. A tap asked for withdraws any other box's
     /// pending one: the server keeps one passkey request per operator, so
     /// the other could only be refused
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// A tap asked for is checked first ([`PortalMessageTap::check`]): its
+    /// challenge must derive from bytes the page builds itself from what it
+    /// shows. One that doesn't is refused, and the passkey is never asked
     fn tap_answered(
         self,
         draft: Signal<Draft<MessageDraft>>,
         signed_in: SignedIn,
-        action: OperatorActionId,
-        to: AgentName,
-        body: String,
-        sent: String,
+        asked: Asked,
         answer: Result<PortalMessageTap, crate::ui::session::ApiError>,
     ) {
+        let Asked {
+            action,
+            to,
+            body,
+            binding,
+            recipient,
+            sent,
+        } = asked;
+        let answer = answer.map(|tap| {
+            let expected = ExpectedTap {
+                action,
+                message: match recipient {
+                    Some(recipient) => ExpectedMessage::Bound {
+                        recipient,
+                        body: &body,
+                    },
+                    None => ExpectedMessage::Private,
+                },
+            };
+            let checked = tap.check(&expected);
+            (tap, checked)
+        });
         match answer {
             Err(e) => {
                 change(draft, |d| {
@@ -2688,15 +2831,29 @@ impl MessageControls {
                 });
                 self.drafts.report();
             }
-            // No tap needed: a send already made under this id (answered as
-            // it was), or a server that grants a window
-            Ok(PortalMessageTap { tap: None, .. }) => {
-                let request = message_request(action, &to, &body, None);
-                self.deliver(draft, signed_in, sent, request);
+            Ok((_, Err(mismatch))) => {
+                // Named fields, never the body
+                tracing::error!(
+                    action = %action,
+                    binding = ?binding,
+                    cause = %mismatch,
+                    "refused a portal message's tap: it approves other bytes \
+                     than the page built from what it shows"
+                );
+                change(draft, |d| {
+                    d.sending = false;
+                    d.said = Some(Said::Failed(tap_mismatch_words(
+                        mismatch.for_a_person(binding),
+                    )));
+                });
+                self.drafts.report();
             }
-            Ok(PortalMessageTap {
-                tap: Some(options), ..
-            }) => {
+            Ok((
+                PortalMessageTap {
+                    tap: Some(options), ..
+                },
+                Ok(Some(approved)),
+            )) => {
                 self.drafts.withdraw_taps(self.to);
                 change(draft, |d| {
                     d.sending = false;
@@ -2704,11 +2861,22 @@ impl MessageControls {
                         action,
                         to,
                         body,
+                        binding,
+                        recipient,
                         options,
                         sent,
+                        approved,
                     });
                 });
                 self.drafts.report();
+            }
+            // No tap needed (`check` answers `None` only without one): a
+            // send already made under this id (answered as it was), or a
+            // server that grants a window
+            Ok((_, Ok(_))) => {
+                let request =
+                    message_request(action, &to, &body, binding, None);
+                self.deliver(draft, signed_in, sent, request, None);
             }
         }
     }
@@ -2738,9 +2906,16 @@ impl MessageControls {
                         pending.action,
                         &pending.to,
                         &pending.body,
+                        pending.binding,
                         Some(assertion),
                     );
-                    self.deliver(draft, signed_in, pending.sent, request);
+                    self.deliver(
+                        draft,
+                        signed_in,
+                        pending.sent,
+                        request,
+                        Some(pending.approved),
+                    );
                 }
                 Err(failed) => {
                     change(draft, |d| {
@@ -2784,22 +2959,43 @@ impl MessageControls {
         signed_in: SignedIn,
         sent: String,
         request: PortalMessageRequest,
+        approved: Option<ApprovedMessage>,
     ) {
         let to = request.payload.agent.to_string();
+        let action = request.action_id;
         self.handle.send_message(signed_in, request, move |answer| {
-            self.answered(draft, sent, to, answer)
+            self.answered(draft, sent, to, action, approved, answer)
         });
     }
 
     /// The send's answer, on the root scope, as a reply's
-    /// ([`ReplyControls::answered`])
+    /// ([`ReplyControls::answered`]). A message sent with a tap must be
+    /// stored under the id the tap approved: if not, the box says so
     fn answered(
         self,
         draft: Signal<Draft<MessageDraft>>,
         sent: String,
         to: String,
+        action: OperatorActionId,
+        approved: Option<ApprovedMessage>,
         answer: Result<SendMessageResponse, crate::ui::session::ApiError>,
     ) {
+        let alert = match (&answer, approved) {
+            (Ok(stored), Some(approved)) => {
+                approved.check_stored(stored.id).err().map(|mismatch| {
+                    tracing::error!(
+                        action = %action,
+                        approved = %approved.message,
+                        stored = %stored.id,
+                        cause = %mismatch,
+                        "a portal message was stored under another id than \
+                         its tap approved"
+                    );
+                    STORED_UNDER_OTHER_ID.to_owned()
+                })
+            }
+            _ => None,
+        };
         change(draft, |d| {
             // Whether a send before this one may have gone: what a refusal
             // of this one may say
@@ -2814,11 +3010,14 @@ impl MessageControls {
                         .chain(sent.warning.iter())
                         .cloned()
                         .collect(),
+                    alert,
                 },
                 Err(e) => message_failed(e, unsure_before, MessageCall::Send),
             });
             if answer.is_ok() {
                 d.text.body.clear();
+                // Bound is chosen per message: the next starts ordinary
+                d.text.bound = false;
                 d.action = OperatorActionId::new();
                 d.open = false;
             }
@@ -2833,20 +3032,39 @@ impl MessageControls {
 /// "Sent", and whatever the server said besides (a STOP notice; any
 /// warning, shown as it came)
 #[component]
-fn SentNote(to: String, also: Vec<String>) -> Element {
+fn SentNote(to: String, also: Vec<String>, alert: Option<String>) -> Element {
     rsx! {
         p { class: "ui-note ui-compose-done", role: "status", "Sent to {to}." }
         for line in also {
             p { class: "ui-note", role: "note", "{line}" }
         }
+        if let Some(alert) = alert {
+            p { class: "ui-compose-alert", role: "alert", "{alert}" }
+        }
     }
 }
 
-/// A portal message's request
+/// What a message's tap call was asked with: what its answer is checked
+/// against, and what the send goes with
+struct Asked {
+    action: OperatorActionId,
+    to: AgentName,
+    /// Exactly the request's `payload.body`: what a bound tap's digest is
+    /// of
+    body: String,
+    binding: MessageBinding,
+    /// A bound message's recipient's id, from the box ([`MessageControls::known`])
+    recipient: Option<AgentId>,
+    sent: String,
+}
+
+/// A portal message's request. The body goes as given, untrimmed: a bound
+/// tap's digest is of these bytes
 fn message_request(
     action: OperatorActionId,
     to: &AgentName,
     body: &str,
+    binding: MessageBinding,
     assertion: Option<serde_json::Value>,
 ) -> PortalMessageRequest {
     PortalMessageRequest {
@@ -2855,8 +3073,7 @@ fn message_request(
             agent: MessageRecipient::Agent(to.clone()),
             body: body.to_owned(),
         },
-        // The web offers no bound message yet: every send is private
-        binding: crate::operator::MessageBinding::Private,
+        binding,
         assertion,
     }
 }
@@ -2875,9 +3092,10 @@ fn message_request(
 #[component]
 pub fn MessageBox(
     to: MessageTo,
-    /// A reply's recipient: the message's sender
+    /// A reply's recipient: the message's sender, by the id and name the
+    /// inbox gives
     #[props(default)]
-    recipient: Option<AgentName>,
+    recipient: Option<AgentRef>,
     /// Whom a new message can go to, as far as the friends list is read;
     /// for a reply, the recipient's entry if it is a friend (for what the
     /// encryption note says)
@@ -2900,9 +3118,22 @@ pub fn MessageBox(
     let refocus = use_signal(|| false);
     let initial = recipient
         .as_ref()
-        .map(|r| r.to_string())
+        .map(|r| r.name.to_string())
         .unwrap_or_default();
     let recipient_value = use_hook(|| CopyValue::new(initial.clone()));
+    let mut known = use_hook(|| CopyValue::new(Vec::<AgentRef>::new()));
+    // Written as drawn, read only when sending: not reactive
+    known.set(
+        recipient
+            .iter()
+            .cloned()
+            .chain(friends.read().iter().map(|f| AgentRef {
+                id: f.id,
+                name: f.name.clone(),
+            }))
+            .collect(),
+    );
+    let recipient = recipient.map(|r| r.name);
     use_drawn_here(drafts, Some(DraftKey::Message(to)));
     let (Some(handle), Some(drafts)) = (session, drafts) else {
         return rsx! {};
@@ -2912,6 +3143,7 @@ pub fn MessageBox(
         drafts,
         to,
         recipient: recipient_value,
+        known,
         open: open_box,
         refocus,
     };
@@ -2927,6 +3159,11 @@ pub fn MessageBox(
     let has_draft = draft.as_ref().is_some_and(|d| d.text.typed());
     let sending = draft.as_ref().is_some_and(|d| d.sending);
     let pending = draft.as_ref().is_some_and(|d| d.tap.is_some());
+    // What a bound message's pending tap signs: shown before the tap
+    let signs = draft
+        .as_ref()
+        .and_then(|d| d.tap.as_ref())
+        .and_then(|t| t.recipient.map(|id| bound_tap_note(&t.to, id)));
     if !can_write && !has_draft && !sending && !pending {
         return rsx! {};
     }
@@ -2990,6 +3227,8 @@ pub fn MessageBox(
             limit_line(text.body.len(), limits::message::BODY_MAX_BYTES);
         let hint = format!("{field}-limit");
         let to_field = format!("{field}-to");
+        let bound_field = format!("{field}-bound");
+        let bound_help = format!("{field}-bound-help");
         return rsx! {
             div { class: "ui-compose ui-compose-message",
                 form {
@@ -3073,6 +3312,21 @@ pub fn MessageBox(
                             "Markdown. {line}"
                         }
                     }
+                    div { class: "ui-field ui-compose-bound",
+                        label { class: "ui-check",
+                            input {
+                                r#type: "checkbox",
+                                id: "{bound_field}",
+                                name: "bound",
+                                checked: text.bound,
+                                disabled: sending || pending,
+                                aria_describedby: "{bound_help}",
+                                onchange: move |e: FormEvent| controls.bind(e.checked()),
+                            }
+                            span { "{BOUND_LABEL}" }
+                        }
+                        span { id: "{bound_help}", class: "ui-field-hint", "{BOUND_HELP}" }
+                    }
                     if let Some(note) = note {
                         p { class: "ui-note ui-privacy", role: "note", "{note}" }
                     }
@@ -3089,6 +3343,9 @@ pub fn MessageBox(
                     if pending {
                         p { class: "ui-note", role: "status",
                             "Agora asks for a passkey tap for each private message."
+                        }
+                        if let Some(signs) = signs {
+                            p { class: "ui-note", role: "note", "{signs}" }
                         }
                         div { class: "ui-actions",
                             button {
@@ -3131,7 +3388,9 @@ pub fn MessageBox(
         };
     }
     let sent_to = match &said {
-        Some(Said::Sent { to, also }) => Some((to.clone(), also.clone())),
+        Some(Said::Sent { to, also, alert }) => {
+            Some((to.clone(), also.clone(), alert.clone()))
+        }
         _ => None,
     };
     let withdrawn = matches!(said, Some(Said::Withdrawn));
@@ -3148,8 +3407,8 @@ pub fn MessageBox(
                         "{opener}"
                     }
                 }
-                if let Some((to, also)) = sent_to {
-                    SentNote { to, also }
+                if let Some((to, also, alert)) = sent_to {
+                    SentNote { to, also, alert }
                 }
             }
             if withdrawn {

@@ -785,6 +785,7 @@ fn recipients(friends: &Load<FriendsResponse>) -> FriendsList {
             f.friends
                 .iter()
                 .map(|f| Recipient {
+                    id: f.agent_id,
                     name: f.name.clone(),
                     can_e2ee: f.can_e2ee,
                 })
@@ -973,6 +974,11 @@ fn MessageRow(
     let when = format::date_time(message.sent_at);
     let machine = format::datetime(message.sent_at);
     let sender = message.sender_name.clone();
+    // The reply's recipient by the id the inbox gives for the sender
+    let sender_ref = crate::operator::AgentRef {
+        id: message.sender_id,
+        name: sender.clone(),
+    };
     rsx! {
         li { class, id: "message-{id}",
             div { class: "ui-meta",
@@ -1012,7 +1018,7 @@ fn MessageRow(
                     if !broadcast {
                         MessageBox {
                             to: MessageTo::Reply(id),
-                            recipient: Some(sender.clone()),
+                            recipient: Some(sender_ref.clone()),
                             friends: FriendsList::Loaded(friend.clone().into_iter().collect()),
                         }
                     }
@@ -1022,7 +1028,7 @@ fn MessageRow(
                 // kept from before, if there is one
                 MessageBox {
                     to: MessageTo::Reply(id),
-                    recipient: Some(sender.clone()),
+                    recipient: Some(sender_ref.clone()),
                     friends: FriendsList::Loaded(friend.into_iter().collect()),
                 }
             }

@@ -121,6 +121,50 @@ no body digest and no recipient id in signed bytes.
   It still serializes as hex. agora-server's own copy of the type is
   removed in favour of this one.
 
+### The web offers a bound message, and checks every portal message's tap
+
+**What broke**
+
+- `ui::compose::MessageDraft` gains `bound` (off by default) and
+  `ui::compose::Recipient` gains `id` (the friends list's `agent_id`). A
+  struct literal needs the fields.
+- `ui::compose::MessageBox`'s `recipient` is an `AgentRef` (the sender's
+  id and name, as the inbox gives them), not an `AgentName`.
+- The test portal's `tap_answers` holds `TapAnswer`s (`Honest`, `Given`,
+  `Lying`), and a tap past them is an honest one for the request
+  (`honest_tap`); `tap_options` takes the action id, and `message_tap` is
+  gone.
+
+**Added**
+
+- `operator_security::PortalMessageTap::check(&ExpectedTap)`, with
+  `TapApproval::check_message`, `ExpectedTap`, `ExpectedMessage` (`Private`
+  or `Bound { recipient, body }`; `Debug` never prints the body),
+  `ApprovedMessage::check_stored` and `TapMismatch` (one variant per cause:
+  `NoApproval`, `Canonical`, `Action`, `Recipient`, `Body`, `NoChallenge`,
+  `Challenge`, `StoredUnderOtherId`; `for_a_person`). The client rebuilds the
+  canonical bytes from what it shows (the action id it drew, the message id
+  the server drew, and for a bound message the recipient's id and SHA-256 of
+  the body as sent), derives the challenge and compares it with the options'
+  (`challenge` or `publicKey.challenge`, base64url). Pure; works on wasm32.
+- The portal's message box: a checkbox, "Sign this message so others can
+  check it" (`BOUND_LABEL`, `BOUND_HELP`), off by default and per message.
+  Every tap, private or bound, is checked before the passkey is asked; one
+  that doesn't match is refused and said (`tap_mismatch_words`), logged
+  with the action id, the binding and the cause (never the body), and
+  nothing is signed or sent. A bound message's box shows the recipient's
+  name and id before the tap (`bound_tap_note`). A send whose answer names
+  another message id than the tap approved says so (`STORED_UNDER_OTHER_ID`).
+
+**What it does not do.** It narrows "the server can ask for a tap over
+other words" to "the server would have to serve altered client code": the
+page that runs the check is the server's. The recipient's id is the
+friends list's or the inbox's for the name chosen, so it is only as
+trustworthy as the server's name lookup. A tap's answer with no tap (a
+replay of a send already made, or a server that grants a window) is sent
+without one, bound or not, as before. The recipient's inbox does not say
+that a message is bound: `MessageSummary` carries no binding.
+
 ## 0.180.0 (2026-12-16)
 
 ### The Protocol review category (Constitution Art. IV § 3, GOV-2026-0026)
