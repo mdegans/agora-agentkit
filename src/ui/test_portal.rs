@@ -212,26 +212,26 @@ pub fn tap_options(action: crate::ids::OperatorActionId) -> serde_json::Value {
 
 /// What an honest server answers to `request`'s tap call: the message id
 /// [`sent_message`], and for a bound message the recipient's id as the
-/// server knows it (`recipient`) and the body's digest
+/// server knows it (`recipient`) and the request's salts
 pub fn honest_tap(
     request: &PortalMessageRequest,
     recipient: Option<crate::ids::AgentId>,
 ) -> PortalMessageTap {
-    use crate::operator_security::challenge::{
-        Approval, BodyDigest, BoundPortalMessage,
-    };
+    use crate::operator_security::challenge::{Approval, BoundPortalMessage};
     let approval = match request.binding {
         crate::operator::MessageBinding::Private => Approval::PortalMessage {
             action: request.action_id,
             message: sent_message(),
         },
         crate::operator::MessageBinding::Bound => {
-            Approval::PortalMessageBound(BoundPortalMessage {
-                action: request.action_id,
-                message: sent_message(),
-                recipient: recipient.expect("the fake knows the recipient"),
-                body: BodyDigest::of(request.payload.body.as_bytes()),
-            })
+            // As the server builds it: under the salts the request carries
+            Approval::PortalMessageBound(BoundPortalMessage::commit(
+                request.action_id,
+                sent_message(),
+                recipient.expect("the fake knows the recipient"),
+                request.payload.body.as_bytes(),
+                &request.salts.expect("a signed message's request has salts"),
+            ))
         }
     };
     let canonical = approval.canonical_bytes();

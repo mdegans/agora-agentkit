@@ -1,7 +1,8 @@
 //! A portal tap's assertion as the server stores it ([`PortalAssertion`]),
 //! and checking a 0x17 one offline against a pinned passkey (feature
-//! `p256`): that the holder of the pinned key tapped for these bytes, this
-//! message id, this recipient and this body's digest
+//! `p256`), with the message's two salts ([`BoundMessageProof`]): that the
+//! holder of the pinned key tapped for these bytes, this message id and
+//! salted commitments to this recipient and this text
 //! ([`BoundPortalMessage`]). A server or database that turns hostile after
 //! the tap cannot forge or alter that. It proves the key's holder approved
 //! them, not who held the key.
@@ -22,6 +23,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::challenge::BoundSalts;
 #[cfg(feature = "p256")]
 use super::challenge::{BoundPortalMessage, CanonicalBytesError};
 use crate::govlog::HexLengthError;
@@ -116,6 +118,20 @@ pub struct PortalAssertion {
     pub created_at: DateTime<Utc>,
 }
 
+/// A signed (0x17) message's proof as the server serves it to the
+/// message's two parties (agora `GET /api/social/messages/{id}/proof`): the
+/// stored assertion and the two salts its commitments are made under.
+/// Nothing is served without both salts; once one is deleted (a departed
+/// recipient's, at the purge) the assertion proves nothing about that part
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(deny_unknown_fields)]
+pub struct BoundMessageProof {
+    pub assertion: PortalAssertion,
+    pub salts: BoundSalts,
+}
+
 #[cfg(feature = "p256")]
 /// What a 0x17 assertion must have approved, from the caller, never from
 /// the assertion: [`PortalAssertion::verify`]
@@ -128,9 +144,13 @@ pub struct ExpectedPortalMessage<'a> {
     pub origins: &'a [&'a str],
     pub message: MessageId,
     pub recipient: AgentId,
-    /// The body's bytes, as [`BodyDigest::of`](super::challenge::BodyDigest::of)
-    /// hashes them
+    /// The body's bytes, as
+    /// [`Commitment::body`](super::challenge::Commitment::body) commits to
+    /// them
     pub body: &'a [u8],
+    /// The message's two salts, as the server serves them beside the
+    /// assertion ([`BoundMessageProof`]): without them nothing verifies
+    pub salts: BoundSalts,
 }
 
 #[cfg(feature = "p256")]
@@ -157,9 +177,15 @@ pub enum PortalAssertionError {
     NotBound(CanonicalBytesError),
     #[error("the assertion approved message {got}, not {expected}")]
     OtherMessage { expected: MessageId, got: MessageId },
-    #[error("the assertion approved a message to {got}, not to {expected}")]
-    OtherRecipient { expected: AgentId, got: AgentId },
-    #[error("the body's SHA-256 is not the digest the assertion approved")]
+    #[error(
+        "the recipient's commitment under the recipient salt is not the one \
+         the assertion approved: another recipient, or another salt"
+    )]
+    OtherRecipient,
+    #[error(
+        "the body's commitment under the body salt is not the one the \
+         assertion approved: other text, or another salt"
+    )]
     OtherBody,
     #[error("no accepted passkey has the assertion's credential id")]
     UnknownCredential,
@@ -238,7 +264,7 @@ impl PortalAssertion {
         key: &PasskeyPublicKey,
         expected: &ExpectedPortalMessage<'_>,
     ) -> Result<VerifiedPortalMessage, PortalAssertionError> {
-        use super::challenge::{BodyDigest, derived_challenge, sha256};
+        use super::challenge::{Commitment, derived_challenge, sha256};
         use PortalAssertionError as E;
 
         let message = BoundPortalMessage::parse(self.canonical.as_bytes())
@@ -249,13 +275,13 @@ impl PortalAssertion {
                 got: message.message,
             });
         }
-        if message.recipient != expected.recipient {
-            return Err(E::OtherRecipient {
-                expected: expected.recipient,
-                got: message.recipient,
-            });
+        if Commitment::recipient(&expected.salts.recipient, expected.recipient)
+            != message.recipient
+        {
+            return Err(E::OtherRecipient);
         }
-        if BodyDigest::of(expected.body) != message.body {
+        if Commitment::body(&expected.salts.body, expected.body) != message.body
+        {
             return Err(E::OtherBody);
         }
         let stored =
@@ -497,7 +523,9 @@ mod tests {
 
     use super::*;
     use crate::fixtures::security_key::{RP_ID, SoftSecurityKey};
-    use crate::operator_security::challenge::{Approval, BodyDigest, sha256};
+    use crate::operator_security::challenge::{
+        Approval, BindingSalt, BoundSalts, Commitment, sha256,
+    };
 
     const ORIGIN: &str = "https://subliminal.technology";
     const ORIGINS: &[&str] = &[ORIGIN];
@@ -510,6 +538,20 @@ mod tests {
         0xcc, 0xdd, 0xee, 0xff,
     ];
     const UP_UV: u8 = AuthenticatorData::UP | AuthenticatorData::UV;
+
+    /// The vector's salts: fixed byte patterns, 0x00..0x1f and 0x20..0x3f
+    fn salts() -> BoundSalts {
+        let mut recipient = [0u8; 32];
+        let mut body = [0u8; 32];
+        for i in 0..32 {
+            recipient[i] = i as u8;
+            body[i] = 32 + i as u8;
+        }
+        BoundSalts {
+            recipient: BindingSalt::from(recipient),
+            body: BindingSalt::from(body),
+        }
+    }
 
     fn id<T: From<uuid::Uuid>>(s: &str) -> T {
         T::from(s.parse::<uuid::Uuid>().unwrap())
@@ -526,16 +568,18 @@ mod tests {
             message: id(MESSAGE),
             recipient: id(RECIPIENT),
             body: BODY.as_bytes(),
+            salts: salts(),
         }
     }
 
     fn bound(body: &[u8]) -> Approval {
-        Approval::PortalMessageBound(BoundPortalMessage {
-            action: id(ACTION),
-            message: id(MESSAGE),
-            recipient: id(RECIPIENT),
-            body: BodyDigest::of(body),
-        })
+        Approval::PortalMessageBound(BoundPortalMessage::commit(
+            id(ACTION),
+            id(MESSAGE),
+            id(RECIPIENT),
+            body,
+            &salts(),
+        ))
     }
 
     /// A soft key's public key as a COSE_Key, written out by hand from RFC
@@ -672,8 +716,14 @@ mod tests {
                 let v = check(&soft, &a).unwrap();
                 assert_eq!(v.message.action, id(ACTION));
                 assert_eq!(v.message.message, id(MESSAGE));
-                assert_eq!(v.message.recipient, id(RECIPIENT));
-                assert_eq!(v.message.body, BodyDigest::of(BODY.as_bytes()));
+                assert_eq!(
+                    v.message.recipient,
+                    Commitment::recipient(&salts().recipient, id(RECIPIENT))
+                );
+                assert_eq!(
+                    v.message.body,
+                    Commitment::body(&salts().body, BODY.as_bytes())
+                );
                 assert_eq!(v.origin, ORIGIN);
                 assert_eq!(v.sign_count, 12);
                 assert!(!v.backup_eligible && !v.backed_up);
@@ -726,10 +776,20 @@ mod tests {
             e.recipient = id(ACTION);
             assert_eq!(
                 a.verify(&key, &e),
-                Err(PortalAssertionError::OtherRecipient {
-                    expected: id(ACTION),
-                    got: id(RECIPIENT),
-                })
+                Err(PortalAssertionError::OtherRecipient)
+            );
+            // The right recipient and body under another salt prove nothing
+            let mut e = expected();
+            e.salts.recipient = BindingSalt::from([7; 32]);
+            assert_eq!(
+                a.verify(&key, &e),
+                Err(PortalAssertionError::OtherRecipient)
+            );
+            let mut e = expected();
+            e.salts.body = BindingSalt::from([7; 32]);
+            assert_eq!(
+                a.verify(&key, &e),
+                Err(PortalAssertionError::OtherBody)
             );
             let mut e = expected();
             e.message = id(ACTION);
@@ -1044,13 +1104,13 @@ mod tests {
         let [es, _] = keys();
         let assertion = Tap::new().sign(&es);
         let vector = serde_json::json!({
-            "description": "A bound portal message (tap kind 0x17) approved by the ES256 passkey in accepted_passkeys.json, as agora-server stores it. Verify with PortalAssertion::verify or AcceptedPasskeys::verify, given rp_id, origins, message, recipient and body (its UTF-8 bytes). canonical = 0x17 || action || message || recipient || SHA-256(body); challenge = SHA-256(\"agora/portal-approval/v1\\n\" || nonce || canonical)[..16], base64url without padding in clientDataJSON; the signature is ES256 (DER) over authenticator_data || SHA-256(client_data_json). Bytes are hex.",
+            "description": "A signed portal message (tap kind 0x17) approved by the ES256 passkey in accepted_passkeys.json, as agora-server serves it (proof = the stored assertion and the message's two salts). Verify with PortalAssertion::verify or AcceptedPasskeys::verify, given rp_id, origins, message, recipient, body (its UTF-8 bytes) and the salts. canonical = 0x17 || action (16) || message (16) || recipient_commit (32) || body_commit (32), 97 bytes; recipient_commit = SHA-256(\"agora/bound/recipient/v1\\n\" || recipient_salt || recipient uuid (16)); body_commit = SHA-256(\"agora/bound/body/v1\\n\" || body_salt || body); challenge = SHA-256(\"agora/portal-approval/v1\\n\" || nonce || canonical)[..16], base64url without padding in clientDataJSON; the signature is ES256 (DER) over authenticator_data || SHA-256(client_data_json). Bytes are hex.",
             "rp_id": RP_ID,
             "origins": ORIGINS,
             "message": MESSAGE,
             "recipient": RECIPIENT,
             "body": BODY,
-            "assertion": assertion,
+            "proof": BoundMessageProof { assertion, salts: salts() },
         });
         serde_json::to_string_pretty(&vector).unwrap() + "\n"
     }
@@ -1089,7 +1149,7 @@ mod tests {
             message: MessageId,
             recipient: AgentId,
             body: String,
-            assertion: PortalAssertion,
+            proof: BoundMessageProof,
         }
         let v: Vector = serde_json::from_str(
             &std::fs::read_to_string(vector_path()).unwrap(),
@@ -1103,12 +1163,14 @@ mod tests {
             message: v.message,
             recipient: v.recipient,
             body: v.body.as_bytes(),
+            salts: v.proof.salts,
         };
-        let (passkey, verified) = accepted.verify(&v.assertion, &e).unwrap();
+        let (passkey, verified) =
+            accepted.verify(&v.proof.assertion, &e).unwrap();
         assert_eq!(passkey.label, "Test Steward, security key (ES256)");
         assert_eq!(verified.sign_count, 12);
         // The other pinned key is not it
-        let mut a = v.assertion.clone();
+        let mut a = v.proof.assertion.clone();
         a.credential_id = credential(2);
         assert_eq!(
             accepted.verify(&a, &e).unwrap_err(),

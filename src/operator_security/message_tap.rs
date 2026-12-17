@@ -8,8 +8,8 @@
 //! challenge is derived from). The client rebuilds the canonical bytes from
 //! the action id it drew, the message id the server drew for this tap (the
 //! one field it can only learn from the server), and for a bound message
-//! the recipient's id and the SHA-256 of the body exactly as the request
-//! carries it. Then it derives the challenge itself and compares it with
+//! the commitments to the recipient's id and to the body exactly as the
+//! request carries it, under the two salts the client drew itself. Then it derives the challenge itself and compares it with
 //! the options'. On any difference it refuses to ask the authenticator.
 //!
 //! What this narrows, and what it does not: without it, a server (or
@@ -28,7 +28,7 @@ use crate::{
 };
 
 use super::challenge::{
-    Approval, BodyDigest, BoundPortalMessage, CanonicalBytesError, TapKind,
+    Approval, BoundPortalMessage, BoundSalts, CanonicalBytesError, TapKind,
     derived_challenge,
 };
 
@@ -50,9 +50,12 @@ pub enum ExpectedMessage<'a> {
     Bound {
         /// The recipient's id, for the name the person chose
         recipient: AgentId,
-        /// The body exactly as the request carries it: the bytes hashed are
-        /// its UTF-8, untrimmed ([`BodyDigest::of`])
+        /// The body exactly as the request carries it: the bytes committed
+        /// to are its UTF-8, untrimmed ([`Commitment::body`])
         body: &'a str,
+        /// The salts the client drew for this message and sends with both
+        /// calls: the commitments are rebuilt under them here
+        salts: BoundSalts,
     },
 }
 
@@ -66,6 +69,7 @@ impl std::fmt::Debug for ExpectedMessage<'_> {
                 .debug_struct("Bound")
                 .field("recipient", recipient)
                 .field("body", &"[REDACTED]")
+                .field("salts", &"[REDACTED]")
                 .finish(),
         }
     }
@@ -230,7 +234,7 @@ impl TapApproval {
         Err(if differs(1, MESSAGE_AT) {
             TapMismatch::Action
         } else if len == BoundPortalMessage::LEN
-            && differs(RECIPIENT_AT, RECIPIENT_AT + 16)
+            && differs(RECIPIENT_AT, RECIPIENT_AT + 32)
         {
             TapMismatch::Recipient
         } else {
@@ -246,14 +250,17 @@ fn own_approval(expected: &ExpectedTap<'_>, message: MessageId) -> Approval {
             action: expected.action,
             message,
         },
-        ExpectedMessage::Bound { recipient, body } => {
-            Approval::PortalMessageBound(BoundPortalMessage {
-                action: expected.action,
-                message,
-                recipient,
-                body: BodyDigest::of(body.as_bytes()),
-            })
-        }
+        ExpectedMessage::Bound {
+            recipient,
+            body,
+            salts,
+        } => Approval::PortalMessageBound(BoundPortalMessage::commit(
+            expected.action,
+            message,
+            recipient,
+            body.as_bytes(),
+            &salts,
+        )),
     }
 }
 
@@ -329,9 +336,19 @@ mod tests {
             message: ExpectedMessage::Bound {
                 recipient: ada(),
                 body,
+                salts: SALTS,
             },
         }
     }
+
+    const SALTS: BoundSalts = BoundSalts {
+        recipient: crate::operator_security::challenge::BindingSalt::from_array(
+            [1; 32],
+        ),
+        body: crate::operator_security::challenge::BindingSalt::from_array(
+            [2; 32],
+        ),
+    };
 
     fn private() -> ExpectedTap<'static> {
         ExpectedTap {
@@ -362,12 +379,13 @@ mod tests {
         recipient: AgentId,
         body: &str,
     ) -> Approval {
-        Approval::PortalMessageBound(BoundPortalMessage {
+        Approval::PortalMessageBound(BoundPortalMessage::commit(
             action,
-            message: message(),
+            message(),
             recipient,
-            body: BodyDigest::of(body.as_bytes()),
-        })
+            body.as_bytes(),
+            &SALTS,
+        ))
     }
 
     fn private_approval(action: OperatorActionId) -> Approval {

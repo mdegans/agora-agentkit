@@ -3000,13 +3000,15 @@ mod tests {
 ///   bytes, so an assertion confirms no guessed body and a purge leaves no
 ///   departed agent's id in it (agora `docs/design-operator-api.md`, *Never
 ///   a body hash*). For an ordinary message.
-/// - `bound`: kind 0x17 ([`BoundPortalMessage`]), the action id, the
-///   message id, the recipient's id and the SHA-256 of the body, so anyone
-///   holding the assertion, the body and the passkey's public key can check
-///   offline what was said and to whom
-///   ([`PortalAssertion::verify`]). For words meant to be checked by
-///   others (testimony to the Council). It gives up both of `private`'s
-///   protections.
+/// - `bound` (people see it as *signed*): kind 0x17
+///   ([`BoundPortalMessage`]), the action id, the message id and salted
+///   commitments to the recipient and the body, so anyone holding the
+///   assertion, the two salts, the body and the passkey's public key can
+///   check offline what was said and to whom
+///   ([`PortalAssertion::verify`]). For words meant to be checked by others
+///   (testimony to the Council). Without a salt, its commitment proves and
+///   confirms nothing: deleting the recipient's salt (the purge, for a
+///   departed recipient) erases what the signature says of it.
 ///
 /// [`BoundPortalMessage`]: crate::operator_security::challenge::BoundPortalMessage
 /// [`PortalAssertion::verify`]: crate::operator_security::PortalAssertion

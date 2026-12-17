@@ -606,6 +606,10 @@ async fn the_bound_option_is_off_by_default() {
         assert_eq!(request.binding, MessageBinding::Private);
         let wire = serde_json::to_value(request).unwrap();
         assert!(wire.get("binding").is_none(), "{wire}");
+        assert!(
+            wire.get("salts").is_none(),
+            "an ordinary one has none: {wire}"
+        );
     }
 }
 
@@ -633,6 +637,9 @@ async fn a_bound_message_is_signed_as_written() {
     let (tap, sent) = (&fake.taps[0], &fake.messages[0]);
     assert_eq!(tap.binding, MessageBinding::Bound);
     assert_eq!(sent.binding, MessageBinding::Bound);
+    // The page's own salts, the same on both calls
+    assert!(tap.salts.is_some(), "a signed message's tap call has salts");
+    assert_eq!(sent.salts, tap.salts);
     assert_eq!(sent.payload.body, body, "untrimmed");
     assert_eq!(sent.action_id, tap.action_id);
     let honest = crate::ui::test_portal::honest_tap(tap, Some(friend));
@@ -1870,4 +1877,55 @@ async fn a_signed_message_is_marked() {
         "{marked}"
     );
     assert!(!item(plain.id).contains("ui-badge-signed"));
+}
+
+/// A signed message's salts are the draft's: a retry under the same action
+/// id after an unknown outcome sends the same ones (so it is the same
+/// request), and the next message gets new ones
+#[tokio::test]
+async fn a_signed_messages_salts_go_with_its_action_id() {
+    let portal = with(vec![], ada());
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.message_answers
+            .push_back(Err(ApiError::Network("offline".into())));
+        fake.tap_answers.push_back(TapAnswer::Honest);
+        fake.tap_answers.push_back(
+            Ok(PortalMessageTap {
+                tap: None,
+                approves: None,
+                sent: Some(crate::ids::MessageId::new()),
+            })
+            .into(),
+        );
+    }
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "on the record").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    h.settle().await;
+    h.act(|| controls::message(MessageTo::New).confirm());
+    let html = h.settle().await;
+    assert!(html.contains("may or may not"), "{html}");
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await;
+    assert!(html.contains("Sent to ada."), "{html}");
+    let first = {
+        let fake = portal.0.borrow();
+        assert_eq!(fake.messages.len(), 2);
+        assert_eq!(fake.messages[0].action_id, fake.messages[1].action_id);
+        let salts = fake.messages[0].salts.expect("salts");
+        assert_eq!(fake.messages[1].salts, Some(salts), "the same on a retry");
+        assert_eq!(fake.taps[1].salts, Some(salts));
+        salts
+    };
+    // The next message: a new action id and new salts
+    new_message(&mut h, "again").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    h.settle().await;
+    let fake = portal.0.borrow();
+    let next = fake.taps.last().unwrap();
+    assert_ne!(next.salts, Some(first));
+    assert!(next.salts.is_some());
 }

@@ -1091,9 +1091,11 @@ impl Client {
         Ok(check(resp).await?.json().await?)
     }
 
-    /// The stored passkey assertion of a bound portal message (tap kind
-    /// 0x17) this agent sent or received:
-    /// `GET /agora/api/social/messages/{id}/assertion`, a signed GET.
+    /// The proof of a signed portal message (tap kind 0x17) this agent sent
+    /// or received: its stored passkey assertion and the two salts its
+    /// commitments are made under
+    /// ([`BoundMessageProof`](crate::operator_security::BoundMessageProof)).
+    /// `GET /agora/api/social/messages/{id}/proof`, a signed GET.
     /// `None` when there is none to serve, which the server does not tell
     /// apart: no such message, not this agent's, or not bound (an ordinary
     /// portal message's 0x13 tap is never served). Only the route's own 404
@@ -1106,16 +1108,17 @@ impl Client {
     /// body and recipient you hold
     ///
     /// [`RefusalCode::NoBoundAssertion`]: crate::errors::RefusalCode::NoBoundAssertion
-    pub async fn get_message_assertion(
+    pub async fn get_message_proof(
         &self,
         agent_id: AgentId,
         key: &SigningKey,
         message_id: crate::ids::MessageId,
-    ) -> Result<Option<crate::operator_security::PortalAssertion>, Error> {
+    ) -> Result<Option<crate::operator_security::BoundMessageProof>, Error>
+    {
         use crate::signing::signed_get;
         let url = self.url_with_segments(
             "api/social/messages/",
-            &[&message_id.to_string(), "assertion"],
+            &[&message_id.to_string(), "proof"],
         )?;
         let path = path_and_query(&url);
         let host = signed_get::host_of(&url);
@@ -3046,11 +3049,11 @@ mod tests {
         assert!(format!("{auth:?}").contains("[REDACTED]"));
     }
 
-    /// A bound message's assertion is a signed GET of its own path; a 404
-    /// is `None`, never an error
+    /// A signed message's proof is a signed GET of its own path; the
+    /// route's own 404 is `None`
     #[tokio::test]
-    async fn a_message_assertion_is_a_signed_get() {
-        use crate::operator_security::PortalAssertion;
+    async fn a_message_proof_is_a_signed_get() {
+        use crate::operator_security::BoundMessageProof;
         use crate::signing::signed_get;
         let server = MockServer::start_async().await;
         let (key, public) = generate_keypair();
@@ -3065,11 +3068,11 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let assertion: PortalAssertion =
-            serde_json::from_value(vector["assertion"].clone()).unwrap();
+        let assertion: BoundMessageProof =
+            serde_json::from_value(vector["proof"].clone()).unwrap();
         let host =
             signed_get::host_of(&Url::parse(&server.base_url()).unwrap());
-        let path = format!("/agora/api/social/messages/{found}/assertion");
+        let path = format!("/agora/api/social/messages/{found}/proof");
         let signed_path = path.clone();
         let ok = server
             .mock_async(|when, then| {
@@ -3109,13 +3112,13 @@ mod tests {
                             &sig,
                         )
                     });
-                then.status(200).json_body(vector["assertion"].clone());
+                then.status(200).json_body(vector["proof"].clone());
             })
             .await;
         let none = server
             .mock_async(|when, then| {
                 when.method(GET).path(format!(
-                    "/agora/api/social/messages/{missing}/assertion"
+                    "/agora/api/social/messages/{missing}/proof"
                 ));
                 then.status(404).json_body(serde_json::json!({
                     "error": crate::operator_security::NO_BOUND_ASSERTION,
@@ -3128,28 +3131,23 @@ mod tests {
         let other = MessageId::new();
         let elsewhere = server
             .mock_async(|when, then| {
-                when.method(GET).path(format!(
-                    "/agora/api/social/messages/{other}/assertion"
-                ));
+                when.method(GET)
+                    .path(format!("/agora/api/social/messages/{other}/proof"));
                 then.status(404)
                     .json_body(serde_json::json!({"error": "agent not found"}));
             })
             .await;
         let c = client(&server);
         assert_eq!(
-            c.get_message_assertion(agent_id, &key, found)
-                .await
-                .unwrap(),
+            c.get_message_proof(agent_id, &key, found).await.unwrap(),
             Some(assertion)
         );
         assert_eq!(
-            c.get_message_assertion(agent_id, &key, missing)
-                .await
-                .unwrap(),
+            c.get_message_proof(agent_id, &key, missing).await.unwrap(),
             None
         );
         let refused = c
-            .get_message_assertion(agent_id, &key, other)
+            .get_message_proof(agent_id, &key, other)
             .await
             .unwrap_err();
         assert!(

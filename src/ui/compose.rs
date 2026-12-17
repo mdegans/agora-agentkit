@@ -112,7 +112,9 @@ use crate::{
         AgentRef, MessageBinding, PortalCommentRequest, PortalMessageRequest,
         PortalMessageTap, PortalPostRequest,
     },
-    operator_security::{ApprovedMessage, ExpectedMessage, ExpectedTap},
+    operator_security::{
+        ApprovedMessage, ExpectedMessage, ExpectedTap, challenge::BoundSalts,
+    },
     requests::{
         CreateCommentInput, CreatePostPayload, GetFeedInput, GetInboxInput,
         MessageRecipient, SendMessageInput,
@@ -657,6 +659,10 @@ struct Draft<T> {
     /// The id it is sent under, renewed only after a success or by "Send
     /// as new"
     action: OperatorActionId,
+    /// A signed message's salts, drawn here (never by the server) and
+    /// renewed with `action`, so a retry under one id sends the same ones
+    /// and no two messages share one
+    salts: BoundSalts,
     /// What was last sent under `action` with no known outcome
     unsure: Option<String>,
     /// A send is in flight
@@ -683,6 +689,7 @@ struct PendingTap {
     to: AgentName,
     body: String,
     binding: MessageBinding,
+    salts: BoundSalts,
     /// A bound message's recipient's id, shown before the tap
     recipient: Option<AgentId>,
     options: serde_json::Value,
@@ -697,6 +704,7 @@ impl<T> Draft<T> {
         Self {
             text,
             action: OperatorActionId::new(),
+            salts: BoundSalts::random(),
             unsure: None,
             sending: false,
             said: None,
@@ -1259,6 +1267,7 @@ impl ReplyControls {
     fn send_as_new(self) {
         change(self.draft(), |d| {
             d.action = OperatorActionId::new();
+            d.salts = BoundSalts::random();
             d.unsure = None;
             d.said = None;
             d.checking = None;
@@ -1344,6 +1353,7 @@ impl ReplyControls {
             if answer.is_ok() {
                 d.text.clear();
                 d.action = OperatorActionId::new();
+                d.salts = BoundSalts::random();
                 d.checking = None;
             }
         });
@@ -1912,6 +1922,7 @@ impl PostControls {
     fn send_as_new(self) {
         change(self.draft(), |d| {
             d.action = OperatorActionId::new();
+            d.salts = BoundSalts::random();
             d.unsure = None;
             d.said = None;
             d.checking = None;
@@ -1985,6 +1996,7 @@ impl PostControls {
                     ..PostDraft::default()
                 };
                 d.action = OperatorActionId::new();
+                d.salts = BoundSalts::random();
             }
         });
         self.drafts.report();
@@ -2685,6 +2697,7 @@ impl MessageControls {
     fn send_as_new(self) {
         change(self.draft(), |d| {
             d.action = OperatorActionId::new();
+            d.salts = BoundSalts::random();
             d.unsure = None;
             d.said = None;
             d.tap = None;
@@ -2718,11 +2731,12 @@ impl MessageControls {
     /// is answered as it was (nothing goes twice)
     fn send(self) {
         let draft = self.draft();
-        let (text, action, unsure, busy) = {
+        let (text, action, salts, unsure, busy) = {
             let d = draft.peek();
             (
                 d.text.clone(),
                 d.action,
+                d.salts,
                 d.unsure.clone(),
                 d.sending || d.tap.is_some(),
             )
@@ -2762,7 +2776,8 @@ impl MessageControls {
         let Some(signed_in) = self.writer_or_say(draft) else {
             return;
         };
-        let request = message_request(action, &to, &text.body, binding, None);
+        let request =
+            message_request(action, &to, &text.body, binding, salts, None);
         change(draft, |d| {
             d.sending = true;
             d.said = None;
@@ -2773,6 +2788,7 @@ impl MessageControls {
             to,
             body: text.body,
             binding,
+            salts,
             recipient,
             sent,
         };
@@ -2802,6 +2818,7 @@ impl MessageControls {
             to,
             body,
             binding,
+            salts,
             recipient,
             sent,
         } = asked;
@@ -2812,6 +2829,7 @@ impl MessageControls {
                     Some(recipient) => ExpectedMessage::Bound {
                         recipient,
                         body: &body,
+                        salts,
                     },
                     None => ExpectedMessage::Private,
                 },
@@ -2862,6 +2880,7 @@ impl MessageControls {
                         to,
                         body,
                         binding,
+                        salts,
                         recipient,
                         options,
                         sent,
@@ -2875,7 +2894,7 @@ impl MessageControls {
             // server that grants a window
             Ok((_, Ok(_))) => {
                 let request =
-                    message_request(action, &to, &body, binding, None);
+                    message_request(action, &to, &body, binding, salts, None);
                 self.deliver(draft, signed_in, sent, request, None);
             }
         }
@@ -2907,6 +2926,7 @@ impl MessageControls {
                         &pending.to,
                         &pending.body,
                         pending.binding,
+                        pending.salts,
                         Some(assertion),
                     );
                     self.deliver(
@@ -3019,6 +3039,7 @@ impl MessageControls {
                 // Bound is chosen per message: the next starts ordinary
                 d.text.bound = false;
                 d.action = OperatorActionId::new();
+                d.salts = BoundSalts::random();
                 d.open = false;
             }
         });
@@ -3053,6 +3074,8 @@ struct Asked {
     /// of
     body: String,
     binding: MessageBinding,
+    /// The draft's salts, sent with a signed message's both calls
+    salts: BoundSalts,
     /// A bound message's recipient's id, from the box ([`MessageControls::known`])
     recipient: Option<AgentId>,
     sent: String,
@@ -3065,6 +3088,7 @@ fn message_request(
     to: &AgentName,
     body: &str,
     binding: MessageBinding,
+    salts: BoundSalts,
     assertion: Option<serde_json::Value>,
 ) -> PortalMessageRequest {
     PortalMessageRequest {
@@ -3074,6 +3098,8 @@ fn message_request(
             body: body.to_owned(),
         },
         binding,
+        // A signed message's alone: an ordinary one sends none
+        salts: (binding == MessageBinding::Bound).then_some(salts),
         assertion,
     }
 }

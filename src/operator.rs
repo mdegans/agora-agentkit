@@ -1740,6 +1740,12 @@ pub struct PortalMessageRequest {
     /// a tap started for one is refused for the other
     #[serde(default, skip_serializing_if = "MessageBinding::is_private")]
     pub binding: MessageBinding,
+    /// A signed (`bound`) message's two salts, drawn by the client and the
+    /// same on both calls: what its 0x17 tap's commitments to the recipient
+    /// and the body are made under, stored beside the message. Required for
+    /// `bound`, refused for `private`; the server never draws them
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salts: Option<crate::operator_security::challenge::BoundSalts>,
     /// `PublicKeyCredential.toJSON()` of `navigator.credentials.get` called
     /// with [`PortalMessageTap::tap`]; absent on the first call, and when the
     /// tap was not asked for
@@ -1788,19 +1794,21 @@ pub struct PortalMessageTap {
 /// [`derived_challenge(nonce, canonical)`](crate::operator_security::challenge::derived_challenge).
 ///
 /// For a portal message, `canonical` is 0x13 ‖ action ‖ message (`private`)
-/// or 0x17 ‖ action ‖ message ‖ recipient ‖ SHA-256(body) (`bound`). The
-/// message id is the server's, drawn for this tap. A client checking a
-/// tap builds the bytes itself from the action id it sent, that message
-/// id, and for a bound message the recipient's id (for the name it shows:
-/// the web takes it from the friends list or the inbox) and the body's
-/// UTF-8 bytes exactly as it sends them ([`BodyDigest::of`]), and refuses a
+/// or 0x17 ‖ action ‖ message ‖ recipient commitment ‖ body commitment
+/// (`bound`; [`BoundPortalMessage`]). The message id is the server's, drawn
+/// for this tap. A client checking a tap builds the bytes itself from the
+/// action id it sent, that message id, and for a bound message the
+/// recipient's id (for the name it shows: the web takes it from the friends
+/// list or the inbox) and the body's UTF-8 bytes exactly as it sends them,
+/// committed under the salts it drew ([`BoundPortalMessage::commit`]), and refuses a
 /// `challenge` in `tap` that is not [`Self::challenge`] of them:
 /// [`PortalMessageTap::check`]. A server compromised at the tap can still
 /// name other words here and in `tap` alike: only a client that computes
 /// the bytes from what it shows closes that, and the web's runs in code the
 /// server serves
 ///
-/// [`BodyDigest::of`]: crate::operator_security::challenge::BodyDigest::of
+/// [`BoundPortalMessage`]: crate::operator_security::challenge::BoundPortalMessage
+/// [`BoundPortalMessage::commit`]: crate::operator_security::challenge::BoundPortalMessage::commit
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
@@ -3741,8 +3749,7 @@ mod tests {
     #[test]
     fn portal_message_binding_wire() {
         use crate::operator_security::challenge::{
-            Approval, BodyDigest, BoundPortalMessage, TapKind,
-            derived_challenge,
+            Approval, BoundPortalMessage, TapKind, derived_challenge,
         };
         let action = OperatorActionId::new();
         let private = serde_json::json!({
@@ -3777,12 +3784,14 @@ mod tests {
                 "{bad}"
             );
         }
-        let approval = Approval::PortalMessageBound(BoundPortalMessage {
-            action,
-            message: MessageId::new(),
-            recipient: AgentId::new(),
-            body: BodyDigest::of(b"hi"),
-        });
+        let approval =
+            Approval::PortalMessageBound(BoundPortalMessage::commit(
+                action,
+                MessageId::new(),
+                AgentId::new(),
+                b"hi",
+                &crate::operator_security::challenge::BoundSalts::random(),
+            ));
         let nonce = [7u8; 16];
         let tap = PortalMessageTap {
             tap: Some(serde_json::json!({"challenge": "x"})),

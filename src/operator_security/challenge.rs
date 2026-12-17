@@ -6,7 +6,9 @@
 //! canonical_bytes = kind tag (u8) ‖ the kind's fields, fixed width, big-endian
 //! ```
 
+use crate::govlog::HexLengthError;
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::ids::{
@@ -64,9 +66,9 @@ pub enum TapKind {
     /// session: bound to the window the sign-in's start draws
     SignIn = 0x16,
     /// A message meant to be checked by others (testimony to the Council's
-    /// own account): its recipient and body's digest in the signed bytes
-    /// ([`Approval::PortalMessageBound`]; 0.181). An ordinary portal message
-    /// keeps 0x13, with no body hash and no recipient id
+    /// own account): salted commitments to its recipient and its body in
+    /// the signed bytes ([`Approval::PortalMessageBound`]; 0.181). An
+    /// ordinary portal message keeps 0x13, binding neither
     PortalMessageBound = 0x17,
 }
 
@@ -339,10 +341,12 @@ pub enum Approval {
     PortalMessageBound(BoundPortalMessage),
 }
 
-/// SHA-256 of a private message's body, as 0x17 binds it ([`Self::of`]).
-/// Hex on the wire. `Debug` prints `[REDACTED]` and there is no `Display`:
-/// a short body's digest can be confirmed by guessing, so a digest is never
-/// logged (agora's server kept the same rule for the ceremony's copy)
+/// SHA-256 of a private message's body, held only in agora-server's tap
+/// ceremony so that the send it approves must carry the same body; never
+/// signed, stored or sent. `Debug` prints `[REDACTED]` and there is no
+/// `Display`: a short body's digest can be confirmed by guessing, so a
+/// digest is never logged. A signed (0x17) message binds a salted
+/// [`Commitment`] instead
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BodyDigest([u8; 32]);
 
@@ -352,41 +356,9 @@ impl std::fmt::Debug for BodyDigest {
     }
 }
 
-impl From<[u8; 32]> for BodyDigest {
-    fn from(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-}
-
-impl serde::Serialize for BodyDigest {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&hex::encode(self.0))
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for BodyDigest {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        d: D,
-    ) -> Result<Self, D::Error> {
-        let s = <String as serde::Deserialize>::deserialize(d)?;
-        let bytes = hex::decode(&s).map_err(serde::de::Error::custom)?;
-        <[u8; 32]>::try_from(bytes.as_slice())
-            .map(Self)
-            .map_err(|_| serde::de::Error::custom("a body digest is 32 bytes"))
-    }
-}
-
 impl BodyDigest {
-    /// The raw bytes
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
-    /// SHA-256 of `body`: for a portal message, the UTF-8 bytes of
-    /// [`SendMessageInput::body`] exactly as the request carries them (no
-    /// trimming, normalisation or terminator), which are the bytes stored and
-    /// delivered. A future end-to-end sealed message would bind its sealed
-    /// bytes instead, under a kind of its own: not built
+    /// SHA-256 of `body`, the UTF-8 bytes of
+    /// [`SendMessageInput::body`] exactly as the request carries them
     ///
     /// [`SendMessageInput::body`]: crate::requests::SendMessageInput::body
     pub fn of(body: &[u8]) -> Self {
@@ -394,20 +366,184 @@ impl BodyDigest {
     }
 }
 
+/// 32 random bytes that a [`Commitment`] in a signed (0x17) message's
+/// canonical bytes is made under. Drawn by the client (never the server)
+/// for each signed message, sent with both of its calls, and stored beside
+/// the message. Deleting one leaves the signed commitment proving nothing:
+/// without it, the commitment can't be checked against any recipient or
+/// text, nor a guess at one confirmed (the governance log's erasable text,
+/// `govlog::TextSalt`, is the same pattern). Hex on the wire; `Debug`
+/// prints `[REDACTED]`
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BindingSalt([u8; 32]);
+
+impl std::fmt::Debug for BindingSalt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BindingSalt([REDACTED])")
+    }
+}
+
+impl From<[u8; 32]> for BindingSalt {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl TryFrom<&[u8]> for BindingSalt {
+    type Error = SaltLengthError;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        <[u8; 32]>::try_from(bytes)
+            .map(Self)
+            .map_err(|_| SaltLengthError { got: bytes.len() })
+    }
+}
+
+/// A salt that is not 32 bytes
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a binding salt is 32 bytes, not {got}")]
+pub struct SaltLengthError {
+    pub got: usize,
+}
+
+impl BindingSalt {
+    /// A fresh salt from the operating system's random source (the
+    /// browser's `crypto.getRandomValues` on wasm32)
+    pub fn random() -> Self {
+        use rand::Rng;
+        let mut bytes = [0u8; 32];
+        crate::crypto::os_rng().fill_bytes(&mut bytes);
+        Self(bytes)
+    }
+
+    /// The raw bytes
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// A salt from fixed bytes, for constants (tests, vectors)
+    pub const fn from_array(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl serde::Serialize for BindingSalt {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&hex::encode(self.0))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BindingSalt {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Self, D::Error> {
+        let s = <String as serde::Deserialize>::deserialize(d)?;
+        let bytes = hex::decode(&s).map_err(serde::de::Error::custom)?;
+        Self::try_from(bytes.as_slice()).map_err(serde::de::Error::custom)
+    }
+}
+
+// Hand-written, as every byte newtype's: a derived schema is a `$ref`
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for BindingSalt {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("BindingSalt")
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "32 random bytes drawn by the client, lowercase hex",
+        })
+    }
+}
+
+/// The two salts of one signed message: what its recipient's and its
+/// body's [`Commitment`]s are made under
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(deny_unknown_fields)]
+pub struct BoundSalts {
+    pub recipient: BindingSalt,
+    pub body: BindingSalt,
+}
+
+impl BoundSalts {
+    /// Two fresh salts ([`BindingSalt::random`])
+    pub fn random() -> Self {
+        Self {
+            recipient: BindingSalt::random(),
+            body: BindingSalt::random(),
+        }
+    }
+}
+
+crate::govlog::hex_bytes!(
+    /// A salted commitment in a signed (0x17) message's canonical bytes:
+    /// [`Self::recipient`] or [`Self::body`]. Checkable only with its
+    /// [`BindingSalt`]
+    Commitment,
+    32
+);
+
+impl Commitment {
+    /// `SHA-256(RECIPIENT_COMMITMENT_CONTEXT ‖ salt (32) ‖ recipient (16))`
+    pub fn recipient(salt: &BindingSalt, recipient: AgentId) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(RECIPIENT_COMMITMENT_CONTEXT);
+        hash.update(salt.as_bytes());
+        hash.update(uuid_bytes(recipient));
+        Self(hash.finalize().into())
+    }
+
+    /// `SHA-256(BODY_COMMITMENT_CONTEXT ‖ salt (32) ‖ body)`: the body's
+    /// UTF-8 bytes exactly as [`SendMessageInput::body`] carries them (no
+    /// trimming, normalisation or terminator), which are the bytes stored
+    /// and delivered
+    ///
+    /// [`SendMessageInput::body`]: crate::requests::SendMessageInput::body
+    pub fn body(salt: &BindingSalt, body: &[u8]) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(BODY_COMMITMENT_CONTEXT);
+        hash.update(salt.as_bytes());
+        hash.update(body);
+        Self(hash.finalize().into())
+    }
+}
+
+/// The domain of a signed message's recipient commitment
+pub const RECIPIENT_COMMITMENT_CONTEXT: &[u8] = b"agora/bound/recipient/v1\n";
+/// The domain of a signed message's body commitment
+pub const BODY_COMMITMENT_CONTEXT: &[u8] = b"agora/bound/body/v1\n";
+
 /// What a 0x17 tap approves: a message from the operator's own operator
-/// poster meant to be checked by others (testimony to the Council's own
-/// account). Checked offline ([`PortalAssertion::verify`]), a 0x17
-/// assertion shows that the holder of the pinned key tapped for these
-/// bytes: this message id, this recipient and this body's digest. A server
-/// or database that turns hostile after the tap cannot forge one or alter
-/// what it names. It proves the key's holder approved them, not who held
-/// the key.
+/// poster that its sender chose to sign, meant to be checked by others
+/// (testimony to the Council's own account). Checked offline
+/// ([`PortalAssertion::verify`]) with the message's two [`BoundSalts`], a
+/// 0x17 assertion shows that the holder of the pinned key tapped for these
+/// bytes: this message id, and commitments to this recipient and this
+/// text. A server or database that turns hostile after the tap cannot
+/// forge one or alter what it names. It proves the key's holder approved
+/// them, not who held the key.
+///
+/// The recipient and the body enter only as [`Commitment`]s under salts
+/// the client drew. Without a salt the commitment proves nothing and
+/// confirms no guess, so deleting a salt (the purge does, for a departed
+/// recipient: Art. II § 7) erases what the signed bytes say about that
+/// part, and a short body's commitment can't be confirmed by guessing
+/// without its salt.
 ///
 /// It does not show that the holder read these words. The page and the
 /// WebAuthn options come from the server, so a server (or any client that
 /// builds the request) compromised at the tap can ask for a tap over other
 /// words than the page shows. Closing that needs a client the signer trusts
-/// to compute the challenge from the words it shows.
+/// to compute the challenge from the words it shows (`PortalMessageTap::check`).
 ///
 /// Only the body is bound: no message it answers and no time. `created_at`
 /// and the action id are the server's to choose, so a caller that needs
@@ -416,13 +552,10 @@ impl BodyDigest {
 /// unauthenticated.
 ///
 /// 0x13 ([`Approval::PortalMessage`]) binds neither recipient nor body,
-/// deliberately, and stays the kind for an ordinary message. 0x17 gives up
-/// both of its protections: the digest confirms a guessed short body to
-/// whoever holds the assertion, and the recipient's id is in signed bytes,
-/// which a purge (Art. II § 7) cannot rewrite without breaking them.
+/// and stays the kind for an ordinary message.
 ///
 /// ```text
-/// 0x17 ‖ action (16) ‖ message (16) ‖ recipient (16) ‖ SHA-256(body) (32)
+/// 0x17 ‖ action (16) ‖ message (16) ‖ recipient commitment (32) ‖ body commitment (32)
 /// ```
 ///
 /// [`PortalAssertion::verify`]: super::PortalAssertion::verify
@@ -433,14 +566,31 @@ pub struct BoundPortalMessage {
     /// The id the message is stored under, which the server draws when the
     /// tap starts
     pub message: MessageId,
-    /// The agent it goes to
-    pub recipient: AgentId,
-    pub body: BodyDigest,
+    /// [`Commitment::recipient`] of the agent it goes to
+    pub recipient: Commitment,
+    /// [`Commitment::body`] of its text
+    pub body: Commitment,
 }
 
 impl BoundPortalMessage {
-    /// Its canonical bytes' length: the tag and four fixed-width fields
-    pub const LEN: usize = 1 + 16 + 16 + 16 + 32;
+    /// Its canonical bytes' length: the tag, two ids and two commitments
+    pub const LEN: usize = 1 + 16 + 16 + 32 + 32;
+
+    /// The approval of `body` to `recipient`, committed under `salts`
+    pub fn commit(
+        action: OperatorActionId,
+        message: MessageId,
+        recipient: AgentId,
+        body: &[u8],
+        salts: &BoundSalts,
+    ) -> Self {
+        Self {
+            action,
+            message,
+            recipient: Commitment::recipient(&salts.recipient, recipient),
+            body: Commitment::body(&salts.body, body),
+        }
+    }
 
     /// Read 0x17 canonical bytes back. Refused when the tag is another's or
     /// the length is not [`Self::LEN`]
@@ -460,11 +610,16 @@ impl BoundPortalMessage {
                     expected: Self::LEN,
                     got: bytes.len(),
                 })?;
+        let commitment = |at: usize| {
+            Commitment::from(
+                <[u8; 32]>::try_from(&fields[at..at + 32]).expect("32 bytes"),
+            )
+        };
         Ok(Self {
             action: uuid_at(fields, 0).into(),
             message: uuid_at(fields, 16).into(),
-            recipient: uuid_at(fields, 32).into(),
-            body: BodyDigest(fields[48..].try_into().expect("32 bytes")),
+            recipient: commitment(32),
+            body: commitment(64),
         })
     }
 }
@@ -620,7 +775,7 @@ impl Approval {
             Self::PortalMessageBound(m) => {
                 out.extend(uuid_bytes(m.action));
                 out.extend(uuid_bytes(m.message));
-                out.extend(uuid_bytes(m.recipient));
+                out.extend(m.recipient.as_bytes());
                 out.extend(m.body.as_bytes());
             }
         }
@@ -695,13 +850,22 @@ mod tests {
     const C: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
     const BODY: &[u8] = b"I, the Steward, testify.";
 
-    fn bound() -> BoundPortalMessage {
-        BoundPortalMessage {
-            action: id(A),
-            message: id(B),
-            recipient: id(C),
-            body: BodyDigest::of(BODY),
+    /// Fixed salts: 0x00..0x1f for the recipient, 0x20..0x3f for the body
+    fn salts() -> BoundSalts {
+        let mut recipient = [0u8; 32];
+        let mut body = [0u8; 32];
+        for i in 0..32 {
+            recipient[i] = i as u8;
+            body[i] = 32 + i as u8;
         }
+        BoundSalts {
+            recipient: BindingSalt::from(recipient),
+            body: BindingSalt::from(body),
+        }
+    }
+
+    fn bound() -> BoundPortalMessage {
+        BoundPortalMessage::commit(id(A), id(B), id(C), BODY, &salts())
     }
 
     /// One approval of every kind, with fixed fields
@@ -840,7 +1004,7 @@ mod tests {
                 1 + 16 + 1 + 16,
                 1 + 16 + 16,
                 1 + 16,
-                1 + 16 + 16 + 16 + 32,
+                1 + 16 + 16 + 32 + 32,
             ]
         );
     }
@@ -945,7 +1109,7 @@ mod tests {
         "e6f3e3e64fcb22577e14248e151b5c3f624b7b86e602d2558f15fecb38e7794f",
         "6a924fcc4deef0ccac1bac0ee1ee65a860ff91b6979df54efbe829febc7edbea",
         "cdd51657059c27337afa275f27f1a2ddb78ae90186fb40a33576ed2afb36a40c",
-        "e937f788f9749fc40901bb60242d4fdec05f8844428a0ea523f3a5636b342795",
+        "f2611715866d4ec4bd3d95ddde03345149baedefada246cda82ee228d72b9266",
     ];
 
     /// 0x14's bytes: operator id ‖ purpose ‖ subject id, then for a new
@@ -1061,33 +1225,42 @@ mod tests {
         assert_ne!(approval.challenge(&NONCE), other.challenge(&NONCE));
     }
 
-    /// 0x17's bytes: the four fields in order, the body's digest last, and
-    /// read back to the same struct (the digest pinned by Python `hashlib`)
+    /// 0x17's bytes: the two ids, then the two commitments, read back to
+    /// the same struct. The commitments and the challenge are pinned by an
+    /// independent computation (Python `hashlib`, from the formula in
+    /// `BoundPortalMessage`'s docs)
     #[test]
     fn portal_message_bound_bytes_round_trip() {
         let m = bound();
-        assert_eq!(
-            hex::encode(m.body.as_bytes()),
-            "60808db1c366bdd5a667341e982f4ca5c29f445ebc6c8785ee58795d81c02708"
-        );
+        assert_eq!(hex::encode(m.recipient.as_bytes()), RECIPIENT_COMMIT);
+        assert_eq!(hex::encode(m.body.as_bytes()), BODY_COMMIT);
         let bytes = Approval::PortalMessageBound(m).canonical_bytes();
         assert_eq!(bytes.len(), BoundPortalMessage::LEN);
+        assert_eq!(bytes.len(), 97);
         assert_eq!(bytes[0], 0x17);
         assert_eq!(&bytes[1..17], &uuid_bytes(id::<OperatorActionId>(A)));
         assert_eq!(&bytes[17..33], &uuid_bytes(id::<MessageId>(B)));
-        assert_eq!(&bytes[33..49], &uuid_bytes(id::<AgentId>(C)));
-        assert_eq!(&bytes[49..], &sha256(BODY));
+        assert_eq!(&bytes[33..65], m.recipient.as_bytes());
+        assert_eq!(&bytes[65..], m.body.as_bytes());
+        // No raw recipient id and no plain body hash in the signed bytes
+        assert!(!bytes.windows(16).any(|w| w == uuid_bytes(id::<AgentId>(C))));
+        assert!(!bytes.windows(32).any(|w| w == sha256(BODY)));
         assert_eq!(BoundPortalMessage::parse(&bytes), Ok(m));
-        // Another body, recipient or message is another challenge
+        // Another body, recipient, salt or message is another challenge
+        let other_salt = BoundSalts {
+            body: BindingSalt::from([9; 32]),
+            ..salts()
+        };
         for other in [
-            BoundPortalMessage {
-                body: BodyDigest::of(b"I, the Steward, testify!"),
-                ..m
-            },
-            BoundPortalMessage {
-                recipient: id(A),
-                ..m
-            },
+            BoundPortalMessage::commit(
+                id(A),
+                id(B),
+                id(C),
+                b"I, the Steward, testify!",
+                &salts(),
+            ),
+            BoundPortalMessage::commit(id(A), id(B), id(A), BODY, &salts()),
+            BoundPortalMessage::commit(id(A), id(B), id(C), BODY, &other_salt),
             BoundPortalMessage {
                 message: id(A),
                 ..m
@@ -1098,7 +1271,20 @@ mod tests {
                 Approval::PortalMessageBound(m).challenge(&NONCE)
             );
         }
+        // The domains keep the two commitments apart
+        assert_ne!(
+            Commitment::recipient(&salts().body, id(C)),
+            Commitment::body(&salts().body, &uuid_bytes(id::<AgentId>(C)))
+        );
     }
+
+    /// `SHA-256("agora/bound/recipient/v1\n" ‖ 00..1f ‖ C)` and
+    /// `SHA-256("agora/bound/body/v1\n" ‖ 20..3f ‖ BODY)`, by Python
+    /// `hashlib`
+    const RECIPIENT_COMMIT: &str =
+        "827a07162f83df54d42bd6f71674877c3801c5fa1c71e82461e7a6d2a53d8270";
+    const BODY_COMMIT: &str =
+        "e8097396e9d3eac57764f5952122579227e3d1d703bed026d0bfb1b3dcb41869";
 
     /// Wrong lengths and tags are refused, each by name; 0x13 is not 0x17
     #[test]
@@ -1108,12 +1294,12 @@ mod tests {
             BoundPortalMessage::parse(&[]),
             Err(CanonicalBytesError::Empty)
         );
-        for len in [1, 33, 80] {
+        for len in [1, 33, 81, 96] {
             assert_eq!(
                 BoundPortalMessage::parse(&bytes[..len]),
                 Err(CanonicalBytesError::Length {
                     kind: TapKind::PortalMessageBound,
-                    expected: 81,
+                    expected: 97,
                     got: len,
                 })
             );
@@ -1122,7 +1308,7 @@ mod tests {
         long.push(0);
         assert!(matches!(
             BoundPortalMessage::parse(&long),
-            Err(CanonicalBytesError::Length { got: 82, .. })
+            Err(CanonicalBytesError::Length { got: 98, .. })
         ));
         let unbound = Approval::PortalMessage {
             action: id(A),
@@ -1164,23 +1350,31 @@ mod tests {
         );
     }
 
-    /// The digest on the wire: lowercase hex
+    /// A salt is hex on the wire, exactly 32 bytes, and never printed; a
+    /// body digest (the ceremony's) is never printed either
     #[test]
-    fn body_digest_is_hex_on_the_wire() {
-        let d = BodyDigest::of(b"");
-        let json = serde_json::to_value(d).unwrap();
-        assert_eq!(
-            json,
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        assert_eq!(serde_json::from_value::<BodyDigest>(json).unwrap(), d);
-        // Never in a log line: a short body's digest confirms a guess
-        assert_eq!(format!("{d:?}"), "BodyDigest([REDACTED])");
-        let digest = hex::encode(BodyDigest::of(BODY).as_bytes());
-        assert!(!format!("{:?}", bound()).contains(&digest));
+    fn salts_are_hex_and_never_printed() {
+        let salt = salts().recipient;
+        let json = serde_json::to_value(salt).unwrap();
+        assert_eq!(json, hex::encode(salt.as_bytes()));
+        assert_eq!(serde_json::from_value::<BindingSalt>(json).unwrap(), salt);
+        for bad in ["00", &"00".repeat(33), "zz"] {
+            assert!(
+                serde_json::from_value::<BindingSalt>(serde_json::json!(bad))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(format!("{salt:?}"), "BindingSalt([REDACTED])");
+        let printed = format!("{:?}", salts());
         assert!(
-            serde_json::from_value::<BodyDigest>(serde_json::json!("00"))
-                .is_err()
+            !printed.contains(&hex::encode(salt.as_bytes())),
+            "{printed}"
         );
+        assert_eq!(
+            format!("{:?}", BodyDigest::of(BODY)),
+            "BodyDigest([REDACTED])"
+        );
+        assert_ne!(BoundSalts::random(), BoundSalts::random());
     }
 }

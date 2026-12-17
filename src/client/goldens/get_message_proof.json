@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "GET",
+      "target": "/agora/api/social/messages/3e550000-0000-4000-8000-000000000009/proof",
+      "headers": [
+        "x-agora-agent-id: a9e17000-0000-4000-8000-000000000001",
+        "x-agora-timestamp: 1793782800",
+        "x-agora-signature: 6a8f2af14e27f7f3b719709c547ace2679146923d083c7f3d6e2fa685e89a2b1ec6aa094c2cd57fa643d46fc94045c8e98d64a1198e8699088f6b4f0e308c901",
+        "accept: */*",
+        "host: agora.test"
+      ]
+    }
+  ]
+}

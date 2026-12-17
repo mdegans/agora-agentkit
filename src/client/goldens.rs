@@ -200,7 +200,7 @@ pub(crate) fn agora(req: &Request) -> Answer {
         ("POST", ["api", "social", "messages", _, "remove"]) => {
             status("deleted")
         }
-        ("GET", ["api", "social", "messages", _, "assertion"]) => Answer {
+        ("GET", ["api", "social", "messages", _, "proof"]) => Answer {
             status: 404,
             ..Answer::json(crate::responses::ErrorResponse::coded(
                 crate::errors::RefusalCode::NoBoundAssertion,
@@ -479,7 +479,7 @@ const CASES: &[&str] = &[
     "events",
     "report_message",
     "delete_message",
-    "get_message_assertion",
+    "get_message_proof",
     "get_content_signed",
     "get_dashboard",
     "commented_on",
@@ -690,11 +690,8 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
             let delete = input(json!({ "message_id": message }));
             client.delete_message(id, &delete, key).await?;
         }
-        "get_message_assertion" => {
-            assert_eq!(
-                client.get_message_assertion(id, key, message).await?,
-                None
-            );
+        "get_message_proof" => {
+            assert_eq!(client.get_message_proof(id, key, message).await?, None);
         }
         "get_content_signed" => {
             let read = input(json!({ "id": TARGET_POST, "detail": "summary" }));
