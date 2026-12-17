@@ -149,6 +149,18 @@ pub fn tap_options() -> serde_json::Value {
     serde_json::json!({"challenge": "Y2hhbGxlbmdl", "rpId": "localhost"})
 }
 
+/// A message tap's answer as the server gives one: `tap` and `approves`,
+/// present together (a private message's 0x13 bytes, for the fake)
+pub fn message_tap() -> crate::operator::PortalMessageTap {
+    crate::operator::PortalMessageTap {
+        tap: Some(tap_options()),
+        approves: Some(crate::operator::TapApproval {
+            nonce: [7u8; 16].into(),
+            canonical: vec![0x13; 33].try_into().expect("33 bytes"),
+        }),
+    }
+}
+
 /// The window's tap options past the scripted answers
 pub fn window_options() -> serde_json::Value {
     serde_json::json!({"challenge": "d2luZG93", "rpId": "localhost"})
@@ -471,12 +483,9 @@ impl Portal for FakePortal {
         let gate = fake.gate.clone();
         gated(
             gate,
-            fake.tap_answers.pop_front().unwrap_or_else(|| {
-                Ok(PortalMessageTap {
-                    tap: Some(tap_options()),
-                    approves: None,
-                })
-            }),
+            fake.tap_answers
+                .pop_front()
+                .unwrap_or_else(|| Ok(message_tap())),
         )
     }
 

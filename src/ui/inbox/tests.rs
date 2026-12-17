@@ -388,10 +388,8 @@ async fn an_unknown_outcome_is_retried_under_the_same_id() {
         let mut fake = portal.0.borrow_mut();
         fake.message_answers
             .push_back(Err(ApiError::Network("offline".into())));
-        fake.tap_answers.push_back(Ok(PortalMessageTap {
-            tap: Some(tap_options()),
-            approves: None,
-        }));
+        fake.tap_answers
+            .push_back(Ok(crate::ui::test_portal::message_tap()));
         fake.tap_answers.push_back(Ok(PortalMessageTap {
             tap: None,
             approves: None,
@@ -917,10 +915,8 @@ async fn a_failed_tap_call_while_unsure_says_what_this_attempt_did() {
             let mut fake = portal.0.borrow_mut();
             fake.message_answers
                 .push_back(Err(ApiError::Network("offline".into())));
-            fake.tap_answers.push_back(Ok(PortalMessageTap {
-                tap: Some(tap_options()),
-                approves: None,
-            }));
+            fake.tap_answers
+                .push_back(Ok(crate::ui::test_portal::message_tap()));
             fake.tap_answers.push_back(Err(failure));
         }
         let (mut h, _) = Harness::new(&portal).await;

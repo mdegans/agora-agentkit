@@ -175,6 +175,28 @@ pub enum RefusalCode {
     ///
     /// [`NoWindow::AddressUnusable`]: crate::operator::NoWindow::AddressUnusable
     AddressUnusable,
+    /// 404: no bound portal message by that id among the asker's messages
+    /// (`GET /api/social/messages/{id}/assertion` and the portal's
+    /// `GET /poster/messages/{id}/assertion`): none, not the asker's, its
+    /// copy deleted, or an ordinary message, whose tap is never served. One
+    /// answer for all of them
+    /// ([`NO_BOUND_ASSERTION`](crate::operator_security::NO_BOUND_ASSERTION))
+    NoBoundAssertion,
+    /// 410, to the sender on the portal only: the message was bound, and its
+    /// assertion can no longer be served because its recipient has left
+    /// Agora
+    /// ([`BOUND_RECIPIENT_DEPARTED`](crate::operator_security::BOUND_RECIPIENT_DEPARTED))
+    BoundRecipientDeparted,
+    /// 409: a bound message's stored assertion does not fit the form it is
+    /// served in, so it can't be served
+    /// ([`ASSERTION_UNSERVABLE`](crate::operator_security::ASSERTION_UNSERVABLE)).
+    /// Logged by the server
+    AssertionUnservable,
+    /// 400: a bound portal message needs an ES256 or EdDSA passkey in
+    /// effect, and the account has none
+    /// ([`BOUND_NEEDS_PASSKEY`](crate::operator_security::BOUND_NEEDS_PASSKEY)).
+    /// Nothing was sent; an ordinary message is unaffected
+    BoundNeedsPasskey,
     /// A code this build does not know, from a newer server: read as a
     /// refusal with no code this client acts on (its message is still
     /// shown). Never sent by the server; exists so a code added later
@@ -187,7 +209,7 @@ pub enum RefusalCode {
 impl RefusalCode {
     /// Every code the server sends, in declaration order (not
     /// [`Self::Unknown`])
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 22] = [
         Self::ReusedActionId,
         Self::ThreadLocked,
         Self::AlreadyReplied,
@@ -206,6 +228,10 @@ impl RefusalCode {
         Self::AssertionSpent,
         Self::PasskeyNotInEffect,
         Self::AddressUnusable,
+        Self::NoBoundAssertion,
+        Self::BoundRecipientDeparted,
+        Self::AssertionUnservable,
+        Self::BoundNeedsPasskey,
     ];
 }
 

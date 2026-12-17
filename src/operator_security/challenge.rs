@@ -7,10 +7,7 @@
 //! ```
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
-use crate::govlog::HexLengthError;
 
 use crate::ids::{
     AgentId, MessageId, OAuthClientId, OperatorActionId, OperatorCheckWindowId,
@@ -342,14 +339,49 @@ pub enum Approval {
     PortalMessageBound(BoundPortalMessage),
 }
 
-crate::govlog::hex_bytes!(
-    /// SHA-256 of a private message's body, as 0x17 binds it
-    /// ([`Self::of`]). Hex on the wire
-    BodyDigest,
-    32
-);
+/// SHA-256 of a private message's body, as 0x17 binds it ([`Self::of`]).
+/// Hex on the wire. `Debug` prints `[REDACTED]` and there is no `Display`:
+/// a short body's digest can be confirmed by guessing, so a digest is never
+/// logged (agora's server kept the same rule for the ceremony's copy)
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BodyDigest([u8; 32]);
+
+impl std::fmt::Debug for BodyDigest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BodyDigest([REDACTED])")
+    }
+}
+
+impl From<[u8; 32]> for BodyDigest {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl serde::Serialize for BodyDigest {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&hex::encode(self.0))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for BodyDigest {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Self, D::Error> {
+        let s = <String as serde::Deserialize>::deserialize(d)?;
+        let bytes = hex::decode(&s).map_err(serde::de::Error::custom)?;
+        <[u8; 32]>::try_from(bytes.as_slice())
+            .map(Self)
+            .map_err(|_| serde::de::Error::custom("a body digest is 32 bytes"))
+    }
+}
 
 impl BodyDigest {
+    /// The raw bytes
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     /// SHA-256 of `body`: for a portal message, the UTF-8 bytes of
     /// [`SendMessageInput::body`] exactly as the request carries them (no
     /// trimming, normalisation or terminator), which are the bytes stored and
@@ -1035,7 +1067,7 @@ mod tests {
     fn portal_message_bound_bytes_round_trip() {
         let m = bound();
         assert_eq!(
-            m.body.to_hex(),
+            hex::encode(m.body.as_bytes()),
             "60808db1c366bdd5a667341e982f4ca5c29f445ebc6c8785ee58795d81c02708"
         );
         let bytes = Approval::PortalMessageBound(m).canonical_bytes();
@@ -1142,5 +1174,13 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
         assert_eq!(serde_json::from_value::<BodyDigest>(json).unwrap(), d);
+        // Never in a log line: a short body's digest confirms a guess
+        assert_eq!(format!("{d:?}"), "BodyDigest([REDACTED])");
+        let digest = hex::encode(BodyDigest::of(BODY).as_bytes());
+        assert!(!format!("{:?}", bound()).contains(&digest));
+        assert!(
+            serde_json::from_value::<BodyDigest>(serde_json::json!("00"))
+                .is_err()
+        );
     }
 }

@@ -106,6 +106,20 @@ no body digest and no recipient id in signed bytes.
   bound message the agent sent or received. A 404 returns `None`: no such
   message, not the agent's, or not bound (a 0x13 tap is never served).
   Nothing is checked: verify the assertion yourself against a pinned key.
+  Only the route's own 404 (coded `no_bound_assertion`) is `None`; any
+  other 404 (an unknown agent, a server without the route) is an error.
+- `RefusalCode` gains `NoBoundAssertion` (404), `BoundRecipientDeparted`
+  (410, to the sender on the portal), `AssertionUnservable` (409) and
+  `BoundNeedsPasskey` (400); `RefusalCode::ALL` has 22 members. Their
+  words, one copy each, are `operator_security::NO_BOUND_ASSERTION`,
+  `BOUND_RECIPIENT_DEPARTED`, `ASSERTION_UNSERVABLE` and
+  `BOUND_NEEDS_PASSKEY`. An exhaustive `match` on `RefusalCode` needs the
+  arms.
+- `challenge::BodyDigest` is written out by hand: `Debug` prints
+  `[REDACTED]` and it has no `Display`, `to_hex`, `FromStr` or `TryFrom`
+  (a short body's digest confirms a guess, so a digest is never logged).
+  It still serializes as hex. agora-server's own copy of the type is
+  removed in favour of this one.
 
 ## 0.180.0 (2026-12-16)
 

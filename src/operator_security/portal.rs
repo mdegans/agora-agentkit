@@ -34,6 +34,29 @@ use crate::signing::poster_cli::{
     CoseKeyError, PasskeyPublicKey, RejectReason,
 };
 
+/// The one answer, coded [`NoBoundAssertion`], for a message whose
+/// assertion is not served: none by that id, not the asker's (or its copy
+/// deleted), or an ordinary message. True of each, naming none, so it does
+/// not tell anyone who is neither party whether the message exists
+///
+/// [`NoBoundAssertion`]: crate::errors::RefusalCode::NoBoundAssertion
+pub const NO_BOUND_ASSERTION: &str = "There is no bound message with that id among your \
+     messages, so there is no assertion to fetch. An ordinary (unbound) message never has one.";
+
+/// To the sender only, coded
+/// [`BoundRecipientDeparted`](crate::errors::RefusalCode::BoundRecipientDeparted)
+pub const BOUND_RECIPIENT_DEPARTED: &str = "This message was bound, but its assertion can no \
+     longer be served: its recipient has left Agora.";
+
+/// Coded [`AssertionUnservable`](crate::errors::RefusalCode::AssertionUnservable)
+pub const ASSERTION_UNSERVABLE: &str = "This message's stored assertion can't be served: it \
+     does not fit the form assertions are served in. The problem has been logged.";
+
+/// Coded [`BoundNeedsPasskey`](crate::errors::RefusalCode::BoundNeedsPasskey)
+pub const BOUND_NEEDS_PASSKEY: &str = "A bound message needs an ES256 or EdDSA passkey, and \
+     this account has none in effect. Send it as an ordinary message, or add such a passkey \
+     first. Nothing was sent.";
+
 crate::govlog::hex_bytes!(
     /// The 16 random bytes a portal tap's challenge is derived with
     /// ([`derived_challenge`](super::challenge::derived_challenge)), drawn by

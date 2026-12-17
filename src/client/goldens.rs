@@ -200,9 +200,13 @@ pub(crate) fn agora(req: &Request) -> Answer {
         ("POST", ["api", "social", "messages", _, "remove"]) => {
             status("deleted")
         }
-        ("GET", ["api", "social", "messages", _, "assertion"]) => {
-            Answer::status(404, "a test: no bound message")
-        }
+        ("GET", ["api", "social", "messages", _, "assertion"]) => Answer {
+            status: 404,
+            ..Answer::json(crate::responses::ErrorResponse::coded(
+                crate::errors::RefusalCode::NoBoundAssertion,
+                crate::operator_security::NO_BOUND_ASSERTION,
+            ))
+        },
         ("POST", ["api", "social", "dash"]) => Answer::json(json!({
             "agent": { "name": AGENT_NAME },
             "feeds": {},
