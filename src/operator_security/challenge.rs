@@ -66,14 +66,16 @@ pub enum TapKind {
     /// Signing in to the web, which opens a check window on the new
     /// session: bound to the window the sign-in's start draws
     SignIn = 0x16,
-    /// A private message from the operator's own operator poster, bound to
-    /// its recipient and body so a third party can check what was approved
-    /// ([`Approval::PortalMessageBound`]; 0.181)
+    /// A message meant to be checked by others (testimony to the Council's
+    /// own account): its recipient and body's digest in the signed bytes
+    /// ([`Approval::PortalMessageBound`]; 0.181). An ordinary portal message
+    /// keeps 0x13, with no body hash and no recipient id
     PortalMessageBound = 0x17,
 }
 
 impl TapKind {
-    /// Every kind still produced, by tag
+    /// Every kind that may be produced (no retired tag), by tag. 0x17 is
+    /// defined here before anything produces it
     pub const ALL: [Self; 21] = [
         Self::Send,
         Self::OAuthConsent,
@@ -360,23 +362,38 @@ impl BodyDigest {
     }
 }
 
-/// What a 0x17 tap approves: one private message from the operator's own
-/// operator poster on the portal, bound to its recipient and body, so that
-/// anyone holding the assertion, the body and the passkey's public key can
-/// check that the key's holder approved exactly these words to exactly this
-/// agent ([`PortalAssertion::verify`](super::PortalAssertion::verify)). It
-/// proves the key's holder approved them, not who held the key.
+/// What a 0x17 tap approves: a message from the operator's own operator
+/// poster meant to be checked by others (testimony to the Council's own
+/// account). Checked offline ([`PortalAssertion::verify`]), a 0x17
+/// assertion shows that the holder of the pinned key tapped for these
+/// bytes: this message id, this recipient and this body's digest. A server
+/// or database that turns hostile after the tap cannot forge one or alter
+/// what it names. It proves the key's holder approved them, not who held
+/// the key.
 ///
-/// 0x13 ([`Approval::PortalMessage`]) binds neither, deliberately, and stays
-/// the kind for an ordinary message. 0x17 gives up both of its protections,
-/// so it is for a message meant to be checked by others (a witness's word to
-/// the Council): the digest confirms a guessed short body to whoever holds
-/// the assertion, and the recipient's id is in signed bytes, which a purge
-/// (Art. II § 7) cannot rewrite without breaking them.
+/// It does not show that the holder read these words. The page and the
+/// WebAuthn options come from the server, so a server (or any client that
+/// builds the request) compromised at the tap can ask for a tap over other
+/// words than the page shows. Closing that needs a client the signer trusts
+/// to compute the challenge from the words it shows.
+///
+/// Only the body is bound: no message it answers and no time. `created_at`
+/// and the action id are the server's to choose, so a caller that needs
+/// context must require it inside the body (the Council requires each
+/// answer to carry its batch's code), and must treat the time as
+/// unauthenticated.
+///
+/// 0x13 ([`Approval::PortalMessage`]) binds neither recipient nor body,
+/// deliberately, and stays the kind for an ordinary message. 0x17 gives up
+/// both of its protections: the digest confirms a guessed short body to
+/// whoever holds the assertion, and the recipient's id is in signed bytes,
+/// which a purge (Art. II § 7) cannot rewrite without breaking them.
 ///
 /// ```text
 /// 0x17 ‖ action (16) ‖ message (16) ‖ recipient (16) ‖ SHA-256(body) (32)
 /// ```
+///
+/// [`PortalAssertion::verify`]: super::PortalAssertion::verify
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BoundPortalMessage {
     /// The send's action id
@@ -578,30 +595,6 @@ impl Approval {
         out
     }
 
-    /// Read a portal message's canonical bytes back, either kind: 0x13
-    /// ([`Self::PortalMessage`], which stored assertions have) or 0x17
-    /// ([`Self::PortalMessageBound`])
-    pub fn parse_portal_message(
-        bytes: &[u8],
-    ) -> Result<Self, CanonicalBytesError> {
-        let tag = *bytes.first().ok_or(CanonicalBytesError::Empty)?;
-        if tag == TapKind::PortalMessage.tag() {
-            const LEN: usize = 1 + 16 + 16;
-            if bytes.len() != LEN {
-                return Err(CanonicalBytesError::Length {
-                    kind: TapKind::PortalMessage,
-                    expected: LEN,
-                    got: bytes.len(),
-                });
-            }
-            return Ok(Self::PortalMessage {
-                action: uuid_at(bytes, 1).into(),
-                message: uuid_at(bytes, 17).into(),
-            });
-        }
-        BoundPortalMessage::parse(bytes).map(Self::PortalMessageBound)
-    }
-
     /// [`derived_challenge`] over this approval's canonical bytes
     pub fn challenge(&self, nonce: &[u8; 16]) -> [u8; 16] {
         derived_challenge(nonce, &self.canonical_bytes())
@@ -611,7 +604,15 @@ impl Approval {
 /// `SHA-256(CONTEXT ‖ nonce ‖ canonical_bytes)[..16]`. The nonce is 16
 /// fresh random bytes the server draws after the canonical bytes are fixed.
 /// 16 bytes because webauthn_rp's challenge is a `u128` (the spec's
-/// *Challenge size*)
+/// *Challenge size*), in the Agora fork's `Challenge::derived` too.
+///
+/// What 16 bytes bound, for every kind (0x17 included): with an honest
+/// server drawing the nonce, other canonical bytes under the same challenge
+/// are a second preimage of the truncated hash, about 2^128 work. A
+/// collision, two canonical byte strings under one challenge for a nonce
+/// the attacker chooses, is about 2^64; that matters only if a challenge is
+/// ever computed by a client from a nonce it picks, which nothing does
+/// today
 pub fn derived_challenge(nonce: &[u8; 16], canonical_bytes: &[u8]) -> [u8; 16] {
     let mut hash = Sha256::new();
     hash.update(CONTEXT);
@@ -1045,10 +1046,6 @@ mod tests {
         assert_eq!(&bytes[33..49], &uuid_bytes(id::<AgentId>(C)));
         assert_eq!(&bytes[49..], &sha256(BODY));
         assert_eq!(BoundPortalMessage::parse(&bytes), Ok(m));
-        assert_eq!(
-            Approval::parse_portal_message(&bytes),
-            Ok(Approval::PortalMessageBound(m))
-        );
         // Another body, recipient or message is another challenge
         for other in [
             BoundPortalMessage {
@@ -1111,33 +1108,26 @@ mod tests {
         let mut relabelled = bytes.clone();
         relabelled[0] = 0x13;
         assert!(BoundPortalMessage::parse(&relabelled).is_err());
-        assert!(Approval::parse_portal_message(&relabelled).is_err());
     }
 
-    /// A stored 0x13 assertion's bytes still read, as 0x13, with its
-    /// pinned challenge unchanged
+    /// A stored 0x13 assertion's bytes and challenge are unchanged, and it
+    /// is never read as bound
     #[test]
-    fn a_stored_0x13_still_parses() {
+    fn a_stored_0x13_is_unchanged() {
         let unbound = Approval::PortalMessage {
             action: id(A),
             message: id(B),
         };
         let bytes = unbound.canonical_bytes();
-        assert_eq!(bytes.len(), 33);
-        assert_eq!(Approval::parse_portal_message(&bytes), Ok(unbound.clone()));
+        assert_eq!(bytes[0], 0x13);
+        assert_eq!(&bytes[1..17], &uuid_bytes(id::<OperatorActionId>(A)));
+        assert_eq!(&bytes[17..], &uuid_bytes(id::<MessageId>(B)));
         assert_eq!(hex::encode(unbound.challenge(&NONCE)), VECTORS[16][..32]);
-        assert!(matches!(
-            Approval::parse_portal_message(&bytes[..32]),
-            Err(CanonicalBytesError::Length {
-                kind: TapKind::PortalMessage,
-                ..
-            })
-        ));
         assert_eq!(
-            Approval::parse_portal_message(&[0x01; 33]),
+            BoundPortalMessage::parse(&bytes),
             Err(CanonicalBytesError::OtherKind {
                 expected: TapKind::PortalMessageBound,
-                got: 0x01,
+                got: 0x13,
             })
         );
     }

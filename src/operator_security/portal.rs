@@ -1,13 +1,21 @@
 //! A portal tap's assertion as the server stores it ([`PortalAssertion`]),
 //! and checking a 0x17 one offline against a pinned passkey (feature
-//! `p256`): that the key's holder approved exactly these words to exactly
-//! this agent ([`BoundPortalMessage`]). It proves the key's holder approved
+//! `p256`): that the holder of the pinned key tapped for these bytes, this
+//! message id, this recipient and this body's digest
+//! ([`BoundPortalMessage`]). A server or database that turns hostile after
+//! the tap cannot forge or alter that. It proves the key's holder approved
 //! them, not who held the key.
+//!
+//! It does not prove the holder saw these words: the page and the WebAuthn
+//! options come from the server, so a server (or any client that builds the
+//! request) compromised at the tap can ask for a tap over other words.
+//! Closing that needs a client the signer trusts to compute the challenge
+//! from the words it shows. Nor does it bind context or time
+//! ([`BoundPortalMessage`] says what to do instead).
 //!
 //! Nothing the assertion carries is trusted to check it: the key is the
 //! caller's (`AcceptedPasskeys`), the challenge is derived again from the
 //! nonce and the canonical bytes, and the body is the caller's too.
-
 //!
 //! [`BoundPortalMessage`]: super::challenge::BoundPortalMessage
 
@@ -104,11 +112,13 @@ pub struct ExpectedPortalMessage<'a> {
 
 #[cfg(feature = "p256")]
 /// A 0x17 assertion that verified: what was approved, and the signed flags
-/// and counter
+/// and counter. No credential id: the assertion's is not signed, and
+/// [`AcceptedPasskeys::verify`] returns the pinned entry instead. As
+/// [`BoundPortalMessage`] says, only the body is bound: no context, and no
+/// time (`created_at` is the server's word)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedPortalMessage {
     pub message: BoundPortalMessage,
-    pub credential_id: PasskeyCredentialId,
     /// The accepted origin the tap came from
     pub origin: String,
     pub sign_count: u32,
@@ -194,7 +204,12 @@ impl PortalAssertion {
     /// The authenticator data may carry extensions (ED, one CBOR map after
     /// the counter), as a browser's passkey may add them: they are signed,
     /// so they change nothing checked here. Attested credential data (AT)
-    /// is refused, as no assertion has it
+    /// is refused, as no assertion has it.
+    ///
+    /// An ES256 signature is accepted with a high `s` too, as WebAuthn
+    /// signatures are not normalised, so anyone can make a second valid
+    /// signature from the first: never use signature bytes (or a hash over
+    /// the assertion) as an identifier. Key on the message id
     pub fn verify(
         &self,
         key: &PasskeyPublicKey,
@@ -286,7 +301,6 @@ impl PortalAssertion {
         .map_err(E::Signature)?;
         Ok(VerifiedPortalMessage {
             message,
-            credential_id: self.credential_id.clone(),
             origin: client.origin,
             sign_count: data.sign_count(),
             backup_eligible: data.backup_eligible(),
@@ -351,7 +365,8 @@ impl From<PinnedKey> for CoseKeyBytes {
 }
 
 /// The passkeys a verifier trusts (the Council's, compiled into its
-/// program): at least one, no credential id twice
+/// program): at least one, no credential id twice and no key twice (one
+/// key under two ids would let a record name either)
 #[cfg(feature = "p256")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "AcceptedPasskeysFile", into = "AcceptedPasskeysFile")]
@@ -373,6 +388,8 @@ pub enum AcceptedPasskeysError {
     Empty,
     #[error("the credential id of {label:?} is listed twice")]
     Duplicate { label: String },
+    #[error("the public key of {label:?} is pinned already, as {first:?}")]
+    DuplicateKey { label: String, first: String },
 }
 
 #[cfg(feature = "p256")]
@@ -408,6 +425,15 @@ impl AcceptedPasskeys {
             {
                 return Err(AcceptedPasskeysError::Duplicate {
                     label: p.label.clone(),
+                });
+            }
+            if let Some(q) = passkeys[..i]
+                .iter()
+                .find(|q| q.public_key.key() == p.public_key.key())
+            {
+                return Err(AcceptedPasskeysError::DuplicateKey {
+                    label: p.label.clone(),
+                    first: q.label.clone(),
                 });
             }
         }
@@ -625,7 +651,6 @@ mod tests {
                 assert_eq!(v.message.message, id(MESSAGE));
                 assert_eq!(v.message.recipient, id(RECIPIENT));
                 assert_eq!(v.message.body, BodyDigest::of(BODY.as_bytes()));
-                assert_eq!(v.credential_id, credential(1));
                 assert_eq!(v.origin, ORIGIN);
                 assert_eq!(v.sign_count, 12);
                 assert!(!v.backup_eligible && !v.backed_up);
@@ -1121,5 +1146,106 @@ mod tests {
             with(&|j| j["passkeys"][0]["comment"] = "x".into())
                 .contains("unknown field")
         );
+    }
+
+    /// One key pinned under two credential ids is refused, by name
+    #[test]
+    fn the_same_key_pinned_twice() {
+        let accepted = accepted();
+        let mut twice = accepted.passkeys().to_vec();
+        twice[1].public_key = twice[0].public_key.clone();
+        assert_eq!(
+            AcceptedPasskeys::new(twice),
+            Err(AcceptedPasskeysError::DuplicateKey {
+                label: "Test Steward, security key (EdDSA)".into(),
+                first: "Test Steward, security key (ES256)".into(),
+            })
+        );
+        // The same key in the other COSE form is the same key
+        let [es, _] = keys();
+        let mut compressed = accepted.passkeys().to_vec();
+        compressed[1].public_key = CoseKeyBytes::try_from(cose(&es, true))
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert!(matches!(
+            AcceptedPasskeys::new(compressed),
+            Err(AcceptedPasskeysError::DuplicateKey { .. })
+        ));
+    }
+
+    /// clientDataJSON edge cases, each signed properly so only the reading
+    /// decides: `crossOrigin` null is refused (WebAuthn has it a boolean),
+    /// bytes that are not UTF-8 are refused, and a challenge written with
+    /// JSON escapes is the same string, so accepted (the signature covers
+    /// the bytes as they are either way)
+    #[test]
+    fn client_data_edge_cases() {
+        for soft in keys() {
+            let signed = |client: Vec<u8>| {
+                let mut a = Tap::new().sign(&soft);
+                let data = a.authenticator_data.clone();
+                a.signature = soft.sign(data.as_bytes(), &sha256(&client));
+                a.client_data_json = ClientDataJson::try_from(client).unwrap();
+                check(&soft, &a)
+            };
+            let honest = String::from_utf8(Tap::new().client_data()).unwrap();
+            assert!(signed(honest.clone().into_bytes()).is_ok());
+            let null = honest
+                .replace(r#""crossOrigin":false"#, r#""crossOrigin":null"#);
+            assert!(matches!(
+                signed(null.into_bytes()),
+                Err(PortalAssertionError::ClientData(_))
+            ));
+            let absent = honest.replace(r#","crossOrigin":false"#, "");
+            assert!(signed(absent.into_bytes()).is_ok());
+            let mut not_utf8 = honest.clone().into_bytes();
+            let at = not_utf8.len() - 30;
+            not_utf8[at] = 0xff;
+            assert!(matches!(
+                signed(not_utf8),
+                Err(PortalAssertionError::ClientData(_))
+            ));
+            let challenge = crate::base64url::encode(
+                &bound(BODY.as_bytes()).challenge(&NONCE),
+            );
+            let escaped: String = challenge
+                .chars()
+                .map(|c| format!("\\u{:04x}", c as u32))
+                .collect();
+            let with_escapes = honest.replace(&challenge, &escaped);
+            assert_ne!(with_escapes, honest);
+            assert!(signed(with_escapes.into_bytes()).is_ok());
+        }
+    }
+
+    /// An ES256 signature with a high `s` verifies on the 0x17 path, as a
+    /// low one does: two valid signatures for one tap, so signature bytes
+    /// are no identifier (`PortalAssertion::verify`'s docs)
+    #[test]
+    fn a_high_s_signature_is_accepted() {
+        use crate::operator_signer::ecdsa_der::{ecdsa_from_der, ecdsa_to_der};
+        let soft = SoftSecurityKey::es256(21);
+        let a = Tap::new().sign(&soft);
+        let r_s = ecdsa_from_der::<32>(a.signature.as_bytes()).unwrap();
+        let sig = p256::ecdsa::Signature::from_slice(&r_s).unwrap();
+        let (r, s) = sig.split_scalars();
+        let other = p256::ecdsa::Signature::from_scalars(
+            r.to_bytes(),
+            (-*s).to_bytes(),
+        )
+        .unwrap();
+        let (low, high) = match sig.normalize_s() == sig {
+            true => (sig, other),
+            false => (other, sig),
+        };
+        assert_ne!(low, high);
+        for one in [low, high] {
+            let mut b = a.clone();
+            b.signature =
+                PasskeySignature::try_from(ecdsa_to_der(&one.to_bytes()))
+                    .unwrap();
+            assert!(check(&soft, &b).is_ok());
+        }
     }
 }

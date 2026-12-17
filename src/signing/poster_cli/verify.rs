@@ -1613,4 +1613,32 @@ mod tests {
             Err(CoseKeyError::NotOneItem)
         );
     }
+
+    /// Labels and integers in a longer CBOR head than they need (`1` as
+    /// `0x18 0x01`, `-1` as `0x38 0x00`) are read as their value: accepted,
+    /// as CTAP2's canonical form is not required of a stored key. Pinned so
+    /// a change is a decision. A duplicate hidden that way is still one
+    #[test]
+    fn cose_non_minimal_heads_are_read_as_their_value() {
+        let soft = SoftSecurityKey::es256(1);
+        let (x, y) = soft.es256_point().unwrap();
+        let tail = [&[0x22, 0x58, 32][..], &y].concat();
+        let long = [
+            &[0xa5, 0x18, 1, 0x18, 2, 3, 0x26, 0x38, 0, 1, 0x21, 0x58, 32][..],
+            &x,
+            &tail,
+        ]
+        .concat();
+        assert_eq!(PasskeyPublicKey::from_cose(&long), Ok(soft.public_key()));
+        let twice = [
+            &[0xa6, 1, 2, 0x18, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32][..],
+            &x,
+            &tail,
+        ]
+        .concat();
+        assert_eq!(
+            PasskeyPublicKey::from_cose(&twice),
+            Err(CoseKeyError::Duplicate { label: 1 })
+        );
+    }
 }

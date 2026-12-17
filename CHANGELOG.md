@@ -7,9 +7,22 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 ### A portal message bound to its recipient and body (tap kind 0x17)
 
 So the Council's program can check, offline and against a passkey compiled
-into it, that the holder of the Steward's passkey approved exactly these
-words to exactly this agent, and the server cannot speak for him. An
-assertion proves the key's holder approved them, not who held the key.
+into it, that the holder of that passkey tapped for these bytes: this
+message id, this recipient and this body's digest. A server or database
+that turns hostile after the tap cannot forge or alter that. An assertion
+proves the key's holder approved them, not who held the key.
+
+What it does not prove: the page and the WebAuthn options come from the
+server, so a server (or any client that builds the request) compromised at
+the tap can ask for a tap over other words than the page shows. Closing that
+needs a client the signer trusts to compute the challenge from the words it
+shows. Nor are context or time signed: only the body is bound (no message
+it answers; `created_at` and the action id are the server's), so a caller
+that needs context requires it inside the body (the Council requires each
+answer to carry its batch's code) and treats the time as unauthenticated.
+The challenge stays 16 bytes, as for every kind: the server's
+`webauthn_rp` fork types a challenge as a `u128`.
+
 Nothing stored or signed changes: 0x13 (`Approval::PortalMessage`) keeps its
 bytes, its pinned vector and its meaning, and stored 0x13 assertions read as
 before. No tool's description or schema changed, so no prompt-cache miss.
@@ -29,8 +42,8 @@ before. No tool's description or schema changed, so no prompt-cache miss.
   `0x17 ‖ action (16) ‖ message (16) ‖ recipient (16) ‖ SHA-256(body) (32)`,
   81 bytes; `BodyDigest` (hex on the wire), `BodyDigest::of` the SHA-256 of
   the body's UTF-8 bytes exactly as `SendMessageInput::body` carries them;
-  `Approval::parse_portal_message`, which reads 0x13 or 0x17 bytes back;
-  `CanonicalBytesError`. 0x17 gives up what 0x13 keeps on purpose (agora
+  `CanonicalBytesError`. There is no parse that takes either kind: a caller
+  names the kind it expects. Nothing produces 0x17 yet. 0x17 gives up what 0x13 keeps on purpose (agora
   `docs/design-operator-api.md`, "Never a body hash"): the digest confirms a
   guessed short body to whoever holds the assertion, and a purge (Art. II
   § 7) can't rewrite a recipient id in signed bytes. It is for messages
@@ -48,8 +61,11 @@ before. No tool's description or schema changed, so no prompt-cache miss.
   no AT, extensions only as one CBOR map under ED, BS only with BE, the RP
   ID hash, UP, UV, the stored flags against the signed ones, and the
   signature. `AcceptedPasskeys` (with `AcceptedPasskey`, `PinnedKey`):
-  a file of pinned passkeys, each key read when the file is, with `find`
-  and `verify`. `PasskeyPublicKey::from_cose` reads an ES256 (both
+  a file of pinned passkeys, each key read when the file is, refusing a
+  credential id or a key listed twice, with `find` and `verify` (which
+  returns the pinned entry; `VerifiedPortalMessage` carries no credential
+  id, as the assertion's is not signed). An ES256 signature with a high `s`
+  is accepted, so signature bytes are no identifier: key on the message id. `PasskeyPublicKey::from_cose` reads an ES256 (both
   coordinates, or RFC 9053's compressed form agora-server writes) or EdDSA
   COSE key; `CoseKeyError`.
 - `base64url`: encode and decode, RFC 4648 § 5 without padding. Was a test
