@@ -11,12 +11,14 @@
 //! [`Effect`]s for the server to carry out, and time is an argument
 
 pub mod challenge;
+mod message_tap;
 mod model;
 mod portal;
 pub mod tap;
 mod transition;
 mod window;
 
+pub use message_tap::*;
 pub use model::*;
 pub use portal::*;
 pub use transition::*;
