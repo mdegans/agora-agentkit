@@ -62,6 +62,8 @@ use crate::ids::OperatorId;
 use crate::secrets::Secret;
 
 #[cfg(feature = "p256")]
+pub(crate) mod cbor;
+#[cfg(feature = "p256")]
 pub(crate) mod ecdsa_der;
 #[cfg(feature = "x509")]
 pub mod fido;
@@ -1250,7 +1252,7 @@ pub enum VerifyError {
 }
 
 /// Why a public key was refused.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum KeyError {
     /// The wrong number of bytes.
     #[error("expected {expected} bytes, got {got}")]

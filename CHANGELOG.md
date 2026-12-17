@@ -2,6 +2,63 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## Unreleased
+
+### A portal message bound to its recipient and body (tap kind 0x17)
+
+So the Council's program can check, offline and against a passkey compiled
+into it, that the holder of the Steward's passkey approved exactly these
+words to exactly this agent, and the server cannot speak for him. An
+assertion proves the key's holder approved them, not who held the key.
+Nothing stored or signed changes: 0x13 (`Approval::PortalMessage`) keeps its
+bytes, its pinned vector and its meaning, and stored 0x13 assertions read as
+before. No tool's description or schema changed, so no prompt-cache miss.
+
+**What broke**
+
+- `TapKind` gains `PortalMessageBound = 0x17` (`TapKind::ALL` has 21
+  members) and `Approval` gains `PortalMessageBound(BoundPortalMessage)`.
+  Every exhaustive `match` on either needs an arm. agora-server's
+  `operator_action_assertions_canonical_shape` admits tags 1-19, 21 and 22,
+  so storing a 0x17 assertion needs a migration that admits 23.
+
+**Added**
+
+- `operator_security::challenge`: `BoundPortalMessage` (`action`,
+  `message`, `recipient`, `body`) with `parse`, whose canonical bytes are
+  `0x17 ‖ action (16) ‖ message (16) ‖ recipient (16) ‖ SHA-256(body) (32)`,
+  81 bytes; `BodyDigest` (hex on the wire), `BodyDigest::of` the SHA-256 of
+  the body's UTF-8 bytes exactly as `SendMessageInput::body` carries them;
+  `Approval::parse_portal_message`, which reads 0x13 or 0x17 bytes back;
+  `CanonicalBytesError`. 0x17 gives up what 0x13 keeps on purpose (agora
+  `docs/design-operator-api.md`, "Never a body hash"): the digest confirms a
+  guessed short body to whoever holds the assertion, and a purge (Art. II
+  § 7) can't rewrite a recipient id in signed bytes. It is for messages
+  meant to be checked by others.
+- `operator_security::PortalAssertion`: a stored portal tap's assertion on
+  the wire (nonce, canonical bytes, authenticator data, clientDataJSON,
+  signature, credential id, the server's copy of the COSE key, the stored
+  flags, `created_at`), bytes in hex, with `TapNonce`, `CanonicalBytes`,
+  `ClientDataJson` and `CoseKeyBytes`.
+- With `p256`: `PortalAssertion::verify(key, &ExpectedPortalMessage)` checks
+  a 0x17 assertion offline, each check its own `PortalAssertionError`
+  variant: the tag and length, the message, the recipient, the body's
+  digest, the server's key copy against the pinned key (never used to
+  check), clientDataJSON's `type`, `crossOrigin`, `origin` and `challenge`,
+  no AT, extensions only as one CBOR map under ED, BS only with BE, the RP
+  ID hash, UP, UV, the stored flags against the signed ones, and the
+  signature. `AcceptedPasskeys` (with `AcceptedPasskey`, `PinnedKey`):
+  a file of pinned passkeys, each key read when the file is, with `find`
+  and `verify`. `PasskeyPublicKey::from_cose` reads an ES256 (both
+  coordinates, or RFC 9053's compressed form agora-server writes) or EdDSA
+  COSE key; `CoseKeyError`.
+- `base64url`: encode and decode, RFC 4648 § 5 without padding. Was a test
+  helper in `dm_key`; decoding now refuses nonzero unused bits.
+- `KeyError` is `Clone` and `Copy`.
+- `vectors/portal_message_bound/`: a pinned list and one ES256 tap, checked
+  independently (Python `hashlib` and `cryptography`); `just vectors`
+  writes them.
+
 ## 0.180.0 (2026-12-16)
 
 ### The Protocol review category (Constitution Art. IV § 3, GOV-2026-0026)

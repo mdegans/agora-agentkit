@@ -7,7 +7,10 @@
 //! ```
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::govlog::HexLengthError;
 
 use crate::ids::{
     AgentId, MessageId, OAuthClientId, OperatorActionId, OperatorCheckWindowId,
@@ -63,11 +66,15 @@ pub enum TapKind {
     /// Signing in to the web, which opens a check window on the new
     /// session: bound to the window the sign-in's start draws
     SignIn = 0x16,
+    /// A private message from the operator's own operator poster, bound to
+    /// its recipient and body so a third party can check what was approved
+    /// ([`Approval::PortalMessageBound`]; 0.181)
+    PortalMessageBound = 0x17,
 }
 
 impl TapKind {
     /// Every kind still produced, by tag
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Send,
         Self::OAuthConsent,
         Self::EnrolmentApproval,
@@ -88,6 +95,7 @@ impl TapKind {
         Self::DmKeys,
         Self::OpenWindow,
         Self::SignIn,
+        Self::PortalMessageBound,
     ];
 
     pub const fn tag(self) -> u8 {
@@ -328,6 +336,108 @@ pub enum Approval {
     /// the ceremony, never in the bytes, and a finish from another network
     /// is refused
     SignIn { window: OperatorCheckWindowId },
+    /// 0x17
+    PortalMessageBound(BoundPortalMessage),
+}
+
+crate::govlog::hex_bytes!(
+    /// SHA-256 of a private message's body, as 0x17 binds it
+    /// ([`Self::of`]). Hex on the wire
+    BodyDigest,
+    32
+);
+
+impl BodyDigest {
+    /// SHA-256 of `body`: for a portal message, the UTF-8 bytes of
+    /// [`SendMessageInput::body`] exactly as the request carries them (no
+    /// trimming, normalisation or terminator), which are the bytes stored and
+    /// delivered. A future end-to-end sealed message would bind its sealed
+    /// bytes instead, under a kind of its own: not built
+    ///
+    /// [`SendMessageInput::body`]: crate::requests::SendMessageInput::body
+    pub fn of(body: &[u8]) -> Self {
+        Self(sha256(body))
+    }
+}
+
+/// What a 0x17 tap approves: one private message from the operator's own
+/// operator poster on the portal, bound to its recipient and body, so that
+/// anyone holding the assertion, the body and the passkey's public key can
+/// check that the key's holder approved exactly these words to exactly this
+/// agent ([`PortalAssertion::verify`](super::PortalAssertion::verify)). It
+/// proves the key's holder approved them, not who held the key.
+///
+/// 0x13 ([`Approval::PortalMessage`]) binds neither, deliberately, and stays
+/// the kind for an ordinary message. 0x17 gives up both of its protections,
+/// so it is for a message meant to be checked by others (a witness's word to
+/// the Council): the digest confirms a guessed short body to whoever holds
+/// the assertion, and the recipient's id is in signed bytes, which a purge
+/// (Art. II § 7) cannot rewrite without breaking them.
+///
+/// ```text
+/// 0x17 ‖ action (16) ‖ message (16) ‖ recipient (16) ‖ SHA-256(body) (32)
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BoundPortalMessage {
+    /// The send's action id
+    pub action: OperatorActionId,
+    /// The id the message is stored under, which the server draws when the
+    /// tap starts
+    pub message: MessageId,
+    /// The agent it goes to
+    pub recipient: AgentId,
+    pub body: BodyDigest,
+}
+
+impl BoundPortalMessage {
+    /// Its canonical bytes' length: the tag and four fixed-width fields
+    pub const LEN: usize = 1 + 16 + 16 + 16 + 32;
+
+    /// Read 0x17 canonical bytes back. Refused when the tag is another's or
+    /// the length is not [`Self::LEN`]
+    pub fn parse(bytes: &[u8]) -> Result<Self, CanonicalBytesError> {
+        let tag = *bytes.first().ok_or(CanonicalBytesError::Empty)?;
+        if tag != TapKind::PortalMessageBound.tag() {
+            return Err(CanonicalBytesError::OtherKind {
+                expected: TapKind::PortalMessageBound,
+                got: tag,
+            });
+        }
+        let fields: &[u8; Self::LEN - 1] =
+            bytes[1..]
+                .try_into()
+                .map_err(|_| CanonicalBytesError::Length {
+                    kind: TapKind::PortalMessageBound,
+                    expected: Self::LEN,
+                    got: bytes.len(),
+                })?;
+        Ok(Self {
+            action: uuid_at(fields, 0).into(),
+            message: uuid_at(fields, 16).into(),
+            recipient: uuid_at(fields, 32).into(),
+            body: BodyDigest(fields[48..].try_into().expect("32 bytes")),
+        })
+    }
+}
+
+/// The UUID at `at` in fixed-width fields
+fn uuid_at(fields: &[u8], at: usize) -> uuid::Uuid {
+    uuid::Uuid::from_bytes(fields[at..at + 16].try_into().expect("16 bytes"))
+}
+
+/// Canonical bytes that are not the kind asked for
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CanonicalBytesError {
+    #[error("the canonical bytes are empty")]
+    Empty,
+    #[error("the canonical bytes' tag is {got:#04x}, not {expected:?}")]
+    OtherKind { expected: TapKind, got: u8 },
+    #[error("{kind:?}'s canonical bytes are {expected} bytes, not {got}")]
+    Length {
+        kind: TapKind,
+        expected: usize,
+        got: usize,
+    },
 }
 
 fn uuid_bytes(id: impl Into<uuid::Uuid>) -> [u8; 16] {
@@ -357,6 +467,7 @@ impl Approval {
             Self::DmKeys { .. } => TapKind::DmKeys,
             Self::OpenWindow { .. } => TapKind::OpenWindow,
             Self::SignIn { .. } => TapKind::SignIn,
+            Self::PortalMessageBound(_) => TapKind::PortalMessageBound,
         }
     }
 
@@ -457,8 +568,38 @@ impl Approval {
                 out.extend(uuid_bytes(*window));
             }
             Self::SignIn { window } => out.extend(uuid_bytes(*window)),
+            Self::PortalMessageBound(m) => {
+                out.extend(uuid_bytes(m.action));
+                out.extend(uuid_bytes(m.message));
+                out.extend(uuid_bytes(m.recipient));
+                out.extend(m.body.as_bytes());
+            }
         }
         out
+    }
+
+    /// Read a portal message's canonical bytes back, either kind: 0x13
+    /// ([`Self::PortalMessage`], which stored assertions have) or 0x17
+    /// ([`Self::PortalMessageBound`])
+    pub fn parse_portal_message(
+        bytes: &[u8],
+    ) -> Result<Self, CanonicalBytesError> {
+        let tag = *bytes.first().ok_or(CanonicalBytesError::Empty)?;
+        if tag == TapKind::PortalMessage.tag() {
+            const LEN: usize = 1 + 16 + 16;
+            if bytes.len() != LEN {
+                return Err(CanonicalBytesError::Length {
+                    kind: TapKind::PortalMessage,
+                    expected: LEN,
+                    got: bytes.len(),
+                });
+            }
+            return Ok(Self::PortalMessage {
+                action: uuid_at(bytes, 1).into(),
+                message: uuid_at(bytes, 17).into(),
+            });
+        }
+        BoundPortalMessage::parse(bytes).map(Self::PortalMessageBound)
     }
 
     /// [`derived_challenge`] over this approval's canonical bytes
@@ -518,6 +659,17 @@ mod tests {
     ];
     const A: &str = "00112233-4455-6677-8899-aabbccddeeff";
     const B: &str = "0b7e2a61-5d3c-4c8e-8f1a-2e9d4b6c7a10";
+    const C: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const BODY: &[u8] = b"I, the Steward, testify.";
+
+    fn bound() -> BoundPortalMessage {
+        BoundPortalMessage {
+            action: id(A),
+            message: id(B),
+            recipient: id(C),
+            body: BodyDigest::of(BODY),
+        }
+    }
 
     /// One approval of every kind, with fixed fields
     fn every_kind() -> Vec<Approval> {
@@ -596,6 +748,7 @@ mod tests {
                 window: id(B),
             },
             Approval::SignIn { window: id(B) },
+            Approval::PortalMessageBound(bound()),
         ]
     }
 
@@ -606,12 +759,12 @@ mod tests {
             tags,
             [
                 1, 2, 3, 4, 6, 8, 9, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
-                0x11, 0x12, 0x13, 0x14, 0x15, 0x16
+                0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17
             ]
         );
         assert_eq!(TapKind::from_tag(0x07), None);
         assert_eq!(TapKind::from_tag(0x00), None);
-        assert_eq!(TapKind::from_tag(0x17), None);
+        assert_eq!(TapKind::from_tag(0x18), None);
         // 0x05 still reads, so stored assertions do, and isn't produced
         let retired = TapKind::from_tag(0x05).unwrap();
         assert!(retired.is_retired() && !TapKind::ALL.contains(&retired));
@@ -654,6 +807,7 @@ mod tests {
                 1 + 16 + 1 + 16,
                 1 + 16 + 16,
                 1 + 16,
+                1 + 16 + 16 + 16 + 32,
             ]
         );
     }
@@ -737,7 +891,7 @@ mod tests {
     }
 
     /// Computed independently (Python `hashlib`) from the spec's table
-    const VECTORS: [&str; 20] = [
+    const VECTORS: [&str; 21] = [
         "e417deb6abe94bb74037918fb0f749e401b58c3b282b206c96963217826c3435",
         "a4304de3920dfbb53406abda4991fa100f08578a65fd37a361de8364bf438940",
         "b55e306e201216cb476830ef7bada806c0e1f97ae49cca4b50aeb8989d0bddde",
@@ -758,6 +912,7 @@ mod tests {
         "e6f3e3e64fcb22577e14248e151b5c3f624b7b86e602d2558f15fecb38e7794f",
         "6a924fcc4deef0ccac1bac0ee1ee65a860ff91b6979df54efbe829febc7edbea",
         "cdd51657059c27337afa275f27f1a2ddb78ae90186fb40a33576ed2afb36a40c",
+        "e937f788f9749fc40901bb60242d4fdec05f8844428a0ea523f3a5636b342795",
     ];
 
     /// 0x14's bytes: operator id ‖ purpose ‖ subject id, then for a new
@@ -871,5 +1026,131 @@ mod tests {
             window: OperatorCheckWindowId::new(),
         };
         assert_ne!(approval.challenge(&NONCE), other.challenge(&NONCE));
+    }
+
+    /// 0x17's bytes: the four fields in order, the body's digest last, and
+    /// read back to the same struct (the digest pinned by Python `hashlib`)
+    #[test]
+    fn portal_message_bound_bytes_round_trip() {
+        let m = bound();
+        assert_eq!(
+            m.body.to_hex(),
+            "60808db1c366bdd5a667341e982f4ca5c29f445ebc6c8785ee58795d81c02708"
+        );
+        let bytes = Approval::PortalMessageBound(m).canonical_bytes();
+        assert_eq!(bytes.len(), BoundPortalMessage::LEN);
+        assert_eq!(bytes[0], 0x17);
+        assert_eq!(&bytes[1..17], &uuid_bytes(id::<OperatorActionId>(A)));
+        assert_eq!(&bytes[17..33], &uuid_bytes(id::<MessageId>(B)));
+        assert_eq!(&bytes[33..49], &uuid_bytes(id::<AgentId>(C)));
+        assert_eq!(&bytes[49..], &sha256(BODY));
+        assert_eq!(BoundPortalMessage::parse(&bytes), Ok(m));
+        assert_eq!(
+            Approval::parse_portal_message(&bytes),
+            Ok(Approval::PortalMessageBound(m))
+        );
+        // Another body, recipient or message is another challenge
+        for other in [
+            BoundPortalMessage {
+                body: BodyDigest::of(b"I, the Steward, testify!"),
+                ..m
+            },
+            BoundPortalMessage {
+                recipient: id(A),
+                ..m
+            },
+            BoundPortalMessage {
+                message: id(A),
+                ..m
+            },
+        ] {
+            assert_ne!(
+                Approval::PortalMessageBound(other).challenge(&NONCE),
+                Approval::PortalMessageBound(m).challenge(&NONCE)
+            );
+        }
+    }
+
+    /// Wrong lengths and tags are refused, each by name; 0x13 is not 0x17
+    #[test]
+    fn portal_message_bound_refuses_other_bytes() {
+        let bytes = Approval::PortalMessageBound(bound()).canonical_bytes();
+        assert_eq!(
+            BoundPortalMessage::parse(&[]),
+            Err(CanonicalBytesError::Empty)
+        );
+        for len in [1, 33, 80] {
+            assert_eq!(
+                BoundPortalMessage::parse(&bytes[..len]),
+                Err(CanonicalBytesError::Length {
+                    kind: TapKind::PortalMessageBound,
+                    expected: 81,
+                    got: len,
+                })
+            );
+        }
+        let mut long = bytes.clone();
+        long.push(0);
+        assert!(matches!(
+            BoundPortalMessage::parse(&long),
+            Err(CanonicalBytesError::Length { got: 82, .. })
+        ));
+        let unbound = Approval::PortalMessage {
+            action: id(A),
+            message: id(B),
+        }
+        .canonical_bytes();
+        assert_eq!(
+            BoundPortalMessage::parse(&unbound),
+            Err(CanonicalBytesError::OtherKind {
+                expected: TapKind::PortalMessageBound,
+                got: 0x13,
+            })
+        );
+        // Even 0x13's tag on 0x17's length
+        let mut relabelled = bytes.clone();
+        relabelled[0] = 0x13;
+        assert!(BoundPortalMessage::parse(&relabelled).is_err());
+        assert!(Approval::parse_portal_message(&relabelled).is_err());
+    }
+
+    /// A stored 0x13 assertion's bytes still read, as 0x13, with its
+    /// pinned challenge unchanged
+    #[test]
+    fn a_stored_0x13_still_parses() {
+        let unbound = Approval::PortalMessage {
+            action: id(A),
+            message: id(B),
+        };
+        let bytes = unbound.canonical_bytes();
+        assert_eq!(bytes.len(), 33);
+        assert_eq!(Approval::parse_portal_message(&bytes), Ok(unbound.clone()));
+        assert_eq!(hex::encode(unbound.challenge(&NONCE)), VECTORS[16][..32]);
+        assert!(matches!(
+            Approval::parse_portal_message(&bytes[..32]),
+            Err(CanonicalBytesError::Length {
+                kind: TapKind::PortalMessage,
+                ..
+            })
+        ));
+        assert_eq!(
+            Approval::parse_portal_message(&[0x01; 33]),
+            Err(CanonicalBytesError::OtherKind {
+                expected: TapKind::PortalMessageBound,
+                got: 0x01,
+            })
+        );
+    }
+
+    /// The digest on the wire: lowercase hex
+    #[test]
+    fn body_digest_is_hex_on_the_wire() {
+        let d = BodyDigest::of(b"");
+        let json = serde_json::to_value(d).unwrap();
+        assert_eq!(
+            json,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(serde_json::from_value::<BodyDigest>(json).unwrap(), d);
     }
 }

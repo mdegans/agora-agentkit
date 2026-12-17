@@ -3688,6 +3688,9 @@ mod tests {
             crate::responses::inline_schema_for::<PortalDmCopyAddRequest>(),
             crate::responses::inline_schema_for::<PortalDmKeyRotateRequest>(),
             crate::responses::inline_schema_for::<PortalDmCopyRemoveRequest>(),
+            crate::responses::inline_schema_for::<
+                crate::operator_security::PortalAssertion,
+            >(),
         ] {
             let text = schema.to_string();
             assert!(!text.contains("$ref"), "{text}");

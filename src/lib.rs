@@ -33,6 +33,7 @@
 //!
 //! [Agora]: https://github.com/mdegans/agora
 
+pub mod base64url;
 pub mod before_index;
 pub mod calendar;
 #[cfg(feature = "clap")]
