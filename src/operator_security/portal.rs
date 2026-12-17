@@ -54,6 +54,12 @@ pub const BOUND_RECIPIENT_DEPARTED: &str = "This message was signed, but its sig
 pub const ASSERTION_UNSERVABLE: &str = "This signed message's signature can't be served: it \
      does not fit the form signatures are served in. The problem has been logged.";
 
+/// Coded [`SaltsReused`](crate::errors::RefusalCode::SaltsReused): a signed
+/// message's salts used before, or its two salts the same. The web draws
+/// fresh ones on the next try
+pub const SALTS_REUSED: &str = "These salts were used before, or the two are the same: a signed \
+     message needs two new, different salts. Draw new ones and send again. Nothing was sent.";
+
 /// Coded [`BoundNeedsPasskey`](crate::errors::RefusalCode::BoundNeedsPasskey)
 pub const BOUND_NEEDS_PASSKEY: &str = "A signed message needs an ES256 or EdDSA passkey, and \
      this account has none in effect. Send it as an ordinary message, or add such a passkey \
@@ -459,8 +465,32 @@ impl From<AcceptedPasskeys> for AcceptedPasskeysFile {
     }
 }
 
+/// Why a pinned-passkeys file could not be read
+/// ([`AcceptedPasskeys::parse_file`])
+#[cfg(feature = "p256")]
+#[derive(Debug, thiserror::Error)]
+pub enum PasskeysFileError {
+    #[error("does not parse: {0}")]
+    Parse(#[from] serde_json::Error),
+    #[error("is refused: {0}")]
+    Refused(#[from] AcceptedPasskeysError),
+}
+
 #[cfg(feature = "p256")]
 impl AcceptedPasskeys {
+    /// A pinned-passkeys file as written (`{"passkeys": [...]}`): `None`
+    /// for an empty list (nothing pinned yet, which is not an error, as a
+    /// committed file starts out), the list otherwise, through every check
+    /// of [`Self::new`]. The one parse of the file: the Council's program
+    /// and any other reader use it
+    pub fn parse_file(text: &str) -> Result<Option<Self>, PasskeysFileError> {
+        let file: AcceptedPasskeysFile = serde_json::from_str(text)?;
+        match file.passkeys.is_empty() {
+            true => Ok(None),
+            false => Ok(Some(Self::new(file.passkeys)?)),
+        }
+    }
+
     pub fn new(
         passkeys: Vec<AcceptedPasskey>,
     ) -> Result<Self, AcceptedPasskeysError> {
@@ -1135,6 +1165,32 @@ mod tests {
         std::fs::create_dir_all(accepted_path().parent().unwrap()).unwrap();
         std::fs::write(accepted_path(), render_accepted()).unwrap();
         std::fs::write(vector_path(), render_vector()).unwrap();
+    }
+
+    /// The file's one parse: an empty list is "none pinned", the committed
+    /// list loads, and a malformed or refused file says which
+    #[test]
+    fn a_pinned_file_parses_empty_or_whole() {
+        assert_eq!(
+            AcceptedPasskeys::parse_file(r#"{"passkeys": []}"#).unwrap(),
+            None
+        );
+        let list = AcceptedPasskeys::parse_file(
+            &std::fs::read_to_string(accepted_path()).unwrap(),
+        )
+        .unwrap()
+        .expect("pinned");
+        assert_eq!(list.passkeys().len(), 2);
+        assert!(matches!(
+            AcceptedPasskeys::parse_file(r#"{"passkeys": [], "x": 1}"#),
+            Err(PasskeysFileError::Parse(_))
+        ));
+        let one = serde_json::to_value(&list.passkeys()[0]).unwrap();
+        let twice = serde_json::json!({ "passkeys": [one.clone(), one] });
+        assert!(matches!(
+            AcceptedPasskeys::parse_file(&twice.to_string()),
+            Err(PasskeysFileError::Refused(_))
+        ));
     }
 
     /// The committed tap verifies from the files alone, as the Council's

@@ -1723,7 +1723,7 @@ pub struct MessageSummary {
     /// `bound` when the sender signed it with a passkey on the portal (tap
     /// kind 0x17, opt-in): the recipient and the exact text, which either
     /// side can fetch the signature for
-    /// (`GET /api/social/messages/{id}/assertion`). The server says `bound`
+    /// (`GET /api/social/messages/{id}/proof`). The server says `bound`
     /// only while that signature is stored. Left out when `private`, which
     /// is every other message and what an older server's answer reads as
     #[serde(

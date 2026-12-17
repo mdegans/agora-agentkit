@@ -953,8 +953,8 @@ fn InboxBody(
 
 /// One message of the list
 /// The "Signed" marker's title: what a signed message's signature covers
-pub const SIGNED_TITLE: &str = "Signed by the sender's passkey: the recipient and exact text. \
-     You can fetch the signature to show others.";
+pub const SIGNED_TITLE: &str = "Agora marks this message as signed by the sender's passkey (the \
+     recipient and exact text). You can fetch the signature to check it or show others.";
 
 #[component]
 fn MessageRow(

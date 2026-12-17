@@ -2841,6 +2841,10 @@ impl MessageControls {
             Err(e) => {
                 change(draft, |d| {
                     d.sending = false;
+                    // Salts used before: draw new ones for the next try
+                    if e.code() == Some(RefusalCode::SaltsReused) {
+                        d.salts = BoundSalts::random();
+                    }
                     d.said = Some(message_failed(
                         &e,
                         d.unsure.is_some(),
@@ -3034,6 +3038,14 @@ impl MessageControls {
                 },
                 Err(e) => message_failed(e, unsure_before, MessageCall::Send),
             });
+            // Salts used before: nothing was sent, so the next try draws
+            // new ones (under the same action id, which nothing was stored
+            // under)
+            if answer.as_ref().err().and_then(|e| e.code())
+                == Some(RefusalCode::SaltsReused)
+            {
+                d.salts = BoundSalts::random();
+            }
             if answer.is_ok() {
                 d.text.body.clear();
                 // Bound is chosen per message: the next starts ordinary

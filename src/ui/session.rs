@@ -324,6 +324,7 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
         | RefusalCode::BoundRecipientDeparted
         | RefusalCode::AssertionUnservable
         | RefusalCode::BoundNeedsPasskey
+        | RefusalCode::SaltsReused
         | RefusalCode::Unknown => None,
     }
 }

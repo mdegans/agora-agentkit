@@ -1929,3 +1929,32 @@ async fn a_signed_messages_salts_go_with_its_action_id() {
     assert_ne!(next.salts, Some(first));
     assert!(next.salts.is_some());
 }
+
+/// Salts the server says were used before: nothing sent, and the next try
+/// goes with new ones
+#[tokio::test]
+async fn reused_salts_are_drawn_again() {
+    use crate::operator_security::SALTS_REUSED;
+    let portal = with(vec![], ada());
+    portal.0.borrow_mut().tap_answers.push_back(
+        Err(ApiError::refused(
+            409,
+            ErrorResponse::coded(RefusalCode::SaltsReused, SALTS_REUSED).into(),
+        ))
+        .into(),
+    );
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "on the record").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await;
+    assert!(portal.0.borrow().messages.is_empty());
+    let _ = html;
+    h.act(|| controls::message(MessageTo::New).send());
+    h.settle().await;
+    let fake = portal.0.borrow();
+    assert_eq!(fake.taps.len(), 2);
+    assert!(fake.taps[0].salts.is_some() && fake.taps[1].salts.is_some());
+    assert_ne!(fake.taps[0].salts, fake.taps[1].salts, "drawn again");
+    assert_eq!(fake.taps[0].action_id, fake.taps[1].action_id);
+}

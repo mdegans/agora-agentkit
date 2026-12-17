@@ -793,13 +793,18 @@ impl Approval {
 /// 16 bytes because webauthn_rp's challenge is a `u128` (the spec's
 /// *Challenge size*), in the Agora fork's `Challenge::derived` too.
 ///
-/// What 16 bytes bound, for every kind (0x17 included): with an honest
-/// server drawing the nonce, other canonical bytes under the same challenge
-/// are a second preimage of the truncated hash, about 2^128 work. A
-/// collision, two canonical byte strings under one challenge for a nonce
-/// the attacker chooses, is about 2^64; that matters only if a challenge is
-/// ever computed by a client from a nonce it picks, which nothing does
-/// today
+/// What 16 bytes bound. With an honest server drawing the nonce, other
+/// canonical bytes under the same challenge are a second preimage of the
+/// truncated hash, about 2^128 work. A collision, two canonical byte
+/// strings under one challenge, is about 2^64, and for a signed message
+/// (0x17) it is the attack that counts: a server compromised at the tap
+/// sees the client's salts, then picks the nonce and the message id, so it
+/// can search for other bytes (other words, another recipient) whose
+/// challenge collides with the bytes the client rebuilds and checks
+/// (`PortalMessageTap::check`). The client's check therefore holds only
+/// against an attacker below about 2^64 hash computations. The fix is a
+/// longer challenge, which agora-server's `webauthn_rp` fork types as 16
+/// bytes: future work, not done
 pub fn derived_challenge(nonce: &[u8; 16], canonical_bytes: &[u8]) -> [u8; 16] {
     let mut hash = Sha256::new();
     hash.update(CONTEXT);

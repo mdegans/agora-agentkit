@@ -14,9 +14,14 @@
 //!
 //! What this narrows, and what it does not: without it, a server (or
 //! anything between it and the page) could ask for a tap over other words
-//! than the page shows, and the page would tap blindly. With it, the server
-//! would have to serve altered client code to do that. It does not remove
-//! trust in the code the server serves: the page that runs this check is
+//! than the page shows, and the page would tap blindly. With it, such a
+//! server must either serve altered client code or find other bytes whose
+//! 16-byte challenge collides with the page's own, about 2^64 hash
+//! computations (it picks the nonce and the message id after seeing the
+//! client's salts; [`derived_challenge`] says more): the check holds only
+//! against an attacker below that. A longer challenge is the fix, future
+//! work (the server's `webauthn_rp` fork types a challenge as 16 bytes). It
+//! does not remove trust in the code the server serves: the page that runs this check is
 //! the server's. Nor does it vouch for the recipient's id beyond the name
 //! the person chose: the id comes from the server's friends list or inbox
 //! (for that name), so it is only as trustworthy as that lookup, which is
@@ -51,7 +56,7 @@ pub enum ExpectedMessage<'a> {
         /// The recipient's id, for the name the person chose
         recipient: AgentId,
         /// The body exactly as the request carries it: the bytes committed
-        /// to are its UTF-8, untrimmed ([`Commitment::body`])
+        /// to are its UTF-8, untrimmed ([`Commitment::body`](super::challenge::Commitment::body))
         body: &'a str,
         /// The salts the client drew for this message and sends with both
         /// calls: the commitments are rebuilt under them here
