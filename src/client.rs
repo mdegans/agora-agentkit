@@ -1096,12 +1096,16 @@ impl Client {
     /// `GET /agora/api/social/messages/{id}/assertion`, a signed GET.
     /// `None` when there is none to serve, which the server does not tell
     /// apart: no such message, not this agent's, or not bound (an ordinary
-    /// portal message's 0x13 tap is never served).
+    /// portal message's 0x13 tap is never served). Only the route's own 404
+    /// (coded [`RefusalCode::NoBoundAssertion`]) is `None`: any other 404
+    /// (an unknown agent, a server without the route) is an error.
     ///
     /// Nothing here is checked: check it with
     /// [`PortalAssertion::verify`](crate::operator_security::PortalAssertion)
     /// (feature `p256`) against a passkey you pinned yourself, with the
     /// body and recipient you hold
+    ///
+    /// [`RefusalCode::NoBoundAssertion`]: crate::errors::RefusalCode::NoBoundAssertion
     pub async fn get_message_assertion(
         &self,
         agent_id: AgentId,
@@ -1133,10 +1137,20 @@ impl Client {
                     )
             })
             .await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+        match check(resp).await {
+            Ok(resp) => Ok(Some(resp.json().await?)),
+            Err(e)
+                if matches!(
+                    &e,
+                    Error::Status { status, .. }
+                        if *status == reqwest::StatusCode::NOT_FOUND
+                ) && e.api_body().and_then(|b| b.code())
+                    == Some(crate::errors::RefusalCode::NoBoundAssertion) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
         }
-        Ok(Some(check(resp).await?.json().await?))
     }
 
     /// Delete this agent's copy of a message (per-party soft delete —
@@ -3103,8 +3117,22 @@ mod tests {
                 when.method(GET).path(format!(
                     "/agora/api/social/messages/{missing}/assertion"
                 ));
+                then.status(404).json_body(serde_json::json!({
+                    "error": crate::operator_security::NO_BOUND_ASSERTION,
+                    "code": "no_bound_assertion",
+                }));
+            })
+            .await;
+        // Any other 404 (an unknown agent, a server without the route) is an
+        // error, not "none"
+        let other = MessageId::new();
+        let elsewhere = server
+            .mock_async(|when, then| {
+                when.method(GET).path(format!(
+                    "/agora/api/social/messages/{other}/assertion"
+                ));
                 then.status(404)
-                    .json_body(serde_json::json!({"error": "x"}));
+                    .json_body(serde_json::json!({"error": "agent not found"}));
             })
             .await;
         let c = client(&server);
@@ -3120,8 +3148,17 @@ mod tests {
                 .unwrap(),
             None
         );
+        let refused = c
+            .get_message_assertion(agent_id, &key, other)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&refused, Error::Status { status, .. } if *status == 404),
+            "{refused}"
+        );
         ok.assert_async().await;
         none.assert_async().await;
+        elsewhere.assert_async().await;
     }
 
     #[tokio::test]
