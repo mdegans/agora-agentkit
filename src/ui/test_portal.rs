@@ -474,6 +474,7 @@ impl Portal for FakePortal {
             fake.tap_answers.pop_front().unwrap_or_else(|| {
                 Ok(PortalMessageTap {
                     tap: Some(tap_options()),
+                    approves: None,
                 })
             }),
         )

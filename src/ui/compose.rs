@@ -2690,11 +2690,13 @@ impl MessageControls {
             }
             // No tap needed: a send already made under this id (answered as
             // it was), or a server that grants a window
-            Ok(PortalMessageTap { tap: None }) => {
+            Ok(PortalMessageTap { tap: None, .. }) => {
                 let request = message_request(action, &to, &body, None);
                 self.deliver(draft, signed_in, sent, request);
             }
-            Ok(PortalMessageTap { tap: Some(options) }) => {
+            Ok(PortalMessageTap {
+                tap: Some(options), ..
+            }) => {
                 self.drafts.withdraw_taps(self.to);
                 change(draft, |d| {
                     d.sending = false;
@@ -2853,6 +2855,8 @@ fn message_request(
             agent: MessageRecipient::Agent(to.clone()),
             body: body.to_owned(),
         },
+        // The web offers no bound message yet: every send is private
+        binding: crate::operator::MessageBinding::Private,
         assertion,
     }
 }

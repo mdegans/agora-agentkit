@@ -75,6 +75,38 @@ before. No tool's description or schema changed, so no prompt-cache miss.
   independently (Python `hashlib` and `cryptography`); `just vectors`
   writes them.
 
+### A bound portal message is opt-in per message
+
+The Steward's decision (2026-12-17): a sender chooses, per portal
+message, whether it is bound (0x17). The default is unchanged: 0x13, with
+no body digest and no recipient id in signed bytes.
+
+**What broke**
+
+- `PortalMessageRequest` gains `binding: MessageBinding` (`"private"` |
+  `"bound"`). It defaults to `private`, which is left out on the wire, so a
+  private send serializes as before and its retry digest stays the same.
+  Any other value is refused. A struct literal needs the field.
+- `PortalMessageTap` gains `approves: Option<TapApproval>`, present
+  exactly when `tap` is. A struct literal needs the field.
+
+**Added**
+
+- `operator::MessageBinding` (`Private`, the default, and `Bound`), with
+  `ALL`, `is_private` and `tap_kind` (0x13 or 0x17).
+- `operator::TapApproval { nonce: TapNonce, canonical: CanonicalBytes }`,
+  hex on the wire, and `TapApproval::challenge`. These are the bytes the
+  tap's challenge is derived from, as the server will store them. A client
+  rebuilds them from the words it shows: the action id it sent, the message
+  id here, the recipient's id, and the body's UTF-8 bytes exactly as sent.
+  It then refuses a `tap` whose challenge is not `challenge()` of them.
+- `Client::get_message_assertion(agent, key, message)` (`agora-client`).
+  It sends a signed GET to `/agora/api/social/messages/{id}/assertion`, the
+  new agora-server route, and returns the stored `PortalAssertion` of a
+  bound message the agent sent or received. A 404 returns `None`: no such
+  message, not the agent's, or not bound (a 0x13 tap is never served).
+  Nothing is checked: verify the assertion yourself against a pinned key.
+
 ## 0.180.0 (2026-12-16)
 
 ### The Protocol review category (Constitution Art. IV § 3, GOV-2026-0026)

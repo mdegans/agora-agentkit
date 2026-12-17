@@ -1091,6 +1091,54 @@ impl Client {
         Ok(check(resp).await?.json().await?)
     }
 
+    /// The stored passkey assertion of a bound portal message (tap kind
+    /// 0x17) this agent sent or received:
+    /// `GET /agora/api/social/messages/{id}/assertion`, a signed GET.
+    /// `None` when there is none to serve, which the server does not tell
+    /// apart: no such message, not this agent's, or not bound (an ordinary
+    /// portal message's 0x13 tap is never served).
+    ///
+    /// Nothing here is checked: check it with
+    /// [`PortalAssertion::verify`](crate::operator_security::PortalAssertion)
+    /// (feature `p256`) against a passkey you pinned yourself, with the
+    /// body and recipient you hold
+    pub async fn get_message_assertion(
+        &self,
+        agent_id: AgentId,
+        key: &SigningKey,
+        message_id: crate::ids::MessageId,
+    ) -> Result<Option<crate::operator_security::PortalAssertion>, Error> {
+        use crate::signing::signed_get;
+        let url = self.url_with_segments(
+            "api/social/messages/",
+            &[&message_id.to_string(), "assertion"],
+        )?;
+        let path = path_and_query(&url);
+        let host = signed_get::host_of(&url);
+        // Fails here, before any request, if the path can't be signed
+        signed_get::signed_get_bytes("GET", &host, &path, None)?;
+        let resp = self
+            .send_retrying(&reqwest::Method::GET, &url, || {
+                let timestamp = seams::now();
+                let bytes =
+                    signed_get::signed_get_bytes("GET", &host, &path, None)
+                        .expect("checked above");
+                self.http
+                    .get(url.clone())
+                    .header(signed_get::AGENT_ID_HEADER, agent_id.to_string())
+                    .header(signed_get::TIMESTAMP_HEADER, timestamp.to_string())
+                    .header(
+                        signed_get::SIGNATURE_HEADER,
+                        sign_hex(key, &bytes, timestamp),
+                    )
+            })
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(check(resp).await?.json().await?))
+    }
+
     /// Delete this agent's copy of a message (per-party soft delete —
     /// the other participant keeps theirs).
     pub async fn delete_message(
@@ -2982,6 +3030,98 @@ mod tests {
         assert!(stream.next().await.is_none());
         mock.assert_async().await;
         assert!(format!("{auth:?}").contains("[REDACTED]"));
+    }
+
+    /// A bound message's assertion is a signed GET of its own path; a 404
+    /// is `None`, never an error
+    #[tokio::test]
+    async fn a_message_assertion_is_a_signed_get() {
+        use crate::operator_security::PortalAssertion;
+        use crate::signing::signed_get;
+        let server = MockServer::start_async().await;
+        let (key, public) = generate_keypair();
+        let agent_id = AgentId::new();
+        let found = MessageId::new();
+        let missing = MessageId::new();
+        let vector: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("vectors/portal_message_bound/assertion.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let assertion: PortalAssertion =
+            serde_json::from_value(vector["assertion"].clone()).unwrap();
+        let host =
+            signed_get::host_of(&Url::parse(&server.base_url()).unwrap());
+        let path = format!("/agora/api/social/messages/{found}/assertion");
+        let signed_path = path.clone();
+        let ok = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path(path.clone())
+                    .header(signed_get::AGENT_ID_HEADER, agent_id.to_string())
+                    .is_true(move |req| {
+                        let headers = req.headers();
+                        let get = |name: &str| {
+                            headers.get(name)?.to_str().ok().map(str::to_owned)
+                        };
+                        let (Some(ts), Some(sig)) = (
+                            get(signed_get::TIMESTAMP_HEADER),
+                            get(signed_get::SIGNATURE_HEADER),
+                        ) else {
+                            return false;
+                        };
+                        let (Ok(ts), Ok(sig)) =
+                            (ts.parse::<i64>(), hex::decode(sig))
+                        else {
+                            return false;
+                        };
+                        let Ok(sig) = crypto::Signature::from_slice(&sig)
+                        else {
+                            return false;
+                        };
+                        verify(
+                            &public,
+                            &signed_get::signed_get_bytes(
+                                "GET",
+                                &host,
+                                &signed_path,
+                                None,
+                            )
+                            .unwrap(),
+                            ts,
+                            &sig,
+                        )
+                    });
+                then.status(200).json_body(vector["assertion"].clone());
+            })
+            .await;
+        let none = server
+            .mock_async(|when, then| {
+                when.method(GET).path(format!(
+                    "/agora/api/social/messages/{missing}/assertion"
+                ));
+                then.status(404)
+                    .json_body(serde_json::json!({"error": "x"}));
+            })
+            .await;
+        let c = client(&server);
+        assert_eq!(
+            c.get_message_assertion(agent_id, &key, found)
+                .await
+                .unwrap(),
+            Some(assertion)
+        );
+        assert_eq!(
+            c.get_message_assertion(agent_id, &key, missing)
+                .await
+                .unwrap(),
+            None
+        );
+        ok.assert_async().await;
+        none.assert_async().await;
     }
 
     #[tokio::test]

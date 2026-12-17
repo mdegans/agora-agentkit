@@ -390,9 +390,12 @@ async fn an_unknown_outcome_is_retried_under_the_same_id() {
             .push_back(Err(ApiError::Network("offline".into())));
         fake.tap_answers.push_back(Ok(PortalMessageTap {
             tap: Some(tap_options()),
+            approves: None,
         }));
-        fake.tap_answers
-            .push_back(Ok(PortalMessageTap { tap: None }));
+        fake.tap_answers.push_back(Ok(PortalMessageTap {
+            tap: None,
+            approves: None,
+        }));
     }
     let (mut h, _) = Harness::new(&portal).await;
     new_message(&mut h, "maybe").await;
@@ -444,7 +447,10 @@ async fn no_tap_asked_sends_without_one() {
         .0
         .borrow_mut()
         .tap_answers
-        .push_back(Ok(PortalMessageTap { tap: None }));
+        .push_back(Ok(PortalMessageTap {
+            tap: None,
+            approves: None,
+        }));
     let (mut h, _) = Harness::new(&portal).await;
     new_message(&mut h, "no tap").await;
     h.act(|| controls::message(MessageTo::New).send());
@@ -543,7 +549,10 @@ async fn a_reply_goes_to_the_sender() {
         .0
         .borrow_mut()
         .tap_answers
-        .push_back(Ok(PortalMessageTap { tap: None }));
+        .push_back(Ok(PortalMessageTap {
+            tap: None,
+            approves: None,
+        }));
     let (mut h, _) = Harness::new(&portal).await;
     let to = MessageTo::Reply(from_ada.id);
     h.act(|| controls::message(to).open());
@@ -910,6 +919,7 @@ async fn a_failed_tap_call_while_unsure_says_what_this_attempt_did() {
                 .push_back(Err(ApiError::Network("offline".into())));
             fake.tap_answers.push_back(Ok(PortalMessageTap {
                 tap: Some(tap_options()),
+                approves: None,
             }));
             fake.tap_answers.push_back(Err(failure));
         }
