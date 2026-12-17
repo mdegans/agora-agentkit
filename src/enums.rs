@@ -2991,3 +2991,58 @@ mod tests {
         assert!(consts.contains(&"semantic"), "{value}");
     }
 }
+
+/// What a portal message's tap signs (Steward, 2026-12-17: opt-in per
+/// message, off by default)
+///
+/// - `private`: kind 0x13 (`Approval::PortalMessage`), the action id and
+///   the message id only. No body digest and no recipient id in signed
+///   bytes, so an assertion confirms no guessed body and a purge leaves no
+///   departed agent's id in it (agora `docs/design-operator-api.md`, *Never
+///   a body hash*). For an ordinary message.
+/// - `bound`: kind 0x17 ([`BoundPortalMessage`]), the action id, the
+///   message id, the recipient's id and the SHA-256 of the body, so anyone
+///   holding the assertion, the body and the passkey's public key can check
+///   offline what was said and to whom
+///   ([`PortalAssertion::verify`]). For words meant to be checked by
+///   others (testimony to the Council). It gives up both of `private`'s
+///   protections.
+///
+/// [`BoundPortalMessage`]: crate::operator_security::challenge::BoundPortalMessage
+/// [`PortalAssertion::verify`]: crate::operator_security::PortalAssertion
+///
+/// Its Postgres twin is `message_binding_enum` (agora's `messages.binding`,
+/// migration 166), in agora's enum parity test.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[cfg_attr(
+    feature = "sqlx",
+    derive(sqlx::Type),
+    sqlx(type_name = "message_binding_enum", rename_all = "snake_case")
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageBinding {
+    #[default]
+    Private,
+    Bound,
+}
+
+impl MessageBinding {
+    pub const ALL: [Self; 2] = [Self::Private, Self::Bound];
+
+    pub fn is_private(&self) -> bool {
+        matches!(self, Self::Private)
+    }
+
+    /// The tap kind a message of this binding is approved with
+    pub fn tap_kind(self) -> crate::operator_security::challenge::TapKind {
+        use crate::operator_security::challenge::TapKind;
+        match self {
+            Self::Private => TapKind::PortalMessage,
+            Self::Bound => TapKind::PortalMessageBound,
+        }
+    }
+}

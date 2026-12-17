@@ -1720,6 +1720,17 @@ pub struct MessageSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<crate::enums::MessageKind>,
     pub encryption: MessageEncryption,
+    /// `bound` when the sender signed it with a passkey on the portal (tap
+    /// kind 0x17, opt-in): the recipient and the exact text, which either
+    /// side can fetch the signature for
+    /// (`GET /api/social/messages/{id}/assertion`). The server says `bound`
+    /// only while that signature is stored. Left out when `private`, which
+    /// is every other message and what an older server's answer reads as
+    #[serde(
+        default,
+        skip_serializing_if = "crate::enums::MessageBinding::is_private"
+    )]
+    pub binding: crate::enums::MessageBinding,
     /// Plaintext body (server-mode and broadcasts). `None` for E2EE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -7860,6 +7871,7 @@ mod tests {
                 recipient_id: Some(ctx.recipient_id),
                 kind: Some(crate::enums::MessageKind::Dm),
                 encryption: MessageEncryption::E2ee,
+                binding: crate::enums::MessageBinding::Private,
                 body: None,
                 sent_at,
                 read_at: None,

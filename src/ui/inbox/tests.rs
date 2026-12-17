@@ -393,6 +393,7 @@ async fn an_unknown_outcome_is_retried_under_the_same_id() {
             Ok(PortalMessageTap {
                 tap: None,
                 approves: None,
+                sent: Some(crate::ids::MessageId::new()),
             })
             .into(),
         );
@@ -447,6 +448,7 @@ async fn no_tap_asked_sends_without_one() {
         Ok(PortalMessageTap {
             tap: None,
             approves: None,
+            sent: None,
         })
         .into(),
     );
@@ -552,6 +554,7 @@ async fn a_reply_goes_to_the_sender() {
         Ok(PortalMessageTap {
             tap: None,
             approves: None,
+            sent: None,
         })
         .into(),
     );
@@ -1789,4 +1792,82 @@ async fn an_unusable_address_never_asks_to_confirm() {
     assert!(html.contains("public address"), "{html}");
     assert!(!html.to_lowercase().contains("confirm"), "{html}");
     assert!(html.contains("Your drafts stay in this tab"), "{html}");
+}
+
+/// A signed message is always tapped: an answer with no tap that is not a
+/// replay (no `sent`) is refused before anything is sent, in the page's
+/// words; a private message's may go without one (a check window), and a
+/// signed message's replay (with `sent`) goes as the server replays it
+#[tokio::test]
+async fn a_signed_message_never_goes_untapped() {
+    use crate::operator::MessageBinding;
+    use crate::operator_security::TapMismatch;
+    let untapped = || PortalMessageTap {
+        tap: None,
+        approves: None,
+        sent: None,
+    };
+    let portal = with(vec![], ada());
+    portal
+        .0
+        .borrow_mut()
+        .tap_answers
+        .push_back(Ok(untapped()).into());
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "on the record").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await.replace("&#39;", "'");
+    let words = crate::ui::compose::tap_mismatch_words(
+        TapMismatch::BoundUntapped.for_a_person(MessageBinding::Bound),
+    );
+    assert!(html.contains(&words), "{words}: {html}");
+    {
+        let fake = portal.0.borrow();
+        assert!(fake.prompts.is_empty() && fake.messages.is_empty());
+    }
+
+    // A replay of a signed send already made goes as it was
+    let portal = with(vec![], ada());
+    portal.0.borrow_mut().tap_answers.push_back(
+        Ok(PortalMessageTap {
+            sent: Some(crate::ids::MessageId::new()),
+            ..untapped()
+        })
+        .into(),
+    );
+    let (mut h, _) = Harness::new(&portal).await;
+    new_message(&mut h, "on the record").await;
+    h.act(|| controls::message(MessageTo::New).bind(true));
+    h.act(|| controls::message(MessageTo::New).send());
+    let html = h.settle().await;
+    assert!(html.contains("Sent to ada."), "{html}");
+    assert_eq!(portal.0.borrow().messages.len(), 1);
+}
+
+/// A message its sender signed carries a "Signed" marker, with what the
+/// signature covers as its title; an ordinary one carries none
+#[tokio::test]
+async fn a_signed_message_is_marked() {
+    let signed = crate::responses::MessageSummary {
+        binding: crate::enums::MessageBinding::Bound,
+        ..fixtures::message(1, "ada", "on the record", true)
+    };
+    let plain = fixtures::message(2, "bea", "between us", true);
+    let portal = with(vec![signed.clone(), plain.clone()], ada());
+    let (_, html) = Harness::new(&portal).await;
+    assert_eq!(html.matches("ui-badge-signed").count(), 1, "{html}");
+    let item = |id: crate::ids::MessageId| {
+        let start = html.find(&format!("id=\"message-{id}\"")).unwrap();
+        let end = html[start..].find("</li>").unwrap() + start;
+        &html[start..end]
+    };
+    let marked = item(signed.id);
+    assert!(marked.contains("ui-badge-signed"), "{marked}");
+    assert!(
+        marked
+            .contains(&format!("title=\"{}\"", crate::ui::inbox::SIGNED_TITLE)),
+        "{marked}"
+    );
+    assert!(!item(plain.id).contains("ui-badge-signed"));
 }

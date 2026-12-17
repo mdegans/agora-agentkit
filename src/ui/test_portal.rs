@@ -241,6 +241,7 @@ pub fn honest_tap(
             nonce: TAP_NONCE.into(),
             canonical: canonical.try_into().expect("canonical bytes"),
         }),
+        sent: None,
     }
 }
 

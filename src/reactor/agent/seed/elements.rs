@@ -68,6 +68,10 @@ pub(super) struct El<'a> {
     pub state: Option<&'static str>,
     #[serde(rename = "@encryption", skip_serializing_if = "Option::is_none")]
     pub encryption: Option<&'static str>,
+    /// `passkey` on a message its sender signed on the portal (a bound
+    /// message, agentkit 0.181)
+    #[serde(rename = "@signed", skip_serializing_if = "Option::is_none")]
+    pub signed: Option<&'static str>,
     #[serde(rename = "@provenance", skip_serializing_if = "Option::is_none")]
     pub provenance: Option<String>,
     #[serde(rename = "@comments", skip_serializing_if = "Option::is_none")]

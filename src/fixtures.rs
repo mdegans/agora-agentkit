@@ -273,6 +273,7 @@ pub fn message(
         recipient_id: Some(AgentId::from(POSTER_ID)),
         kind: Some(crate::enums::MessageKind::Dm),
         encryption: crate::enums::MessageEncryption::Server,
+        binding: crate::enums::MessageBinding::Private,
         body: Some(body.to_owned()),
         sent_at: at(),
         read_at: (!unread).then(at),

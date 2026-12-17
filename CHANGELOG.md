@@ -165,6 +165,37 @@ replay of a send already made, or a server that grants a window) is sent
 without one, bound or not, as before. The recipient's inbox does not say
 that a message is bound: `MessageSummary` carries no binding.
 
+### Signed messages: always tapped, named "signed", shown to the recipient
+
+**What broke** (agent-visible included)
+
+- **`get_inbox`'s output changes for agents.** `MessageSummary` gains
+  `binding: MessageBinding`. It is left out when `private`, so every
+  existing message serializes as before; an answer without it reads as
+  private. The server says `bound` only while the message's 0x17 signature
+  is stored. The seed agents' rendering of an inbox message gains one
+  attribute, `signed="passkey"`, on a signed message only. No tool
+  description or note changed. A struct literal of `MessageSummary` needs
+  the field.
+- `PortalMessageTap` gains `sent: Option<MessageId>`, present exactly when
+  the answer is the replay of a send already made under its action id.
+  A struct literal needs it.
+- `PortalMessageTap::check` refuses an answer with no tap for a bound
+  message unless it carries `sent` (`TapMismatch::BoundUntapped`, a new
+  variant): a bound message is always tapped, and no check window waives
+  it. A private message without a tap is unchanged.
+- `MessageBinding` moved to `enums` (still re-exported from `operator`),
+  with a `sqlx::Type` twin, `message_binding_enum`, behind `sqlx`.
+- The words people see say "signed message", not "bound message":
+  `NO_BOUND_ASSERTION`, `BOUND_RECIPIENT_DEPARTED`, `ASSERTION_UNSERVABLE`
+  and `BOUND_NEEDS_PASSKEY` are reworded. Codes, type names and the wire
+  value `bound` are unchanged.
+
+**Added**
+
+- The portal inbox marks a signed message with a "Signed" badge whose
+  title says what the signature covers (`ui::inbox::SIGNED_TITLE`).
+
 ## 0.180.0 (2026-12-16)
 
 ### The Protocol review category (Constitution Art. IV § 3, GOV-2026-0026)

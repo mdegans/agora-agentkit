@@ -89,6 +89,10 @@ pub enum TapMismatch {
     /// A tap was asked for with no [`TapApproval`] beside it
     #[error("the tap was asked for without the bytes it approves")]
     NoApproval,
+    /// A bound message's answer with no tap that is not the replay of a
+    /// send already made (no `sent`): a bound message is always tapped
+    #[error("a bound message's answer asked for no tap and is no replay")]
+    BoundUntapped,
     /// The canonical bytes are not the kind the binding asks for (a bound
     /// message's tap for a private one, or the other way), or not its
     /// length
@@ -123,6 +127,9 @@ impl TapMismatch {
     pub fn for_a_person(&self, expected: MessageBinding) -> &'static str {
         match self {
             Self::NoApproval => "didn't say what the tap would approve",
+            Self::BoundUntapped => {
+                "didn't ask for your passkey to sign a message you chose to sign"
+            }
             Self::Canonical(CanonicalBytesError::OtherKind { .. }) => {
                 match expected {
                     MessageBinding::Private => {
@@ -261,7 +268,9 @@ fn options_challenge(options: &serde_json::Value) -> Option<[u8; 16]> {
 impl PortalMessageTap {
     /// The first call's answer, checked against what the person wrote and
     /// chose before the authenticator is asked: `Ok(None)` when no tap is
-    /// asked for; `Ok(Some(_))` when the tap's challenge is derived from the
+    /// asked for (for a bound message, only the replay of a send already
+    /// made, [`PortalMessageTap::sent`]: otherwise
+    /// [`TapMismatch::BoundUntapped`]); `Ok(Some(_))` when the tap's challenge is derived from the
     /// client's own canonical bytes ([`TapApproval::check_message`]) and the
     /// server's nonce. Any other answer is a [`TapMismatch`], and the tap
     /// must not be asked for
@@ -270,6 +279,12 @@ impl PortalMessageTap {
         expected: &ExpectedTap<'_>,
     ) -> Result<Option<ApprovedMessage>, TapMismatch> {
         let Some(options) = &self.tap else {
+            // A bound message is always tapped: no tap is only a replay
+            if expected.message.binding() == MessageBinding::Bound
+                && self.sent.is_none()
+            {
+                return Err(TapMismatch::BoundUntapped);
+            }
             return Ok(None);
         };
         let approves = self.approves.as_ref().ok_or(TapMismatch::NoApproval)?;
@@ -338,6 +353,7 @@ mod tests {
                 nonce: NONCE.into(),
                 canonical: canonical.try_into().unwrap(),
             }),
+            sent: None,
         }
     }
 
@@ -465,8 +481,18 @@ mod tests {
         let none = PortalMessageTap {
             tap: None,
             approves: None,
+            sent: None,
         };
-        assert_eq!(none.check(&bound(BODY)), Ok(None));
+        // A private message's tap a check window waived
+        assert_eq!(none.check(&private()), Ok(None));
+        // A bound message is always tapped: no tap is only a replay
+        assert_eq!(none.check(&bound(BODY)), Err(TapMismatch::BoundUntapped));
+        let replay = PortalMessageTap {
+            sent: Some(message()),
+            ..none
+        };
+        assert_eq!(replay.check(&bound(BODY)), Ok(None));
+        assert_eq!(replay.check(&private()), Ok(None));
     }
 
     /// The bytes are honest, the challenge isn't theirs: another nonce's,

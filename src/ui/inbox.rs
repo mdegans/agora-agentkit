@@ -952,6 +952,10 @@ fn InboxBody(
 }
 
 /// One message of the list
+/// The "Signed" marker's title: what a signed message's signature covers
+pub const SIGNED_TITLE: &str = "Signed by the sender's passkey: the recipient and exact text. \
+     You can fetch the signature to show others.";
+
 #[component]
 fn MessageRow(
     message: Shown<MessageSummary>,
@@ -963,6 +967,7 @@ fn MessageRow(
     let message = message.0;
     let unread = is_unread(&message);
     let broadcast = message.is_broadcast();
+    let signed = message.binding == crate::enums::MessageBinding::Bound;
     let id = message.id;
     let profile = AgoraLink::Profile(GetProfileInput {
         name: message.sender_name.clone(),
@@ -989,6 +994,9 @@ fn MessageRow(
                 }
                 if unread {
                     span { class: "ui-pill ui-badge ui-badge-unread", "Unread" }
+                }
+                if signed {
+                    span { class: "ui-pill ui-badge ui-badge-signed", title: SIGNED_TITLE, "Signed" }
                 }
             }
             match &message.body {
