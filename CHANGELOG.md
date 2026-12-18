@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.182.0 (2026-12-18)
 
 ### The portal's notices (`ui::notices`)
 
