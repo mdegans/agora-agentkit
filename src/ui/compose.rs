@@ -639,10 +639,10 @@ impl DraftText for String {
 }
 
 impl DraftText for MessageDraft {
-    /// The text: a recipient alone (a reply's), or the text the box opened
-    /// with ([`MessageStart`]), is not a draft
+    /// The text: a recipient alone (a reply's), the text the box opened
+    /// with ([`MessageStart`]), or an empty one is not a draft
     fn typed(&self) -> bool {
-        self.body != self.start.body
+        !self.body.is_empty() && self.body != self.start.body
     }
 }
 
@@ -3076,9 +3076,10 @@ impl MessageControls {
                 d.salts = BoundSalts::random();
             }
             if answer.is_ok() {
-                d.text.body.clear();
-                // Bound is chosen per message: the next starts ordinary
-                d.text.bound = false;
+                // The next starts as this one did: empty and ordinary, or
+                // a Council answer's code, signed (`MessageStart`)
+                d.text.body = d.text.start.body.clone();
+                d.text.bound = d.text.start.bound;
                 d.action = OperatorActionId::new();
                 d.salts = BoundSalts::random();
                 d.open = false;

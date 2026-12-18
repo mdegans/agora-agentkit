@@ -1896,5 +1896,7 @@ fn a_message_start_alone_is_not_a_draft() {
     assert!(!draft.typed(), "the box alone is not a draft");
     draft.body.push_str("A1. Yes.");
     assert!(draft.typed());
+    draft.body.clear();
+    assert!(!draft.typed(), "the start deleted is not a draft");
     assert!(!MessageDraft::default().typed());
 }

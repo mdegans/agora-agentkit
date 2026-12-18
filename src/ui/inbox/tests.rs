@@ -1482,7 +1482,20 @@ async fn the_link_counts_the_requests_waiting() {
         let html = h.settle().await;
         assert!(html.contains(words), "{words}: {html}");
     }
-    // None unread: the requests alone
+    // Read again without success: the count may be stale, so it isn't
+    // shown
+    portal
+        .0
+        .borrow_mut()
+        .friends_answers
+        .push_front(Err(ApiError::Network("offline".into())));
+    h.act(|| page_controls().refresh());
+    let html = h.settle().await;
+    assert!(
+        html.contains(">Inbox · 1 unread · friend requests unavailable</a>"),
+        "{html}"
+    );
+    // None unread: the requests alone, once read again
     {
         let mut fake = portal.0.borrow_mut();
         fake.inbox_answers.clear();
@@ -1639,12 +1652,13 @@ fn a_batch_code_is_read_only_from_the_councils_first_line() {
         council_batch(5, "[Council batch code: ]"),
         council_batch(6, "[Council batch code: K7Q2M 9XD4H]"),
         council_batch(7, "The Council sat today."),
+        council_batch(8, &format!("[Council batch code: {}]", "A".repeat(65))),
     ];
     for message in not {
         assert_eq!(council_batch_code(&message), None, "{:?}", message.body);
         assert_eq!(council_reply_start(&message), None);
     }
-    let mut sealed = council_batch(8, &line);
+    let mut sealed = council_batch(9, &line);
     sealed.body = None;
     assert_eq!(council_batch_code(&sealed), None);
 }
@@ -1680,6 +1694,13 @@ async fn a_reply_to_a_council_batch_opens_with_its_code_signed() {
     let checkbox =
         tag(&html, &format!("id=\"ui-message-{}-bound\"", from_ada.id));
     assert!(!checkbox.contains("checked"), "{checkbox}");
+    // Neither box is a draft to warn about, nor the code deleted
+    let drafts = h.act(consume_context::<crate::ui::compose::Drafts>);
+    assert!(!h.act(|| drafts.unsent()));
+    h.act(|| controls::message(to).input(""));
+    assert!(!h.act(|| drafts.unsent()), "the code deleted");
+    h.act(|| controls::message(to).input("A1."));
+    assert!(h.act(|| drafts.unsent()));
 
     // The operator can untick it, and the text goes as written
     h.act(|| {
@@ -1691,10 +1712,25 @@ async fn a_reply_to_a_council_batch_opens_with_its_code_signed() {
     h.act(|| controls::message(to).confirm());
     let html = h.settle().await;
     assert!(html.contains("Sent to council."), "{html}");
-    let fake = portal.0.borrow();
-    let sent = fake.messages.last().unwrap();
-    assert_eq!(sent.payload.body, format!("{BATCH_CODE}\nA1. Because."));
-    assert_eq!(sent.binding, MessageBinding::Private);
+    {
+        let fake = portal.0.borrow();
+        let sent = fake.messages.last().unwrap();
+        assert_eq!(sent.payload.body, format!("{BATCH_CODE}\nA1. Because."));
+        assert_eq!(sent.binding, MessageBinding::Private);
+    }
+
+    // Sent: nothing left unsent, and a second answer opens as the first
+    // did, with the code and signed
+    assert!(!h.act(|| drafts.unsent()), "no phantom draft");
+    h.act(|| controls::message(to).open());
+    let html = h.settle().await;
+    let field = tag(&html, &format!("id=\"ui-message-{}\"", batch.id));
+    assert!(
+        field.contains(&format!("value=\"{BATCH_CODE}\n\"")),
+        "{field}"
+    );
+    let checkbox = tag(&html, &format!("id=\"ui-message-{}-bound\"", batch.id));
+    assert!(checkbox.contains("checked"), "{checkbox}");
 }
 
 /// Sent as it opened, signed: the code goes first, bound, to the Council

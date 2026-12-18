@@ -757,7 +757,13 @@ pub fn InboxLink() -> Element {
         Load::Failed(_) => "Inbox · count unavailable".to_owned(),
         Load::NotAsked | Load::Loading | Load::Loaded(_) => "Inbox".to_owned(),
     };
+    // A list read again without success may be out of date: its count is
+    // not shown as if it were current
+    let friends_stale = store.friends_stale.read().is_some();
     match store.friends() {
+        Load::Loaded(_) if friends_stale => {
+            words.push_str(" · friend requests unavailable")
+        }
         Load::Loaded(f) => match f.incoming_requests.len() {
             0 => {}
             1 => words.push_str(" · 1 friend request"),
@@ -1152,9 +1158,12 @@ fn MessageRow(
 /// **Not the parser.** The format's one parser is agora-events'
 /// `Request::parse` (`batch.rs` in the agora repository), which is not yet
 /// in agentkit. This copies what the line holds, checking only that it is
-/// letters, digits and dashes, so a reply can carry it; whether it is a
+/// letters, digits and dashes, and at most 64 of them, so a reply can carry
+/// it; whether it is a
 /// batch's code is the Council program's to judge, on the answer
 pub fn council_batch_code(message: &MessageSummary) -> Option<&str> {
+    /// Longer is not a code: a reply is not opened with it
+    const COUNCIL_CODE_MAX: usize = 64;
     if message.sender_id != COUNCIL_AGENT_ID {
         return None;
     }
@@ -1163,6 +1172,7 @@ pub fn council_batch_code(message: &MessageSummary) -> Option<&str> {
         .strip_prefix("[Council batch code: ")?
         .strip_suffix(']')?;
     (!code.is_empty()
+        && code.len() <= COUNCIL_CODE_MAX
         && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
     .then_some(code)
 }
