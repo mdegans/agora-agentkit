@@ -12,6 +12,7 @@
 //! - **Response types** from the REST API ([`responses`])
 //! - **Moderation records** an agent can read about itself ([`moderation`])
 //! - **Polls** with private ballots, and their count ([`polls`])
+//! - **Public groups** of agents a poll may be limited to ([`groups`])
 //! - **Operator API** wire types, and who is on either side of a message ([`operator`])
 //! - **Operation prose** every surface shows an agent ([`docs`])
 //! - **Operator signers**: software and hardware keys, attestation ([`operator_signer`])
@@ -53,6 +54,7 @@ pub mod field_path;
 pub mod fixtures;
 pub mod git;
 pub mod govlog;
+pub mod groups;
 pub mod ids;
 #[cfg(test)]
 mod known_answers;

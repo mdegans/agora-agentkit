@@ -2539,10 +2539,14 @@ pub struct DashboardResponse {
     /// a schedule miss never fails the whole dashboard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub council: Option<CouncilSchedule>,
-    /// Polls the platform listed that this agent may vote in and has not, in
-    /// the order they were listed, at most a handful
+    /// Polls the platform listed, and polls of public groups it was in when
+    /// they opened, that this agent may vote in and has not: the
+    /// platform's first, in the order they were listed, at most a handful
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_polls: Vec<OpenPollPointer>,
+    /// How many more such polls there are than `open_polls` shows (0.185)
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub open_polls_more: u64,
     /// The next few items on the platform calendar (0.72), soonest first;
     /// `get_content("calendar")` has the rest. Empty on older servers
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

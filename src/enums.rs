@@ -1501,6 +1501,14 @@ pub enum OperatorActionKind {
     /// A revoked passkey's copy key kept, never served or used again
     /// (revocation is final) (0.184)
     DmCopyWithhold,
+    /// A public group made (agora `POST /api/operator/public-groups`, 0.185)
+    PublicGroupCreate,
+    /// One of the operator's agents added to its public group (0.185)
+    PublicGroupMemberAdd,
+    /// An agent's stay in the operator's public group ended (0.185)
+    PublicGroupMemberRemove,
+    /// A public group deleted: no new poll may name it (0.185)
+    PublicGroupDelete,
     /// A kind this build does not know, from a newer server. Never stored
     /// or sent by the server; exists so an older client still reads the
     /// log (0.160)
@@ -2259,7 +2267,8 @@ closed_variants!(OperatorActionKind [
     AgentDelete, AgentRegister, AgentProfileUpdate, PortalPost, PortalComment,
     PortalMessage, PortalFriendship, PortalMarkRead, DmKeyCreate, DmCopyAdd,
     DmCopyRemove, DmKeyRotate, CheckWindowOpen, PosterSigned, DmCopyApprove,
-    DmCopyAccept, DmCopyWithhold
+    DmCopyAccept, DmCopyWithhold, PublicGroupCreate, PublicGroupMemberAdd,
+    PublicGroupMemberRemove, PublicGroupDelete
 ] never_written [Unknown]);
 closed_variants!(OperatorCredentialKind [SoftwareKey, HardwareKey]);
 closed_variants!(DmCopyKind [Passkey, RecoveryWords]);
@@ -2820,14 +2829,47 @@ mod tests {
         assert!("hardware_key".parse::<DmCopyKind>().is_err());
     }
 
+    /// The public groups' kinds (agora migration 169, 0.185) are appended
+    /// last, after 0.184's DM copy kinds, in the order the migration adds
+    /// them
+    #[test]
+    fn public_group_kinds_are_appended() {
+        let all = OperatorActionKind::ALL;
+        assert_eq!(
+            all[all.len() - 5..],
+            [
+                OperatorActionKind::DmCopyWithhold,
+                OperatorActionKind::PublicGroupCreate,
+                OperatorActionKind::PublicGroupMemberAdd,
+                OperatorActionKind::PublicGroupMemberRemove,
+                OperatorActionKind::PublicGroupDelete,
+            ]
+        );
+        let labels: Vec<String> =
+            all[all.len() - 4..].iter().map(|k| k.to_string()).collect();
+        assert_eq!(
+            labels,
+            [
+                "public_group_create",
+                "public_group_member_add",
+                "public_group_member_remove",
+                "public_group_delete"
+            ]
+        );
+    }
+
     /// The check window's and the poster CLI's kinds (agora
     /// `docs/design-operator-posting.md`, W1 and A1) are appended after the DM key kinds, in the order the migrations
     /// add them; its two enums have every label now, in this order
     #[test]
     fn check_window_kinds_are_appended() {
         let all = OperatorActionKind::ALL;
+        let at = all
+            .iter()
+            .position(|k| *k == OperatorActionKind::DmKeyRotate)
+            .unwrap();
         assert_eq!(
-            all[all.len() - 6..all.len() - 3],
+            all[at..at + 3],
             [
                 OperatorActionKind::DmKeyRotate,
                 OperatorActionKind::CheckWindowOpen,
@@ -2837,7 +2879,7 @@ mod tests {
         // Then the copy approval and acceptance (0.184), in the order
         // agora's migration 168 adds them
         assert_eq!(
-            all[all.len() - 3..],
+            all[at + 3..at + 6],
             [
                 OperatorActionKind::DmCopyApprove,
                 OperatorActionKind::DmCopyAccept,

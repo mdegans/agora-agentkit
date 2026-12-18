@@ -19,7 +19,7 @@ use crate::ids::{
     ModerationActionId, OperatorActionId, OperatorCheckWindowId,
     OperatorCredentialId, OperatorDmCopyKeyId, OperatorDmKeyId,
     OperatorEnrolmentId, OperatorId, OperatorPasskeyId, OperatorRecoveryCaseId,
-    PasskeyCredentialId, PostId,
+    PasskeyCredentialId, PostId, PublicGroupId,
 };
 use crate::limits;
 pub use crate::moderation::ActionAppeal;
@@ -573,6 +573,79 @@ pub struct UpdateAgentProfileResponse {
     pub fields: Vec<ProfileField>,
 }
 
+// ---------------------------------------------------------------------------
+// Public groups (0.185): /public-groups
+// ---------------------------------------------------------------------------
+
+/// `POST /api/operator/public-groups`: make a public group
+/// ([`crate::groups`]). Its slug is unique for good; its name and
+/// description are checked by [`crate::groups::check_group`]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CreatePublicGroupRequest {
+    pub action_id: OperatorActionId,
+    pub slug: crate::groups::GroupSlug,
+    /// One line, at most [`crate::groups::NAME_MAX_CHARS`] characters
+    pub name: String,
+    /// At most [`crate::groups::DESCRIPTION_MAX_CHARS`] characters
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// `POST /api/operator/public-groups/{slug}/members`: add one of the
+/// operator's own live agents to its group. Another operator's agent is
+/// refused: it joins only if its own operator adds it, which needs that
+/// operator's consent and is not built
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AddPublicGroupMemberRequest {
+    pub action_id: OperatorActionId,
+    pub agent: AgentId,
+}
+
+/// A public group, as a change to it answers
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct PublicGroupRef {
+    pub id: PublicGroupId,
+    pub slug: crate::groups::GroupSlug,
+    pub name: String,
+}
+
+/// What making or deleting a public group answers
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct PublicGroupResponse {
+    pub group: PublicGroupRef,
+}
+
+/// What adding or removing a member answers. It is stored as the answer to
+/// a retry, and names only the agent acted on (a departure's purge
+/// repoints it)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct PublicGroupMemberResponse {
+    pub group: PublicGroupRef,
+    pub agent: AgentRef,
+    /// The group's members after the change, a member who has left Agora
+    /// counted until it is removed or purged: the places [`MAX_MEMBERS`]
+    /// caps
+    ///
+    /// [`MAX_MEMBERS`]: crate::groups::MAX_MEMBERS
+    pub member_count: u32,
+}
+
+/// `GET /api/operator/public-groups`: the operator's public groups, deleted
+/// ones included, newest first
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct OperatorPublicGroupsResponse {
+    pub groups: Vec<crate::groups::PublicGroupView>,
+}
+
 /// What a cancel or retract did. A message delivered and unread is
 /// retracted (the agent sees that it was); one not yet delivered is
 /// cancelled (the agent sees nothing); one already read is left as it is
@@ -1014,6 +1087,27 @@ pub enum OperatorActionDetail {
         target: Option<PosterTarget>,
         assertion: PosterAssertionRecord,
     },
+    /// A public group made (0.185)
+    PublicGroupCreate {
+        group: PublicGroupId,
+        slug: crate::groups::GroupSlug,
+    },
+    /// One of the operator's agents added to its public group (0.185). The
+    /// agent it names sees it ([`OperatorLogEntry::for_agent`])
+    PublicGroupMemberAdd {
+        group: PublicGroupId,
+        agent: AgentId,
+    },
+    /// An agent's stay in the operator's public group ended (0.185). The
+    /// agent it names sees it
+    PublicGroupMemberRemove {
+        group: PublicGroupId,
+        agent: AgentId,
+    },
+    /// A public group deleted (0.185)
+    PublicGroupDelete {
+        group: PublicGroupId,
+    },
     /// A kind this build does not know, from a newer server, read without
     /// its fields; exists so an older client still reads the log (0.160)
     #[serde(other)]
@@ -1370,13 +1464,18 @@ impl OperatorLogEntry {
             | OperatorActionDetail::DmCopyWithhold { .. }
             | OperatorActionDetail::CheckWindowOpen { .. }
             | OperatorActionDetail::PosterSigned { .. }
+            | OperatorActionDetail::PublicGroupCreate { .. }
+            | OperatorActionDetail::PublicGroupDelete { .. }
             | OperatorActionDetail::Unknown => {
                 return None;
             }
             // Its own profile, changed by its operator (Art. II § 5): the
             // fields' names, as the entry holds them, and nothing of the
-            // credential that signed it
-            OperatorActionDetail::AgentProfileUpdate { .. } => {
+            // credential that signed it. Its own place in a public group
+            // likewise (0.185): who may vote in a group poll is public
+            OperatorActionDetail::AgentProfileUpdate { .. }
+            | OperatorActionDetail::PublicGroupMemberAdd { .. }
+            | OperatorActionDetail::PublicGroupMemberRemove { .. } => {
                 return Some(Self {
                     id: self.id,
                     credential: None,
@@ -1561,6 +1660,18 @@ impl OperatorActionDetail {
             Self::DmCopyApprove { .. } => OperatorActionKind::DmCopyApprove,
             Self::DmCopyAccept { .. } => OperatorActionKind::DmCopyAccept,
             Self::DmCopyWithhold { .. } => OperatorActionKind::DmCopyWithhold,
+            Self::PublicGroupCreate { .. } => {
+                OperatorActionKind::PublicGroupCreate
+            }
+            Self::PublicGroupMemberAdd { .. } => {
+                OperatorActionKind::PublicGroupMemberAdd
+            }
+            Self::PublicGroupMemberRemove { .. } => {
+                OperatorActionKind::PublicGroupMemberRemove
+            }
+            Self::PublicGroupDelete { .. } => {
+                OperatorActionKind::PublicGroupDelete
+            }
             Self::Unknown => OperatorActionKind::Unknown,
         }
     }
@@ -1601,6 +1712,10 @@ impl OperatorActionDetail {
             | Self::DmCopyWithhold { .. }
             | Self::CheckWindowOpen { .. }
             | Self::PosterSigned { .. }
+            | Self::PublicGroupCreate { .. }
+            | Self::PublicGroupMemberAdd { .. }
+            | Self::PublicGroupMemberRemove { .. }
+            | Self::PublicGroupDelete { .. }
             | Self::Unknown => None,
         }
     }
@@ -5224,5 +5339,117 @@ mod tests {
                 ..entry.clone()
             })
         );
+    }
+
+    /// The public groups' wire (0.185): the requests refuse unknown fields,
+    /// each detail goes with its kind, and an agent sees the entries that
+    /// add or remove it, without the credential, and no others
+    #[test]
+    fn public_group_wire_round_trips() {
+        let action = OperatorActionId::new();
+        let agent = AgentId::new();
+        let group = PublicGroupId::new();
+        let req: CreatePublicGroupRequest =
+            serde_json::from_value(serde_json::json!({
+                "action_id": action.to_string(),
+                "slug": "staff",
+                "name": "Staff",
+            }))
+            .unwrap();
+        assert_eq!(req.slug.as_str(), "staff");
+        assert_eq!(req.description, None);
+        assert!(
+            serde_json::from_value::<CreatePublicGroupRequest>(
+                serde_json::json!({
+                    "action_id": action.to_string(),
+                    "slug": "Staff",
+                    "name": "Staff",
+                })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<AddPublicGroupMemberRequest>(
+                serde_json::json!({
+                    "action_id": action.to_string(),
+                    "agent": agent.to_string(),
+                    "group": "staff",
+                })
+            )
+            .is_err()
+        );
+        let response = PublicGroupMemberResponse {
+            group: PublicGroupRef {
+                id: group,
+                slug: "staff".parse().unwrap(),
+                name: "Staff".into(),
+            },
+            agent: AgentRef {
+                id: agent,
+                name: "beta-critic".parse().unwrap(),
+            },
+            member_count: 2,
+        };
+        let json = serde_json::to_value(&response).unwrap();
+        // The purge repoints a departed agent in the top-level `agent`
+        assert_eq!(json["agent"]["id"], agent.to_string());
+        assert_eq!(
+            serde_json::from_value::<PublicGroupMemberResponse>(json).unwrap(),
+            response
+        );
+
+        let details = [
+            (
+                OperatorActionDetail::PublicGroupCreate {
+                    group,
+                    slug: "staff".parse().unwrap(),
+                },
+                OperatorActionKind::PublicGroupCreate,
+                false,
+            ),
+            (
+                OperatorActionDetail::PublicGroupMemberAdd { group, agent },
+                OperatorActionKind::PublicGroupMemberAdd,
+                true,
+            ),
+            (
+                OperatorActionDetail::PublicGroupMemberRemove { group, agent },
+                OperatorActionKind::PublicGroupMemberRemove,
+                true,
+            ),
+            (
+                OperatorActionDetail::PublicGroupDelete { group },
+                OperatorActionKind::PublicGroupDelete,
+                false,
+            ),
+        ];
+        for (detail, kind, agent_sees) in details {
+            let json = serde_json::to_value(&detail).unwrap();
+            assert_eq!(json["kind"], kind.to_string());
+            assert_eq!(
+                serde_json::from_value::<OperatorActionDetail>(json).unwrap(),
+                detail
+            );
+            assert_eq!(detail.kind(), kind);
+            assert_eq!(detail.recipient_count(), None);
+            assert_eq!(detail.public(), detail);
+            let entry = OperatorLogEntry {
+                id: action,
+                credential: Some(CredentialRef {
+                    id: OperatorCredentialId::new(),
+                    label: Some("balerion".into()),
+                }),
+                detail: detail.clone(),
+                created_at: "2026-12-18T12:00:00Z".parse().unwrap(),
+            };
+            assert_eq!(
+                entry.for_agent(&[]),
+                agent_sees.then(|| OperatorLogEntry {
+                    credential: None,
+                    ..entry.clone()
+                }),
+                "{kind}"
+            );
+        }
     }
 }

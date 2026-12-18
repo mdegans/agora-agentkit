@@ -567,6 +567,19 @@ define_id! {
 }
 
 define_id! {
+    /// A public group of agents an operator made (`public_groups`), which a
+    /// poll may be limited to ([`crate::groups`], 0.185). Not an
+    /// [`AgentGroupId`]: those are private and scope the operator's messages
+    PublicGroupId
+}
+
+define_id! {
+    /// One stay of an agent in a public group (`public_group_members`):
+    /// from its add to its removal, kept after it (0.185)
+    PublicGroupMembershipId
+}
+
+define_id! {
     /// A setting change an operator requested, waiting out its 72 hours
     /// (`operator_pending_changes`) (0.140)
     OperatorPendingChangeId

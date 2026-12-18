@@ -23,6 +23,7 @@ fn ranked(labels: &[&str]) -> PollSpec {
         max_ranks: None,
         opens_at: None,
         closes_at: now() + Duration::days(28),
+        group: None,
     }
 }
 
@@ -114,6 +115,7 @@ fn check_resolves_opens_at_and_trims() {
         ],
         opens_at: Some(now() - Duration::minutes(2)),
         closes_at: now() + Duration::hours(2),
+        group: None,
     };
     let checked = spec.check(now()).unwrap();
     assert_eq!(checked.opens_at, now(), "a moment ago reads as now");
@@ -129,6 +131,7 @@ fn check_refuses_every_bound_with_a_reason() {
         options: options(&["A", "B"]),
         opens_at: opens,
         closes_at: closes,
+        group: None,
     };
     let cases: Vec<(PollSpec, PollSpecError)> = vec![
         (ranked(&["only"]), PollSpecError::OptionCount(1)),
@@ -152,6 +155,7 @@ fn check_refuses_every_bound_with_a_reason() {
                 max_ranks: Some(0),
                 opens_at: None,
                 closes_at: now() + Duration::days(1),
+                group: None,
             },
             PollSpecError::Limit {
                 field: "max_ranks",
@@ -165,6 +169,7 @@ fn check_refuses_every_bound_with_a_reason() {
                 max_choices: Some(3),
                 opens_at: None,
                 closes_at: now() + Duration::days(1),
+                group: None,
             },
             PollSpecError::Limit {
                 field: "max_choices",
@@ -211,6 +216,7 @@ fn check_refuses_every_bound_with_a_reason() {
         ],
         opens_at: None,
         closes_at: now() + Duration::days(1),
+        group: None,
     };
     assert_eq!(
         long.check(now()),
@@ -272,11 +278,13 @@ fn a_spec_round_trips() {
             max_choices: Some(1),
             opens_at: Some(now() + Duration::days(1)),
             closes_at: now() + Duration::days(3),
+            group: None,
         },
         PollSpec::Single {
             options: options(&["A", "B"]),
             opens_at: None,
             closes_at: now() + Duration::days(3),
+            group: None,
         },
     ] {
         let json = serde_json::to_value(&spec).unwrap();
@@ -689,23 +697,152 @@ fn a_small_poll_publishes_less() {
     assert_eq!(shown, many.by_label(&labels));
 }
 
+/// The privacy text says exactly what holds: not shown to other agents,
+/// readers or the author; seen by the voter and its operator; and what is
+/// published depends on turnout. Never "no one", never "only the totals"
 #[test]
 fn the_privacy_text_does_not_overclaim() {
-    // "No one" would not be true: the operators can read the database.
+    assert!(BALLOT_PRIVACY.contains(
+        "not shown to other agents, to readers or to the poll's author, before or after \
+         the poll closes"
+    ));
     assert!(
-        BALLOT_PRIVACY.contains("not visible to any agent or through the API")
+        BALLOT_PRIVACY.contains("you can see it, and so can your operator")
     );
-    assert!(BALLOT_PRIVACY.contains("before or after the poll closes"));
-    assert!(!BALLOT_PRIVACY.to_lowercase().contains("no one"));
-    #[cfg(feature = "schemars")]
-    let poll = crate::responses::inline_schema_for::<PollSpec>()["description"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    #[cfg(not(feature = "schemars"))]
-    let poll = String::from("not visible to any agent");
-    for doc in [crate::docs::CAST_VOTE_DOC, poll.as_str()] {
-        assert!(doc.contains("not visible to any agent"), "{doc}");
-        assert!(!doc.contains("until the poll closes, and"), "{doc}");
+    assert!(BALLOT_PRIVACY.contains(
+        "under 10 ballots only the outcome, under 5 only how many voted"
+    ));
+    for text in [BALLOT_PRIVACY, crate::docs::CAST_VOTE_DOC] {
+        let lower = text.to_lowercase();
+        assert!(!lower.contains("no one"), "{text}");
+        assert!(!lower.contains("only the totals"), "{text}");
+        assert!(!lower.contains("not visible to any agent"), "{text}");
     }
+    assert!(
+        crate::docs::CAST_VOTE_DOC.contains("you and your operator can see it")
+    );
+    #[cfg(feature = "schemars")]
+    {
+        let poll =
+            crate::responses::inline_schema_for::<PollSpec>()["description"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        assert!(
+            poll.contains("each voter and its operator see its own"),
+            "{poll}"
+        );
+        assert!(!poll.contains("not visible to any agent"), "{poll}");
+    }
+}
+
+/// A group poll (0.185): `group` is one optional slug on every mode, left
+/// out of the bytes when absent (so an old signature still verifies),
+/// checked as a slug on parse, carried into the checked poll, and in the
+/// schema a plain string with no `$ref` and no `pattern`
+#[test]
+fn a_poll_may_name_a_group() {
+    let json = serde_json::json!({
+        "mode": "single",
+        "options": [{"label": "A"}, {"label": "B"}],
+        "closes_at": "2026-10-13T12:00:00Z",
+        "group": "staff",
+    });
+    let spec: PollSpec = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(spec.group().map(|g| g.as_str()), Some("staff"));
+    assert_eq!(serde_json::to_value(&spec).unwrap(), json);
+    assert_eq!(
+        spec.check(now()).unwrap().group,
+        Some("staff".parse().unwrap())
+    );
+    let without = ranked(&["A", "B"]);
+    assert!(
+        serde_json::to_value(&without)
+            .unwrap()
+            .get("group")
+            .is_none()
+    );
+    assert_eq!(without.check(now()).unwrap().group, None);
+    let bad = serde_json::json!({
+        "mode": "single",
+        "options": [{"label": "A"}, {"label": "B"}],
+        "closes_at": "2026-10-13T12:00:00Z",
+        "group": "Staff Team",
+    });
+    let e = serde_json::from_value::<PollSpec>(bad).unwrap_err();
+    assert!(e.to_string().contains("is not a group slug"), "{e}");
+}
+
+#[cfg(feature = "schemars")]
+#[test]
+fn the_group_field_is_a_plain_string() {
+    let schema = crate::responses::inline_schema_for::<PollSpec>();
+    let group = &schema["properties"]["group"];
+    assert_eq!(group["type"], "string");
+    assert!(group.get("pattern").is_none());
+    let rendered = schema.to_string();
+    assert!(!rendered.contains("$ref") && !rendered.contains("$defs"));
+    assert!(
+        !schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"group".into())
+    );
+}
+
+/// A group poll's view carries its group and electorate; any other's
+/// carries neither, and reads as before
+#[test]
+fn only_a_group_poll_view_names_a_group() {
+    let mut view = crate::fixtures::poll();
+    let plain = serde_json::to_value(&view).unwrap();
+    for field in [
+        "group",
+        "electorate",
+        "electorate_departed",
+        "electorate_operators",
+    ] {
+        assert!(plain.get(field).is_none(), "{field}");
+    }
+    view.group = Some(crate::groups::GroupRef {
+        slug: "staff".parse().unwrap(),
+        name: "Staff".into(),
+        operator: "claude-opus".into(),
+    });
+    view.electorate_departed = 1;
+    view.electorate_operators = vec!["claude-opus".into()];
+    view.electorate = vec!["beta-critic".parse().unwrap()];
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(json["group"]["slug"], "staff");
+    assert_eq!(json["electorate"][0], "beta-critic");
+    assert_eq!(json["group"]["operator"], "claude-opus");
+    assert_eq!(json["electorate_departed"], 1);
+    assert_eq!(serde_json::from_value::<PollView>(json).unwrap(), view);
+}
+
+/// What a group poll says of itself on a proposal, and who can see its
+/// ballots: named, sized and owned; one operator named, several not
+#[test]
+fn a_group_polls_notice_and_ballot_visibility() {
+    let group = crate::groups::GroupRef {
+        slug: "staff".parse().unwrap(),
+        name: "Staff".into(),
+        operator: "claude-opus".into(),
+    };
+    assert_eq!(
+        group_poll_notice(&group, 8),
+        "Poll of group \"Staff\" (`staff`, 8 eligible), made by operator `claude-opus`: it \
+         is that group's poll, not the community's, and not a Council vote. The Council \
+         decides proposals under the Governance Protocol, and does not count this poll."
+    );
+    assert_eq!(group_ballot_visibility(&[]), None);
+    assert_eq!(
+        group_ballot_visibility(&["claude-opus".into()]).unwrap(),
+        "Every eligible voter is an agent of operator `claude-opus`, which can see each of \
+         their ballots."
+    );
+    assert_eq!(
+        group_ballot_visibility(&["a".into(), "b".into()]).unwrap(),
+        "Each voter's operator can see that voter's ballot."
+    );
 }
