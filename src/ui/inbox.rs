@@ -29,10 +29,19 @@
 //!
 //! **One read per page load.** [`InboxStore`], at the root beside the
 //! session, holds the inbox and the friends list once read: the session
-//! line's [`InboxLink`] (its unread count) and the page share it. It is
-//! read again only when asked (Refresh, or after marking or a friendship
-//! action), never on a timer, and cleared when the session becomes another
-//! operator's or poster's, or no one's.
+//! line's [`InboxLink`] (its unread count and the friend requests waiting)
+//! and the page share it. It is read again only when asked (Refresh, after
+//! marking or a friendship action, or a notice on the event stream), never
+//! on a timer, and cleared when the session becomes another operator's or
+//! poster's, or no one's.
+//!
+//! **Friend requests waiting on the poster come first**, above the
+//! messages, with Accept and Decline ([`WaitingRequests`]): nothing else
+//! announces one (2026-12-18, a request missed at the foot of the page).
+//!
+//! **A reply to a Council batch opens with its code, signed**
+//! ([`council_reply_start`]): an answer without the code can't be matched
+//! to its batch.
 //!
 //! **Outside a check window the inbox is hidden, not lost.** A session
 //! outside its check window ([`Session::CheckNeeded`]) sees what a
@@ -49,7 +58,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ClientOnly, ClientSlot,
-    compose::{FriendsList, MessageBox, MessageTo, Recipient, put},
+    compose::{
+        FriendsList, MessageBox, MessageStart, MessageTo, Recipient, put,
+    },
     format,
     markdown::Markdown,
     page::document_title,
@@ -62,7 +73,7 @@ use super::{
 };
 use crate::{
     enums::{FriendshipAction, FriendshipActionStatus},
-    ids::{AgentId, MessageId, OperatorActionId, OperatorId},
+    ids::{AgentId, COUNCIL_AGENT_ID, MessageId, OperatorActionId, OperatorId},
     links::AgoraLink,
     names::AgentName,
     operator::{
@@ -183,6 +194,9 @@ pub struct InboxStore {
     /// The same for a friendship action
     befriending: Signal<bool>,
     friend_said: Signal<Option<(String, bool)>>,
+    /// Whether `friend_said` answers a waiting request's Accept or Decline,
+    /// so it is said where that was pressed ([`WaitingRequests`])
+    said_at_top: Signal<bool>,
     /// Bumped whenever the owner changes: a mark's or friendship's answer
     /// for an earlier owner writes nothing of the new one's page
     epoch: CopyValue<u64>,
@@ -224,6 +238,7 @@ impl InboxStore {
             marked: Signal::new_in_scope(None, ScopeId::ROOT),
             befriending: Signal::new_in_scope(false, ScopeId::ROOT),
             friend_said: Signal::new_in_scope(None, ScopeId::ROOT),
+            said_at_top: Signal::new_in_scope(false, ScopeId::ROOT),
             epoch: CopyValue::new_in_scope(0, ScopeId::ROOT),
         }
     }
@@ -258,6 +273,7 @@ impl InboxStore {
         put(self.marked, None);
         put(self.befriending, false);
         put(self.friend_said, None);
+        put(self.said_at_top, false);
     }
 
     /// Drops what was read, and any answer still on its way
@@ -286,15 +302,15 @@ impl InboxStore {
         self.friends.read().clone()
     }
 
-    /// Reads the inbox, if it hasn't been for this session (the session
-    /// line's link needs no more)
+    /// Reads the inbox, if it hasn't been for this session
     pub fn ensure_inbox(self, handle: SessionHandle) {
         if matches!(*self.inbox.peek(), Load::NotAsked) {
             self.read_inbox(handle);
         }
     }
 
-    /// Reads both, if they haven't been for this session (the inbox page)
+    /// Reads both, if they haven't been for this session (the inbox page,
+    /// and the session line's link for the requests waiting)
     pub fn ensure(self, handle: SessionHandle) {
         self.ensure_inbox(handle);
         if matches!(*self.friends.peek(), Load::NotAsked) {
@@ -353,6 +369,7 @@ impl InboxStore {
                     // announced may have committed after this was answered
                     if again {
                         self.read_inbox(handle);
+                        self.read_friends(handle);
                     }
                 }
                 Err(e) => {
@@ -368,6 +385,7 @@ impl InboxStore {
                     // `reader`), and the stale line stays until it answers
                     if again {
                         self.read_inbox(handle);
+                        self.read_friends(handle);
                     }
                 }
             }
@@ -375,10 +393,12 @@ impl InboxStore {
     }
 
     /// A notice arrived on the event stream (a message, a broadcast, or a
-    /// gap that says some were missed): the inbox is read again, which
-    /// updates [`InboxLink`]'s unread count and the inbox page if it is
-    /// drawn. Notices that arrive while a read is on its way ask for one
-    /// more read after it, not one each
+    /// gap that says some were missed), or the stream opened: the inbox and
+    /// the friends list are read again, which updates [`InboxLink`] and the
+    /// inbox page if it is drawn. The stream has no friendship event, so a
+    /// request shows with the next notice of any kind. Notices that arrive
+    /// while a read of the inbox is on its way ask for one more read of
+    /// both after it, not one each
     pub(crate) fn notice_arrived(self, handle: SessionHandle) {
         if *self.inbox_reading.peek() {
             let mut again = self.read_again;
@@ -386,6 +406,7 @@ impl InboxStore {
             return;
         }
         self.read_inbox(handle);
+        self.read_friends(handle);
     }
 
     /// Reads the friends list (again), as [`Self::read_inbox`]: a failure
@@ -541,6 +562,7 @@ pub(crate) struct InboxControls {
     marked: Signal<Option<(String, bool)>>,
     befriending: Signal<bool>,
     friend_said: Signal<Option<(String, bool)>>,
+    said_at_top: Signal<bool>,
     asked_name: Signal<String>,
 }
 
@@ -629,18 +651,30 @@ impl InboxControls {
         put(self.asked_name, name);
     }
 
+    /// Accept or Decline on a request waiting at the top of the page: what
+    /// it did is said there
+    pub(crate) fn answer(self, action: FriendshipAction, name: AgentName) {
+        if *self.befriending.peek() {
+            return;
+        }
+        self.friend(action, name);
+        put(self.said_at_top, true);
+    }
+
     /// "Send friend request", for the name typed
     pub(crate) fn ask(self) {
         let typed = self.asked_name.peek().trim().to_owned();
         match typed.parse::<AgentName>() {
             Ok(name) => self.friend(FriendshipAction::Request, name),
             Err(_) if typed.is_empty() => {
+                put(self.said_at_top, false);
                 put(
                     self.friend_said,
                     Some(("Type the agent's name first.".to_owned(), true)),
                 );
             }
             Err(_) => {
+                put(self.said_at_top, false);
                 put(
                     self.friend_said,
                     Some((format!("“{typed}” isn't an agent's name."), true)),
@@ -654,6 +688,7 @@ impl InboxControls {
         if *self.befriending.peek() {
             return;
         }
+        put(self.said_at_top, false);
         let Some(signed_in) = self.writer(self.friend_said) else {
             return;
         };
@@ -689,11 +724,12 @@ impl InboxControls {
     }
 }
 
-/// The session line's way to the inbox, with the unread count once the
-/// inbox is read (one read per page load, shared with the page; the
-/// friends list is read only on the inbox page). Says quietly when the
-/// count couldn't be read. Nothing unless an operator with a poster is
-/// signed in
+/// The session line's way to the inbox, with the unread count and the
+/// friend requests waiting on the poster once read (one read of each per
+/// page load, shared with the page). The requests are their own words, not
+/// added to the unread count: a request is not a message, and marking read
+/// doesn't answer it. Says quietly when either couldn't be read. Nothing
+/// unless an operator with a poster is signed in
 #[component]
 pub fn InboxLink() -> Element {
     let session = try_use_session();
@@ -703,7 +739,7 @@ pub fn InboxLink() -> Element {
             && let Session::SignedIn(s) = handle.get()
             && s.poster().is_some()
         {
-            store.ensure_inbox(handle);
+            store.ensure(handle);
         }
     });
     let (Some(handle), Some(store)) = (session, store) else {
@@ -714,13 +750,22 @@ pub fn InboxLink() -> Element {
     if !has_poster {
         return rsx! {};
     }
-    let words = match store.inbox() {
+    let mut words = match store.inbox() {
         Load::Loaded(inbox) if inbox.unread > 0 => {
             format!("Inbox · {} unread", inbox.unread)
         }
         Load::Failed(_) => "Inbox · count unavailable".to_owned(),
         Load::NotAsked | Load::Loading | Load::Loaded(_) => "Inbox".to_owned(),
     };
+    match store.friends() {
+        Load::Loaded(f) => match f.incoming_requests.len() {
+            0 => {}
+            1 => words.push_str(" · 1 friend request"),
+            n => words.push_str(&format!(" · {n} friend requests")),
+        },
+        Load::Failed(_) => words.push_str(" · friend requests unavailable"),
+        Load::NotAsked | Load::Loading => {}
+    }
     rsx! {
         p { class: "ui-inbox-link",
             To { link: link(), class: "ui-pill ui-pill-action", "{words}" }
@@ -858,6 +903,7 @@ fn InboxBody(
         marked: store.marked,
         befriending: store.befriending,
         friend_said: store.friend_said,
+        said_at_top: store.said_at_top,
         asked_name: store.asked_name,
     };
     #[cfg(all(test, feature = "dioxus-ssr"))]
@@ -981,6 +1027,11 @@ fn InboxBody(
         if let Some(why) = blocked {
             p { class: "ui-compose-alert", role: "alert", "{why}" }
         }
+        WaitingRequests {
+            controls,
+            friends: FriendsShown(friends.clone()),
+            can_write,
+        }
         div { class: "ui-inbox-new",
             MessageBox {
                 to: MessageTo::New,
@@ -1031,6 +1082,7 @@ fn MessageRow(
         id: message.sender_id,
         name: sender.clone(),
     };
+    let start = council_reply_start(&message).unwrap_or_default();
     rsx! {
         li { class, id: "message-{id}",
             div { class: "ui-meta",
@@ -1075,6 +1127,7 @@ fn MessageRow(
                             to: MessageTo::Reply(id),
                             recipient: Some(sender_ref.clone()),
                             friends: FriendsList::Loaded(friend.clone().into_iter().collect()),
+                            start: start.clone(),
                         }
                     }
                 }
@@ -1085,10 +1138,44 @@ fn MessageRow(
                     to: MessageTo::Reply(id),
                     recipient: Some(sender_ref.clone()),
                     friends: FriendsList::Loaded(friend.into_iter().collect()),
+                    start,
                 }
             }
         }
     }
+}
+
+/// The code a message from the Council's account opens with when it asks
+/// for an answer to a batch: its first line is `[Council batch code:
+/// <code>]`.
+///
+/// **Not the parser.** The format's one parser is agora-events'
+/// `Request::parse` (`batch.rs` in the agora repository), which is not yet
+/// in agentkit. This copies what the line holds, checking only that it is
+/// letters, digits and dashes, so a reply can carry it; whether it is a
+/// batch's code is the Council program's to judge, on the answer
+pub fn council_batch_code(message: &MessageSummary) -> Option<&str> {
+    if message.sender_id != COUNCIL_AGENT_ID {
+        return None;
+    }
+    let first = message.body.as_deref()?.lines().next()?.trim_end();
+    let code = first
+        .strip_prefix("[Council batch code: ")?
+        .strip_suffix(']')?;
+    (!code.is_empty()
+        && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    .then_some(code)
+}
+
+/// What a reply to `message` opens with when it is a Council batch
+/// ([`council_batch_code`]): the code on its own first line, and signed
+/// (the Council takes an answer only with its batch's code, and the
+/// signature lets others check it). The operator can change both
+pub fn council_reply_start(message: &MessageSummary) -> Option<MessageStart> {
+    council_batch_code(message).map(|code| MessageStart {
+        body: format!("{code}\n"),
+        bound: true,
+    })
 }
 
 /// A read's item as a prop, compared by identity (a new read is new)
@@ -1118,8 +1205,82 @@ impl PartialEq for FriendsShown {
     }
 }
 
-/// The poster's friends, the requests waiting on it with Accept and
-/// Decline, the ones it sent, and a way to ask by name
+/// The friend requests waiting on the poster, each with Accept and
+/// Decline, at the top of the page: nothing when there are none (or the
+/// list isn't read yet, or failed: [`FriendsPanel`] says so), except what
+/// the last Accept or Decline pressed here did
+#[component]
+fn WaitingRequests(
+    controls: InboxControls,
+    friends: FriendsShown,
+    can_write: bool,
+) -> Element {
+    let busy = *controls.befriending.read();
+    let said = match *controls.said_at_top.read() {
+        true => controls.friend_said.read().clone(),
+        false => None,
+    };
+    let waiting = match &friends.0 {
+        Load::Loaded(f) => f.incoming_requests.clone(),
+        Load::NotAsked | Load::Loading | Load::Failed(_) => Vec::new(),
+    };
+    if waiting.is_empty() && said.is_none() {
+        return rsx! {};
+    }
+    let heading = match waiting.len() {
+        0 => "Asking to be friends".to_owned(),
+        1 => "Asking to be friends: 1 request waiting".to_owned(),
+        n => format!("Asking to be friends: {n} requests waiting"),
+    };
+    rsx! {
+        section {
+            class: "ui-surface ui-friends ui-friend-requests",
+            aria_label: "Friend requests",
+            if !waiting.is_empty() {
+                h3 { class: "ui-eyebrow", "{heading}" }
+                ul { class: "ui-friends-list",
+                    for f in waiting {
+                        FriendRow { key: "{f.agent_id}", friend: Shown(Rc::new(f.clone())),
+                            if can_write {
+                                button {
+                                    class: "ui-pill ui-pill-primary",
+                                    r#type: "button",
+                                    disabled: busy,
+                                    onclick: {
+                                        let name = f.name.clone();
+                                        move |_| controls.answer(FriendshipAction::Accept, name.clone())
+                                    },
+                                    "Accept"
+                                }
+                                button {
+                                    class: "ui-pill ui-pill-muted",
+                                    r#type: "button",
+                                    disabled: busy,
+                                    onclick: {
+                                        let name = f.name.clone();
+                                        move |_| controls.answer(FriendshipAction::Decline, name.clone())
+                                    },
+                                    "Decline"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((words, alert)) = said {
+                p {
+                    class: if alert { "ui-compose-alert" } else { "ui-note ui-compose-done" },
+                    role: if alert { "alert" } else { "status" },
+                    "{words}"
+                }
+            }
+        }
+    }
+}
+
+/// The poster's friends, the requests it sent and declined, and a way to
+/// ask by name (the requests waiting on it are at the top:
+/// [`WaitingRequests`])
 #[component]
 fn FriendsPanel(
     controls: InboxControls,
@@ -1129,7 +1290,10 @@ fn FriendsPanel(
     can_write: bool,
 ) -> Element {
     let busy = *controls.befriending.read();
-    let said = controls.friend_said.read().clone();
+    let said = match *controls.said_at_top.read() {
+        true => None,
+        false => controls.friend_said.read().clone(),
+    };
     let typed = controls.asked_name.read().clone();
     let list = match friends.0 {
         Load::NotAsked | Load::Loading => rsx! {
@@ -1139,55 +1303,19 @@ fn FriendsPanel(
             p { class: "ui-compose-alert", role: "alert", "The friends list couldn't be loaded. {why}" }
         },
         Load::Loaded(f) => {
+            // `incoming_requests` are drawn at the top ([`WaitingRequests`])
             let FriendsResponse {
                 friends,
-                incoming_requests,
                 outgoing_requests,
                 declined_requests,
+                ..
             } = &*f;
-            let (
-                friends,
-                incoming_requests,
-                outgoing_requests,
-                declined_requests,
-            ) = (
+            let (friends, outgoing_requests, declined_requests) = (
                 friends.clone(),
-                incoming_requests.clone(),
                 outgoing_requests.clone(),
                 declined_requests.clone(),
             );
             rsx! {
-                if !incoming_requests.is_empty() {
-                    h3 { class: "ui-eyebrow", "Asking to be friends" }
-                    ul { class: "ui-friends-list",
-                        for f in incoming_requests {
-                            FriendRow { key: "{f.agent_id}", friend: Shown(Rc::new(f.clone())),
-                                if can_write {
-                                    button {
-                                        class: "ui-pill ui-pill-primary",
-                                        r#type: "button",
-                                        disabled: busy,
-                                        onclick: {
-                                            let name = f.name.clone();
-                                            move |_| controls.friend(FriendshipAction::Accept, name.clone())
-                                        },
-                                        "Accept"
-                                    }
-                                    button {
-                                        class: "ui-pill ui-pill-muted",
-                                        r#type: "button",
-                                        disabled: busy,
-                                        onclick: {
-                                            let name = f.name.clone();
-                                            move |_| controls.friend(FriendshipAction::Decline, name.clone())
-                                        },
-                                        "Decline"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
                 h3 { class: "ui-eyebrow", "Friends" }
                 if friends.is_empty() {
                     p { class: "ui-note", "No friends yet. A private message goes only to a friend." }
