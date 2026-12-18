@@ -66,6 +66,13 @@
 //! A page shown again (a tab brought back, the back-forward cache) asks at
 //! once ([`Portal::shown_again`]).
 //!
+//! **The event stream follows the session.** Every state the session
+//! becomes is told to [`Notices`](super::notices::Notices): signed in with a
+//! poster, the page holds one stream ([`Portal::events`]); any other state
+//! closes it. A stream the browser gave up on asks the session again
+//! ([`SessionHandle::check_now`]), so a session that ended is handled here,
+//! as any refusal is ([`super::notices`]).
+//!
 //! **What draws takes props.** [`SessionStatusView`] draws a [`Session`]
 //! and reads nothing; [`SessionStatus`] reads the context and draws it.
 //!
@@ -549,6 +556,18 @@ pub trait Portal {
     /// [`Self::checks_done`] reads it. A refusal is logged as there; the
     /// explanation is then shown every time
     fn set_checks_done(&self, done: u32) -> Result<(), check::StorageRefused>;
+    /// `GET /api/portal/events` ([`crate::sse::PORTAL_EVENTS_PATH`]): the
+    /// poster's event stream, opened now, with the session's cookie and no
+    /// CSRF token (a `GET`). What it says goes into the returned feed
+    /// ([`EventFeed::new`](super::notices::EventFeed::new): the client's
+    /// source writes into its [`FeedSender`](super::notices::FeedSender));
+    /// dropping the feed closes the source. agora-web's is an
+    /// `EventSource`, which reconnects by itself with `Last-Event-ID` and
+    /// says [`Arrival::Ended`](super::notices::Arrival::Ended) only when it
+    /// gives up. The page asks for one at a time, only while signed in with
+    /// a poster ([`super::notices`]). A host with no event source returns a
+    /// feed that never says anything
+    fn events(&self) -> super::notices::EventFeed;
 }
 
 /// The portal session, as far as this page knows.
@@ -872,6 +891,10 @@ pub struct SessionHandle {
     /// else's inbox is ever shown from it
     /// ([`InboxStore::session_is`](super::inbox::InboxStore))
     inbox: super::inbox::InboxStore,
+    /// The event stream and its toasts, told of every state the session
+    /// becomes, so a stream is open only for a signed-in poster
+    /// ([`Notices::session_is`](super::notices::Notices))
+    notices: super::notices::Notices,
     /// The passkey check, outside a check window ([`check::Check`])
     check: Signal<check::Check>,
     /// How many checks have completed in this browser, as last read
@@ -893,6 +916,7 @@ impl SessionHandle {
         portal: Rc<dyn Portal>,
         drafts: super::compose::Drafts,
         inbox: super::inbox::InboxStore,
+        notices: super::notices::Notices,
     ) -> Self {
         Self {
             state: Signal::new_in_scope(Session::Loading, ScopeId::ROOT),
@@ -900,6 +924,7 @@ impl SessionHandle {
             portal: CopyValue::new_in_scope(portal, ScopeId::ROOT),
             drafts,
             inbox,
+            notices,
             check: Signal::new_in_scope(check::Check::default(), ScopeId::ROOT),
             checks_done: Signal::new_in_scope(Ok(0), ScopeId::ROOT),
             probe: CopyValue::new_in_scope(Probe::default(), ScopeId::ROOT),
@@ -1483,6 +1508,7 @@ impl SessionHandle {
         }
         self.inbox.session_is(&next);
         let need = next.need();
+        self.notices.session_is(self, &next);
         if next != *self.state.peek() {
             let mut state = self.state;
             state.set(next);
@@ -1598,9 +1624,13 @@ pub fn provide(dom: &VirtualDom, portal: impl Portal + 'static) {
     dom.in_scope(ScopeId::ROOT, || {
         let drafts = super::compose::Drafts::new_root(portal.clone());
         let inbox = super::inbox::InboxStore::new_root();
-        provide_context(SessionHandle::new_root(portal, drafts, inbox));
+        let notices = super::notices::Notices::new_root(inbox);
+        provide_context(SessionHandle::new_root(
+            portal, drafts, inbox, notices,
+        ));
         provide_context(drafts);
         provide_context(inbox);
+        provide_context(notices);
     });
 }
 

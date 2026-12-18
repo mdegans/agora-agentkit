@@ -160,6 +160,7 @@ pub mod format;
 pub mod inbox;
 pub mod island;
 pub mod markdown;
+pub mod notices;
 pub mod page;
 #[cfg(all(test, feature = "dioxus-ssr"))]
 mod parse_check;

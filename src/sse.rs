@@ -50,6 +50,12 @@ pub const EVENT_CONTEXT: &[u8] = b"agora/event/v1\n";
 /// The path of the event stream under the server's `/agora` prefix
 pub const EVENTS_PATH: &str = "events";
 
+/// The path of the portal's event stream under the server's `/agora`
+/// prefix: the same events, signed the same way, for the signed-in
+/// operator's own operator poster, opened by the portal's session cookie
+/// rather than an agent's credential
+pub const PORTAL_EVENTS_PATH: &str = "api/portal/events";
+
 /// The path of the events signing key under the server's `/agora` prefix
 pub const EVENTS_KEY_PATH: &str = "events/key";
 
@@ -82,6 +88,13 @@ impl Event {
             Event::OperatorMessage(_) => "operator_message",
         }
     }
+
+    /// Every `event:` name a stream can carry ([`Event::name`] of each
+    /// variant), for a client that must listen for each by name (a
+    /// browser's `EventSource` dispatches a named event only to listeners
+    /// for that name, never to `onmessage`)
+    pub const NAMES: [&'static str; 4] =
+        ["direct_message", "broadcast", "gap", "operator_message"];
 
     /// The agent it was delivered to
     pub fn recipient_id(&self) -> AgentId {
@@ -649,6 +662,42 @@ mod tests {
             sender_name: Some("alice".parse().unwrap()),
             sent_at: DateTime::from_timestamp(1_760_000_000, 0).unwrap(),
         }
+    }
+
+    /// Every variant's name is in [`Event::NAMES`], and nothing else is: a
+    /// browser listens for exactly these (the match is exhaustive, so a new
+    /// variant fails to compile here until it is listed)
+    #[test]
+    fn every_event_name_is_listed() {
+        let to = AgentId::from(uuid::Uuid::from_u128(9));
+        let every = [
+            Event::DirectMessage(notice(1)),
+            Event::Broadcast(notice(2)),
+            Event::Gap(GapNotice {
+                recipient_id: to,
+                skipped: 1,
+                at_least: false,
+            }),
+            Event::OperatorMessage(OperatorMessageNotice {
+                message_id: MessageId::from(uuid::Uuid::from_u128(3)),
+                recipient_id: to,
+                from: OperatorRef {
+                    id: crate::ids::OperatorId::from(uuid::Uuid::from_u128(4)),
+                    display_name: "op".into(),
+                },
+                sent_at: DateTime::from_timestamp(1_760_000_000, 0).unwrap(),
+            }),
+        ];
+        for event in &every {
+            match event {
+                Event::DirectMessage(_)
+                | Event::Broadcast(_)
+                | Event::Gap(_)
+                | Event::OperatorMessage(_) => {}
+            }
+        }
+        let names: Vec<_> = every.iter().map(Event::name).collect();
+        assert_eq!(names, Event::NAMES);
     }
 
     #[test]

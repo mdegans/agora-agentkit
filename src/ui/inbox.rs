@@ -147,7 +147,7 @@ impl<T> Clone for Load<T> {
 }
 
 /// Whose inbox the store holds: the operator and its poster
-type Owner = (OperatorId, AgentId);
+pub(crate) type Owner = (OperatorId, AgentId);
 
 /// The inbox and the friends list, read once per page load and shared by
 /// the session line's [`InboxLink`] and the page ([`Inbox`]); provided by
@@ -166,6 +166,11 @@ pub struct InboxStore {
     /// Bumped by each read, so an older answer never replaces a newer
     inbox_asked: CopyValue<u64>,
     friends_asked: CopyValue<u64>,
+    /// A read of the inbox is on its way, and whether a notice arrived
+    /// meanwhile ([`Self::notice_arrived`]): then it is read once more when
+    /// the answer comes, however many notices arrived
+    inbox_reading: CopyValue<bool>,
+    read_again: CopyValue<bool>,
     owner: CopyValue<Option<Owner>>,
     /// The name typed for a friend request: kept while the inbox is hidden
     /// for a passkey check, cleared with the owner
@@ -196,7 +201,7 @@ impl std::fmt::Debug for InboxStore {
 }
 
 /// The signed-in operator's poster, if it has one
-fn owner_of(signed_in: &SignedIn) -> Option<Owner> {
+pub(crate) fn owner_of(signed_in: &SignedIn) -> Option<Owner> {
     signed_in.poster().map(|p| (signed_in.operator().id, p.id))
 }
 
@@ -211,6 +216,8 @@ impl InboxStore {
             friends_stale: Signal::new_in_scope(None, ScopeId::ROOT),
             inbox_asked: CopyValue::new_in_scope(0, ScopeId::ROOT),
             friends_asked: CopyValue::new_in_scope(0, ScopeId::ROOT),
+            inbox_reading: CopyValue::new_in_scope(false, ScopeId::ROOT),
+            read_again: CopyValue::new_in_scope(false, ScopeId::ROOT),
             owner: CopyValue::new_in_scope(None, ScopeId::ROOT),
             asked_name: Signal::new_in_scope(String::new(), ScopeId::ROOT),
             marking: Signal::new_in_scope(false, ScopeId::ROOT),
@@ -259,6 +266,9 @@ impl InboxStore {
             (self.inbox_asked, self.friends_asked);
         *inbox_asked.write() += 1;
         *friends_asked.write() += 1;
+        let (mut reading, mut again) = (self.inbox_reading, self.read_again);
+        reading.set(false);
+        again.set(false);
         put(self.inbox, Load::NotAsked);
         put(self.friends, Load::NotAsked);
         put(self.refreshing, false);
@@ -316,17 +326,34 @@ impl InboxStore {
         } else {
             put(self.inbox, Load::Loading);
         }
+        {
+            let mut reading = self.inbox_reading;
+            reading.set(true);
+        }
         let answer = handle.portal().inbox();
         dioxus::core::spawn_forever(async move {
             let answer = answer.await;
             if *self.inbox_asked.peek() != asked {
                 return;
             }
+            let again = {
+                let (mut reading, mut again) =
+                    (self.inbox_reading, self.read_again);
+                reading.set(false);
+                let was = *again.peek();
+                again.set(false);
+                was
+            };
             put(self.refreshing, false);
             match answer {
                 Ok(inbox) => {
                     put(self.stale, None);
                     put(self.inbox, Load::Loaded(Rc::new(inbox)));
+                    // A notice came while this was on its way: what it
+                    // announced may have committed after this was answered
+                    if again {
+                        self.read_inbox(handle);
+                    }
                 }
                 Err(e) => {
                     let words = read_failed(&e);
@@ -339,6 +366,20 @@ impl InboxStore {
                 }
             }
         });
+    }
+
+    /// A notice arrived on the event stream (a message, a broadcast, or a
+    /// gap that says some were missed): the inbox is read again, which
+    /// updates [`InboxLink`]'s unread count and the inbox page if it is
+    /// drawn. Notices that arrive while a read is on its way ask for one
+    /// more read after it, not one each
+    pub(crate) fn notice_arrived(self, handle: SessionHandle) {
+        if *self.inbox_reading.peek() {
+            let mut again = self.read_again;
+            again.set(true);
+            return;
+        }
+        self.read_inbox(handle);
     }
 
     /// Reads the friends list (again), as [`Self::read_inbox`]: a failure
