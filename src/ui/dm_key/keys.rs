@@ -255,9 +255,6 @@ pub enum CopyState {
     },
     /// In effect, and never given one (or given none of this poster's)
     NotGiven,
-    /// In effect, and its tap on this page gave no PRF output: it can't
-    /// hold a copy in this browser
-    NoPrf,
     Suspended {
         withheld: bool,
     },
@@ -267,11 +264,7 @@ pub enum CopyState {
 }
 
 impl CopyState {
-    pub fn of(
-        passkey: &PortalPasskey,
-        listing: &PortalDmKeys,
-        no_prf: &BTreeSet<OperatorPasskeyId>,
-    ) -> Self {
+    pub fn of(passkey: &PortalPasskey, listing: &PortalDmKeys) -> Self {
         let listed = Listed(listing);
         match passkey.standing {
             PasskeyStanding::Suspended { .. } => {
@@ -294,12 +287,29 @@ impl CopyState {
         }
         if listing.keys.is_empty() {
             Self::NoKey
-        } else if no_prf.contains(&passkey.id) {
-            Self::NoPrf
         } else {
             Self::NotGiven
         }
     }
+}
+
+/// The listed copy keys that no passkey the page shows holds: recovery
+/// words, or a passkey not among `passkeys`. A rotation would wrap the new
+/// key to them unseen
+pub fn unshown<'a>(
+    listing: &'a PortalDmKeys,
+    passkeys: &[PortalPasskey],
+) -> Vec<&'a DmCopyKey> {
+    listing
+        .copies
+        .iter()
+        .filter(|c| match &c.opener {
+            DmCopyOpener::Passkey { passkey, .. } => {
+                !passkeys.iter().any(|p| p.id == *passkey)
+            }
+            DmCopyOpener::RecoveryWords => true,
+        })
+        .collect()
 }
 
 /// What the key as a whole allows: rotation while a passkey holds a

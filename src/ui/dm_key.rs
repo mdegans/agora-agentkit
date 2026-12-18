@@ -10,11 +10,15 @@
 //! [`DmKeySetUp`] is the one-time set-up prompt on its own, for another
 //! page (the Inbox, later) to show.
 //!
-//! **Taps.** Each tap is opened by a press ([`Portal::passkey`]'s rule),
+//! **Taps.** Each tap is opened by a press
+//! ([`Portal::passkey`](super::session::Portal::passkey)'s rule),
 //! after the server's `start` answered its options: set-up, reset, rotate
 //! and remove take one tap; giving a passkey a copy (add) and giving a
 //! copy what it lacks (fill) take two, the copy's own passkey's and then a
-//! holder's approval, sent in one request as the server requires.
+//! holder's approval, sent in one request as the server requires. Before
+//! a prompt opens, the answer is checked against what was asked
+//! ([`PortalDmKeyTap::check`]: the page's own 0x14 bytes, the challenge
+//! derived from them, an approval's poster); a mismatch opens nothing.
 //! Repairing one wrap (`…/wraps/replace`) is not built here: it needs a
 //! third tap (an unlock, to make the new wrap before the copy's own
 //! passkey binds its digest), so it doesn't fall out of the fill.
@@ -26,8 +30,12 @@
 //! open to them, nothing is sent and the page says so. A holder's wraps
 //! opened to make copies are checked the same way ([`keys::open`]), and
 //! one that fails is reported by its generation ([`DmKeyStore::unopened`]),
-//! never skipped. A rotation's wraps can't be checked: its tap gives no
-//! copy key's secret.
+//! never skipped. A rotation checks the tapping holder's own new copy when
+//! Agora offers the holders' PRF salts; the other copies' can't be checked,
+//! and the page refuses to rotate while a copy is listed that no passkey on
+//! the page holds ([`keys::unshown`]). After a set-up, reset or add, the
+//! copy Agora lists must have the public key and PRF salt the page used, or
+//! the page says the copy may not open.
 //!
 //! **What is held, and for how long.** Private key material lives only in
 //! [`DmKeyStore`]'s pending change (`held`), all of it zeroized on drop
@@ -40,18 +48,23 @@
 //! - a holder's opened generations (add, fill): one at a time, while the
 //!   generation is wrapped to the new copy.
 //!
-//! A refusal, a cancel or a failure drops them at once; the request that
-//! goes out holds only public keys, ciphertext and the taps' assertions,
-//! with the PRF results taken out ([`ceremony::read`]). Nothing is stored
-//! in the browser. Unlocking to read is the Inbox's (a later step), not
-//! this page's. The browser's own copies (its PRF result buffer, the JSON
-//! text of the answer) are out of the page's reach.
+//! It is dropped at once on a refusal, a cancel or a failure; when a tap
+//! step is left open past the options' `timeout`; when the island (or the
+//! prompt) goes; and when another operator or poster signs in on the page,
+//! whose keys are then read afresh. An answer for a change that was
+//! dropped changes nothing. The request that goes out holds only public
+//! keys, ciphertext and the taps' assertions, with the PRF results taken
+//! out ([`ceremony::read`]). Nothing is stored in the browser. Unlocking to
+//! read is the Inbox's (a later step), not this page's. The browser's own
+//! copies (its PRF result buffer, the JSON text of the answer) are out of
+//! the page's reach.
 
 pub mod ceremony;
 pub mod keys;
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::time::Duration;
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -67,14 +80,14 @@ use crate::dm_key::DmPrivateKeys;
 use crate::envelope::EncryptionSecretKey;
 use crate::govlog::PublicKeyHex;
 use crate::ids::{
-    OperatorActionId, OperatorDmCopyKeyId, OperatorPasskeyId,
-    PasskeyCredentialId,
+    AgentId, OperatorActionId, OperatorDmCopyKeyId, OperatorId,
+    OperatorPasskeyId, PasskeyCredentialId,
 };
 use crate::operator::{
-    DmKeyGeneration, DmKeyPublic, PortalDmCopyAddRequest,
-    PortalDmCopyFillRequest, PortalDmCopyRemoveRequest,
+    DmCopyKey, DmCopyOpener, DmKeyGeneration, DmKeyPublic,
+    PortalDmCopyAddRequest, PortalDmCopyFillRequest, PortalDmCopyRemoveRequest,
     PortalDmKeyCreateRequest, PortalDmKeyRotateRequest, PortalDmKeyStart,
-    PortalDmKeyTap, PortalDmKeys, PortalPasskey,
+    PortalDmKeyTap, PortalDmKeys, PortalPasskey, PrfSalt,
 };
 
 #[cfg(all(test, feature = "dioxus-ssr"))]
@@ -118,7 +131,6 @@ impl DmKeyWrite {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DmKeysPage {
     pub passkeys: Vec<PortalPasskey>,
-    #[serde(default)]
     pub just_added: Option<OperatorPasskeyId>,
 }
 
@@ -173,6 +185,7 @@ enum Stage {
     },
     Rotate {
         keys: DmPrivateKeys,
+        public: DmKeyPublic,
     },
     Remove {
         copy: OperatorDmCopyKeyId,
@@ -186,13 +199,7 @@ enum Stage {
         copy: OperatorDmCopyKeyId,
     },
     /// The holder's approval, after the copy's own tap
-    Approve {
-        add: bool,
-        copy: OperatorDmCopyKeyId,
-        copy_public: PublicKeyHex,
-        secret: EncryptionSecretKey,
-        own: serde_json::Value,
-    },
+    Approve(Approval),
 }
 
 impl std::fmt::Debug for Held {
@@ -200,6 +207,23 @@ impl std::fmt::Debug for Held {
         f.write_str("Held([REDACTED])")
     }
 }
+
+/// The holder's approval's inputs, from the copy's own tap
+struct Approval {
+    add: bool,
+    copy: OperatorDmCopyKeyId,
+    copy_public: PublicKeyHex,
+    /// The PRF salt the copy's own tap was offered (an add's: checked
+    /// against the listing after the write)
+    salt: Option<PrfSalt>,
+    /// Who is being given the copy, for the tap's words
+    name: String,
+    secret: EncryptionSecretKey,
+    own: serde_json::Value,
+}
+
+/// Whose keys the page shows: an operator and its poster
+type Owner = (OperatorId, AgentId);
 
 /// The DM keys as this page knows them, and the change in progress. One per
 /// page ([`use_dm_key_store`])
@@ -212,11 +236,19 @@ pub struct DmKeyStore {
     skipped: Signal<bool>,
     step: Signal<Step>,
     said: Signal<Option<Said>>,
-    /// Passkeys whose tap here gave no PRF output
-    no_prf: Signal<BTreeSet<OperatorPasskeyId>>,
+    /// The passkey whose last tap here gave no PRF output
+    no_prf: Signal<Option<OperatorPasskeyId>>,
     /// Wraps a tap here found don't open, said by generation
     unopened: Signal<Vec<String>>,
     held: Signal<Option<Held>>,
+    /// Bumped whenever `held` is set or dropped: an answer for an earlier
+    /// change (cancelled, timed out, another account's) changes nothing
+    seq: CopyValue<u64>,
+    /// Bumped by each read of the keys: an older answer never replaces a
+    /// newer one
+    asked: CopyValue<u64>,
+    /// Whose keys `listing` is
+    owner: CopyValue<Option<Owner>>,
 }
 
 /// The page's [`DmKeyStore`]: the one in context, or a new one provided
@@ -232,9 +264,12 @@ pub fn use_dm_key_store() -> DmKeyStore {
                 skipped: Signal::new_in_scope(false, ScopeId::ROOT),
                 step: Signal::new_in_scope(Step::Idle, ScopeId::ROOT),
                 said: Signal::new_in_scope(None, ScopeId::ROOT),
-                no_prf: Signal::new_in_scope(BTreeSet::new(), ScopeId::ROOT),
+                no_prf: Signal::new_in_scope(None, ScopeId::ROOT),
                 unopened: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
                 held: Signal::new_in_scope(None, ScopeId::ROOT),
+                seq: CopyValue::new_in_scope(0, ScopeId::ROOT),
+                asked: CopyValue::new_in_scope(0, ScopeId::ROOT),
+                owner: CopyValue::new_in_scope(None, ScopeId::ROOT),
             })
         })
     })
@@ -253,26 +288,46 @@ pub const HOLDS_NOTHING: &str = "Keys made or opened on this page are used \
 pub const NOT_VERIFIED: &str = "Your passkey didn't verify you (a PIN or \
      biometric), so its answer can't make or open a copy. Nothing was \
      changed.";
-pub const NO_PRF: &str = "That passkey gave no PRF output, so it can't hold a \
-     copy in this browser. Nothing was changed.";
+pub const NO_PRF: &str = "That passkey gave no PRF output, so it can't be \
+     given a copy in this browser. Nothing was changed.";
+pub const NO_PRF_ROW: &str = "Its last tap here gave no PRF output, so it \
+     couldn't be given a copy in this browser.";
 pub const NOT_A_HOLDER_HERE: &str = "The passkey you tapped doesn't hold a \
      copy listed here. Nothing was changed.";
 pub const LISTED_COPY_DIFFERS: &str = "This passkey's answer doesn't give the \
      copy key Agora lists for it, so the page sent nothing to it. Nothing \
      was changed.";
+pub const TAP_MISMATCH: &str =
+    "Agora's tap was for another change. Nothing was changed.";
+pub const TIMED_OUT: &str = "The tap timed out; nothing was changed.";
+pub const ACCOUNT_CHANGED: &str = "The account on this page changed, so the \
+     change in progress was dropped. Nothing was changed.";
+pub const COPY_MAY_NOT_OPEN: &str = "Agora lists the copy just made with \
+     another key or PRF salt than this page used: the copy just made may not \
+     open; do not rely on it.";
 pub const ROTATE_SAYS: &str = "Replace the key: a new key for new messages, \
      given to every passkey that holds a copy. Old messages stay readable. \
-     One tap by a passkey that holds a copy.";
+     One tap by a passkey that holds a copy. The page can't check the other \
+     passkeys' new copies.";
+pub const ROTATE_UNSHOWN: &str = "Agora lists a copy of the key that no \
+     passkey on this page holds, so the page won't replace the key: the new \
+     key would be given to it too. Reload the page. If this stays, that copy \
+     isn't one of your listed passkeys: don't replace the key, and contact \
+     Agora's support.";
 pub const RESET_SAYS: &str = "Reset the key: no passkey in effect holds a \
      copy. A new key for new messages, held by the passkey you tap. Messages \
      sealed to the old key stay unreadable.";
+pub const DUE: &str = "The key must be replaced: a copy of it was removed, or \
+     its passkey was suspended or revoked. Replace it below.";
+pub const UNSHOWN_PASSKEY: &str = "A copy held by a passkey not listed here.";
+pub const UNSHOWN_WORDS: &str = "A copy held by recovery words.";
 
 /// While only `holder` holds a usable copy
 pub fn one_copy_warning(holder: &str) -> String {
     format!(
-        "Only {holder} was given a copy. If you lose it, messages sealed to \
-         this key are unreadable for good; a reset gives a new key for new \
-         messages only. Give another passkey a copy."
+        "Only one passkey, {holder}, was given a copy. If you lose it, \
+         messages sealed to this key are unreadable for good; a reset gives a \
+         new key for new messages only. Give another passkey a copy."
     )
 }
 
@@ -287,9 +342,6 @@ pub fn state_line(state: &CopyState) -> String {
             keys_word(*missing)
         ),
         CopyState::NotGiven => "Not given a copy.".to_owned(),
-        CopyState::NoPrf => "Not given a copy: its tap here gave no PRF \
-             output, so it can't hold one in this browser."
-            .to_owned(),
         CopyState::Suspended { withheld: true } => "Suspended: its copy is \
              withheld until the suspension is decided."
             .to_owned(),
@@ -341,6 +393,43 @@ fn short(id: impl std::fmt::Display) -> String {
     id.to_string().chars().take(8).collect()
 }
 
+/// `options`' `publicKey` part, or the options themselves
+fn public_key(options: &serde_json::Value) -> &serde_json::Value {
+    options.get("publicKey").unwrap_or(options)
+}
+
+/// Whether the tap's options ask for PRF
+fn asks_prf(options: &serde_json::Value) -> bool {
+    public_key(options).pointer("/extensions/prf").is_some()
+}
+
+/// The PRF salt `options` offer `credential`: its `evalByCredential` entry,
+/// or `eval`
+fn offered_salt(
+    options: &serde_json::Value,
+    credential: &PasskeyCredentialId,
+) -> Option<PrfSalt> {
+    let prf = public_key(options).pointer("/extensions/prf")?;
+    let id = crate::base64url::encode(credential.as_bytes());
+    let first = prf
+        .get("evalByCredential")
+        .and_then(|m| m.get(&id))
+        .or_else(|| prf.get("eval"))?
+        .get("first")?
+        .as_str()?;
+    PrfSalt::try_from(crate::base64url::decode(first)?).ok()
+}
+
+/// How long the tap's prompt is offered: the options' `timeout`, 5 minutes
+/// when they give none
+fn tap_timeout(options: &serde_json::Value) -> Duration {
+    let ms = public_key(options)
+        .get("timeout")
+        .and_then(|t| t.as_u64())
+        .unwrap_or(300_000);
+    Duration::from_millis(ms)
+}
+
 // ---------------------------------------------------------------------------
 // The store
 // ---------------------------------------------------------------------------
@@ -379,23 +468,60 @@ impl DmKeyStore {
         }
     }
 
-    /// Reads the keys once a poster is signed in, unless read already
-    pub fn ensure(self, handle: SessionHandle) {
-        if matches!(*self.listing.peek(), Load::NotAsked) {
+    /// The session is `handle`'s now: another operator's or poster's keys
+    /// (or no one's) are never shown from what this store holds, and a
+    /// change in progress for the last one is dropped with its keys. Reads
+    /// the keys when they aren't read yet
+    pub fn session_is(self, handle: SessionHandle) {
+        let now = match handle.get_untracked() {
+            Session::SignedIn(s) => s.poster().map(|p| (s.operator().id, p.id)),
+            _ => None,
+        };
+        let mut owner = self.owner;
+        if *owner.peek() != now {
+            let had = owner.peek().is_some();
+            owner.set(now);
+            if self.held.peek().is_some() && had {
+                self.end(ACCOUNT_CHANGED.to_owned(), true);
+            } else {
+                self.drop_held();
+            }
+            let mut asked = self.asked;
+            *asked.write() += 1;
+            let (mut listing, mut unopened, mut no_prf, mut skipped) =
+                (self.listing, self.unopened, self.no_prf, self.skipped);
+            listing.set(Load::NotAsked);
+            unopened.set(Vec::new());
+            no_prf.set(None);
+            skipped.set(false);
+            if !had {
+                let mut said = self.said;
+                said.set(None);
+            }
+        }
+        if now.is_some() && matches!(*self.listing.peek(), Load::NotAsked) {
             self.read(handle);
         }
     }
 
-    /// Reads the keys (again)
+    /// Reads the keys (again); an answer older than the newest read is
+    /// dropped
     pub fn read(self, handle: SessionHandle) {
         let mut listing = self.listing;
         if !matches!(*listing.peek(), Load::Loaded(_)) {
             listing.set(Load::Loading);
         }
+        let mut asked = self.asked;
+        *asked.write() += 1;
+        let this = *asked.peek();
         let answer = handle.portal().dm_keys();
         dioxus::core::spawn_forever(async move {
+            let answer = answer.await;
+            if *self.asked.peek() != this {
+                return;
+            }
             let mut listing = self.listing;
-            match answer.await {
+            match answer {
                 Ok(keys) => listing.set(Load::Loaded(Rc::new(keys))),
                 Err(e) => listing.set(Load::Failed(format!(
                     "Your private-message keys couldn't be read: {e}."
@@ -404,12 +530,23 @@ impl DmKeyStore {
         });
     }
 
+    /// The keys as a write answered them: newer than any read in flight
+    fn answered(self, keys: PortalDmKeys) {
+        let mut asked = self.asked;
+        *asked.write() += 1;
+        let mut listing = self.listing;
+        listing.set(Load::Loaded(Rc::new(keys)));
+    }
+
     fn nickname(&self, passkey: OperatorPasskeyId) -> String {
         self.passkeys
             .peek()
             .iter()
             .find(|p| p.id == passkey)
-            .map_or_else(|| "A passkey".to_owned(), |p| p.nickname.clone())
+            .map_or_else(
+                || "A passkey not listed here".to_owned(),
+                |p| p.nickname.clone(),
+            )
     }
 
     /// The nickname of copy key `copy`'s passkey in `listing`
@@ -419,14 +556,26 @@ impl DmKeyStore {
         copy: OperatorDmCopyKeyId,
     ) -> String {
         match Listed(listing).copy(copy).map(|c| &c.opener) {
-            Some(crate::operator::DmCopyOpener::Passkey {
-                passkey, ..
-            }) => self.nickname(*passkey),
-            Some(crate::operator::DmCopyOpener::RecoveryWords) => {
-                "Recovery words".to_owned()
+            Some(DmCopyOpener::Passkey { passkey, .. }) => {
+                self.nickname(*passkey)
             }
+            Some(DmCopyOpener::RecoveryWords) => "Recovery words".to_owned(),
             None => "A passkey".to_owned(),
         }
+    }
+
+    /// The names of the passkeys holding a listed copy
+    fn holder_names(&self, listing: &PortalDmKeys) -> Vec<String> {
+        listing
+            .copies
+            .iter()
+            .filter_map(|c| match &c.opener {
+                DmCopyOpener::Passkey { passkey, .. } => {
+                    Some(self.nickname(*passkey))
+                }
+                DmCopyOpener::RecoveryWords => None,
+            })
+            .collect()
     }
 
     fn say(self, line: String, failed: bool) {
@@ -434,12 +583,37 @@ impl DmKeyStore {
         said.set(Some(Said { line, failed }));
     }
 
+    /// Drops the change in progress and its keys, saying nothing
+    pub fn drop_held(self) {
+        let (mut held, mut step) = (self.held, self.step);
+        let mut seq = self.seq;
+        *seq.write() += 1;
+        if held.peek().is_some() {
+            held.set(None);
+        }
+        if *step.peek() != Step::Idle {
+            step.set(Step::Idle);
+        }
+    }
+
     /// Ends the change: its key material dropped, the line said
     fn end(self, line: String, failed: bool) {
-        let (mut held, mut step) = (self.held, self.step);
-        held.set(None);
-        step.set(Step::Idle);
+        self.drop_held();
         self.say(line, failed);
+    }
+
+    /// Sets the change in progress, as a new step of it
+    fn hold(self, held: Held) -> u64 {
+        let mut cell = self.held;
+        cell.set(Some(held));
+        let mut seq = self.seq;
+        *seq.write() += 1;
+        *seq.peek()
+    }
+
+    /// Whether `seq` is still the change in progress's step
+    fn current(&self, seq: u64) -> bool {
+        *self.seq.peek() == seq
     }
 
     /// The add offered after a registration, declined: the passkey is
@@ -462,10 +636,11 @@ impl DmKeyStore {
         if *self.step.peek() != Step::Idle {
             return;
         }
-        let mut unopened = self.unopened;
+        let (mut unopened, mut said, mut no_prf) =
+            (self.unopened, self.said, self.no_prf);
         unopened.set(Vec::new());
-        let mut said = self.said;
         said.set(None);
+        no_prf.set(None);
         let Some(signed_in) = writer(&handle) else {
             self.say(cannot_write(&handle), true);
             return;
@@ -478,6 +653,12 @@ impl DmKeyStore {
             );
             return;
         };
+        if action == DmKeyAction::Rotate
+            && !keys::unshown(&listing, &self.passkeys.peek()).is_empty()
+        {
+            self.say(ROTATE_UNSHOWN.to_owned(), true);
+            return;
+        }
         let (start, stage) = match action {
             DmKeyAction::SetUp | DmKeyAction::Rotate | DmKeyAction::Reset => {
                 let (keys, public) = keys::new_generation();
@@ -488,7 +669,7 @@ impl DmKeyStore {
                     ),
                     DmKeyAction::Rotate => (
                         PortalDmKeyStart::Rotate { public },
-                        Stage::Rotate { keys },
+                        Stage::Rotate { keys, public },
                     ),
                     _ => {
                         let Some(live) = Listed(&listing).live() else {
@@ -530,16 +711,21 @@ impl DmKeyStore {
         );
     }
 
-    /// Asks the server for `held`'s tap, then waits for the press
+    /// Asks the server for `held`'s tap, checks the answer against what
+    /// was asked ([`PortalDmKeyTap::check`]), then waits for the press
     fn start(self, handle: SessionHandle, signed_in: SignedIn, held: Held) {
         let start = held.start;
-        let mut cell = self.held;
-        cell.set(Some(held));
+        let seq = self.hold(held);
         let mut step = self.step;
         step.set(Step::Busy("Asking Agora for the passkey tap…"));
         let answer = handle.portal().dm_key_start(signed_in.portal(), &start);
+        let operator = signed_in.operator().id;
+        let poster = signed_in.poster().map(|p| p.id);
         dioxus::core::spawn_forever(async move {
             let answer = answer.await;
+            if !self.current(seq) {
+                return;
+            }
             let tap = match answer {
                 Ok(tap) => tap,
                 Err(e) => {
@@ -547,20 +733,22 @@ impl DmKeyStore {
                     return self.end(refusal(&e, false), true);
                 }
             };
-            if let Err(e) = tap.subject(&start) {
-                return self.end(
-                    format!(
-                        "Agora's answer doesn't match what was asked ({e}). \
-                         Nothing was changed."
-                    ),
-                    true,
+            let checked = poster
+                .ok_or_else(|| "no poster".to_owned())
+                .and_then(|poster| tap.check(&start, operator, poster));
+            if let Err(cause) = checked {
+                tracing::error!(
+                    purpose = ?start.purpose(),
+                    cause = %cause,
+                    "refused a DM-key tap: it is for another change"
                 );
+                return self.end(TAP_MISMATCH.to_owned(), true);
             }
+            let timeout = tap_timeout(tap.tap());
             let mut cell = self.held;
             let (button, note) = {
                 let mut held = cell.write();
                 let Some(held) = held.as_mut() else {
-                    // Cancelled meanwhile
                     return;
                 };
                 held.tap = Some(tap);
@@ -568,50 +756,92 @@ impl DmKeyStore {
             };
             let mut step = self.step;
             step.set(Step::Tap { button, note });
+            // The prompt's own time: a tap step left open past it holds
+            // nothing
+            let expired = handle.portal().after(timeout);
+            dioxus::core::spawn_forever(async move {
+                expired.await;
+                if self.current(seq)
+                    && matches!(*self.step.peek(), Step::Tap { .. })
+                {
+                    self.end(TIMED_OUT.to_owned(), true);
+                }
+            });
         });
     }
 
     fn tap_words(&self, stage: &Stage) -> (String, String) {
+        let listing = match &*self.listing.peek() {
+            Load::Loaded(l) => Some(l.clone()),
+            _ => None,
+        };
+        let name_of = |copy| match &listing {
+            Some(l) => self.holder_name(l, copy),
+            None => "A passkey".into(),
+        };
         match stage {
             Stage::New { .. } => (
                 "Tap a passkey to make the key".into(),
                 "The passkey you tap is given the first copy.".into(),
             ),
             Stage::Rotate { .. } => {
-                ("Tap a passkey that holds a copy".into(), ROTATE_SAYS.into())
-            }
-            Stage::Remove { copy } => {
-                let name = match &*self.listing.peek() {
-                    Load::Loaded(l) => self.holder_name(l, *copy),
-                    _ => "A passkey".into(),
-                };
+                let names = listing
+                    .as_ref()
+                    .map(|l| self.holder_names(l))
+                    .unwrap_or_default();
                 (
-                    format!("Tap {name} to remove its copy"),
-                    "Only a passkey's own tap removes its copy.".into(),
+                    "Tap a passkey that holds a copy".into(),
+                    format!(
+                        "The new key will be given to: {}. The page can't \
+                         check the other passkeys' new copies.",
+                        names.join(", ")
+                    ),
                 )
             }
+            Stage::Remove { copy } => (
+                format!("Tap {} to remove its copy", name_of(*copy)),
+                "Only a passkey's own tap removes its copy.".into(),
+            ),
             Stage::GiveOwn { passkey } => (
                 format!("Tap {}", self.nickname(*passkey)),
                 "First its own tap, then a passkey that holds a copy \
                  approves."
                     .into(),
             ),
-            Stage::FillOwn { copy } => {
-                let name = match &*self.listing.peek() {
-                    Load::Loaded(l) => self.holder_name(l, *copy),
-                    _ => "A passkey".into(),
+            Stage::FillOwn { copy } => (
+                format!("Tap {}", name_of(*copy)),
+                "First its own tap, then a passkey that holds a copy \
+                 approves."
+                    .into(),
+            ),
+            Stage::Approve(approval) => {
+                let holders: Vec<String> = listing
+                    .as_ref()
+                    .map(|l| {
+                        l.copies
+                            .iter()
+                            .filter(|c| c.id != approval.copy)
+                            .filter_map(|c| match &c.opener {
+                                DmCopyOpener::Passkey { passkey, .. } => {
+                                    Some(self.nickname(*passkey))
+                                }
+                                DmCopyOpener::RecoveryWords => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let holder = match holders.as_slice() {
+                    [one] => one.clone(),
+                    _ => "a passkey that holds a copy".to_owned(),
                 };
                 (
-                    format!("Tap {name}"),
-                    "First its own tap, then a passkey that holds a copy \
-                     approves."
-                        .into(),
+                    format!(
+                        "Tap {holder} to approve giving {} a copy",
+                        approval.name
+                    ),
+                    "Its tap approves, and opens the key to copy.".into(),
                 )
             }
-            Stage::Approve { .. } => (
-                "Tap a passkey that holds a copy".into(),
-                "Its tap approves, and opens the key to copy.".into(),
-            ),
         }
     }
 
@@ -625,12 +855,15 @@ impl DmKeyStore {
             Some(Held { tap: Some(tap), .. }) => tap.tap().clone(),
             _ => return,
         };
+        let seq = *self.seq.peek();
         let answer = handle.portal().passkey(&options);
         let mut step = self.step;
         step.set(Step::Busy("Waiting for your passkey…"));
         dioxus::core::spawn_forever(async move {
             let answer = answer.await;
-            self.tapped(handle, answer);
+            if self.current(seq) {
+                self.tapped(handle, answer);
+            }
         });
     }
 
@@ -672,12 +905,14 @@ impl DmKeyStore {
             return self.end("No tap was asked for.".into(), true);
         };
         let reset = matches!(tap, PortalDmKeyTap::Reset { .. });
-        match (stage, tap) {
+        let salt = offered_salt(tap.tap(), &answer.credential);
+        match (stage, &tap) {
             (
                 Stage::New { keys, public },
                 PortalDmKeyTap::Create { key, copy, .. }
                 | PortalDmKeyTap::Reset { key, copy, .. },
             ) => {
+                let (key, copy) = (*key, *copy);
                 let Some(prf) = answer.prf else {
                     return self.no_prf(&listing, &answer.credential, None);
                 };
@@ -704,18 +939,70 @@ impl DmKeyStore {
                         wrap,
                         assertion: answer.assertion,
                     }),
-                    Done::Created { copy, reset },
+                    Done::Created {
+                        made: Made {
+                            copy,
+                            public: copy_public,
+                            salt,
+                        },
+                        reset,
+                    },
                 );
             }
-            (Stage::Rotate { keys }, PortalDmKeyTap::Rotate { key, .. }) => {
+            (
+                Stage::Rotate { keys, public },
+                PortalDmKeyTap::Rotate { key, .. },
+            ) => {
+                let key = *key;
+                // The tapping holder's own new copy is checked when Agora
+                // offers the holders' salts. The branch without them goes
+                // with agora's rotate start offering each holder's stored
+                // PRF salt (`Salts::Stored`, per credential)
+                let checked = if asks_prf(tap.tap()) {
+                    let Some(prf) = answer.prf else {
+                        return self.no_prf(&listing, &answer.credential, None);
+                    };
+                    let Some(holder) =
+                        Listed(&listing).copy_by_credential(&answer.credential)
+                    else {
+                        return self.end(NOT_A_HOLDER_HERE.to_owned(), true);
+                    };
+                    let (secret, holder_public) =
+                        keys::copy_key(&prf, holder.id);
+                    drop(prf);
+                    if holder_public != holder.x25519_public {
+                        let name = self.holder_name(&listing, holder.id);
+                        return self.end(holder_differs(&name), true);
+                    }
+                    Some((holder.id, secret))
+                } else {
+                    None
+                };
                 let wraps: Result<Vec<_>, WrapCheck> = listing
                     .copies
                     .iter()
-                    .map(|c| {
-                        keys::unchecked_wrap(&keys, key, c.id, &c.x25519_public)
+                    .map(|c| match &checked {
+                        Some((id, secret)) if *id == c.id => {
+                            keys::checked_wrap(
+                                &keys,
+                                &public,
+                                key,
+                                c.id,
+                                &c.x25519_public,
+                                secret,
+                            )
+                        }
+                        _ => keys::unchecked_wrap(
+                            &keys,
+                            key,
+                            c.id,
+                            &c.x25519_public,
+                        ),
                     })
                     .collect();
                 drop(keys);
+                let checked_name =
+                    checked.map(|(id, _secret)| self.holder_name(&listing, id));
                 let wraps = match wraps {
                     Ok(wraps) => wraps,
                     Err(e) => return self.end(check_failed(&e), true),
@@ -728,7 +1015,9 @@ impl DmKeyStore {
                         wraps,
                         assertion: answer.assertion,
                     }),
-                    Done::Rotated,
+                    Done::Rotated {
+                        checked: checked_name,
+                    },
                 );
             }
             (Stage::Remove { copy }, PortalDmKeyTap::RemoveCopy { .. }) => {
@@ -748,6 +1037,7 @@ impl DmKeyStore {
                 Stage::GiveOwn { passkey },
                 PortalDmKeyTap::AddCopy { copy, .. },
             ) => {
+                let copy = *copy;
                 let Some(prf) = answer.prf else {
                     return self.no_prf(
                         &listing,
@@ -761,11 +1051,15 @@ impl DmKeyStore {
                     handle,
                     signed_in,
                     action_id,
-                    true,
-                    copy,
-                    copy_public,
-                    secret,
-                    answer.assertion,
+                    Approval {
+                        add: true,
+                        copy,
+                        copy_public,
+                        salt,
+                        name: self.nickname(passkey),
+                        secret,
+                        own: answer.assertion,
+                    },
                 );
             }
             (Stage::FillOwn { copy }, PortalDmKeyTap::AcceptCopy { .. }) => {
@@ -787,45 +1081,28 @@ impl DmKeyStore {
                     handle,
                     signed_in,
                     action_id,
-                    false,
-                    copy,
-                    copy_public,
-                    secret,
-                    answer.assertion,
+                    Approval {
+                        add: false,
+                        copy,
+                        copy_public,
+                        salt,
+                        name,
+                        secret,
+                        own: answer.assertion,
+                    },
                 );
             }
-            (
-                Stage::Approve {
-                    add,
-                    copy,
-                    copy_public,
-                    secret,
-                    own,
-                },
-                PortalDmKeyTap::ApproveCopy { .. },
-            ) => self.approved(
-                handle,
-                signed_in,
-                &listing,
-                action_id,
-                Approval {
-                    add,
-                    copy,
-                    copy_public,
-                    secret,
-                    own,
-                },
-                answer,
-            ),
-            _ => self.end(
-                "Agora's tap was for another change. Nothing was changed."
-                    .into(),
-                true,
-            ),
+            (Stage::Approve(approval), PortalDmKeyTap::ApproveCopy { .. }) => {
+                self.approved(
+                    handle, signed_in, &listing, action_id, approval, answer,
+                )
+            }
+            _ => self.end(TAP_MISMATCH.to_owned(), true),
         }
     }
 
-    /// A passkey whose tap gave no PRF output: said on its row from now on
+    /// A passkey whose tap gave no PRF output: said on its row until the
+    /// next change starts
     fn no_prf(
         self,
         listing: &PortalDmKeys,
@@ -837,18 +1114,13 @@ impl DmKeyStore {
                 .copy_by_credential(credential)
                 .map(|c| &c.opener)
             {
-                Some(crate::operator::DmCopyOpener::Passkey {
-                    passkey,
-                    ..
-                }) => Some(*passkey),
+                Some(DmCopyOpener::Passkey { passkey, .. }) => Some(*passkey),
                 _ => None,
             }
         });
-        if let Some(passkey) = passkey {
-            let mut no_prf = self.no_prf;
-            no_prf.write().insert(passkey);
-        }
         self.end(NO_PRF.to_owned(), true);
+        let mut no_prf = self.no_prf;
+        no_prf.set(passkey);
     }
 
     /// Opens each of `copy`'s listed wraps with `secret`, reporting the
@@ -878,32 +1150,24 @@ impl DmKeyStore {
     }
 
     /// After the copy's own tap: the holder's approval asked for
-    #[allow(clippy::too_many_arguments)]
     fn approve(
         self,
         handle: SessionHandle,
         signed_in: SignedIn,
         action_id: OperatorActionId,
-        add: bool,
-        copy: OperatorDmCopyKeyId,
-        copy_public: PublicKeyHex,
-        secret: EncryptionSecretKey,
-        own: serde_json::Value,
+        approval: Approval,
     ) {
         self.start(
             handle,
             signed_in,
             Held {
                 action_id,
-                start: PortalDmKeyStart::ApproveCopy { copy, copy_public },
-                tap: None,
-                stage: Stage::Approve {
-                    add,
-                    copy,
-                    copy_public,
-                    secret,
-                    own,
+                start: PortalDmKeyStart::ApproveCopy {
+                    copy: approval.copy,
+                    copy_public: approval.copy_public,
                 },
+                tap: None,
+                stage: Stage::Approve(approval),
             },
         );
     }
@@ -930,14 +1194,7 @@ impl DmKeyStore {
         drop(prf);
         let holder_name = self.holder_name(listing, holder.id);
         if holder_public != holder.x25519_public {
-            return self.end(
-                format!(
-                    "{holder_name}'s answer doesn't give the copy key Agora \
-                     lists for it, so none of its copy could be opened. \
-                     Nothing was changed."
-                ),
-                true,
-            );
+            return self.end(holder_differs(&holder_name), true);
         }
         let has = if approval.add {
             BTreeSet::new()
@@ -963,7 +1220,11 @@ impl DmKeyStore {
                     &approval.secret,
                 ) {
                     Ok(wrap) => wraps.push(wrap),
-                    Err(e) => return self.end(check_failed(&e), true),
+                    Err(e) => {
+                        let mut unopened = self.unopened;
+                        unopened.write().extend(bad);
+                        return self.end(check_failed(&e), true);
+                    }
                 },
                 Err(e) => bad.push(unopened_line(generation, &holder_name, &e)),
             }
@@ -975,9 +1236,8 @@ impl DmKeyStore {
             unopened.write().extend(bad);
             return self.end(
                 format!(
-                    "{n} of {holder_name}'s {} {} (listed below), so \
+                    "{n} of {holder_name}'s keys {} (listed below), so \
                      nothing was sent. Nothing was changed.",
-                    keys_word(n),
                     if n == 1 { "doesn't open" } else { "don't open" },
                 ),
                 true,
@@ -987,6 +1247,8 @@ impl DmKeyStore {
             add,
             copy,
             copy_public,
+            salt,
+            name,
             secret,
             own,
         } = approval;
@@ -1013,7 +1275,12 @@ impl DmKeyStore {
             signed_in,
             request,
             Done::Given {
-                copy,
+                made: add.then_some(Made {
+                    copy,
+                    public: copy_public,
+                    salt,
+                }),
+                name,
                 add,
                 given,
                 left,
@@ -1031,14 +1298,18 @@ impl DmKeyStore {
     ) {
         let mut step = self.step;
         step.set(Step::Busy("Sending…"));
+        let seq = *self.seq.peek();
         let answer = handle.portal().dm_key_write(signed_in.portal(), &request);
         dioxus::core::spawn_forever(async move {
-            match answer.await {
+            let answer = answer.await;
+            if !self.current(seq) {
+                return;
+            }
+            match answer {
                 Ok(keys) => {
-                    let line = done.line(&self, &keys);
-                    let mut listing = self.listing;
-                    listing.set(Load::Loaded(Rc::new(keys)));
-                    self.end(line, false);
+                    let (line, failed) = done.line(&self, &keys);
+                    self.answered(keys);
+                    self.end(line, failed);
                 }
                 Err(e) => {
                     handle.note_write_error(&signed_in, &e);
@@ -1052,27 +1323,46 @@ impl DmKeyStore {
     }
 }
 
-/// The holder's approval's inputs, from the copy's own tap
-struct Approval {
-    add: bool,
+/// A copy key this page made: what Agora must list for it afterwards
+struct Made {
     copy: OperatorDmCopyKeyId,
-    copy_public: PublicKeyHex,
-    secret: EncryptionSecretKey,
-    own: serde_json::Value,
+    public: PublicKeyHex,
+    salt: Option<PrfSalt>,
+}
+
+impl Made {
+    /// Agora lists it with the public key and PRF salt this page used
+    fn listed_as_made(&self, keys: &PortalDmKeys) -> bool {
+        match (Listed(keys).copy(self.copy), self.salt) {
+            (
+                Some(DmCopyKey {
+                    opener: DmCopyOpener::Passkey { prf_salt, .. },
+                    x25519_public,
+                    ..
+                }),
+                Some(salt),
+            ) => *x25519_public == self.public && *prf_salt == salt,
+            _ => false,
+        }
+    }
 }
 
 /// What a change did, said once its answer came
 enum Done {
     Created {
-        copy: OperatorDmCopyKeyId,
+        made: Made,
         reset: bool,
     },
-    Rotated,
+    Rotated {
+        /// The tapping holder whose new copy the page checked
+        checked: Option<String>,
+    },
     Removed {
         name: String,
     },
     Given {
-        copy: OperatorDmCopyKeyId,
+        made: Option<Made>,
+        name: String,
         add: bool,
         given: usize,
         left: usize,
@@ -1080,28 +1370,46 @@ enum Done {
 }
 
 impl Done {
-    fn line(&self, store: &DmKeyStore, keys: &PortalDmKeys) -> String {
-        match self {
-            Self::Created { copy, reset: false } => format!(
+    /// The line, and whether it is a failure
+    fn line(&self, store: &DmKeyStore, keys: &PortalDmKeys) -> (String, bool) {
+        let made = match self {
+            Self::Created { made, .. } => Some(made),
+            Self::Given { made, .. } => made.as_ref(),
+            _ => None,
+        };
+        if let Some(made) = made
+            && !made.listed_as_made(keys)
+        {
+            return (COPY_MAY_NOT_OPEN.to_owned(), true);
+        }
+        let line = match self {
+            Self::Created { made, reset: false } => format!(
                 "Private messages are set up: {} was given a copy of the key.",
-                store.holder_name(keys, *copy)
+                store.holder_name(keys, made.copy)
             ),
-            Self::Created { copy, reset: true } => format!(
+            Self::Created { made, reset: true } => format!(
                 "The key was reset: a new key for new messages, and {} was \
                  given a copy.",
-                store.holder_name(keys, *copy)
+                store.holder_name(keys, made.copy)
             ),
-            Self::Rotated => "The key was replaced: each passkey that held a \
-                 copy was given the new one."
+            Self::Rotated {
+                checked: Some(name),
+            } => format!(
+                "The key was replaced: each passkey that held a copy was given \
+                 the new one. {name}'s was checked here; the others' can't be."
+            ),
+            Self::Rotated { checked: None } => "The key was replaced: each \
+                 passkey that held a copy was given the new one. None of the \
+                 new copies could be checked here."
                 .to_owned(),
             Self::Removed { name } => format!("{name}'s copy was removed."),
             Self::Given {
-                copy,
+                name,
                 add,
                 given,
                 left,
+                ..
             } => {
-                let name = store.holder_name(keys, *copy);
                 let mut line = if *add {
                     format!(
                         "{name} was given a copy of {given} {}.",
@@ -1122,7 +1430,8 @@ impl Done {
                 }
                 line
             }
-        }
+        };
+        (line, false)
     }
 }
 
@@ -1130,6 +1439,13 @@ fn check_failed(e: &WrapCheck) -> String {
     format!(
         "The page's own check of the copy it made failed ({e}), so it sent \
          nothing. Nothing was changed."
+    )
+}
+
+fn holder_differs(name: &str) -> String {
+    format!(
+        "{name}'s answer doesn't give the copy key Agora lists for it, so \
+         none of its copy could be opened. Nothing was changed."
     )
 }
 
@@ -1160,17 +1476,28 @@ fn cannot_write(handle: &SessionHandle) -> String {
         Session::Loading => {
             "Still checking who is signed in: try again in a moment.".to_owned()
         }
-        Session::Failed(e) => {
-            format!(
-                "Agora couldn't say who is signed in ({e}). Nothing was changed."
-            )
-        }
+        Session::Failed(e) => format!(
+            "Agora couldn't say who is signed in ({e}). Nothing was changed."
+        ),
     }
 }
 
 // ---------------------------------------------------------------------------
 // What is drawn
 // ---------------------------------------------------------------------------
+
+/// Follows the session in `store`, and drops the change in progress (its
+/// keys with it) when the component goes. A hook
+fn use_follow_session(store: DmKeyStore, session: Option<SessionHandle>) {
+    use_effect(move || {
+        if let Some(handle) = session {
+            // Subscribes to the session
+            let _ = handle.get();
+            store.session_is(handle);
+        }
+    });
+    use_drop(move || store.drop_held());
+}
 
 /// The Security page's DM-key island: a line per passkey, the change in
 /// progress and the actions on the key as a whole. Draws nothing until the
@@ -1180,14 +1507,7 @@ pub fn DmKeysIsland(page: DmKeysPage) -> Element {
     let store = use_dm_key_store();
     store.set_page(&page);
     let session = try_use_session();
-    use_effect(move || {
-        if let Some(handle) = session
-            && let Session::SignedIn(s) = handle.get()
-            && s.poster().is_some()
-        {
-            store.ensure(handle);
-        }
-    });
+    use_follow_session(store, session);
     #[cfg(all(test, feature = "dioxus-ssr"))]
     tests::register(store);
     rsx! {
@@ -1219,32 +1539,24 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
         Load::Loaded(listing) => listing,
     };
     let passkeys = store.passkeys.read().clone();
-    let no_prf = store.no_prf.read().clone();
+    let no_prf = *store.no_prf.read();
     let busy = store.step() != Step::Idle;
     let can_write = writer(&handle).is_some();
     let listed = Listed(&listing);
     let live = listed.live().cloned();
-    let holders: Vec<String> = listing
-        .copies
-        .iter()
-        .filter_map(|c| match &c.opener {
-            crate::operator::DmCopyOpener::Passkey { passkey, .. } => {
-                Some(store.nickname(*passkey))
-            }
-            crate::operator::DmCopyOpener::RecoveryWords => None,
-        })
-        .collect();
+    let holders = store.holder_names(&listing);
     let may_give = live.is_some() && !holders.is_empty();
     let just_added = *store.just_added.read();
     let skipped = *store.skipped.read();
     let rows = passkeys.iter().map(|p| {
-        let state = CopyState::of(p, &listing, &no_prf);
+        let state = CopyState::of(p, &listing);
         let line = state_line(&state);
         let id = p.id;
         let offer_now = just_added == Some(id)
             && !skipped
             && state == CopyState::NotGiven
             && may_give;
+        let no_prf_note = no_prf == Some(id) && state == CopyState::NotGiven;
         let action = match state {
             CopyState::Given { copy, missing } if missing > 0 => {
                 Some(("Give it the missing keys", DmKeyAction::Fill(copy)))
@@ -1263,6 +1575,10 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
                 strong { "{p.nickname}" }
                 " "
                 span { "{line}" }
+                if no_prf_note {
+                    " "
+                    span { class: "ui-muted", "{NO_PRF_ROW}" }
+                }
                 if let Some((label, action)) = action {
                     " "
                     button {
@@ -1274,7 +1590,9 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
                 }
                 if offer_now {
                     div { class: "ui-dm-key-offer",
-                        p { "Let this passkey open private messages? It takes its own tap, then one by a passkey that holds a copy." }
+                        p {
+                            "Let this passkey open private messages? It takes its own tap, then one by a passkey that holds a copy."
+                        }
                         button {
                             r#type: "button",
                             disabled,
@@ -1293,6 +1611,19 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
             }
         }
     });
+    let unshown: Vec<(String, &'static str)> =
+        keys::unshown(&listing, &passkeys)
+            .into_iter()
+            .map(|c| {
+                (
+                    c.id.to_string(),
+                    match c.opener {
+                        DmCopyOpener::Passkey { .. } => UNSHOWN_PASSKEY,
+                        DmCopyOpener::RecoveryWords => UNSHOWN_WORDS,
+                    },
+                )
+            })
+            .collect();
     let due = live.as_ref().and_then(|g| g.rotation_due_at).is_some();
     let rotate = keys::may_rotate(&listing);
     let reset = keys::may_reset(&listing, &passkeys);
@@ -1301,14 +1632,17 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
         if listing.keys.is_empty() {
             SetUpPrompt { store, handle }
         }
-        ul { class: "ui-dm-key-rows", {rows} }
+        ul { class: "ui-dm-key-rows",
+            {rows}
+            for (id , line) in unshown.iter().cloned() {
+                li { key: "{id}", class: "ui-dm-key-row ui-notice-warning", "{line}" }
+            }
+        }
         if holders.len() == 1 {
             p { class: "ui-notice ui-notice-warning", "{one_copy_warning(&holders[0])}" }
         }
         if due {
-            p { class: "ui-notice ui-notice-warning",
-                "A copy was removed while this key was in use: replace it below."
-            }
+            p { class: "ui-notice ui-notice-warning", "{DUE}" }
         }
         for line in unopened {
             p { class: "ui-notice ui-notice-error", "{line}" }
@@ -1317,6 +1651,9 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
             div { class: "ui-dm-key-whole",
                 if rotate {
                     p { "{ROTATE_SAYS}" }
+                    if !unshown.is_empty() {
+                        p { class: "ui-notice ui-notice-warning", "{ROTATE_UNSHOWN}" }
+                    }
                     button {
                         r#type: "button",
                         disabled: busy || !can_write,
@@ -1399,14 +1736,7 @@ fn SetUpPrompt(store: DmKeyStore, handle: SessionHandle) -> Element {
 pub fn DmKeySetUp() -> Element {
     let store = use_dm_key_store();
     let session = try_use_session();
-    use_effect(move || {
-        if let Some(handle) = session
-            && let Session::SignedIn(s) = handle.get()
-            && s.poster().is_some()
-        {
-            store.ensure(handle);
-        }
-    });
+    use_follow_session(store, session);
     let Some(handle) = session else {
         return rsx! {};
     };

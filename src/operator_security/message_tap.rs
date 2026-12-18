@@ -271,7 +271,9 @@ fn own_approval(expected: &ExpectedTap<'_>, message: MessageId) -> Approval {
 
 /// The options' challenge: at `challenge`, or at `publicKey.challenge` for
 /// options wrapped as `navigator.credentials.get` takes them; base64url
-fn options_challenge(options: &serde_json::Value) -> Option<[u8; 16]> {
+pub(crate) fn options_challenge(
+    options: &serde_json::Value,
+) -> Option<[u8; 16]> {
     let options = options.get("publicKey").unwrap_or(options);
     let text = options.get("challenge")?.as_str()?;
     crate::base64url::decode(text)?.try_into().ok()

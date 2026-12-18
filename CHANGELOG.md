@@ -19,6 +19,17 @@ Releases before 0.72.0 are described in their commit messages and PRs.
   only for the change in hand, zeroized on drop. `DmKeySetUp` is the
   set-up prompt alone, for the Inbox later. Repairing one wrap
   (`…/wraps/replace`) is not built.
+  Each start's answer is checked before a prompt opens (the page's own
+  0x14 bytes, the challenge, an approval's poster); a pending change and its
+  keys are dropped at the tap's timeout, when the island goes and when
+  another account signs in; rotation is refused while a copy is listed that
+  no passkey on the page holds, and checks the tapping holder's own new
+  copy when Agora offers the holders' salts; a copy just made that Agora
+  lists under another key or salt than the page used is said not to be
+  relied on.
+- **Breaking: `operator::PortalDmKeyTap` gains a required `approves`
+  (`TapApproval`) on every variant**, and `PortalDmKeyTap::check`. agora's
+  DM-key start must fill it.
 - **Breaking: `ui::session::Portal` gains `dm_keys`, `dm_key_start` and
   `dm_key_write`** (with `ui::dm_key::DmKeyWrite`, whose `path` is the
   change's route).

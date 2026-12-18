@@ -156,11 +156,18 @@ pub struct Fake {
     /// Answers to a start; past them, an honest tap ([`honest_dm_tap`])
     pub dm_start_answers: VecDeque<Result<PortalDmKeyTap, ApiError>>,
     pub dm_starts: Vec<PortalDmKeyStart>,
+    /// What each start was answered
+    pub dm_taps: Vec<PortalDmKeyTap>,
     /// Answers to a change; past them, the change applied to `dm_keys`
     pub dm_write_answers: VecDeque<Result<PortalDmKeys, ApiError>>,
     pub dm_writes: Vec<DmKeyWrite>,
     /// Which passkey each credential is, for a copy key the fake adds
     pub dm_passkeys: Vec<(PasskeyCredentialId, OperatorPasskeyId)>,
+    /// The rotate start offers the holders' salts (agora's change, not yet
+    /// made)
+    pub dm_rotate_salts: bool,
+    /// A server storing a copy key under another salt than it offered
+    pub dm_stored_salt: Option<[u8; 32]>,
 }
 
 impl FakePortal {
@@ -438,59 +445,144 @@ pub fn no_dm_keys() -> PortalDmKeys {
     }
 }
 
-/// The options a DM-keys tap is opened with: its purpose, for a test to
-/// see which prompt opened
-pub fn dm_tap_options(start: &PortalDmKeyStart) -> serde_json::Value {
-    serde_json::json!({
-        "challenge": "ZG0",
-        "rpId": "localhost",
-        "purpose": format!("{:?}", start.purpose()),
-    })
-}
+/// The PRF salt the fake server offers and stores for every copy key
+pub const DM_SALT: [u8; 32] = [5; 32];
 
-/// What an honest server answers to a start: new ids where it draws them
-pub fn honest_dm_tap(start: &PortalDmKeyStart) -> PortalDmKeyTap {
-    use crate::ids::{OperatorDmCopyKeyId, OperatorDmKeyId};
-    let tap = dm_tap_options(start);
-    match *start {
-        PortalDmKeyStart::Create { .. } => PortalDmKeyTap::Create {
-            key: OperatorDmKeyId::new(),
-            copy: OperatorDmCopyKeyId::new(),
-            tap,
-        },
-        PortalDmKeyStart::Reset { retired, .. } => PortalDmKeyTap::Reset {
-            key: OperatorDmKeyId::new(),
-            copy: OperatorDmCopyKeyId::new(),
-            retired,
-            tap,
-        },
-        PortalDmKeyStart::Rotate { .. } => PortalDmKeyTap::Rotate {
-            key: OperatorDmKeyId::new(),
-            tap,
-        },
-        PortalDmKeyStart::AddCopy { .. } => PortalDmKeyTap::AddCopy {
-            copy: OperatorDmCopyKeyId::new(),
-            tap,
-        },
-        PortalDmKeyStart::ApproveCopy { copy, .. } => {
-            PortalDmKeyTap::ApproveCopy {
+/// The nonce an honest DM-keys tap is derived with
+pub const DM_NONCE: [u8; 16] = [9; 16];
+
+impl Fake {
+    /// What an honest server answers to a start: new ids where it draws
+    /// them; options whose challenge is derived from `approves`, with the
+    /// salts it offers (create, reset, add, approve and accept; rotate
+    /// only when `dm_rotate_salts`)
+    pub fn honest_dm_tap(&self, start: &PortalDmKeyStart) -> PortalDmKeyTap {
+        use crate::ids::{OperatorDmCopyKeyId, OperatorDmKeyId};
+        use crate::operator_security::challenge::{
+            Approval, derived_challenge,
+        };
+        let (key, copy) = (OperatorDmKeyId::new(), OperatorDmCopyKeyId::new());
+        let poster = crate::ids::AgentId::from(crate::fixtures::POSTER_ID);
+        let placeholder = || serde_json::Value::Null;
+        let approves = || crate::operator::TapApproval {
+            nonce: DM_NONCE.into(),
+            canonical: vec![0x14].try_into().unwrap(),
+        };
+        let mut tap = match *start {
+            PortalDmKeyStart::Create { .. } => PortalDmKeyTap::Create {
+                key,
                 copy,
-                poster: crate::ids::AgentId::from(crate::fixtures::POSTER_ID),
-                tap,
+                tap: placeholder(),
+                approves: approves(),
+            },
+            PortalDmKeyStart::Reset { retired, .. } => PortalDmKeyTap::Reset {
+                key,
+                copy,
+                retired,
+                tap: placeholder(),
+                approves: approves(),
+            },
+            PortalDmKeyStart::Rotate { .. } => PortalDmKeyTap::Rotate {
+                key,
+                tap: placeholder(),
+                approves: approves(),
+            },
+            PortalDmKeyStart::AddCopy { .. } => PortalDmKeyTap::AddCopy {
+                copy,
+                tap: placeholder(),
+                approves: approves(),
+            },
+            PortalDmKeyStart::ApproveCopy { copy, .. } => {
+                PortalDmKeyTap::ApproveCopy {
+                    copy,
+                    poster,
+                    tap: placeholder(),
+                    approves: approves(),
+                }
             }
+            PortalDmKeyStart::RemoveCopy { copy } => {
+                PortalDmKeyTap::RemoveCopy {
+                    copy,
+                    tap: placeholder(),
+                    approves: approves(),
+                }
+            }
+            PortalDmKeyStart::AcceptCopy { copy } => {
+                PortalDmKeyTap::AcceptCopy {
+                    copy,
+                    tap: placeholder(),
+                    approves: approves(),
+                }
+            }
+            PortalDmKeyStart::AcceptReplace { copy, key, .. } => {
+                PortalDmKeyTap::AcceptReplace {
+                    copy,
+                    key,
+                    tap: placeholder(),
+                    approves: approves(),
+                }
+            }
+            PortalDmKeyStart::ReplaceWrap { copy, key, .. } => {
+                PortalDmKeyTap::ReplaceWrap {
+                    copy,
+                    key,
+                    tap: placeholder(),
+                    approves: approves(),
+                }
+            }
+        };
+        let subject = tap.subject(start).expect("an honest answer");
+        let canonical = Approval::DmKeys {
+            operator: crate::ids::OperatorId::from(
+                crate::fixtures::OPERATOR_ID,
+            ),
+            subject,
         }
-        PortalDmKeyStart::RemoveCopy { copy } => {
-            PortalDmKeyTap::RemoveCopy { copy, tap }
+        .canonical_bytes();
+        let challenge = derived_challenge(&DM_NONCE, &canonical);
+        let salted = match start {
+            PortalDmKeyStart::Rotate { .. } => self.dm_rotate_salts,
+            PortalDmKeyStart::RemoveCopy { .. }
+            | PortalDmKeyStart::ReplaceWrap { .. } => false,
+            _ => true,
+        };
+        let mut options = serde_json::json!({
+            "challenge": crate::base64url::encode(&challenge),
+            "rpId": "localhost",
+            "timeout": 60000,
+            "purpose": format!("{:?}", start.purpose()),
+        });
+        if salted {
+            let by: serde_json::Map<String, serde_json::Value> = self
+                .dm_passkeys
+                .iter()
+                .map(|(c, _)| {
+                    (
+                        crate::base64url::encode(c.as_bytes()),
+                        serde_json::json!({"first": crate::base64url::encode(&DM_SALT)}),
+                    )
+                })
+                .collect();
+            options["extensions"] =
+                serde_json::json!({"prf": {"evalByCredential": by}});
         }
-        PortalDmKeyStart::AcceptCopy { copy } => {
-            PortalDmKeyTap::AcceptCopy { copy, tap }
-        }
-        PortalDmKeyStart::AcceptReplace { copy, key, .. } => {
-            PortalDmKeyTap::AcceptReplace { copy, key, tap }
-        }
-        PortalDmKeyStart::ReplaceWrap { copy, key, .. } => {
-            PortalDmKeyTap::ReplaceWrap { copy, key, tap }
-        }
+        let (tap_field, approves_field) = match &mut tap {
+            PortalDmKeyTap::Create { tap, approves, .. }
+            | PortalDmKeyTap::Reset { tap, approves, .. }
+            | PortalDmKeyTap::Rotate { tap, approves, .. }
+            | PortalDmKeyTap::AddCopy { tap, approves, .. }
+            | PortalDmKeyTap::ApproveCopy { tap, approves, .. }
+            | PortalDmKeyTap::RemoveCopy { tap, approves, .. }
+            | PortalDmKeyTap::AcceptCopy { tap, approves, .. }
+            | PortalDmKeyTap::AcceptReplace { tap, approves, .. }
+            | PortalDmKeyTap::ReplaceWrap { tap, approves, .. } => {
+                (tap, approves)
+            }
+        };
+        *tap_field = options;
+        approves_field.canonical =
+            canonical.try_into().expect("canonical bytes");
+        tap
     }
 }
 
@@ -527,7 +619,7 @@ impl Fake {
             opener: DmCopyOpener::Passkey {
                 passkey,
                 credential: self.dm_credential(passkey),
-                prf_salt: [5; 32].into(),
+                prf_salt: self.dm_stored_salt.unwrap_or(DM_SALT).into(),
             },
             x25519_public: public,
             created_at: at,
@@ -965,7 +1057,10 @@ impl Portal for FakePortal {
         let answer = fake
             .dm_start_answers
             .pop_front()
-            .unwrap_or_else(|| Ok(honest_dm_tap(request)));
+            .unwrap_or_else(|| Ok(fake.honest_dm_tap(request)));
+        if let Ok(tap) = &answer {
+            fake.dm_taps.push(tap.clone());
+        }
         gated(gate, answer)
     }
 

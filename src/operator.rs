@@ -2322,7 +2322,6 @@ pub struct PortalPasskey {
     /// A suspended or revoked passkey's copy key of the poster's DM keys,
     /// kept and never served ([`PortalDmKeys`] doesn't list it). Only the
     /// server knows it is there
-    #[serde(default)]
     pub dm_copy_withheld: bool,
 }
 
@@ -2450,7 +2449,9 @@ impl PortalDmKeyStart {
 /// kind 0x14 ([`Self::subject`]). For `create` and `add_copy` its
 /// `extensions.prf.evalByCredential` carries a fresh salt per allowed
 /// passkey; the page refuses an answer without a PRF result or with the UV
-/// flag clear
+/// flag clear. Every variant's `approves` is what the challenge is derived
+/// from (0x14's canonical bytes and the nonce), so the page can refuse a
+/// tap over another change than it asked for ([`Self::check`], 0.185)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(tag = "purpose", rename_all = "snake_case")]
@@ -2459,18 +2460,22 @@ pub enum PortalDmKeyTap {
         key: OperatorDmKeyId,
         copy: OperatorDmCopyKeyId,
         tap: serde_json::Value,
+        approves: TapApproval,
     },
     AddCopy {
         copy: OperatorDmCopyKeyId,
         tap: serde_json::Value,
+        approves: TapApproval,
     },
     Rotate {
         key: OperatorDmKeyId,
         tap: serde_json::Value,
+        approves: TapApproval,
     },
     RemoveCopy {
         copy: OperatorDmCopyKeyId,
         tap: serde_json::Value,
+        approves: TapApproval,
     },
     /// `poster` is the operator poster whose generations the approval is
     /// for, which the tap's bytes bind
@@ -2478,26 +2483,31 @@ pub enum PortalDmKeyTap {
         copy: OperatorDmCopyKeyId,
         poster: AgentId,
         tap: serde_json::Value,
+        approves: TapApproval,
     },
     Reset {
         key: OperatorDmKeyId,
         copy: OperatorDmCopyKeyId,
         retired: OperatorDmKeyId,
         tap: serde_json::Value,
+        approves: TapApproval,
     },
     AcceptCopy {
         copy: OperatorDmCopyKeyId,
         tap: serde_json::Value,
+        approves: TapApproval,
     },
     ReplaceWrap {
         copy: OperatorDmCopyKeyId,
         key: OperatorDmKeyId,
         tap: serde_json::Value,
+        approves: TapApproval,
     },
     AcceptReplace {
         copy: OperatorDmCopyKeyId,
         key: OperatorDmKeyId,
         tap: serde_json::Value,
+        approves: TapApproval,
     },
 }
 
@@ -2591,6 +2601,68 @@ impl PortalDmKeyTap {
                 start.purpose()
             )),
         }
+    }
+
+    /// What the tap's challenge is derived from
+    pub fn approves(&self) -> &TapApproval {
+        match self {
+            Self::Create { approves, .. }
+            | Self::AddCopy { approves, .. }
+            | Self::Rotate { approves, .. }
+            | Self::RemoveCopy { approves, .. }
+            | Self::ApproveCopy { approves, .. }
+            | Self::Reset { approves, .. }
+            | Self::AcceptCopy { approves, .. }
+            | Self::ReplaceWrap { approves, .. }
+            | Self::AcceptReplace { approves, .. } => approves,
+        }
+    }
+
+    /// The answer checked against what the page asked, before the
+    /// authenticator is: its subject ([`Self::subject`], the start's own
+    /// public keys and ids where it named them), for `operator`, is the
+    /// bytes [`Self::approves`] names; the options' challenge is derived
+    /// from them; and an approval is for `poster`, the session's. Any other
+    /// answer is refused, and the tap must not be asked for
+    pub fn check(
+        &self,
+        start: &PortalDmKeyStart,
+        operator: OperatorId,
+        poster: AgentId,
+    ) -> Result<DmKeysSubject, String> {
+        let subject = self.subject(start)?;
+        if let Self::ApproveCopy { poster: named, .. } = self
+            && *named != poster
+        {
+            return Err("the approval is for another poster".to_owned());
+        }
+        let ours = crate::operator_security::challenge::Approval::DmKeys {
+            operator,
+            subject,
+        }
+        .canonical_bytes();
+        let approves = self.approves();
+        if approves.canonical.as_bytes() != ours.as_slice() {
+            return Err(
+                "it approves other bytes than the page asked for".to_owned()
+            );
+        }
+        let challenge =
+            crate::operator_security::message_tap::options_challenge(
+                self.tap(),
+            )
+            .ok_or("its options have no challenge")?;
+        if challenge
+            != crate::operator_security::challenge::derived_challenge(
+                approves.nonce.as_bytes(),
+                &ours,
+            )
+        {
+            return Err(
+                "its challenge isn't derived from what it approves".to_owned()
+            );
+        }
+        Ok(subject)
     }
 
     pub fn tap(&self) -> &serde_json::Value {
@@ -3871,48 +3943,61 @@ mod tests {
             },
         ];
         let tap = serde_json::json!({"challenge": "x"});
+        let approves = TapApproval {
+            nonce: [7; 16].into(),
+            canonical: vec![0x14].try_into().unwrap(),
+        };
         let taps = [
             PortalDmKeyTap::Create {
                 key,
                 copy,
                 tap: tap.clone(),
+                approves: approves.clone(),
             },
             PortalDmKeyTap::AddCopy {
                 copy,
                 tap: tap.clone(),
+                approves: approves.clone(),
             },
             PortalDmKeyTap::Rotate {
                 key,
                 tap: tap.clone(),
+                approves: approves.clone(),
             },
             PortalDmKeyTap::RemoveCopy {
                 copy,
                 tap: tap.clone(),
+                approves: approves.clone(),
             },
             PortalDmKeyTap::ApproveCopy {
                 copy,
                 poster,
                 tap: tap.clone(),
+                approves: approves.clone(),
             },
             PortalDmKeyTap::Reset {
                 key,
                 copy,
                 retired,
                 tap: tap.clone(),
+                approves: approves.clone(),
             },
             PortalDmKeyTap::AcceptCopy {
                 copy,
                 tap: tap.clone(),
+                approves: approves.clone(),
             },
             PortalDmKeyTap::ReplaceWrap {
                 copy,
                 key,
                 tap: tap.clone(),
+                approves: approves.clone(),
             },
             PortalDmKeyTap::AcceptReplace {
                 copy,
                 key,
                 tap: tap.clone(),
+                approves: approves.clone(),
             },
         ];
         for ((start, answer), purpose) in
