@@ -2307,6 +2307,41 @@ pub struct PortalDmKeys {
     pub wraps: Vec<DmKeyWrap>,
 }
 
+/// One of the operator's passkeys as the Security page lists it, for the
+/// DM-key island ([`crate::ui::dm_key`]) to say what each holds. agora
+/// serves it in the page's data block (not yet: B3's server step)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(deny_unknown_fields)]
+pub struct PortalPasskey {
+    pub id: OperatorPasskeyId,
+    pub nickname: String,
+    pub created_at: DateTime<Utc>,
+    pub standing: PasskeyStanding,
+    /// A suspended or revoked passkey's copy key of the poster's DM keys,
+    /// kept and never served ([`PortalDmKeys`] doesn't list it). Only the
+    /// server knows it is there
+    #[serde(default)]
+    pub dm_copy_withheld: bool,
+}
+
+/// Whether a passkey is in effect
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PasskeyStanding {
+    InEffect,
+    /// Waiting out its 72 hours, or a contested case
+    Suspended {
+        since: DateTime<Utc>,
+    },
+    Revoked {
+        at: DateTime<Utc>,
+    },
+}
+
 /// `POST /api/portal/poster/dm-key/start`: begin a 0x14 tap
 /// ([`Approval::DmKeys`](crate::operator_security::challenge::Approval::DmKeys)).
 /// A new generation is made in the page first, so its public keys are in

@@ -11,15 +11,19 @@ use futures::{
     future::{LocalBoxFuture, Shared},
 };
 
+use super::dm_key::DmKeyWrite;
 use super::session::{
     ApiError, Portal, TapFailed,
     check::{self, Attention, StorageRefused},
 };
 use crate::{
     enums::MessageEncryption,
-    ids::{CommentId, MessageId, PostId},
+    ids::{
+        CommentId, MessageId, OperatorPasskeyId, PasskeyCredentialId, PostId,
+    },
     operator::{
-        CheckWindowStatus, PortalCommentRequest, PortalFriendshipRequest,
+        CheckWindowStatus, PortalCommentRequest, PortalDmKeyStart,
+        PortalDmKeyTap, PortalDmKeys, PortalFriendshipRequest,
         PortalMarkReadRequest, PortalMarkReadResponse, PortalMessageRequest,
         PortalMessageTap, PortalPostRequest, PortalSessionResponse,
         PortalWindowOpenRequest, PortalWindowTap,
@@ -144,6 +148,19 @@ pub struct Fake {
     /// The refresh timers the check set ([`check::OPTIONS_REFRESH`]), kept
     /// apart from the probes'
     pub refreshes: Vec<Option<oneshot::Sender<()>>>,
+    /// The DM keys as the fake server holds them: what a read answers past
+    /// `dm_read_answers`, and what an honest write changes
+    pub dm_keys: Option<PortalDmKeys>,
+    pub dm_read_answers: VecDeque<Result<PortalDmKeys, ApiError>>,
+    pub dm_reads: usize,
+    /// Answers to a start; past them, an honest tap ([`honest_dm_tap`])
+    pub dm_start_answers: VecDeque<Result<PortalDmKeyTap, ApiError>>,
+    pub dm_starts: Vec<PortalDmKeyStart>,
+    /// Answers to a change; past them, the change applied to `dm_keys`
+    pub dm_write_answers: VecDeque<Result<PortalDmKeys, ApiError>>,
+    pub dm_writes: Vec<DmKeyWrite>,
+    /// Which passkey each credential is, for a copy key the fake adds
+    pub dm_passkeys: Vec<(PasskeyCredentialId, OperatorPasskeyId)>,
 }
 
 impl FakePortal {
@@ -409,6 +426,179 @@ impl FakePortal {
         fake.0.borrow_mut().session =
             Some(Err(ApiError::SignedOut("no session".into())));
         fake
+    }
+}
+
+/// A poster with no DM keys
+pub fn no_dm_keys() -> PortalDmKeys {
+    PortalDmKeys {
+        keys: Vec::new(),
+        copies: Vec::new(),
+        wraps: Vec::new(),
+    }
+}
+
+/// The options a DM-keys tap is opened with: its purpose, for a test to
+/// see which prompt opened
+pub fn dm_tap_options(start: &PortalDmKeyStart) -> serde_json::Value {
+    serde_json::json!({
+        "challenge": "ZG0",
+        "rpId": "localhost",
+        "purpose": format!("{:?}", start.purpose()),
+    })
+}
+
+/// What an honest server answers to a start: new ids where it draws them
+pub fn honest_dm_tap(start: &PortalDmKeyStart) -> PortalDmKeyTap {
+    use crate::ids::{OperatorDmCopyKeyId, OperatorDmKeyId};
+    let tap = dm_tap_options(start);
+    match *start {
+        PortalDmKeyStart::Create { .. } => PortalDmKeyTap::Create {
+            key: OperatorDmKeyId::new(),
+            copy: OperatorDmCopyKeyId::new(),
+            tap,
+        },
+        PortalDmKeyStart::Reset { retired, .. } => PortalDmKeyTap::Reset {
+            key: OperatorDmKeyId::new(),
+            copy: OperatorDmCopyKeyId::new(),
+            retired,
+            tap,
+        },
+        PortalDmKeyStart::Rotate { .. } => PortalDmKeyTap::Rotate {
+            key: OperatorDmKeyId::new(),
+            tap,
+        },
+        PortalDmKeyStart::AddCopy { .. } => PortalDmKeyTap::AddCopy {
+            copy: OperatorDmCopyKeyId::new(),
+            tap,
+        },
+        PortalDmKeyStart::ApproveCopy { copy, .. } => {
+            PortalDmKeyTap::ApproveCopy {
+                copy,
+                poster: crate::ids::AgentId::from(crate::fixtures::POSTER_ID),
+                tap,
+            }
+        }
+        PortalDmKeyStart::RemoveCopy { copy } => {
+            PortalDmKeyTap::RemoveCopy { copy, tap }
+        }
+        PortalDmKeyStart::AcceptCopy { copy } => {
+            PortalDmKeyTap::AcceptCopy { copy, tap }
+        }
+        PortalDmKeyStart::AcceptReplace { copy, key, .. } => {
+            PortalDmKeyTap::AcceptReplace { copy, key, tap }
+        }
+        PortalDmKeyStart::ReplaceWrap { copy, key, .. } => {
+            PortalDmKeyTap::ReplaceWrap { copy, key, tap }
+        }
+    }
+}
+
+impl Fake {
+    /// The passkey whose credential gave `assertion`
+    fn dm_passkey(&self, assertion: &serde_json::Value) -> OperatorPasskeyId {
+        let credential = assertion["rawId"]
+            .as_str()
+            .and_then(crate::base64url::decode)
+            .and_then(|b| PasskeyCredentialId::try_from(b).ok())
+            .expect("a credential id");
+        self.dm_passkeys
+            .iter()
+            .find(|(c, _)| *c == credential)
+            .map(|(_, p)| *p)
+            .expect("a credential the fake knows")
+    }
+
+    fn dm_credential(&self, passkey: OperatorPasskeyId) -> PasskeyCredentialId {
+        self.dm_passkeys
+            .iter()
+            .find(|(_, p)| *p == passkey)
+            .map(|(c, _)| c.clone())
+            .expect("a passkey the fake knows")
+    }
+
+    /// `write` applied as an honest server would: no check of any tap
+    fn dm_apply(&self, write: &DmKeyWrite) -> PortalDmKeys {
+        use crate::operator::{DmCopyKey, DmCopyOpener, DmKeyGeneration};
+        let mut keys = self.dm_keys.clone().unwrap_or_else(no_dm_keys);
+        let at = crate::fixtures::at();
+        let new_copy = |copy, passkey, public| DmCopyKey {
+            id: copy,
+            opener: DmCopyOpener::Passkey {
+                passkey,
+                credential: self.dm_credential(passkey),
+                prf_salt: [5; 32].into(),
+            },
+            x25519_public: public,
+            created_at: at,
+        };
+        let last_public = || {
+            self.dm_starts
+                .iter()
+                .rev()
+                .find_map(|s| match *s {
+                    PortalDmKeyStart::Create { public }
+                    | PortalDmKeyStart::Rotate { public }
+                    | PortalDmKeyStart::Reset { public, .. } => Some(public),
+                    _ => None,
+                })
+                .expect("a start with keys")
+        };
+        let retire = |keys: &mut PortalDmKeys| {
+            for g in &mut keys.keys {
+                g.retired_at.get_or_insert(at);
+            }
+        };
+        match write {
+            DmKeyWrite::Create(r) => {
+                retire(&mut keys);
+                keys.copies.clear();
+                keys.keys.insert(
+                    0,
+                    DmKeyGeneration {
+                        id: r.wrap.key,
+                        public: last_public(),
+                        created_at: at,
+                        retired_at: None,
+                        rotation_due_at: None,
+                    },
+                );
+                keys.copies.push(new_copy(
+                    r.wrap.copy,
+                    self.dm_passkey(&r.assertion),
+                    r.copy_public,
+                ));
+                keys.wraps.push(r.wrap.clone());
+            }
+            DmKeyWrite::AddCopy(r) => {
+                keys.copies.push(new_copy(
+                    r.wraps[0].copy,
+                    self.dm_passkey(&r.assertion),
+                    r.copy_public,
+                ));
+                keys.wraps.extend(r.wraps.iter().cloned());
+            }
+            DmKeyWrite::Fill(r) => keys.wraps.extend(r.wraps.iter().cloned()),
+            DmKeyWrite::Rotate(r) => {
+                retire(&mut keys);
+                keys.keys.insert(
+                    0,
+                    DmKeyGeneration {
+                        id: r.wraps[0].key,
+                        public: last_public(),
+                        created_at: at,
+                        retired_at: None,
+                        rotation_due_at: None,
+                    },
+                );
+                keys.wraps.extend(r.wraps.iter().cloned());
+            }
+            DmKeyWrite::Remove(r) => {
+                keys.copies.retain(|c| c.id != r.copy);
+                keys.wraps.retain(|w| w.copy != r.copy);
+            }
+        }
+        keys
     }
 }
 
@@ -751,6 +941,51 @@ impl Portal for FakePortal {
             super::notices::EventFeed::new(move || on_close.set(true));
         self.0.borrow_mut().streams.push((sender, closed));
         feed
+    }
+
+    fn dm_keys(
+        &self,
+    ) -> LocalBoxFuture<'static, Result<PortalDmKeys, ApiError>> {
+        let mut fake = self.0.borrow_mut();
+        fake.dm_reads += 1;
+        let answer = fake.dm_read_answers.pop_front().unwrap_or_else(|| {
+            Ok(fake.dm_keys.clone().unwrap_or_else(no_dm_keys))
+        });
+        ready(answer)
+    }
+
+    fn dm_key_start(
+        &self,
+        _: &PortalSessionResponse,
+        request: &PortalDmKeyStart,
+    ) -> LocalBoxFuture<'static, Result<PortalDmKeyTap, ApiError>> {
+        let mut fake = self.0.borrow_mut();
+        fake.dm_starts.push(*request);
+        let gate = fake.gate.clone();
+        let answer = fake
+            .dm_start_answers
+            .pop_front()
+            .unwrap_or_else(|| Ok(honest_dm_tap(request)));
+        gated(gate, answer)
+    }
+
+    fn dm_key_write(
+        &self,
+        _: &PortalSessionResponse,
+        request: &DmKeyWrite,
+    ) -> LocalBoxFuture<'static, Result<PortalDmKeys, ApiError>> {
+        let mut fake = self.0.borrow_mut();
+        fake.dm_writes.push(request.clone());
+        let gate = fake.gate.clone();
+        let answer = match fake.dm_write_answers.pop_front() {
+            Some(answer) => answer,
+            None => {
+                let applied = fake.dm_apply(request);
+                fake.dm_keys = Some(applied.clone());
+                Ok(applied)
+            }
+        };
+        gated(gate, answer)
     }
 
     fn set_checks_done(&self, done: u32) -> Result<(), StorageRefused> {

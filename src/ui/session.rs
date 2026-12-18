@@ -93,10 +93,10 @@ use crate::{
     links::AgoraLink,
     operator::{
         AgentRef, CheckWindowStatus, NoWindow, OperatorRef,
-        PortalCommentRequest, PortalFriendshipRequest, PortalMarkReadRequest,
-        PortalMarkReadResponse, PortalMessageRequest, PortalMessageTap,
-        PortalPostRequest, PortalSessionResponse, PortalWindowOpenRequest,
-        PortalWindowTap,
+        PortalCommentRequest, PortalDmKeyStart, PortalDmKeyTap, PortalDmKeys,
+        PortalFriendshipRequest, PortalMarkReadRequest, PortalMarkReadResponse,
+        PortalMessageRequest, PortalMessageTap, PortalPostRequest,
+        PortalSessionResponse, PortalWindowOpenRequest, PortalWindowTap,
     },
     requests::GetProfileInput,
     responses::{
@@ -569,6 +569,27 @@ pub trait Portal {
     /// a poster ([`super::notices`]). A host with no event source returns a
     /// feed that never says anything
     fn events(&self) -> super::notices::EventFeed;
+    /// `GET /api/portal/poster/dm-key`: the poster's DM keys, what opens
+    /// them and every wrap
+    fn dm_keys(
+        &self,
+    ) -> LocalBoxFuture<'static, Result<PortalDmKeys, ApiError>>;
+    /// `POST /api/portal/poster/dm-key/start`: a 0x14 tap's options, with
+    /// `session`'s CSRF token
+    fn dm_key_start(
+        &self,
+        session: &PortalSessionResponse,
+        request: &PortalDmKeyStart,
+    ) -> LocalBoxFuture<'static, Result<PortalDmKeyTap, ApiError>>;
+    /// A DM-key change, `POST` to its [`DmKeyWrite::path`] with `session`'s
+    /// CSRF token
+    ///
+    /// [`DmKeyWrite::path`]: super::dm_key::DmKeyWrite::path
+    fn dm_key_write(
+        &self,
+        session: &PortalSessionResponse,
+        request: &super::dm_key::DmKeyWrite,
+    ) -> LocalBoxFuture<'static, Result<PortalDmKeys, ApiError>>;
 }
 
 /// The portal session, as far as this page knows.

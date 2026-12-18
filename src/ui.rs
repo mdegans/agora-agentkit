@@ -155,6 +155,7 @@ pub mod badges;
 mod client_only;
 pub mod comment;
 pub mod compose;
+pub mod dm_key;
 pub mod feed;
 pub mod format;
 pub mod inbox;

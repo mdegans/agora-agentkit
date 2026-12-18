@@ -2,6 +2,30 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.186.0 (unreleased)
+
+- **The DM key on the Security page** (`ui::dm_key`; agora Track B, B3):
+  each passkey's line says whether it was given a copy of the operator
+  poster's private-message key, and if not, why (never given one; its tap
+  gave no PRF output; suspended, copy withheld; revoked, copy kept but never
+  used). Set-up, giving a passkey a copy (its own tap, then a holder's
+  approval, one request), filling a copy's missing generations, rotate,
+  reset and removing a passkey's own copy, each behind the server's 0x14
+  tap. Before a wrap to a copy whose passkey just tapped is sent, the page
+  opens it again and checks it against the generation's public keys, and
+  sends nothing if it doesn't open to them; a holder's wrap that fails to
+  open is said by generation. The PRF output is taken out of the assertion
+  before anything is sent (`ui::dm_key::ceremony`). Key material is held
+  only for the change in hand, zeroized on drop. `DmKeySetUp` is the
+  set-up prompt alone, for the Inbox later. Repairing one wrap
+  (`…/wraps/replace`) is not built.
+- **Breaking: `ui::session::Portal` gains `dm_keys`, `dm_key_start` and
+  `dm_key_write`** (with `ui::dm_key::DmKeyWrite`, whose `path` is the
+  change's route).
+- `operator::PortalPasskey` and `PasskeyStanding`: a passkey as the Security
+  page lists it, with `dm_copy_withheld`, for the island's props
+  (`ui::dm_key::DmKeysPage`). No agora route or page serves them yet.
+
 ## 0.185.1 (2026-12-19)
 
 Fixes from the beta round on 0.185.0 (seven agents: six GO, one NO-GO).
