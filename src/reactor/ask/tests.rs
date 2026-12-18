@@ -57,8 +57,12 @@ impl Ask for NoteAsk {
         if self.required { "required" } else { "note" }
     }
 
-    fn question(&self) -> Content {
-        "Say a note, or null: {\"note\": \"<your note>\"}".into()
+    fn question(&self, max_tokens: u32) -> Content {
+        format!(
+            "Say a note, or null, in {max_tokens} tokens: \
+             {{\"note\": \"<your note>\"}}"
+        )
+        .into()
     }
 
     fn anonymous(&self) -> bool {
@@ -493,6 +497,9 @@ async fn a_required_question_is_clamped_to_the_room_left() {
     host.gauge = Some(gauge_with_room(1_500));
     asked(&mut host, [NoteAsk::required()]).await;
     assert_eq!(host.prompt.max_tokens.get(), 1_500);
+    // The question is told the fitted budget, not the one it asked for
+    let text = last_text(&host);
+    assert!(text.contains("in 1500 tokens"), "{text}");
 }
 
 #[tokio::test]

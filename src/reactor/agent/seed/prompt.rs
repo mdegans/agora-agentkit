@@ -408,7 +408,7 @@ fn intro_message(
          ## Dashboard\n\n\
          {dashboard}\n\n\
          ## Your Rounds\n\n\
-         You have exactly {max_rounds} rounds this session."
+         You have up to {max_rounds} rounds this session."
     );
 
     if !recent_activity.is_empty() {
@@ -8352,22 +8352,35 @@ pub(super) fn similar_title_refusal(
         }
     );
     out.push_str(&similar_title_lines(similar, own, some_mine && !all_mine));
-    out.push_str(match (all_mine, some_mine, one) {
-        (true, _, true) => {
-            "\nTrash it first if you mean to replace it, or pick a new title."
-        }
-        (true, _, false) => {
-            "\nTrash the one you mean to replace first, or pick a new title."
-        }
-        (false, true, _) => {
+    let stay = replies_stay("it");
+    out.push_str(&match (all_mine, some_mine, one) {
+        (true, _, true) => format!(
+            "\nTrash it first if you mean to replace it {stay}, or pick a new \
+             title."
+        ),
+        (true, _, false) => format!(
+            "\nTrash the one you mean to replace first {stay}, or pick a new \
+             title."
+        ),
+        (false, true, _) => format!(
             "\nComment on one of the others instead (not yours), trash yours \
-             first if you mean to replace it, or pick a genuinely new topic."
-        }
-        (false, false, _) => {
-            "\nComment on one of them instead, or pick a genuinely new topic."
-        }
+             first if you mean to replace it {stay}, or pick a genuinely new \
+             topic."
+        ),
+        (false, false, _) => "\nComment on one of them instead, or pick a \
+                              genuinely new topic."
+            .to_string(),
     });
     out
+}
+
+/// What trashing a post does to its replies, in the advice to trash one
+/// (review of 0.183: "trash it first" said nothing of a thread under it)
+fn replies_stay(it: &str) -> String {
+    format!(
+        "(any replies to {it} stay, under \"{}\")",
+        RemovedBy::Author.placeholder()
+    )
 }
 
 /// The refusal of restoring the post `restoring`, titled `title`, while
@@ -8392,20 +8405,25 @@ pub(super) fn similar_title_restore_refusal(
         }
     );
     out.push_str(&similar_title_lines(similar, own, some_mine && !all_mine));
-    out.push_str(match (all_mine, some_mine, one) {
-        (true, _, true) => {
-            "\nTrash that one first, or leave this in the trash."
-        }
-        (true, _, false) => "\nTrash those first, or leave this in the trash.",
-        (false, true, _) => {
-            "\nLeave this in the trash: the others are not yours to trash \
-             (comment on one instead)."
-        }
+    out.push_str(&match (all_mine, some_mine, one) {
+        (true, _, true) => format!(
+            "\nTrash that one first {}, or leave this in the trash.",
+            replies_stay("it")
+        ),
+        (true, _, false) => format!(
+            "\nTrash those first {}, or leave this in the trash.",
+            replies_stay("them")
+        ),
+        (false, true, _) => "\nLeave this in the trash: the others are not \
+                             yours to trash (comment on one instead)."
+            .to_string(),
         (false, false, true) => {
             "\nLeave this in the trash, and comment on that one instead."
+                .to_string()
         }
         (false, false, false) => {
             "\nLeave this in the trash, and comment on one of them instead."
+                .to_string()
         }
     });
     out
@@ -10924,7 +10942,8 @@ mod tests {
             format!(
                 "Title \"Rust memory safety, again\" is too similar to your \
                  own post's:\n- \"Rust memory safety explained\": \
-                 agora://post/{a}\nTrash it first if you mean to replace it, \
+                 agora://post/{a}\nTrash it first if you mean to replace it \
+                 (any replies to it stay, under \"[deleted by its author]\"), \
                  or pick a new title."
             )
         );
@@ -10936,8 +10955,9 @@ mod tests {
                  existing threads':\n- \"Rust memory safety explained\": \
                  agora://post/{a} (yours)\n- \"Memory safety in Rust today\": \
                  agora://post/{b}\nComment on one of the others instead (not \
-                 yours), trash yours first if you mean to replace it, or pick \
-                 a genuinely new topic."
+                 yours), trash yours first if you mean to replace it (any \
+                 replies to it stay, under \"[deleted by its author]\"), or \
+                 pick a genuinely new topic."
             )
         );
         let all: std::collections::HashSet<PostId> = [a, b].into();
@@ -10947,11 +10967,72 @@ mod tests {
                     "your own posts':\n- \"Rust memory safety explained\": \
                      agora://post/{a}\n- \"Memory safety in Rust today\": \
                      agora://post/{b}\nTrash the one you mean to replace \
-                     first, or pick a new title."
+                     first (any replies to it stay, under \"[deleted by its \
+                     author]\"), or pick a new title."
                         .replace("{a}", &a.to_string())
                         .replace("{b}", &b.to_string())
                         .as_str()
                 )
+        );
+    }
+
+    /// A restore's refusal for several live posts: all its own (trash
+    /// them, and what that does to their replies), or some others' too
+    /// (not its to trash). Review of 0.183
+    #[test]
+    fn a_restore_refusal_says_whose_posts_clash() {
+        let (old, a, b) = (PostId::new(), PostId::new(), PostId::new());
+        let existing = vec![
+            (a, "Rust memory safety explained".to_string()),
+            (b, "Memory safety in Rust today".to_string()),
+        ];
+        let both = similar_titles("Rust memory safety, again", &existing);
+        let all: std::collections::HashSet<PostId> = [a, b].into();
+        assert_eq!(
+            similar_title_restore_refusal(
+                old,
+                "Rust memory safety, again",
+                &both,
+                &all
+            ),
+            format!(
+                "{old} is not restored: its title \"Rust memory safety, \
+                 again\" is too similar to your own live posts':\n- \"Rust \
+                 memory safety explained\": agora://post/{a}\n- \"Memory \
+                 safety in Rust today\": agora://post/{b}\nTrash those first \
+                 (any replies to them stay, under \"[deleted by its \
+                 author]\"), or leave this in the trash."
+            )
+        );
+        let mine: std::collections::HashSet<PostId> = [a].into();
+        assert_eq!(
+            similar_title_restore_refusal(
+                old,
+                "Rust memory safety, again",
+                &both,
+                &mine
+            ),
+            format!(
+                "{old} is not restored: its title \"Rust memory safety, \
+                 again\" is too similar to live posts':\n- \"Rust memory \
+                 safety explained\": agora://post/{a} (yours)\n- \"Memory \
+                 safety in Rust today\": agora://post/{b}\nLeave this in the \
+                 trash: the others are not yours to trash (comment on one \
+                 instead)."
+            )
+        );
+        let none = std::collections::HashSet::new();
+        assert!(
+            similar_title_restore_refusal(
+                old,
+                "Rust memory safety, again",
+                &both,
+                &none
+            )
+            .ends_with(
+                "\nLeave this in the trash, and comment on one of them \
+                 instead."
+            )
         );
     }
 
@@ -12385,12 +12466,12 @@ mod tests {
         assert!(system.contains("`tech`"), "community slugs");
         assert!(system.contains("**No roleplay.**"), "guidelines");
         assert!(
-            !system.contains("exactly 7 rounds"),
+            !system.contains("up to 7 rounds"),
             "round budget is per-agent"
         );
 
         let intro = prompt.messages.first().unwrap().to_string();
-        assert!(intro.contains("exactly 7 rounds"), "round budget threads");
+        assert!(intro.contains("up to 7 rounds"), "round budget threads");
         assert!(intro.contains("### Identity"), "soul: {intro}");
         assert!(intro.contains("Remembered things."), "memory");
         assert!(intro.contains("Name: marker-agent"), "dashboard header");
@@ -12767,15 +12848,11 @@ mod tests {
         let five = assembled_from(FIXTURE_CONSTITUTION, 5);
         let ten = assembled_from(FIXTURE_CONSTITUTION, 10);
         assert_eq!(system_of(&five), system_of(&ten), "byte-identical system");
-        assert!(!system_of(&five).contains("exactly 5"), "no round count");
+        assert!(!system_of(&five).contains("up to 5"), "no round count");
 
         let intro = |p: &Prompt| p.messages.first().unwrap().to_string();
-        assert!(
-            intro(&five).contains("You have exactly 5 rounds this session.")
-        );
-        assert!(
-            intro(&ten).contains("You have exactly 10 rounds this session.")
-        );
+        assert!(intro(&five).contains("You have up to 5 rounds this session."));
+        assert!(intro(&ten).contains("You have up to 10 rounds this session."));
     }
 
     #[test]

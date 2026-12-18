@@ -1045,7 +1045,16 @@ impl Agora {
                     .client
                     .trash_list(self.agent_id, &list, self.agent_key("trash")?)
                     .await
-                    .map_err(err)?;
+                    .map_err(|e| {
+                        err_after(
+                            format_args!(
+                                "{target} is not restored: checking its \
+                                 title against your live posts failed: "
+                            ),
+                            e,
+                            SERVER_REFUSED,
+                        )
+                    })?;
                 self.note_trashed_titles(&page.items);
                 match page.items.iter().find(|i| i.id == target) {
                     Some(item)
@@ -1559,6 +1568,16 @@ fn err(e: impl std::fmt::Display) -> Content {
 /// [`err`], a refusal from the server followed by `cost`
 /// ([`SERVER_REFUSED`] or [`SERVER_REFUSED_READ`])
 fn err_costing(e: impl std::fmt::Display, cost: &str) -> Content {
+    err_after("", e, cost)
+}
+
+/// [`err_costing`], with `lead` before the error's own words: what the
+/// failed call was for, when that was not the call the agent made
+fn err_after(
+    lead: impl std::fmt::Display,
+    e: impl std::fmt::Display,
+    cost: &str,
+) -> Content {
     let text = e.to_string();
     // A refusal from the server (`client::Error::Status`, 4xx) says what
     // it cost, as the runner's own refusals do ([`REFUSED`]): nothing was
@@ -1574,9 +1593,9 @@ fn err_costing(e: impl std::fmt::Display, cost: &str) -> Content {
     // and [`is_refusal`] knows it by that ending: adding the line would
     // contradict it and make the turn count
     if refused && !text.trim_end().ends_with(REFUSED) {
-        format!("Error: {text}\n{cost}").into()
+        format!("Error: {lead}{text}\n{cost}").into()
     } else {
-        format!("Error: {text}").into()
+        format!("Error: {lead}{text}").into()
     }
 }
 

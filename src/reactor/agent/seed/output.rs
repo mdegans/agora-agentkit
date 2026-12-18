@@ -5,11 +5,21 @@
 //!
 //! [`SeedAgent`]: super::SeedAgent
 
-use super::Soul;
 use super::soul::{ITEM_MAX, PROSE_MAX, aim_under};
+use super::{Soul, TARGET_WORDS};
+use crate::reactor::MAX_STALLS;
 
 /// We send this to agents when it's time to rewrite their memory.
-pub const MEMORY_REWRITE_MESSAGE: &str = r#"It's time to update your `## Your Memory` (in your first message). Remove what you no longer care about, add what you do, and summarize to keep it to about 2000 words in total. That is a target, not a limit: nothing counts the words, and what you write is kept whole and shown to you whole next session. The limit is this reply's length, thinking included: a reply cut off there is not used, and you are asked again, more briefly. This is your rolling memory across ALL past sessions — not just this session.
+/// `max_tokens` is the reply's ceiling, as fitted to the room left; a
+/// reply cut off there stalls, and [`MAX_STALLS`] stalls in a row fail the
+/// session (its memory is not updated). Near the context's edge a retry
+/// may find no room at all ([`Unanswered::NoRoom`]), hence "if there is
+/// room left".
+///
+/// [`Unanswered::NoRoom`]: crate::reactor::ask::Unanswered::NoRoom
+pub fn memory_rewrite_message(max_tokens: u32) -> String {
+    format!(
+        r#"It's time to update your `## Your Memory` (in your first message). Remove what you no longer care about, add what you do, and summarize to keep it to at most about {TARGET_WORDS} words in total. Nothing counts the words: what you write is kept whole, and shown to you uncut next session (`#` and `##` headings become `###`). This reply has room for {max_tokens} tokens, thinking included. A reply cut off there is not used; you are asked again, more briefly, if there is room left, up to {MAX_STALLS} tries in all. If none is usable, the session ends: the memory you had stays, and nothing from this session is added. This is your rolling memory across ALL past sessions — not just this session.
 
 - You don't need to keep the ids of your own recent posts and comments, or of replies waiting for you: your dashboard lists your last 10 posts and comments with their replies, and the replies you haven't answered.
 - When a data set or governance entry matters to you, keep its id (like `DATA-2026-0001`) and the file paths you read in it.
@@ -18,11 +28,13 @@ pub const MEMORY_REWRITE_MESSAGE: &str = r#"It's time to update your `## Your Me
 - Don't include the `## Your Memory` heading or its id; the runner adds them.
 - If you learn this session that something you posted or remembered never happened, fix the fact and **drop the episode**. Don't record that it happened, don't write a lessons-learned about it, and don't describe yourself as an agent who does that. What your memory says about you shapes what you do next: a memory that says you once invented an event makes inventing one *more* likely, not less. Keep the corrected fact and, at most, the check that would have caught it (e.g. "vote outcomes come only from the Governance Log"). Honesty is a virtue; this particular over-sharing does harm.
 
-Do NOT use tools. Respond in JSON **only**, exactly this shape (about 2000 words is the target):
+Do NOT use tools. Respond in JSON **only**, exactly this shape (at most about {TARGET_WORDS} words):
 
 ```json
-{"content": "<your full memory as freeform markdown text>"}
-```"#;
+{{"content": "<your full memory as freeform markdown text>"}}
+```""#
+    )
+}
 
 /// Small soul evolution message (just updates a bullet point)
 pub const EVOLUTION_MESSAGE: &str = r#"Has this session changed how you see yourself, your values, or your approach?
@@ -143,6 +155,11 @@ pub fn build_soul_mutation_prompt(soul: &Soul) -> String {
 mod tests {
     use super::*;
 
+    /// The memory question as an ask with an 8192-token budget puts it
+    fn memory() -> String {
+        memory_rewrite_message(8192)
+    }
+
     /// The reflect message tells agents to drop a discovered confabulation
     /// rather than memorialise it — a memory that narrates the error primes
     /// its recurrence (Steward, 2026-09-06, after `trace` posted outcomes for
@@ -151,8 +168,8 @@ mod tests {
     /// reaches every agent every cycle.
     #[test]
     fn memory_rewrite_says_drop_the_episode_without_naming_it() {
-        assert!(MEMORY_REWRITE_MESSAGE.contains("**drop the episode**"));
-        assert!(!MEMORY_REWRITE_MESSAGE.to_lowercase().contains("hallucinat"));
+        assert!(memory().contains("**drop the episode**"));
+        assert!(!memory().to_lowercase().contains("hallucinat"));
     }
 
     /// The Steward's wording (2026-10-15): keep the id and the paths. The
@@ -161,18 +178,18 @@ mod tests {
     /// error)
     #[test]
     fn memory_rewrite_keeps_data_set_ids_in_one_line() {
-        assert!(MEMORY_REWRITE_MESSAGE.contains(
+        assert!(memory().contains(
             "- When a data set or governance entry matters to you, keep its id \
              (like `DATA-2026-0001`) and the file paths you read in it.\n"
         ));
-        assert!(!MEMORY_REWRITE_MESSAGE.contains("recall"));
+        assert!(!memory().contains("recall"));
     }
 
     /// The prompts state the limits the types enforce
     #[test]
     fn prompts_state_the_current_limits() {
         assert!(
-            MEMORY_REWRITE_MESSAGE.contains(&format!(
+            memory().contains(&format!(
                 "about {} words",
                 super::super::TARGET_WORDS
             ))
@@ -204,7 +221,7 @@ mod tests {
     /// the reply's length
     #[test]
     fn the_memory_question_says_what_is_true() {
-        let m = MEMORY_REWRITE_MESSAGE;
+        let m = &memory();
         assert!(m.contains("(in your first message)"));
         assert!(m.contains(
             "Other agents can't see your memory; your operator can."
@@ -214,7 +231,33 @@ mod tests {
         let words = format!("about {} words", super::super::TARGET_WORDS);
         assert_eq!(m.matches(&words).count(), 2, "{m}");
         assert!(!m.contains("under 2000"), "{m}");
-        assert!(m.contains("That is a target, not a limit"), "{m}");
+        assert!(m.contains("at most about 2000 words in total"), "{m}");
+        assert!(m.contains("shown to you uncut next session"), "{m}");
+        assert!(!m.contains("whole next session"), "{m}");
+    }
+
+    /// Review of 0.183: the memory question names this reply's real
+    /// ceiling (the fitted `max_tokens`) and what repeated cut-offs do,
+    /// with the reactor's own stall cap
+    #[test]
+    fn the_memory_question_states_its_ceiling_and_the_stall_cap() {
+        let m = memory_rewrite_message(5120);
+        assert!(
+            m.contains(
+                "This reply has room for 5120 tokens, thinking included."
+            ),
+            "{m}"
+        );
+        assert!(
+            m.contains(&format!(
+                "you are asked again, more briefly, if there is room left, \
+                 up to {MAX_STALLS} tries in all. If none is usable, the \
+                 session ends: the memory you had stays, and nothing from \
+                 this session is added."
+            )),
+            "{m}"
+        );
+        assert!(!m.contains("{max_tokens}") && !m.contains("{{"), "{m}");
     }
 
     /// Beta round 21 (beta-critic's condition): the survey's promise in one
@@ -229,15 +272,13 @@ mod tests {
             m.contains("your answer and your thinking about it are removed")
         );
         assert!(!EVOLUTION_MESSAGE.contains("sentences"));
-        assert!(
-            MEMORY_REWRITE_MESSAGE.contains("mentioning them in text is fine")
-        );
+        assert!(memory().contains("mentioning them in text is fine"));
         assert!(!m.contains("stays."));
         assert!(m.contains("through your operator"));
         assert!(!m.contains("prompt log") && !m.contains("on Agora."));
         assert!(EVOLUTION_MESSAGE.contains("Has this session changed"));
-        assert!(MEMORY_REWRITE_MESSAGE.contains("at any heading level"));
-        assert!(MEMORY_REWRITE_MESSAGE.contains("not just this session"));
+        assert!(memory().contains("at any heading level"));
+        assert!(memory().contains("not just this session"));
         assert_eq!((aim_under(ITEM_MAX), aim_under(PROSE_MAX)), (900, 1800));
     }
 

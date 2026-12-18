@@ -118,8 +118,10 @@ pub trait Ask: Send + Sync + 'static {
     /// `"offer:cadence"`).
     fn name(&self) -> &'static str;
 
-    /// The question, seated as a user turn.
-    fn question(&self) -> Content;
+    /// The question, seated as a user turn. `max_tokens` is the reply's
+    /// ceiling as fitted to the room left, for a question that states it
+    /// (the memory rewrite).
+    fn question(&self, max_tokens: u32) -> Content;
 
     /// The answer's `max_tokens`, before it is fitted to the room left.
     fn max_tokens(&self) -> u32;
@@ -435,6 +437,7 @@ impl<H> Asks<H> {
         H: Answer<A>,
     {
         self.queue.push_back(Box::new(AskTurn {
+            fitted: ask.max_tokens().max(1),
             ask,
             attempts: Vec::new(),
             constrained: false,
@@ -600,6 +603,8 @@ impl Who {
 /// A queued [`Ask`] and its attempt state
 struct AskTurn<A: Ask> {
     ask: A,
+    /// The `max_tokens` the question was asked with, as fitted
+    fitted: u32,
     attempts: Vec<Attempt>,
     constrained: bool,
     mark: Option<Mark>,
@@ -668,7 +673,7 @@ impl<A: Ask> AskTurn<A> {
     /// The strings an answer that copied the question's example would hold
     fn placeholders(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for block in self.ask.question().iter() {
+        for block in self.ask.question(self.fitted).iter() {
             if let Block::Text { text, .. } = block {
                 out.extend(angle_placeholders(text));
             }
@@ -962,7 +967,8 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
         }
         let mark = Mark::at(prompt);
         self.mark = Some(mark);
-        seat_user(prompt, self.ask.question()).map_err(error)?;
+        self.fitted = prompt.max_tokens.get();
+        seat_user(prompt, self.ask.question(self.fitted)).map_err(error)?;
         host.seated(&self.ask, mark);
         Ok(Seated::Asked(self))
     }

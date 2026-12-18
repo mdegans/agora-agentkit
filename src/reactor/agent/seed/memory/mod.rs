@@ -63,10 +63,10 @@ use anyhow::{Context, Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Soft target communicated to the agent in the reflect prompt ("about
-/// 2000 words", said to be a target; "under", and 1000 until 0.49). Not
-/// enforced anywhere; we don't truncate. The rewrite's real limit is its
-/// reply's `max_tokens`, thinking included
+/// Soft target communicated to the agent in the reflect prompt ("at most
+/// about 2000 words"; "under", and 1000 until 0.49). Not enforced
+/// anywhere; we don't truncate. The rewrite's real limit is its reply's
+/// `max_tokens`, thinking included, which the question states
 pub const TARGET_WORDS: usize = 2000;
 
 /// SOUL section names that, as a heading at any level, mean the agent has

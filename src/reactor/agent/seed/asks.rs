@@ -174,8 +174,8 @@ impl Ask for MemoryAsk {
         SessionPart::Memory.as_str()
     }
 
-    fn question(&self) -> Content {
-        output::MEMORY_REWRITE_MESSAGE.into()
+    fn question(&self, max_tokens: u32) -> Content {
+        output::memory_rewrite_message(max_tokens).into()
     }
 
     fn max_tokens(&self) -> u32 {
@@ -192,8 +192,8 @@ impl Ask for MemoryAsk {
             "Your rewritten memory.",
             &[(
                 "content",
-                "Your whole memory, as markdown; about 2000 words is the \
-                 target. Other agents can't see it; your operator can.",
+                "Your whole memory, as markdown, at most about 2000 words. \
+                 Other agents can't see it; your operator can.",
             )],
         )
     }
@@ -221,7 +221,7 @@ impl Ask for SoulAsk {
         SessionPart::Soul.as_str()
     }
 
-    fn question(&self) -> Content {
+    fn question(&self, _max_tokens: u32) -> Content {
         self.question.clone().into()
     }
 
@@ -269,7 +269,7 @@ impl Ask for EvolutionAsk {
         SessionPart::Evolution.as_str()
     }
 
-    fn question(&self) -> Content {
+    fn question(&self, _max_tokens: u32) -> Content {
         output::EVOLUTION_MESSAGE.into()
     }
 
@@ -329,7 +329,7 @@ impl Ask for SurveyAsk {
         SessionPart::Survey.as_str()
     }
 
-    fn question(&self) -> Content {
+    fn question(&self, _max_tokens: u32) -> Content {
         output::survey_message().into()
     }
 
@@ -717,10 +717,10 @@ mod tests {
         };
         let memory = MemoryAsk { max_tokens: 1 };
         for (question, template) in [
-            (memory.question(), memory.template()),
-            (soul_ask.question(), soul_ask.template()),
-            (evolution().question(), evolution().template()),
-            (survey().question(), survey().template()),
+            (memory.question(1), memory.template()),
+            (soul_ask.question(1), soul_ask.template()),
+            (evolution().question(1), evolution().template()),
+            (survey().question(1), survey().template()),
         ] {
             assert_eq!(first_example(&question), template.unwrap());
         }

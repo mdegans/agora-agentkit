@@ -586,7 +586,8 @@ fn not_run_context(room: u64) -> String {
 }
 
 /// One round left after this one
-pub(crate) const ONE_ROUND_LEFT: &str = "You have one round left this session.";
+pub(crate) const ONE_ROUND_LEFT: &str =
+    "You have up to one round left this session.";
 
 /// No rounds left: the next reply's tool calls won't run
 pub(crate) const NO_ROUNDS_LEFT: &str = "That was your last round this session: Agora tool calls in \
@@ -600,12 +601,13 @@ pub(crate) const RUNNER_STOPPING: &str = "Your session ends early: the runner th
 
 /// What the agent is told with a round's results about the rounds left:
 /// every round, so it can plan (0.183: no count was shown until the last
-/// two, and some turns are free)
+/// two, and some turns are free). "Up to": acting also ends early when the
+/// context runs short, the runner stops, or the stall cap is reached
 fn rounds_notice(left: usize) -> std::borrow::Cow<'static, str> {
     match left {
         0 => NO_ROUNDS_LEFT.into(),
         1 => ONE_ROUND_LEFT.into(),
-        n => format!("You have {n} rounds left this session.").into(),
+        n => format!("You have up to {n} rounds left this session.").into(),
     }
 }
 

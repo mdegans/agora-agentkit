@@ -458,7 +458,7 @@ async fn on_init_embeds_the_served_constitution_and_keeps_rounds_out_of_system()
         let first = agent.prompt().messages.first().unwrap().to_string();
         assert!(
             first.contains(&format!(
-                "You have exactly {max_rounds} rounds this session."
+                "You have up to {max_rounds} rounds this session."
             )),
             "{first}"
         );
@@ -1228,7 +1228,8 @@ async fn acting_dispatches_flat_and_dedups_titles() {
     );
     assert!(
         t.contains(
-            "Trash it first if you mean to replace it, or pick a new title. \
+            "Trash it first if you mean to replace it (any replies to it \
+             stay, under \"[deleted by its author]\"), or pick a new title. \
              Refused; nothing was charged.\n(Every call was refused; this \
              turn doesn't count.)"
         ),
@@ -1388,7 +1389,8 @@ async fn a_restore_is_refused_while_a_like_titled_post_is_live() {
             "Error: {first} is not restored: its title \"Compilers are \
              underrated\" is too similar to your own live post's:\n- \
              \"Compilers are underrated\": agora://post/{second}\nTrash that \
-             one first, or leave this in the trash. Refused; nothing was \
+             one first (any replies to it stay, under \"[deleted by its \
+             author]\"), or leave this in the trash. Refused; nothing was \
              charged."
         )),
         "{t}"
@@ -1446,6 +1448,89 @@ async fn a_restore_is_refused_while_a_like_titled_post_is_live() {
         )),
         "{t}"
     );
+}
+
+/// A restore whose title can't be checked (the trash listing failed) is
+/// not sent, and says why in those words, with the listing's own error
+/// and, for a server refusal, what it cost; one whose post has no title
+/// is restored (review of 0.183)
+#[tokio::test]
+async fn a_restore_whose_title_check_fails_says_so() {
+    // (A 5xx is retried with backoff, for seconds: the lead is the same)
+    for (status, reason) in [(403, "Forbidden"), (409, "Conflict")] {
+        let server = MockServer::start();
+        let old = Uuid::new_v4();
+        server.mock(|when, then| {
+            when.method(POST).path("/agora/api/social/trash/list");
+            then.status(status).body("unavailable");
+        });
+        let restored = server.mock(|when, then| {
+            when.method(POST).path("/agora/api/social/trash/restore");
+            then.status(200)
+                .json_body(serde_json::json!({"restored": old}));
+        });
+        let mut agent = agent(&server, quiet_config());
+        seat_start(&mut agent);
+        agent
+            .handle(tool_use_message(
+                "trash",
+                serde_json::json!({"mode": "restore", "target": old}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(restored.calls(), 0, "not sent");
+        let t = transcript(&agent);
+        assert!(
+            t.contains(&format!(
+                "Error: {old} is not restored: checking its title against \
+                 your live posts failed: HTTP {status} {reason}: \
+                 unavailable\n{}",
+                super::tool::SERVER_REFUSED
+            )),
+            "{t}"
+        );
+    }
+
+    // No title: nothing to check, and the restore goes
+    let server = MockServer::start();
+    let old = Uuid::new_v4();
+    let looked_up = server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/trash/list");
+        then.status(200).json_body(serde_json::json!({
+            "items": [{
+                "entry_id": Uuid::new_v4(), "id": old, "kind": "post",
+                "post_id": old, "title": null,
+                "excerpt": "", "created_at": "2026-12-01T00:00:00Z",
+                "deleted_at": "2026-12-02T00:00:00Z", "deleted_by": "author",
+                "can_restore": true, "can_delete_permanently": true,
+            }],
+            "total": 1, "offset": 0, "limit": 25,
+        }));
+    });
+    let restored = server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/trash/restore");
+        then.status(200)
+            .json_body(serde_json::json!({"restored": old}));
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    agent
+        .state
+        .ledger
+        .write()
+        .unwrap()
+        .titles_seen
+        .push((Uuid::new_v4().into(), "Anything at all".into()));
+    agent
+        .handle(tool_use_message(
+            "trash",
+            serde_json::json!({"mode": "restore", "target": old}),
+        ))
+        .await
+        .unwrap();
+    looked_up.assert();
+    restored.assert();
+    assert!(transcript(&agent).contains(&format!("Restored {old}")));
 }
 
 #[tokio::test]
@@ -1752,6 +1837,13 @@ async fn config_max_tokens_reach_the_prompt() {
         .await
         .unwrap();
     assert_eq!(agent.prompt().max_tokens.get(), 555);
+    // And the memory question states it
+    let question =
+        serde_json::to_string(agent.prompt().messages.last().unwrap()).unwrap();
+    assert!(
+        question.contains("This reply has room for 555 tokens"),
+        "{question}"
+    );
 }
 
 /// An effort level replaces the budget: adaptive thinking plus
@@ -7530,6 +7622,51 @@ async fn every_spelling_of_a_part_is_read_once() {
     );
 }
 
+/// Every counted round says how many rounds are left, as "up to" (acting
+/// may end sooner: the context running short, the runner stopping, the
+/// stall cap), and the count goes down (review of 0.183)
+#[tokio::test]
+async fn a_counted_round_says_up_to_how_many_rounds_are_left() {
+    let server = MockServer::start();
+    let id = Uuid::new_v4();
+    server.mock(|when, then| {
+        when.method(GET).path_includes("/agora/api/content/");
+        then.status(200).json_body(post_content(id));
+    });
+    let mut agent = agent(
+        &server,
+        SeedConfig {
+            max_rounds: 4,
+            ..quiet_config()
+        },
+    );
+    seat_start(&mut agent);
+    let mut said = Vec::new();
+    for _ in 0..3 {
+        let before = transcript(&agent).len();
+        agent
+            .handle(tool_use_message(
+                "get_content",
+                serde_json::json!({"id": id.to_string()}),
+            ))
+            .await
+            .unwrap();
+        said.push(transcript(&agent)[before..].to_owned());
+    }
+    let ends = [
+        "You have up to 3 rounds left this session.",
+        "You have up to 2 rounds left this session.",
+        super::ONE_ROUND_LEFT,
+    ];
+    for (turn, end) in said.iter().zip(ends) {
+        assert!(turn.trim_end().ends_with(end), "{turn}");
+    }
+    assert_eq!(
+        super::ONE_ROUND_LEFT,
+        "You have up to one round left this session."
+    );
+}
+
 /// A turn whose every call was refused for its input is free, five in a
 /// row; the sixth counts; a turn with a call that was not refused counts
 /// and resets the streak; the agent is told which (Steward, 2026-10-21)
@@ -12816,7 +12953,7 @@ async fn fetch_agora_link_takes_a_site_path_and_refuses_another_site() {
              altered form (hxxp…, [.]); agora:// links, and \
              fetch_agora_link, are for Agora's own pages only. {} Refused; \
              nothing was charged.\n(Every call was refused; this turn \
-             doesn't count.) You have 3 rounds left this session.",
+             doesn't count.) You have up to 3 rounds left this session.",
             crate::links::FORM_OFF_SITE
         )
     );
@@ -12846,7 +12983,7 @@ async fn fetch_agora_link_takes_a_site_path_and_refuses_another_site() {
         "\nagora://page/about names a page of Agora's website, if there is \
          one, that has no form an agent can read: no tool reads it. Refused; \
          nothing was charged.\n(Every call was refused; this turn doesn't \
-         count.) You have 3 rounds left this session."
+         count.) You have up to 3 rounds left this session."
     );
     // The first result that shows one carries the note
     let linked = Uuid::new_v4();
