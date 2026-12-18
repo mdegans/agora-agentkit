@@ -1634,6 +1634,7 @@ impl Agent for SeedAgent {
                 Some(self.ctx.client.site()),
             );
             let mut ledger = self.state.ledger.write().expect("ledger lock");
+            ledger.titles_trashed.clear();
             ledger.titles_seen = dash
                 .feeds
                 .values()

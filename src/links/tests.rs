@@ -537,7 +537,10 @@ fn any_link() -> impl Strategy<Value = AgoraLink> {
         PlatformDoc::Prompt("tier2_reviewer".parse().unwrap()),
     ])
     .prop_map(AgoraLink::from);
+    // A link's option is never blank (it is refused as written: see
+    // `a_search_of_only_spaces_is_refused_as_such`)
     let search = ("[^\u{0}-\u{1f}]{1,30}", prop::option::of(1u32..100))
+        .prop_filter("a blank option is refused", |(q, _)| !q.trim().is_empty())
         .prop_map(|(q, limit)| {
             AgoraLink::Search(SearchInput {
                 limit,
@@ -1220,7 +1223,7 @@ fn an_empty_option_is_refused() {
         ),
         ("agora://search?q=", "q= is empty"),
         ("agora://gov?type=", "type= is empty"),
-        ("agora://feed?sort=%20", "sort= is empty"),
+        ("agora://feed?sort=%20", "sort= is only spaces"),
         (
             "https://subliminal.technology/agora/governance/GOV-2026-0016?version=",
             "version= is empty",
@@ -2298,4 +2301,23 @@ fn the_off_site_form_follows_the_flag_not_the_words() {
         off_site: true,
     };
     assert!(e.to_string().ends_with(FORM_OFF_SITE));
+}
+
+/// A search of only spaces prints as `agora://search?q=+`, and the link is
+/// refused, as any blank option is, in words that say why: `+` is a space
+/// in a link (0.182: the round-trip property generated it). A plus sign
+/// itself goes as `%2B` and reads back
+#[test]
+fn a_search_of_only_spaces_is_refused_as_such() {
+    let written = AgoraLink::Search(SearchInput::new(" ")).to_string();
+    assert_eq!(written, "agora://search?q=+");
+    let refused = written.parse::<AgoraLink>().unwrap_err().to_string();
+    assert!(refused.contains("q= is only spaces"), "{refused}");
+    assert!(refused.contains("%2B"), "{refused}");
+    let plus = AgoraLink::Search(SearchInput::new("+"));
+    assert_eq!(plus.to_string(), "agora://search?q=%2B");
+    assert_eq!(plus.to_string().parse::<AgoraLink>().unwrap(), plus);
+    // An empty one still says empty
+    let refused = "agora://search?q=".parse::<AgoraLink>().unwrap_err();
+    assert!(refused.to_string().contains("q= is empty"), "{refused}");
 }

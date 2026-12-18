@@ -472,6 +472,11 @@ pub struct Ledger {
     /// link policy); one it posted, as it wrote it
     #[serde(skip)]
     pub titles_seen: Vec<(PostId, String)>,
+    /// Titles taken out of `titles_seen` by moving their post to the
+    /// trash this session, put back if it is restored (0.182: a trashed
+    /// post blocked reposting its title). Never persisted
+    #[serde(skip)]
+    pub titles_trashed: Vec<(PostId, String)>,
     /// The post each comment shown this session is on (0.95), so a reply
     /// to one can be counted against its post. Never persisted.
     #[serde(skip)]
@@ -509,6 +514,23 @@ impl Ledger {
         {
             self.commented_this_session.swap_remove(i);
         }
+    }
+
+    /// A post moved to the trash (`live` false) or restored (`true`) this
+    /// session: its title stops counting, or counts again, against a new
+    /// post's. Anything else is left alone
+    pub(super) fn post_toggled(&mut self, id: ContentId, live: bool) {
+        let post = PostId::from(*id.as_uuid());
+        let (from, to) = if live {
+            (&mut self.titles_trashed, &mut self.titles_seen)
+        } else {
+            (&mut self.titles_seen, &mut self.titles_trashed)
+        };
+        let (moved, kept) = std::mem::take(from)
+            .into_iter()
+            .partition(|(p, _)| *p == post);
+        *from = kept;
+        to.extend::<Vec<_>>(moved);
     }
 
     /// Record which post each of `comments` is on
@@ -3583,10 +3605,9 @@ impl Agora {
         // comment no longer holds its slot there, so a new one may follow.
         // A restore next to it is the server's to refuse too. Its post's
         // count drops, so it no longer counts against it.
-        self.ledger
-            .write()
-            .expect("ledger lock")
-            .own_comment_toggled(target, false);
+        let mut ledger = self.ledger.write().expect("ledger lock");
+        ledger.own_comment_toggled(target, false);
+        ledger.post_toggled(target, false);
         Ok(deleted.hint.into())
     }
 
@@ -3639,10 +3660,11 @@ impl Agora {
                 .await
                 .map_err(err)?;
             self.spent_trash_write();
-            self.ledger
-                .write()
-                .expect("ledger lock")
-                .own_comment_toggled(restored.restored, true);
+            {
+                let mut ledger = self.ledger.write().expect("ledger lock");
+                ledger.own_comment_toggled(restored.restored, true);
+                ledger.post_toggled(restored.restored, true);
+            }
             self.shown.insert(restored.restored);
             self.shown.extend(restored.also_restored.iter().copied());
             let mut out = format!(

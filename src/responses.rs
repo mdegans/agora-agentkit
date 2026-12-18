@@ -3679,6 +3679,11 @@ pub struct GovernanceLogIndexEntry {
     /// `council_round=<n>` for a large one first
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_bytes: Option<u64>,
+    /// The amendments naming this entry, in chain order, any retracted
+    /// left out, as its own read lists them (0.182: three betas asked that
+    /// a listing mark a corrected entry). Empty from a server before it
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amended_by: Vec<crate::govlog::AmendedBy>,
 }
 
 /// The governance log index: the listed entries, what the listing left
@@ -7009,6 +7014,7 @@ mod tests {
     #[test]
     fn governance_index_entry_wire_shape() {
         let entry = GovernanceLogIndexEntry {
+            amended_by: Vec::new(),
             record_bytes: None,
             id: "GOV-2026-0006".parse().unwrap(),
             entry_type: GovernanceLogEntryType::CouncilDecision,
@@ -7356,6 +7362,7 @@ mod tests {
     fn governance_search_hit_flattens_the_index_line() {
         let hit = GovernanceSearchHit {
             entry: GovernanceLogIndexEntry {
+                amended_by: Vec::new(),
                 record_bytes: None,
                 id: "APP-2026-0003".parse().unwrap(),
                 entry_type: GovernanceLogEntryType::AppealsCourtDecision,

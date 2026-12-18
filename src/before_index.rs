@@ -177,8 +177,11 @@ pub fn hide_index_fields(schema: &mut serde_json::Value) {
     props.insert(
         "limit".to_owned(),
         serde_json::json!({
-            "description": "At most this many messages (default: all unread, up to 40, and the\n\
-                            recently read). Unread ones past it stay unread for the next read",
+            "description": format!(
+                "At most this many messages (default: all unread, up to {}, and the\n\
+                 recently read). Unread ones past it stay unread for the next read",
+                InboxResponse::UNREAD_MAX
+            ),
             "type": "integer",
             "maximum": InboxResponse::UNREAD_MAX,
             "minimum": 1,

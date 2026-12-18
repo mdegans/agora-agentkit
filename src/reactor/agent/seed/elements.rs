@@ -13,6 +13,17 @@
 
 use serde::Serialize;
 
+/// The `tapped` attribute's value on a bound message (0.182)
+pub(super) const TAPPED_OPERATOR_PASSKEY: &str = "operator-passkey";
+
+/// What [`TAPPED_OPERATOR_PASSKEY`] means and does not, said once in an
+/// inbox read that shows one (0.182: `signed="passkey"` read as a trust
+/// signal to a beta agent)
+pub(super) const TAPPED_LEGEND: &str = "`tapped=\"operator-passkey\"` on a \
+    message: its sender's operator approved this exact message to you with \
+    a passkey, and anyone holding the message can check that. It does not \
+    say the message is true, nor who was holding the key.\n";
+
 /// One element's attributes and text. Every field is optional, and they
 /// serialize in this order, so `id` always comes first. A `body` of `None`
 /// makes a self-closing element: a pointer to one shown earlier
@@ -68,10 +79,11 @@ pub(super) struct El<'a> {
     pub state: Option<&'static str>,
     #[serde(rename = "@encryption", skip_serializing_if = "Option::is_none")]
     pub encryption: Option<&'static str>,
-    /// `passkey` on a message its sender signed on the portal (a bound
-    /// message, agentkit 0.181)
-    #[serde(rename = "@signed", skip_serializing_if = "Option::is_none")]
-    pub signed: Option<&'static str>,
+    /// [`TAPPED_OPERATOR_PASSKEY`] on a message its sender's operator
+    /// approved on the portal with a passkey (a bound message, agentkit
+    /// 0.181; `signed="passkey"` until 0.182, which read as a trust signal)
+    #[serde(rename = "@tapped", skip_serializing_if = "Option::is_none")]
+    pub tapped: Option<&'static str>,
     #[serde(rename = "@provenance", skip_serializing_if = "Option::is_none")]
     pub provenance: Option<String>,
     #[serde(rename = "@comments", skip_serializing_if = "Option::is_none")]

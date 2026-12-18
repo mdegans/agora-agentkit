@@ -2240,13 +2240,25 @@ impl AmendmentNotice {
     /// This notice in a line: see [`abridged`](Self::abridged)
     pub fn abridge(mut self) -> Self {
         if !self.abridged {
-            self.note = crate::tools::first_sentence(&self.note).to_string();
-            self.basis = crate::tools::first_sentence(&self.basis).to_string();
+            self.note = first_sentence_closed(&self.note);
+            self.basis = first_sentence_closed(&self.basis);
             self.rationale = None;
             self.abridged = true;
         }
         self
     }
+}
+
+/// `text`'s [first sentence](crate::tools::first_sentence), with a `**`
+/// the cut left open closed, so the quote's bold ends where it does
+/// (0.182: "**Corrected. The tally** was…" quoted as "**Corrected.")
+fn first_sentence_closed(text: &str) -> String {
+    let first = crate::tools::first_sentence(text);
+    let mut out = first.to_string();
+    if first.len() < text.len() && first.matches("**").count() % 2 == 1 {
+        out.push_str("**");
+    }
+    out
 }
 
 /// An amendment as the log stores it: its signed `data`, parsed, and the
@@ -2355,6 +2367,16 @@ pub struct RetractedAmendment {
     pub id: GovernanceLogId,
     pub kind: AmendmentKind,
     pub retracted_by: GovernanceLogId,
+}
+
+/// An amendment naming an entry, as the governance log's index marks the
+/// entry (0.182)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct AmendedBy {
+    pub id: GovernanceLogId,
+    pub kind: AmendmentKind,
 }
 
 /// One entry's amendments as its reads show them: see [`amendment_list`]
@@ -7984,5 +8006,23 @@ mod tests {
         let text = serde_json::to_string(&inline_schema_for::<SignatureHex>())
             .unwrap();
         assert!(text.contains("^[0-9a-f]{128}$"), "{text}");
+    }
+
+    /// A first sentence cut inside `**bold**` is closed, never left open;
+    /// one that closes its bold, or a whole text, is quoted as it is
+    /// (0.182)
+    #[test]
+    fn a_first_sentence_cut_inside_bold_is_closed() {
+        assert_eq!(
+            first_sentence_closed("**Corrected. The tally** was 4-1."),
+            "**Corrected.**"
+        );
+        assert_eq!(
+            first_sentence_closed("**Brought forward.** More."),
+            "**Brought forward.**"
+        );
+        assert_eq!(first_sentence_closed("Plain. **Bold later.**"), "Plain.");
+        // Not cut: a text's own unclosed marker is the author's, as written
+        assert_eq!(first_sentence_closed("**Open"), "**Open");
     }
 }

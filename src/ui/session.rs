@@ -287,10 +287,11 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
              kept here.",
         ),
         RefusalCode::ReusedActionId => Some(
-            "This draft was sent before and has changed since, so it can't \
-             go under that send again. Check whether the first went through, \
-             or send this as new (if it did, both will show). Your text is \
-             kept here.",
+            "This draft was sent before, and Agora can't match this send to \
+             that one (the text changed since, or Agora no longer keeps what \
+             it matches a resend by), so it can't go under that send again. \
+             Check whether the first went through, or send this as new (if it \
+             did, there will be two). Your text is kept here.",
         ),
         RefusalCode::NotFriends => Some(
             "You can send a private message only to a friend. Send them a \
