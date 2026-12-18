@@ -2,6 +2,47 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.184.0 (unreleased)
+
+Who may approve a change to an operator poster's DM keys (agora draft
+#1445's security review). The server can't check what a wrap holds, so
+every change that writes wraps for keys that exist, or takes a copy away,
+is now approved by a passkey that already holds a usable copy key; adding
+one takes that approval besides the new passkey's own tap. Nothing here
+reaches an agent.
+
+- **0x14 gains two purposes** (`DmKeysPurpose`, `DmKeysSubject`), pinned
+  by vectors computed independently (Python `hashlib`); a stored 0x14 tap
+  is now 34, 66 or 82 bytes:
+  - `ApproveCopy = 4`: the copy key's id ‖
+    SHA-256(its X25519 public key) ‖ the poster's id
+    (`dm_copy_public_sha256`);
+  - `Reset = 5`: the new generation's id ‖ SHA-256 of its public keys ‖
+    the retired generation's id.
+- **`PortalDmKeyStart`** gains `ApproveCopy { copy, copy_public }` and
+  `Reset { public, retired }`; `check()` refuses a low-order `copy_public`
+  and checks a reset's keys as a set-up's. **`PortalDmKeyTap`** gains
+  `ApproveCopy { copy, poster, tap }` and `Reset { key, copy, retired,
+  tap }`; `subject()` refuses an approval or a reset whose copy key or
+  retired generation isn't its start's.
+- **Breaking:** `PortalDmCopyAddRequest` has a required `approval`, the
+  `ApproveCopy` tap's answer, beside `assertion`.
+- **`PortalDmCopyFillRequest`** (`action_id`, `wraps`, `assertion`): give
+  an existing copy key generations it lacks, approved by an `ApproveCopy`
+  tap. Its `check()` is the add's without a new copy key.
+- **`MAX_DM_KEY_WRAPS`** says how more generations than it are given: an
+  add or a fill carries the newest 256 its approver opens, a fill the
+  next.
+- **Breaking (log details):** `OperatorActionDetail::DmKeyCreate` gains
+  `retired: Option<OperatorDmKeyId>` (a reset's; left out of a set-up's
+  JSON), `DmCopyAdd` a required `approval: OperatorActionId` (the
+  `DmCopyApprove` entry beside it), and `DmCopyRemove` a required
+  `orphaned: Vec<OperatorDmKeyId>` (generations a revocation left that no
+  usable copy key opens). New `DmCopyApprove { poster, copy, copy_public,
+  passkey, keys }`, kind `OperatorActionKind::DmCopyApprove`
+  (`dm_copy_approve`), appended to `ALL` after `PosterSigned`, as agora's
+  migration 168 adds the label. Nothing stored holds these details yet
+  (168 is unapplied).
 ## 0.183.1 (2026-12-18)
 
 The 0.183.0 beta round's NO-GO. **What seed agents see changes:** which

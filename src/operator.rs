@@ -25,7 +25,9 @@ use crate::limits;
 pub use crate::moderation::ActionAppeal;
 use crate::moderation::{AppealCredits, ModerationActionRecord};
 use crate::names::AgentName;
-use crate::operator_security::challenge::{DmKeysPurpose, DmKeysSubject};
+use crate::operator_security::challenge::{
+    DmKeysPurpose, DmKeysSubject, dm_copy_public_sha256,
+};
 use crate::operator_security::tap::{Delivery, Reach, TapLevel};
 use crate::operator_signer::{
     AttestationBundle, OperatorPublicKey, SignatureBytes,
@@ -902,9 +904,10 @@ pub enum OperatorActionDetail {
         poster: AgentId,
         messages: Vec<MessageId>,
     },
-    /// The operator poster's first DM key generation, and the copy key of
-    /// the passkey whose 0x14 tap made it. The public keys are here so the
-    /// entry stands on its own
+    /// The operator poster's first DM key generation, or a reset's
+    /// (`retired`, the live generation it retired, which no passkey in
+    /// effect could open), and the copy key of the passkey whose 0x14 tap
+    /// made it. The public keys are here so the entry stands on its own
     DmKeyCreate {
         poster: AgentId,
         key: OperatorDmKeyId,
@@ -912,19 +915,26 @@ pub enum OperatorActionDetail {
         copy: OperatorDmCopyKeyId,
         copy_public: PublicKeyHex,
         passkey: OperatorPasskeyId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retired: Option<OperatorDmKeyId>,
     },
-    /// A copy key added, by a 0x14 tap of its own passkey; every generation
-    /// was wrapped to it
+    /// A copy key added, by a 0x14 tap of its own passkey and the
+    /// `approval` (a [`Self::DmCopyApprove`] entry, in the same
+    /// transaction) of a passkey that already opened the keys
     DmCopyAdd {
         copy: OperatorDmCopyKeyId,
         copy_kind: DmCopyKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         passkey: Option<OperatorPasskeyId>,
         copy_public: PublicKeyHex,
+        approval: OperatorActionId,
     },
-    /// A copy key removed with its wraps: by a 0x14 tap, or with its
-    /// passkey's suspension (`suspension`, that `credential_suspend` entry).
-    /// `rotation_due` are the live generations it marked due
+    /// A copy key removed with its wraps: by its own passkey's 0x14 tap, at
+    /// its passkey's revocation (`suspension`, the `credential_suspend`
+    /// entry the revocation ends), or after its poster's purge.
+    /// `rotation_due` are the live generations it marked due; `orphaned`
+    /// the generations it left with no wrap to a usable copy key (only a
+    /// revocation, which can't be refused, leaves any)
     DmCopyRemove {
         copy: OperatorDmCopyKeyId,
         copy_kind: DmCopyKind,
@@ -933,6 +943,18 @@ pub enum OperatorActionDetail {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suspension: Option<OperatorActionId>,
         rotation_due: Vec<OperatorDmKeyId>,
+        orphaned: Vec<OperatorDmKeyId>,
+    },
+    /// `passkey`, which holds a usable copy key, approved by a 0x14 tap
+    /// ([`DmKeysSubject::ApproveCopy`]) giving copy key `copy` the wraps of
+    /// `keys`, generations of `poster` it opens: beside a
+    /// [`Self::DmCopyAdd`], or for a copy key that was missing them
+    DmCopyApprove {
+        poster: AgentId,
+        copy: OperatorDmCopyKeyId,
+        copy_public: PublicKeyHex,
+        passkey: OperatorPasskeyId,
+        keys: Vec<OperatorDmKeyId>,
     },
     /// A new generation replaced the live one, by a 0x14 tap, wrapped to
     /// every remaining copy key
@@ -1322,6 +1344,7 @@ impl OperatorLogEntry {
             | OperatorActionDetail::DmCopyAdd { .. }
             | OperatorActionDetail::DmCopyRemove { .. }
             | OperatorActionDetail::DmKeyRotate { .. }
+            | OperatorActionDetail::DmCopyApprove { .. }
             | OperatorActionDetail::CheckWindowOpen { .. }
             | OperatorActionDetail::PosterSigned { .. }
             | OperatorActionDetail::Unknown => {
@@ -1512,6 +1535,7 @@ impl OperatorActionDetail {
             Self::DmKeyRotate { .. } => OperatorActionKind::DmKeyRotate,
             Self::CheckWindowOpen { .. } => OperatorActionKind::CheckWindowOpen,
             Self::PosterSigned { .. } => OperatorActionKind::PosterSigned,
+            Self::DmCopyApprove { .. } => OperatorActionKind::DmCopyApprove,
             Self::Unknown => OperatorActionKind::Unknown,
         }
     }
@@ -1547,6 +1571,7 @@ impl OperatorActionDetail {
             | Self::DmCopyAdd { .. }
             | Self::DmCopyRemove { .. }
             | Self::DmKeyRotate { .. }
+            | Self::DmCopyApprove { .. }
             | Self::CheckWindowOpen { .. }
             | Self::PosterSigned { .. }
             | Self::Unknown => None,
@@ -2130,20 +2155,34 @@ pub struct PortalDmKeys {
 pub enum PortalDmKeyStart {
     /// The first generation; any effective passkey of the operator's may
     /// tap, and its PRF output becomes the first copy key
-    Create {
-        public: DmKeyPublic,
-    },
-    /// A copy key for `passkey`, which must be the one that taps
-    AddCopy {
-        passkey: OperatorPasskeyId,
-    },
-    /// A new generation, wrapped to every remaining copy key; any effective
-    /// passkey may tap
-    Rotate {
-        public: DmKeyPublic,
-    },
-    RemoveCopy {
+    Create { public: DmKeyPublic },
+    /// A copy key for `passkey`, which must be the one that taps. Its wraps
+    /// also need an [`Self::ApproveCopy`] tap, by a passkey that opens the
+    /// keys, before the add is sent
+    AddCopy { passkey: OperatorPasskeyId },
+    /// A new generation, wrapped to every usable copy key; only a passkey
+    /// that holds one may tap
+    Rotate { public: DmKeyPublic },
+    /// The tapping passkey's own copy key, removed
+    RemoveCopy { copy: OperatorDmCopyKeyId },
+    /// Approve giving `copy` (public key `copy_public`) the generations the
+    /// tapping passkey's copy key opens: the copy key an
+    /// [`Self::AddCopy`] tap of this session drew, or an existing one that
+    /// is missing generations. Only a passkey that holds a usable copy key
+    /// may tap; its stored PRF salt is offered, so the same tap unlocks
+    /// the keys to wrap (0.184)
+    ApproveCopy {
         copy: OperatorDmCopyKeyId,
+        copy_public: PublicKeyHex,
+    },
+    /// A new live generation replacing `retired`, the live one, when no
+    /// passkey in effect can open the keys (none holds a usable copy key,
+    /// and no suspended one holds any). Any effective passkey may tap, and
+    /// its PRF output becomes the new generation's copy key. The retired
+    /// generations stay, with no wraps: nobody can open them (0.184)
+    Reset {
+        public: DmKeyPublic,
+        retired: OperatorDmKeyId,
     },
 }
 
@@ -2154,14 +2193,21 @@ impl PortalDmKeyStart {
             Self::AddCopy { .. } => DmKeysPurpose::AddCopy,
             Self::Rotate { .. } => DmKeysPurpose::Rotate,
             Self::RemoveCopy { .. } => DmKeysPurpose::RemoveCopy,
+            Self::ApproveCopy { .. } => DmKeysPurpose::ApproveCopy,
+            Self::Reset { .. } => DmKeysPurpose::Reset,
         }
     }
 
     /// Why the start would be refused, if it would be: a new generation's
-    /// [`DmKeyPublic::check`]
+    /// [`DmKeyPublic::check`], or a low-order copy key
     pub fn check(&self) -> Result<(), String> {
         match self {
-            Self::Create { public } | Self::Rotate { public } => public.check(),
+            Self::Create { public }
+            | Self::Rotate { public }
+            | Self::Reset { public, .. } => public.check(),
+            Self::ApproveCopy { copy_public, .. } => {
+                check_x25519("copy_public", copy_public)
+            }
             Self::AddCopy { .. } | Self::RemoveCopy { .. } => Ok(()),
         }
     }
@@ -2195,12 +2241,26 @@ pub enum PortalDmKeyTap {
         copy: OperatorDmCopyKeyId,
         tap: serde_json::Value,
     },
+    /// `poster` is the operator poster whose generations the approval is
+    /// for, which the tap's bytes bind
+    ApproveCopy {
+        copy: OperatorDmCopyKeyId,
+        poster: AgentId,
+        tap: serde_json::Value,
+    },
+    Reset {
+        key: OperatorDmKeyId,
+        copy: OperatorDmCopyKeyId,
+        retired: OperatorDmKeyId,
+        tap: serde_json::Value,
+    },
 }
 
 impl PortalDmKeyTap {
     /// What the tap's bytes name: this answer's ids, with the start's new
     /// public keys. Refused when the two are of different purposes, or a
-    /// removal names another copy key
+    /// removal, an approval or a reset names another copy key or generation
+    /// than its start
     pub fn subject(
         &self,
         start: &PortalDmKeyStart,
@@ -2225,6 +2285,30 @@ impl PortalDmKeyTap {
                 Self::RemoveCopy { copy, .. },
                 PortalDmKeyStart::RemoveCopy { copy: asked },
             ) if copy == asked => Ok(DmKeysSubject::RemoveCopy(*copy)),
+            (
+                Self::ApproveCopy { copy, poster, .. },
+                PortalDmKeyStart::ApproveCopy {
+                    copy: asked,
+                    copy_public,
+                },
+            ) if copy == asked => Ok(DmKeysSubject::ApproveCopy {
+                copy: *copy,
+                copy_public_sha256: dm_copy_public_sha256(
+                    copy_public.as_bytes(),
+                ),
+                poster: *poster,
+            }),
+            (
+                Self::Reset { key, retired, .. },
+                PortalDmKeyStart::Reset {
+                    public,
+                    retired: asked,
+                },
+            ) if retired == asked => Ok(DmKeysSubject::Reset {
+                key: *key,
+                public_sha256: public.sha256(),
+                retired: *retired,
+            }),
             _ => Err(format!(
                 "the tap's purpose or copy key doesn't match the start's ({:?})",
                 start.purpose()
@@ -2237,20 +2321,27 @@ impl PortalDmKeyTap {
             Self::Create { tap, .. }
             | Self::AddCopy { tap, .. }
             | Self::Rotate { tap, .. }
-            | Self::RemoveCopy { tap, .. } => tap,
+            | Self::RemoveCopy { tap, .. }
+            | Self::ApproveCopy { tap, .. }
+            | Self::Reset { tap, .. } => tap,
         }
     }
 }
 
-/// The most wraps one request carries: one per generation (adding a copy)
-/// or per copy key (rotating). More are refused, never cut, so a poster
-/// with more generations than this can't add a copy key until a later
-/// slice lets old generations go
+/// The most wraps one request carries: one per generation (adding a copy
+/// key, or giving one generations) or per copy key (rotating; a passkey
+/// holds at most one, and an account at most
+/// [`MAX_PASSKEYS`](crate::operator_security::MAX_PASSKEYS)). More are
+/// refused, never cut. A copy key is given more generations than this over
+/// several requests, newest first: an add or a fill carries the newest
+/// `MAX_DM_KEY_WRAPS` the approving copy key opens that it lacks, and a
+/// [`PortalDmCopyFillRequest`] the next
 pub const MAX_DM_KEY_WRAPS: usize = 256;
 
 /// Make the poster's first DM key generation (the one its
-/// [`PortalDmKeyStart::Create`] named) and its first copy key, with the
-/// tap's assertion. `wrap` names the ids the start drew. Answered with [`PortalDmKeys`]
+/// [`PortalDmKeyStart::Create`] named) and its first copy key, or a reset's
+/// (its [`PortalDmKeyStart::Reset`]), with the tap's assertion. `wrap` names
+/// the ids the start drew. Answered with [`PortalDmKeys`]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -2276,8 +2367,12 @@ impl PortalDmKeyCreateRequest {
 }
 
 /// Add a copy key for the passkey that taps, with the
-/// [`PortalDmKeyTap::AddCopy`] tap's assertion: `wraps` holds every generation wrapped to it, each once.
-/// Answered with [`PortalDmKeys`]
+/// [`PortalDmKeyTap::AddCopy`] tap's assertion (`assertion`) and the
+/// [`PortalDmKeyTap::ApproveCopy`] tap's of a passkey that holds a usable
+/// copy key (`approval`), bound to the new copy key's id and `copy_public`:
+/// `wraps` holds the generations the approving copy key opens wrapped to
+/// it, each once (the newest [`MAX_DM_KEY_WRAPS`] of them). Answered with
+/// [`PortalDmKeys`]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -2285,7 +2380,11 @@ pub struct PortalDmCopyAddRequest {
     pub action_id: OperatorActionId,
     pub copy_public: PublicKeyHex,
     pub wraps: Vec<DmKeyWrap>,
+    /// `PublicKeyCredential.toJSON()` of the new copy key's own passkey's
+    /// tap
     pub assertion: serde_json::Value,
+    /// `PublicKeyCredential.toJSON()` of the approving tap
+    pub approval: serde_json::Value,
 }
 
 impl PortalDmCopyAddRequest {
@@ -2298,6 +2397,35 @@ impl PortalDmCopyAddRequest {
         check_wraps(&self.wraps, |w| w.key, "generation")?;
         if self.wraps.windows(2).any(|w| w[0].copy != w[1].copy) {
             return Err("every wrap must be to the one new copy key".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Give an existing copy key generations it lacks, with the
+/// [`PortalDmKeyTap::ApproveCopy`] tap's assertion of a passkey that holds a
+/// usable copy key: `wraps` holds, wrapped to the approved copy key, each
+/// generation the approving copy key opens that it lacks (the newest
+/// [`MAX_DM_KEY_WRAPS`] of them), each once. For a copy key a reversed
+/// suspension gave back, or one an add or fill gave the newest only.
+/// Answered with [`PortalDmKeys`]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PortalDmCopyFillRequest {
+    pub action_id: OperatorActionId,
+    pub wraps: Vec<DmKeyWrap>,
+    pub assertion: serde_json::Value,
+}
+
+impl PortalDmCopyFillRequest {
+    /// Why the request would be refused before its tap is checked, if it
+    /// would be: as [`PortalDmCopyAddRequest::check`], without a new copy
+    /// key
+    pub fn check(&self) -> Result<(), String> {
+        check_wraps(&self.wraps, |w| w.key, "generation")?;
+        if self.wraps.windows(2).any(|w| w[0].copy != w[1].copy) {
+            return Err("every wrap must be to the one copy key".to_owned());
         }
         Ok(())
     }
@@ -3322,12 +3450,23 @@ mod tests {
                 copy,
                 copy_public,
                 passkey: OperatorPasskeyId::new(),
+                retired: None,
+            },
+            OperatorActionDetail::DmKeyCreate {
+                poster,
+                key: OperatorDmKeyId::new(),
+                public,
+                copy,
+                copy_public,
+                passkey: OperatorPasskeyId::new(),
+                retired: Some(OperatorDmKeyId::new()),
             },
             OperatorActionDetail::DmCopyAdd {
                 copy,
                 copy_kind: DmCopyKind::Passkey,
                 passkey: Some(OperatorPasskeyId::new()),
                 copy_public,
+                approval: OperatorActionId::new(),
             },
             OperatorActionDetail::DmCopyRemove {
                 copy,
@@ -3335,6 +3474,14 @@ mod tests {
                 passkey: Some(OperatorPasskeyId::new()),
                 suspension: Some(OperatorActionId::new()),
                 rotation_due: vec![OperatorDmKeyId::new()],
+                orphaned: vec![OperatorDmKeyId::new()],
+            },
+            OperatorActionDetail::DmCopyApprove {
+                poster,
+                copy,
+                copy_public,
+                passkey: OperatorPasskeyId::new(),
+                keys: vec![OperatorDmKeyId::new()],
             },
             OperatorActionDetail::DmKeyRotate {
                 poster,
@@ -3345,6 +3492,12 @@ mod tests {
         ] {
             let json = serde_json::to_value(&detail).unwrap();
             assert_eq!(json["kind"], detail.kind().to_string());
+            // A set-up names no retired generation on the wire
+            if let OperatorActionDetail::DmKeyCreate { retired: None, .. } =
+                &detail
+            {
+                assert!(json.get("retired").is_none(), "{json}");
+            }
             assert_eq!(
                 serde_json::from_value::<OperatorActionDetail>(json).unwrap(),
                 detail
@@ -3370,11 +3523,16 @@ mod tests {
         let passkey = OperatorPasskeyId::new();
         let copy = OperatorDmCopyKeyId::new();
         let key = OperatorDmKeyId::new();
+        let copy_public = x25519_public(6);
+        let poster = AgentId::new();
+        let retired = OperatorDmKeyId::new();
         let starts = [
             PortalDmKeyStart::Create { public },
             PortalDmKeyStart::AddCopy { passkey },
             PortalDmKeyStart::Rotate { public },
             PortalDmKeyStart::RemoveCopy { copy },
+            PortalDmKeyStart::ApproveCopy { copy, copy_public },
+            PortalDmKeyStart::Reset { public, retired },
         ];
         let tap = serde_json::json!({"challenge": "x"});
         let taps = [
@@ -3393,6 +3551,17 @@ mod tests {
             },
             PortalDmKeyTap::RemoveCopy {
                 copy,
+                tap: tap.clone(),
+            },
+            PortalDmKeyTap::ApproveCopy {
+                copy,
+                poster,
+                tap: tap.clone(),
+            },
+            PortalDmKeyTap::Reset {
+                key,
+                copy,
+                retired,
                 tap: tap.clone(),
             },
         ];
@@ -3431,19 +3600,58 @@ mod tests {
                 public_sha256: public.sha256()
             })
         );
-        // A purpose that isn't the start's, or another copy key
+        assert_eq!(
+            taps[4].subject(&starts[4]),
+            Ok(DmKeysSubject::ApproveCopy {
+                copy,
+                copy_public_sha256: dm_copy_public_sha256(
+                    copy_public.as_bytes()
+                ),
+                poster
+            })
+        );
+        assert_eq!(
+            taps[5].subject(&starts[5]),
+            Ok(DmKeysSubject::Reset {
+                key,
+                public_sha256: public.sha256(),
+                retired
+            })
+        );
+        // A purpose that isn't the start's, or another copy key or
+        // generation
         assert!(taps[0].subject(&starts[2]).is_err());
         assert!(taps[1].subject(&starts[3]).is_err());
+        assert!(taps[0].subject(&starts[5]).is_err());
+        assert!(taps[5].subject(&starts[0]).is_err());
         let other = PortalDmKeyStart::RemoveCopy {
             copy: OperatorDmCopyKeyId::new(),
         };
         assert!(taps[3].subject(&other).is_err());
+        let other = PortalDmKeyStart::ApproveCopy {
+            copy: OperatorDmCopyKeyId::new(),
+            copy_public,
+        };
+        assert!(taps[4].subject(&other).is_err());
+        let other = PortalDmKeyStart::Reset {
+            public,
+            retired: OperatorDmKeyId::new(),
+        };
+        assert!(taps[5].subject(&other).is_err());
+        // An approval of a low-order copy key is refused at its start
+        let low = PortalDmKeyStart::ApproveCopy {
+            copy,
+            copy_public: PublicKeyHex::from([0; 32]),
+        };
+        assert!(low.check().unwrap_err().contains("copy_public"));
         let public_json = serde_json::to_value(public).unwrap();
         for bad in [
             serde_json::json!({"purpose": "create", "public": public_json, "x": 1}),
             serde_json::json!({"purpose": "create"}),
             serde_json::json!({"purpose": "rotate", "public": {}}),
             serde_json::json!({"purpose": "add_copy"}),
+            serde_json::json!({"purpose": "reset", "public": public_json}),
+            serde_json::json!({"purpose": "approve_copy", "copy": copy}),
             serde_json::json!({"purpose": "replace"}),
         ] {
             assert!(
@@ -3692,8 +3900,43 @@ mod tests {
             copy_public,
             wraps: keys.iter().map(|k| dm_wrap(*k, copy)).collect(),
             assertion: assertion.clone(),
+            approval: assertion.clone(),
         };
         assert_eq!(add.check(), Ok(()));
+        // Both taps are required
+        let mut json = serde_json::to_value(&add).unwrap();
+        json.as_object_mut().unwrap().remove("approval");
+        assert!(
+            serde_json::from_value::<PortalDmCopyAddRequest>(json).is_err()
+        );
+
+        // Fill: as an add's wraps, with no new copy key
+        let mut fill = PortalDmCopyFillRequest {
+            action_id: OperatorActionId::new(),
+            wraps: keys.iter().map(|k| dm_wrap(*k, copy)).collect(),
+            assertion: assertion.clone(),
+        };
+        assert_eq!(fill.check(), Ok(()));
+        let json = serde_json::to_value(&fill).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PortalDmCopyFillRequest>(json).unwrap(),
+            fill
+        );
+        fill.wraps.push(dm_wrap(keys[0], copy));
+        assert!(fill.check().unwrap_err().contains("two wraps"));
+        fill.wraps.pop();
+        fill.wraps
+            .push(dm_wrap(OperatorDmKeyId::new(), OperatorDmCopyKeyId::new()));
+        assert_eq!(
+            fill.check(),
+            Err("every wrap must be to the one copy key".to_owned())
+        );
+        fill.wraps = (0..=MAX_DM_KEY_WRAPS)
+            .map(|_| dm_wrap(OperatorDmKeyId::new(), copy))
+            .collect();
+        assert!(fill.check().unwrap_err().contains("257 wraps"));
+        fill.wraps.clear();
+        assert_eq!(fill.check(), Err("no wraps".to_owned()));
         add.wraps[1].wrapped_x25519 = blob(&low_order[0]);
         assert!(add.check().unwrap_err().contains("low order"));
         add.wraps[1] = dm_wrap(keys[1], copy);
@@ -3886,6 +4129,7 @@ mod tests {
             crate::responses::inline_schema_for::<PortalDmKeyTap>(),
             crate::responses::inline_schema_for::<PortalDmKeyCreateRequest>(),
             crate::responses::inline_schema_for::<PortalDmCopyAddRequest>(),
+            crate::responses::inline_schema_for::<PortalDmCopyFillRequest>(),
             crate::responses::inline_schema_for::<PortalDmKeyRotateRequest>(),
             crate::responses::inline_schema_for::<PortalDmCopyRemoveRequest>(),
             crate::responses::inline_schema_for::<

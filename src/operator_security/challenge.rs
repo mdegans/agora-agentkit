@@ -139,13 +139,25 @@ pub enum DmKeysPurpose {
     AddCopy = 1,
     /// A new generation, wrapped to every remaining copy key
     Rotate = 2,
-    /// A copy key removed
+    /// A copy key removed: the tapping passkey's own
     RemoveCopy = 3,
+    /// A passkey that holds a usable copy key approves giving a copy key
+    /// the generations it opens (0.184)
+    ApproveCopy = 4,
+    /// A new live generation replacing one no passkey in effect can open
+    /// (0.184)
+    Reset = 5,
 }
 
 impl DmKeysPurpose {
-    pub const ALL: [Self; 4] =
-        [Self::Create, Self::AddCopy, Self::Rotate, Self::RemoveCopy];
+    pub const ALL: [Self; 6] = [
+        Self::Create,
+        Self::AddCopy,
+        Self::Rotate,
+        Self::RemoveCopy,
+        Self::ApproveCopy,
+        Self::Reset,
+    ];
 
     pub const fn tag(self) -> u8 {
         self as u8
@@ -153,11 +165,13 @@ impl DmKeysPurpose {
 }
 
 /// What a 0x14 tap names: the id the server drew when the tap started (a new
-/// generation, or a new copy key), or the copy key it removes. A new
-/// generation's public keys are bound too, by their digest
+/// generation, or a new copy key), or the copy key it removes or approves. A
+/// new generation's public keys are bound too, by their digest
 /// ([`dm_key_public_sha256`]), so a swapped key fails the stored assertion. A
-/// copy key's public key can't be: it comes from the same tap's PRF output.
-/// Which id goes with which purpose is fixed here, so the two can't disagree
+/// new copy key's public key can't be bound by its own tap (it comes from
+/// that tap's PRF output); the [`Self::ApproveCopy`] tap of a passkey that
+/// already opens the keys binds it. Which id goes with which purpose is
+/// fixed here, so the two can't disagree
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DmKeysSubject {
     /// The first generation. Its copy key's id is held by the ceremony and
@@ -173,6 +187,22 @@ pub enum DmKeysSubject {
         public_sha256: [u8; 32],
     },
     RemoveCopy(OperatorDmCopyKeyId),
+    /// Giving `copy` (its public key's SHA-256,
+    /// [`dm_copy_public_sha256`]) wraps of `poster`'s generations, approved
+    /// by a passkey that holds a usable copy key: a new copy key's second
+    /// tap, or a copy key missing generations
+    ApproveCopy {
+        copy: OperatorDmCopyKeyId,
+        copy_public_sha256: [u8; 32],
+        poster: AgentId,
+    },
+    /// The new generation, replacing `retired`. Its copy key's id is held by
+    /// the ceremony, as for [`Self::Create`]
+    Reset {
+        key: OperatorDmKeyId,
+        public_sha256: [u8; 32],
+        retired: OperatorDmKeyId,
+    },
 }
 
 impl DmKeysSubject {
@@ -182,10 +212,13 @@ impl DmKeysSubject {
             Self::AddCopy(_) => DmKeysPurpose::AddCopy,
             Self::Rotate { .. } => DmKeysPurpose::Rotate,
             Self::RemoveCopy(_) => DmKeysPurpose::RemoveCopy,
+            Self::ApproveCopy { .. } => DmKeysPurpose::ApproveCopy,
+            Self::Reset { .. } => DmKeysPurpose::Reset,
         }
     }
 
-    /// The subject id, then the public keys' digest where there is one
+    /// The subject id, then the public key's digest where there is one,
+    /// then the poster an approval is for, or the generation a reset retires
     fn bytes(self, out: &mut Vec<u8>) {
         match self {
             Self::Create { key, public_sha256 }
@@ -195,6 +228,24 @@ impl DmKeysSubject {
             }
             Self::AddCopy(id) | Self::RemoveCopy(id) => {
                 out.extend(uuid_bytes(id))
+            }
+            Self::ApproveCopy {
+                copy,
+                copy_public_sha256,
+                poster,
+            } => {
+                out.extend(uuid_bytes(copy));
+                out.extend(copy_public_sha256);
+                out.extend(uuid_bytes(poster));
+            }
+            Self::Reset {
+                key,
+                public_sha256,
+                retired,
+            } => {
+                out.extend(uuid_bytes(key));
+                out.extend(public_sha256);
+                out.extend(uuid_bytes(retired));
             }
         }
     }
@@ -210,6 +261,12 @@ pub fn dm_key_public_sha256(
     both[..32].copy_from_slice(x25519_public);
     both[32..].copy_from_slice(ed25519_public);
     sha256(&both)
+}
+
+/// SHA-256(x25519_public): a copy key's public key, as an
+/// [`DmKeysSubject::ApproveCopy`] tap binds it
+pub fn dm_copy_public_sha256(x25519_public: &[u8; 32]) -> [u8; 32] {
+    sha256(x25519_public)
 }
 
 /// What a suspension names (0x04's target kind byte)
@@ -1155,7 +1212,29 @@ mod tests {
                 3,
                 "91d3236a3055585e1d3cd2a9794888f593ebb4947f30705c6bb436ed54e7c0ab",
             ),
+            (
+                DmKeysSubject::ApproveCopy {
+                    copy: id(B),
+                    copy_public_sha256: dm_copy_public_sha256(&[0x33; 32]),
+                    poster: id(C),
+                },
+                4,
+                "d6a8f63e8922d8c7a3612897a670a6c4bfda473063d30ab21f4f8960fbc80c71",
+            ),
+            (
+                DmKeysSubject::Reset {
+                    key: id(B),
+                    public_sha256,
+                    retired: id(C),
+                },
+                5,
+                "eb0da10c94976b0d8fcd2f29ffdf14581911325121f7ec88675255330687cf2f",
+            ),
         ];
+        assert_eq!(
+            hex::encode(dm_copy_public_sha256(&[0x33; 32])),
+            "deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a"
+        );
         let purposes: Vec<DmKeysPurpose> =
             cases.iter().map(|(s, _, _)| s.purpose()).collect();
         assert_eq!(purposes, DmKeysPurpose::ALL);
@@ -1169,6 +1248,22 @@ mod tests {
             match subject {
                 DmKeysSubject::Create { .. } | DmKeysSubject::Rotate { .. } => {
                     assert_eq!(&bytes[34..], &public_sha256)
+                }
+                DmKeysSubject::ApproveCopy { .. } => {
+                    assert_eq!(bytes.len(), 82);
+                    assert_eq!(
+                        &bytes[34..66],
+                        &dm_copy_public_sha256(&[0x33; 32])
+                    );
+                    assert_eq!(&bytes[66..], &uuid_bytes(id::<AgentId>(C)));
+                }
+                DmKeysSubject::Reset { .. } => {
+                    assert_eq!(bytes.len(), 82);
+                    assert_eq!(&bytes[34..66], &public_sha256);
+                    assert_eq!(
+                        &bytes[66..],
+                        &uuid_bytes(id::<OperatorDmKeyId>(C))
+                    );
                 }
                 _ => assert_eq!(bytes.len(), 34),
             }
@@ -1201,7 +1296,31 @@ mod tests {
                     .to_owned()
             })
             .collect();
-        assert_eq!(names, ["create", "add_copy", "rotate", "remove_copy"]);
+        assert_eq!(
+            names,
+            [
+                "create",
+                "add_copy",
+                "rotate",
+                "remove_copy",
+                "approve_copy",
+                "reset"
+            ]
+        );
+        // A reset of another generation is another challenge
+        let other_retired = Approval::DmKeys {
+            operator,
+            subject: DmKeysSubject::Reset {
+                key: id(B),
+                public_sha256,
+                retired: id(A),
+            },
+        };
+        let reset = Approval::DmKeys {
+            operator,
+            subject: cases[5].0,
+        };
+        assert_ne!(other_retired.challenge(&NONCE), reset.challenge(&NONCE));
     }
 
     /// 0x15's bytes: the operator id and the window id the start drew,
