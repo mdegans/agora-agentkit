@@ -2249,14 +2249,44 @@ impl AmendmentNotice {
     }
 }
 
-/// `text`'s [first sentence](crate::tools::first_sentence), with a `**`
-/// the cut left open closed, so the quote's bold ends where it does
-/// (0.182: "**Corrected. The tally** was…" quoted as "**Corrected.")
+/// `text`'s [first sentence](crate::tools::first_sentence), with any bold
+/// the cut left open closed by the run that opened it (`**`, or `***` for
+/// bold italics), so the quote's emphasis ends where it does (0.182:
+/// "**Corrected. The tally** was…" quoted as "**Corrected."). Markers in a
+/// backtick code span are text, not emphasis
 fn first_sentence_closed(text: &str) -> String {
     let first = crate::tools::first_sentence(text);
     let mut out = first.to_string();
-    if first.len() < text.len() && first.matches("**").count() % 2 == 1 {
-        out.push_str("**");
+    if first.len() == text.len() {
+        return out;
+    }
+    // Runs of two or more `*` outside code spans: one the same length as
+    // the innermost open one closes it, any other opens
+    let mut open: Vec<usize> = Vec::new();
+    let mut in_code = false;
+    let mut chars = first.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' => in_code = !in_code,
+            '*' if !in_code => {
+                let mut run = 1;
+                while chars.next_if_eq(&'*').is_some() {
+                    run += 1;
+                }
+                if run < 2 {
+                    continue;
+                }
+                if open.last() == Some(&run) {
+                    open.pop();
+                } else {
+                    open.push(run);
+                }
+            }
+            _ => {}
+        }
+    }
+    for run in open.iter().rev() {
+        out.push_str(&"*".repeat(*run));
     }
     out
 }
@@ -8024,5 +8054,17 @@ mod tests {
         assert_eq!(first_sentence_closed("Plain. **Bold later.**"), "Plain.");
         // Not cut: a text's own unclosed marker is the author's, as written
         assert_eq!(first_sentence_closed("**Open"), "**Open");
+        // Closed by the run that opened it
+        assert_eq!(first_sentence_closed("***Bold. more***"), "***Bold.***");
+        // Markers in a code span are text: nothing is opened, so nothing
+        // is closed
+        assert_eq!(
+            first_sentence_closed("Use `**` for bold. More."),
+            "Use `**` for bold."
+        );
+        assert_eq!(
+            first_sentence_closed("**Note `**` here. More** after."),
+            "**Note `**` here.**"
+        );
     }
 }

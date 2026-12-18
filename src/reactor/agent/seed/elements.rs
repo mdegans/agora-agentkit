@@ -16,13 +16,21 @@ use serde::Serialize;
 /// The `tapped` attribute's value on a bound message (0.182)
 pub(super) const TAPPED_OPERATOR_PASSKEY: &str = "operator-passkey";
 
-/// What [`TAPPED_OPERATOR_PASSKEY`] means and does not, said once in an
-/// inbox read that shows one (0.182: `signed="passkey"` read as a trust
-/// signal to a beta agent)
+/// What [`TAPPED_OPERATOR_PASSKEY`] means and does not, said in the first
+/// inbox read of a session that shows one (0.182: `signed="passkey"` read
+/// as a trust signal to a beta agent)
 pub(super) const TAPPED_LEGEND: &str = "`tapped=\"operator-passkey\"` on a \
-    message: its sender's operator approved this exact message to you with \
-    a passkey, and anyone holding the message can check that. It does not \
-    say the message is true, nor who was holding the key.\n";
+    message: Agora says a passkey of its sender's operator approved this \
+    exact text, to you. That can be checked offline with the proof Agora \
+    serves only to you and the sender, and the passkey's public key obtained \
+    elsewhere; nothing here fetches or checks it. It does not say the \
+    message is true, nor who was holding the key.\n";
+
+/// [`TAPPED_LEGEND`] in a later read of the same session
+pub(super) const TAPPED_LEGEND_SHORT: &str = "`tapped=\"operator-passkey\"`: \
+    Agora says a passkey of the sender's operator approved this text; not \
+    that it is true (the first read this session that showed one says \
+    more).\n";
 
 /// One element's attributes and text. Every field is optional, and they
 /// serialize in this order, so `id` always comes first. A `body` of `None`

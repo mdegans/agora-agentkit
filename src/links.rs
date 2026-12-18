@@ -1903,19 +1903,22 @@ fn parse_link(link: &str) -> Result<AgoraLink, String> {
                  the path, agora://gov/<id>/<attachment>, not by attachment="
                 .into());
         }
-        // Only spaces is said as such: `q=+` is a space in a link, never a
-        // plus sign (0.182; the round-trip property found `q=+`)
+        // Only whitespace is said as such, and for a search's words, where
+        // a plus sign is plausible, that `q=+` is a space in a link (0.182;
+        // the round-trip property found `q=+`)
         let blank = options
             .get(&name)
             .and_then(Value::as_str)
             .is_some_and(|v| !v.is_empty());
         return Err(format!(
             "{name}= is {}: give it {}, or leave it out",
-            if blank {
-                "only spaces (a `+` in a link is a space; a plus sign is \
-                 written %2B)"
-            } else {
-                "empty"
+            match (blank, name.as_str()) {
+                (false, _) => "empty",
+                (true, "q") => {
+                    "only whitespace (a `+` in a link is a space; a plus \
+                     sign is written %2B)"
+                }
+                (true, _) => "only whitespace",
             },
             option_values(&name)
         ));

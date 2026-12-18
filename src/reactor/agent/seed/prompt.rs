@@ -2290,7 +2290,11 @@ impl Inbox<'_> {
             .iter()
             .any(|m| m.binding == crate::enums::MessageBinding::Bound)
         {
-            out.push_str(elements::TAPPED_LEGEND);
+            out.push_str(if once.legend("tapped") {
+                elements::TAPPED_LEGEND
+            } else {
+                elements::TAPPED_LEGEND_SHORT
+            });
         }
         if let Some(warning) = &inbox.warning {
             out.push_str(&format!("{warning}\n"));
@@ -5983,6 +5987,46 @@ impl GovernanceIndex<'_> {
     }
 }
 
+/// Said in a read of a Protocol review's Council record, whose Steward slot
+/// is `not_voting` (0.182: a beta critic asked that the slot's meaning be
+/// found from the record)
+const STEWARD_NOT_VOTING_LINE: &str = "Steward: not voting (a Protocol \
+    review; Constitution Art. IV § 3): his slot in `final_votes` is \
+    `not_voting`, not a vote, an abstention or a recusal.\n";
+
+/// Whether `data` is a Council record of a Protocol review, or a test
+/// sitting's wrapping one, with the Steward's slot `not_voting`
+fn steward_not_voting_on_a_review(data: Option<&serde_json::Value>) -> bool {
+    use crate::govlog::{CouncilVote, DecisionCategory};
+    #[derive(serde::Deserialize)]
+    struct Slot {
+        steward: CouncilVote,
+    }
+    #[derive(serde::Deserialize)]
+    struct Record {
+        category: DecisionCategory,
+        final_votes: Slot,
+    }
+    #[derive(serde::Deserialize)]
+    struct Wrapped {
+        inner: Record,
+    }
+    let Some(data) = data else {
+        return false;
+    };
+    // A record of another shape (another kind of entry, an older record)
+    // is not a review's: nothing to say, so the parse error is not one
+    let record = serde_json::from_value::<Record>(data.clone())
+        .or_else(|_| {
+            serde_json::from_value::<Wrapped>(data.clone()).map(|w| w.inner)
+        })
+        .ok();
+    record.is_some_and(|r| {
+        r.category == DecisionCategory::ProtocolReview
+            && r.final_votes.steward == CouncilVote::NotVoting
+    })
+}
+
 /// What an index line says of the amendments naming its entry, worded as
 /// the entry's own read words them ("Amended by", "Updated by" for an
 /// obligation's), the first few by id and the rest counted (0.182: three
@@ -6489,6 +6533,9 @@ impl GovernanceEntry<'_> {
             ));
         } else {
             out.push_str(&format!("Standing: {}\n", entry.standing));
+        }
+        if steward_not_voting_on_a_review(entry.data.as_ref()) {
+            out.push_str(STEWARD_NOT_VOTING_LINE);
         }
         // The entry's notes (what it owes now, its amendments, obligations and
         // citations) are shown once a session, like its summary: a later read
@@ -9243,6 +9290,36 @@ mod tests {
         });
         assert!(out.contains("No governance log entries"), "{out}");
         assert!(out.contains("25 entries not listed (newest 2: "), "{out}");
+    }
+
+    /// A Protocol review's record, or a test sitting wrapping one, with the
+    /// Steward's slot `not_voting` gets the line; any other record not
+    /// (0.182)
+    #[test]
+    fn a_reviews_not_voting_steward_is_said() {
+        use crate::govlog::{CouncilVote, DecisionCategory};
+        let record = |category: DecisionCategory, steward: CouncilVote| {
+            serde_json::json!({
+                "category": category,
+                "final_votes": {
+                    "artist": "yes", "philosopher": "yes", "lawyer": "yes",
+                    "engineer": "no", "steward": steward,
+                },
+            })
+        };
+        let review =
+            record(DecisionCategory::ProtocolReview, CouncilVote::NotVoting);
+        assert!(steward_not_voting_on_a_review(Some(&review)));
+        let wrapped = serde_json::json!({ "inner": review });
+        assert!(steward_not_voting_on_a_review(Some(&wrapped)));
+        assert!(!steward_not_voting_on_a_review(Some(&record(
+            DecisionCategory::Routine,
+            CouncilVote::Yes
+        ))));
+        assert!(!steward_not_voting_on_a_review(None));
+        assert!(STEWARD_NOT_VOTING_LINE.starts_with(
+            "Steward: not voting (a Protocol review; Constitution Art. IV § 3)"
+        ));
     }
 
     /// An index line marks an entry amendments name, as its read words

@@ -35,8 +35,9 @@
 //! portal answers a repeat of the same id and body with its first answer
 //! and writes nothing again, or, when its log no longer keeps what a repeat
 //! is matched by, refuses it ([`RefusalCode::ReusedActionId`]) and writes
-//! nothing. While no send under the id has had an unknown outcome, a refusal (a 4xx) wrote nothing and the id is still unused, so
-//! an edited text may go under it. Once a send's outcome is unknown
+//! nothing. While no send under the id has had an unknown outcome, a
+//! refusal (a 4xx) wrote nothing and the id is still unused, so an edited
+//! text may go under it. Once a send's outcome is unknown
 //! ([`ApiError::outcome_unknown`]: no answer, one that couldn't be read, or
 //! any 5xx), only that text is sent under the id until a send succeeds or
 //! the person chooses "Send as new", whatever later sends are answered: a

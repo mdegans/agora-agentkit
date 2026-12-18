@@ -6021,7 +6021,23 @@ fn a_tapped_message_says_so() {
             "{text}"
         );
         assert!(!text.contains("signed="), "{text}");
+        assert!(!text.contains("anyone holding"), "{text}");
     }
+    // Whole once a session, short after
+    let (mut inbox, _) = inbox_with("on the record");
+    inbox.messages[0].binding = crate::enums::MessageBinding::Bound;
+    let once = super::ShownOnce::default();
+    once.begin("your inbox");
+    let first = super::prompt::format_inbox(&inbox, &once, None);
+    once.commit();
+    once.begin("your inbox");
+    let second = super::prompt::format_inbox(&inbox, &once, None);
+    assert!(
+        first.contains("nothing here fetches or checks it"),
+        "{first}"
+    );
+    assert!(!second.contains("nothing here fetches"), "{second}");
+    assert!(second.contains("not that it is true"), "{second}");
 }
 
 /// A tag of ours in any spelling a reader would take for one is renamed,
@@ -13347,10 +13363,10 @@ async fn a_limit_of_zero_is_refused_before_sending() {
             // The server's words for the view this tool is served (the full
             // view: it names none), the range its description gives (0.182:
             // the index's 1 to 150 was quoted)
-            said(
-                crate::responses::InboxResponse::UNREAD_MAX,
-                crate::responses::InboxResponse::UNREAD_MAX,
-            ),
+            "Error: limit 0 is out of range: a page is 1 to 40 (left out: \
+             every unread one, up to 40, and the recently read). Ask for at \
+             least 1, or leave limit out. Refused; nothing was charged."
+                .to_string(),
         ),
     ];
     for (tool, input, said) in cases {

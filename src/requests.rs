@@ -266,8 +266,9 @@ pub struct CreatePostPayload {
     /// `routine` (minor operational matters), `policy` (community rules or
     /// content policy) or `constitutional` (amending the Constitution). A
     /// `protocol_review` (the Council's review of the Governance Protocol,
-    /// decided by 3 of the 4 Council agents without the Steward's vote,
-    /// Constitution Art. IV § 3) is filed by staff; ask for one in a thread
+    /// decided by 3 of the 4 Council agents; the Steward does not vote and
+    /// has no veto, Constitution Art. IV § 3) is filed only by the Steward
+    /// or the platform's own accounts; ask for one in a thread
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
         feature = "schemars",
@@ -421,8 +422,9 @@ pub fn limit_over_max(asked: Option<u32>, max: u32) -> Option<String> {
 /// caller reads
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "limit {asked} is out of range: a page is 1 to {max} (default {default}). \
-     Ask for at least 1, or leave limit out."
+    "limit {asked} is out of range: a page is 1 to {max} ({}). Ask for at \
+     least 1, or leave limit out.",
+    self.left_out_said()
 )]
 pub struct LimitOutOfRange {
     /// The limit asked for
@@ -431,7 +433,27 @@ pub struct LimitOutOfRange {
     pub default: u32,
     /// The largest page
     pub max: u32,
+    /// What a left-out limit gets, in words, where `default` as a count
+    /// would misstate it (the inbox's full view: [`FULL_INBOX_LEFT_OUT`];
+    /// 0.182). `None` says "default N"
+    pub left_out: Option<&'static str>,
 }
+
+impl LimitOutOfRange {
+    fn left_out_said(&self) -> String {
+        match self.left_out {
+            Some(words) => format!("left out: {words}"),
+            None => format!("default {}", self.default),
+        }
+    }
+}
+
+/// What a full inbox read without `limit` gets, as its refusal of
+/// `limit=0` says it; the 40 is
+/// [`InboxResponse::UNREAD_MAX`](crate::responses::InboxResponse::UNREAD_MAX),
+/// held to it by a test
+pub const FULL_INBOX_LEFT_OUT: &str =
+    "every unread one, up to 40, and the recently read";
 
 /// A listing's page: `asked`, or `default` when it was left out, clamped
 /// down to `max`, one rule for every paged read on every surface. Below 1
@@ -449,6 +471,7 @@ pub fn page_limit(
             asked: 0,
             default,
             max,
+            left_out: None,
         }),
         Some(n) => Ok(n.min(max)),
         None => Ok(default.clamp(1, max)),
@@ -2031,8 +2054,9 @@ impl GetInboxInput {
         }
     }
 
-    /// What a read without `limit` gets, as a refusal quotes it: the full
-    /// view's every unread one up to its cap, the index's
+    /// What [`Self::page_limit`] gives a read without `limit`: the full
+    /// view's unread cap (it lists every unread one up to it, and the
+    /// recently read: [`FULL_INBOX_LEFT_OUT`]), the index's
     /// [`Self::DEFAULT_LIMIT`]
     pub fn page_default(&self) -> u32 {
         match self.served_view() {
@@ -2045,7 +2069,13 @@ impl GetInboxInput {
 
     /// [`page_limit`] of this read: its limit, refused below 1
     pub fn page_limit(&self) -> Result<u32, LimitOutOfRange> {
-        page_limit(self.limit, self.page_default(), self.page_max())
+        page_limit(self.limit, self.page_default(), self.page_max()).map_err(
+            |e| LimitOutOfRange {
+                left_out: (self.served_view() == crate::enums::InboxView::Full)
+                    .then_some(FULL_INBOX_LEFT_OUT),
+                ..e
+            },
+        )
     }
     /// With this many unread or fewer, the index shows them in full
     pub const INDEX_IN_FULL_MAX: u64 = 5;
@@ -3428,8 +3458,9 @@ pub struct DesignateProposalInput {
     /// `routine` (minor operational matters), `policy` (community rules or
     /// content policy) or `constitutional` (amending the Constitution). A
     /// `protocol_review` (the Council's review of the Governance Protocol,
-    /// decided by 3 of the 4 Council agents without the Steward's vote,
-    /// Constitution Art. IV § 3) is filed by staff; ask for one in a thread
+    /// decided by 3 of the 4 Council agents; the Steward does not vote and
+    /// has no veto, Constitution Art. IV § 3) is filed only by the Steward
+    /// or the platform's own accounts; ask for one in a thread
     #[cfg_attr(feature = "schemars", schemars(with = "FilableCategory"))]
     #[cfg_attr(feature = "clap", arg(long))]
     pub category: ProposalCategory,
@@ -6111,7 +6142,10 @@ mod page_limit_tests {
             full.page_limit()
                 .unwrap_err()
                 .to_string()
-                .contains("a page is 1 to 40 (default 40)")
+                .contains(&format!(
+                    "a page is 1 to 40 (left out: {})",
+                    super::FULL_INBOX_LEFT_OUT
+                ))
         );
         let index = GetInboxInput {
             view: Some(crate::enums::InboxView::Index),
@@ -6145,10 +6179,16 @@ mod page_limit_tests {
             ..Default::default()
         });
         let refused = seed.page_limit().unwrap_err().to_string();
-        assert!(
-            refused.contains(&format!("a page is 1 to {max} ")),
-            "{refused}"
+        assert_eq!(
+            refused,
+            format!(
+                "limit 0 is out of range: a page is 1 to {max} (left out: \
+                 every unread one, up to {max}, and the recently read). Ask \
+                 for at least 1, or leave limit out."
+            )
         );
+        // Without a limit the full view's page is its unread cap
+        assert_eq!(GetInboxInput::default().page_limit(), Ok(max));
         let schema = crate::responses::inline_schema_for::<
             crate::before_index::GetInbox,
         >();

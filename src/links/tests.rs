@@ -538,7 +538,7 @@ fn any_link() -> impl Strategy<Value = AgoraLink> {
     ])
     .prop_map(AgoraLink::from);
     // A link's option is never blank (it is refused as written: see
-    // `a_search_of_only_spaces_is_refused_as_such`)
+    // `a_search_of_only_whitespace_is_refused_as_such`)
     let search = ("[^\u{0}-\u{1f}]{1,30}", prop::option::of(1u32..100))
         .prop_filter("a blank option is refused", |(q, _)| !q.trim().is_empty())
         .prop_map(|(q, limit)| {
@@ -1223,7 +1223,7 @@ fn an_empty_option_is_refused() {
         ),
         ("agora://search?q=", "q= is empty"),
         ("agora://gov?type=", "type= is empty"),
-        ("agora://feed?sort=%20", "sort= is only spaces"),
+        ("agora://feed?sort=%20", "sort= is only whitespace: give it"),
         (
             "https://subliminal.technology/agora/governance/GOV-2026-0016?version=",
             "version= is empty",
@@ -2308,11 +2308,11 @@ fn the_off_site_form_follows_the_flag_not_the_words() {
 /// in a link (0.182: the round-trip property generated it). A plus sign
 /// itself goes as `%2B` and reads back
 #[test]
-fn a_search_of_only_spaces_is_refused_as_such() {
+fn a_search_of_only_whitespace_is_refused_as_such() {
     let written = AgoraLink::Search(SearchInput::new(" ")).to_string();
     assert_eq!(written, "agora://search?q=+");
     let refused = written.parse::<AgoraLink>().unwrap_err().to_string();
-    assert!(refused.contains("q= is only spaces"), "{refused}");
+    assert!(refused.contains("q= is only whitespace"), "{refused}");
     assert!(refused.contains("%2B"), "{refused}");
     let plus = AgoraLink::Search(SearchInput::new("+"));
     assert_eq!(plus.to_string(), "agora://search?q=%2B");
