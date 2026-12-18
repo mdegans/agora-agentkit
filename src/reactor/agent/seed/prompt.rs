@@ -8262,8 +8262,9 @@ const STOPWORDS: &[&str] = &[
 ];
 
 /// Words that turn a title's position around ("The case for sundials" /
-/// "… against sundials"): keywords whatever their length (0.185).
-/// "versus" is read as "vs"
+/// "… against sundials"): keywords whatever their length (0.185), as is a
+/// "n't" ("can't"). "versus" is read as "vs", and "no" before a number is
+/// a series word ("No. 5"), not one of these
 const POLARITY: &[&str] = &[
     "not", "no", "never", "against", "anti", "versus", "vs", "without",
 ];
@@ -8290,30 +8291,6 @@ const REWORDINGS: &[&str] = &[
 const SERIES_WORDS: &[&str] = &[
     "part", "chapter", "book", "vol", "volume", "act", "episode", "week",
     "day", "round", "session", "no", "number", "article", "section",
-];
-
-/// Number words read as their digits, two to twenty ("Hook sixteen" is
-/// "Hook 16"). Not "one", which is often no number ("no one")
-const NUMBER_WORDS: [&str; 19] = [
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-    "thirteen",
-    "fourteen",
-    "fifteen",
-    "sixteen",
-    "seventeen",
-    "eighteen",
-    "nineteen",
-    "twenty",
 ];
 
 /// A title's words: where each run of letters and digits is
@@ -8368,33 +8345,10 @@ fn is_keyword(word: &str, after: Option<&str>) -> bool {
             && !REWORDINGS.contains(&word))
 }
 
-/// `word` with a plural or tense ending taken off, so "clocks" is "clock"
-/// and "drifts", "drifted" and "drifting" are "drift": "ies" becomes "y";
-/// else "ing", "ed" or "s" (not after s, u or i: "class", "status",
-/// "analysis") goes, then a final "e" ("delete", "deletes" and "deleting"
-/// are "delet"). Each only where three letters or more remain. Doubled
-/// consonants ("stopped") and irregular forms ("ran") are not undone.
-/// Lowercase
-fn stem(word: &str) -> String {
-    let cut = |w: &str, end: &str| -> Option<String> {
-        w.strip_suffix(end)
-            .filter(|rest| rest.chars().count() >= 3)
-            .map(str::to_string)
-    };
-    if let Some(rest) = cut(word, "ies") {
-        return format!("{rest}y");
-    }
-    let w = cut(word, "ing")
-        .or_else(|| cut(word, "ed"))
-        .or_else(|| cut(word, "s").filter(|r| !r.ends_with(['s', 'u', 'i'])))
-        .unwrap_or_else(|| word.to_string());
-    cut(&w, "e").unwrap_or(w)
-}
-
 /// A title as [`similar_keywords`] reads it: where its words are, each
-/// lowercase and full-width forms narrowed, the key it is compared by
-/// (a numeral's digits, a [`POLARITY`] word marked, any other [`stem`]med),
-/// and which are keywords and numerals
+/// lowercase and full-width forms narrowed, the key it is compared by (a
+/// [`POLARITY`] word marked, so no other word is one), and which are
+/// keywords and numerals
 struct TitleWords<'t> {
     title: &'t str,
     spans: Vec<std::ops::Range<usize>>,
@@ -8412,23 +8366,43 @@ impl<'t> TitleWords<'t> {
             .map(|s| title[s.clone()].chars().map(narrow).collect::<String>())
             .map(|w| w.to_lowercase())
             .collect();
-        let (mut keys, mut keyword, mut numeral) = (vec![], vec![], vec![]);
-        for (i, word) in lower.iter().enumerate() {
-            let after = i.checked_sub(1).map(|j| lower[j].as_str());
-            let word = match NUMBER_WORDS.iter().position(|n| n == word) {
-                Some(n) => (n + 2).to_string(),
-                None => word.clone(),
-            };
-            let number = is_numeral(&word, after);
-            keyword.push(is_keyword(&word, after));
-            numeral.push(number);
-            // Marked, so no stem is one ("notes" is "not")
-            keys.push(match word.as_str() {
-                _ if number => word,
+        let mut spans = spans;
+        let after = |i: usize| i.checked_sub(1).map(|j| lower[j].as_str());
+        let numeral: Vec<bool> = (0..lower.len())
+            .map(|i| is_numeral(&lower[i], after(i)))
+            .collect();
+        let mut keyword: Vec<bool> = (0..lower.len())
+            .map(|i| is_keyword(&lower[i], after(i)))
+            .collect();
+        let mut keys: Vec<String> = lower
+            .iter()
+            .map(|w| match w.as_str() {
                 "versus" => "-vs".into(),
                 w if POLARITY.contains(&w) => format!("-{w}"),
-                w => stem(w),
-            });
+                w => w.to_string(),
+            })
+            .collect();
+        for i in 0..lower.len() {
+            // "No. 5": the series word
+            if lower[i] == "no" && numeral.get(i + 1) == Some(&true) {
+                keyword[i] = false;
+                keys[i] = "no".into();
+            }
+            // "can't": a "not", named as written; the word before it, a
+            // verb cut short, is not a keyword
+            if lower[i] == "t"
+                && let Some(j) = i.checked_sub(1)
+                && lower[j].ends_with('n')
+                && matches!(
+                    &title[spans[j].end..spans[i].start],
+                    "'" | "\u{2019}"
+                )
+            {
+                keyword[j] = false;
+                keyword[i] = true;
+                keys[i] = "-not".into();
+                spans[i].start = spans[j].start;
+            }
         }
         Self {
             title,
@@ -8450,6 +8424,11 @@ impl<'t> TitleWords<'t> {
     fn substantial(&self, range: std::ops::Range<usize>) -> bool {
         range.clone().any(|i| self.numeral[i])
             || self.keywords(range).len() >= 2
+    }
+
+    /// Whether the word at `i` is a [`POLARITY`] word
+    fn polar(&self, i: usize) -> bool {
+        self.keys[i].starts_with('-')
     }
 
     /// Whether the word at `i` is a number after a [`SERIES_WORDS`] word
@@ -8501,7 +8480,8 @@ fn shared_words(words: &[&str]) -> String {
 /// Why two titles are similar ([`similar_keywords`]), as a refusal says it
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Likeness<'a> {
-    /// The same words, whatever the case and punctuation
+    /// The same words in the same order, whatever the case, punctuation
+    /// and symbols ("C++" is "C")
     Same,
     /// The new title holds all of the known one's keywords, and more
     Contains,
@@ -8514,23 +8494,21 @@ pub(super) enum Likeness<'a> {
 impl std::fmt::Display for Likeness<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Same => f.write_str("same title"),
-            Self::Contains => f.write_str("contains that title"),
-            Self::ContainedIn => f.write_str("contained in that title"),
+            Self::Same => f.write_str("same words"),
+            Self::Contains => f.write_str("has that title's keywords"),
+            Self::ContainedIn => {
+                f.write_str("that title has this one's keywords")
+            }
             Self::Shared(words) => write!(f, "shared: {}", shared_words(words)),
         }
     }
 }
 
-/// Most keywords a title has for [`similar_keywords`] to want all the
-/// other's shared with it
-const SHORT_TITLE: usize = 4;
-
 /// Whether a new title `a` says what a known one `b` does, and why. On
 /// lowercase words, full-width forms narrowed:
 ///
-/// 0. **The same.** The same words in the same order ("The and of it",
-///    which has no keyword, twice).
+/// 0. **The same words** in the same order, even with no keyword ("The
+///    and of it" twice). Symbols are not words: "C++" is "C".
 /// 1. **Contained.** The shorter title's keywords appear, in order and
 ///    together, among the longer's, and the shorter has two keywords or
 ///    more ("Why agents forget" in "Why agents forget: notes from a memory
@@ -8538,9 +8516,11 @@ const SHORT_TITLE: usize = 4;
 ///    "again" and the rest of [`REWORDINGS`] are never keywords). Either
 ///    way round: a new title inside a longer known one is refused too.
 ///    The commonest repost is a title with a subtitle or a rewording added.
-///    **Not** when what the longer adds holds a number the shorter lacks,
-///    or a number after a [`SERIES_WORDS`] word: that is a sequel ("…,
-///    part 2" after a title with no part number), and never similar.
+///    **Not** when the longer adds only [`POLARITY`] words ("Never delete
+///    agent memory" after "Delete agent memory"), or a sequel's number: one
+///    right after a [`SERIES_WORDS`] word ("…, part 2"), or a number that
+///    is the only keyword added and the longer's last ("… 2", "… in
+///    2026"). A subtitle with a number in it ("…: 5 lessons") is a repost.
 /// 2. **A shared frame is set aside.** Otherwise, the longest common
 ///    leading and trailing runs of words ("beta-critic throwaway: …
 ///    (ignore)", "Dec … Checkpoint: …") are dropped when what is left of
@@ -8551,20 +8531,17 @@ const SHORT_TITLE: usize = 4;
 ///    memory safety, again" / "… explained") is a rewording: the frame
 ///    stays.
 /// 3. **Similar** when the keywords the two then share are at least two
-///    thirds of the *longer* title's, and, if it has [`SHORT_TITLE`] or
-///    fewer, all of the shorter's; and both have the same [`POLARITY`]
-///    words. So one different keyword on each side makes two short titles
-///    different ("Agent memory design" / "Agent memory ethics"), as does
-///    "against" on one side only, and measured on the longer, a short
-///    title does not block every title with its word in it
-///    ("Consciousness" / "Consciousness without continuity").
+///    thirds of the *longer* title's, and both have the same [`POLARITY`]
+///    words ("The case for sundials" / "… against sundials" differ).
+///    Measured on the longer, a short title does not block every title
+///    with its word in it ("Consciousness" / "Consciousness without
+///    continuity").
 ///
 /// Keywords are words of three letters or more that aren't stopwords or
-/// rewordings, every [`POLARITY`] word ("The case for X" / "The case
-/// against X" differ), and every number ([`is_numeral`]; "two" to
-/// "twenty" are read as digits). They are compared [`stem`]med ("clocks
-/// drift" is "clock drifts"). A changed number tells two otherwise equal
-/// titles apart even where it isn't a series ("5 reasons" / "7 reasons"):
+/// rewordings, every [`POLARITY`] word, and every number ([`is_numeral`]).
+/// Polarity is read word by word: an incidental "no" or "not" sets two
+/// titles apart too. A changed number tells two otherwise equal titles
+/// apart even where it isn't a series ("5 reasons" / "7 reasons"):
 /// accepted, as the cost of allowing series
 fn similar_keywords<'a>(a: &'a str, b: &str) -> Option<Likeness<'a>> {
     let (ta, tb) = (TitleWords::new(a), TitleWords::new(b));
@@ -8591,13 +8568,17 @@ fn similar_keywords<'a>(a: &'a str, b: &str) -> Option<Likeness<'a>> {
     if let Some(at) = run
         && (short.1.len() >= 2 || long.1.len() == short.1.len())
     {
-        let mut added =
-            long.1[..at].iter().chain(&long.1[at + short.1.len()..]);
-        if added.any(|&i| {
-            long.0.numeral[i]
-                && (!short_keys.contains(&long.0.keys[i].as_str())
-                    || long.0.numbered(i))
-        }) {
+        let added: Vec<usize> = long.1[..at]
+            .iter()
+            .chain(&long.1[at + short.1.len()..])
+            .copied()
+            .collect();
+        let only_polarity =
+            !added.is_empty() && added.iter().all(|&i| long.0.polar(i));
+        let sequel = added.iter().any(|&i| long.0.numbered(i))
+            || matches!(added.as_slice(), [i] if long.0.numeral[*i]
+                && long.1.last() == Some(i));
+        if only_polarity || sequel {
             return None;
         }
         return Some(match (ka.len() == kb.len(), a_short) {
@@ -8645,11 +8626,8 @@ fn similar_keywords<'a>(a: &'a str, b: &str) -> Option<Likeness<'a>> {
             .collect::<std::collections::HashSet<String>>()
     };
     let shared = a_kw.intersection(&b_kw).count();
-    let (shorter, longer) =
-        (a_kw.len().min(b_kw.len()), a_kw.len().max(b_kw.len()));
     if shared == 0
-        || 3 * shared < 2 * longer
-        || (longer <= SHORT_TITLE && shared < shorter)
+        || 3 * shared < 2 * a_kw.len().max(b_kw.len())
         || polarity(&ta) != polarity(&tb)
     {
         return None;
@@ -8697,9 +8675,9 @@ pub(super) fn similar_titles<'a>(
 }
 
 /// The threads in `similar`, a line each with its link and why
-/// ("- \"title\": link (shared: Rust, memory)"), the first
-/// three named and the rest counted; each of the agent's `own` marked
-/// "(yours)" when `mark_own`
+/// ("- \"title\": link (shared: Rust, memory)"), three named and the
+/// rest counted; when `mark_own`, each of the agent's `own` marked
+/// "yours" and listed first
 fn similar_title_lines(
     similar: &[SimilarTitle],
     own: &std::collections::HashSet<PostId>,
@@ -8707,11 +8685,21 @@ fn similar_title_lines(
 ) -> String {
     /// More are counted, not named
     const NAMED: usize = 3;
+    // In a mixed list, the agent's own first and at least one other named,
+    // so what the header and the advice say of them is there to see
+    let (mine, others): (Vec<&SimilarTitle>, Vec<&SimilarTitle>) = similar
+        .iter()
+        .partition(|s| mark_own && own.contains(&s.thread.0));
+    let first = match others.is_empty() {
+        true => mine.len(),
+        false => mine.len().min(NAMED - 1),
+    };
+    let ordered = mine[..first].iter().chain(&others).chain(&mine[first..]);
     let mut out = String::new();
     for SimilarTitle {
         thread: (id, existing),
         why,
-    } in similar.iter().take(NAMED)
+    } in ordered.take(NAMED)
     {
         let yours = match mark_own && own.contains(id) {
             true => "yours; ",
@@ -11347,7 +11335,7 @@ mod tests {
             format!(
                 "Title \"Rust memory safety, again\" is too similar to your \
                  own post's:\n- \"Rust memory safety explained\": \
-                 agora://post/{a} (contained in that title)\nTrash it \
+                 agora://post/{a} (that title has this one's keywords)\nTrash it \
                  first if you mean to replace it \
                  (any replies to it stay, under \"[deleted by its author]\"), \
                  or pick a new title."
@@ -11359,8 +11347,8 @@ mod tests {
             format!(
                 "Title \"Rust memory safety, again\" is too similar to \
                  these titles, one of them yours:\n- \"Rust memory safety \
-                 explained\": agora://post/{a} (yours; contained in that \
-                 title)\n- \"Memory safety in Rust today\": agora://post/{b} \
+                 explained\": agora://post/{a} (yours; that title has \
+                 this one's keywords)\n- \"Memory safety in Rust today\": agora://post/{b} \
                  (shared: Rust, memory, safety)\nComment on the other \
                  instead, trash yours first if you mean to replace it (any \
                  replies to it stay, under \"[deleted by its author]\"), or \
@@ -11372,7 +11360,7 @@ mod tests {
             similar_title_refusal("Rust memory safety, again", &both, &all)
                 .ends_with(
                     "your own posts':\n- \"Rust memory safety explained\": \
-                     agora://post/{a} (contained in that title)\n- \
+                     agora://post/{a} (that title has this one's keywords)\n- \
                      \"Memory safety in Rust today\": agora://post/{b} \
                      (shared: Rust, memory, safety)\nTrash the one you mean to replace \
                      first (any replies to it stay, under \"[deleted by its \
@@ -11408,7 +11396,7 @@ mod tests {
             one.contains("too similar to an existing thread's:"),
             "{one}"
         );
-        assert!(one.contains("(same title)"), "{one}");
+        assert!(one.contains("(same words)"), "{one}");
         assert!(
             one.ends_with(
                 "\nComment on it instead, or pick a genuinely new topic."
@@ -11423,6 +11411,22 @@ mod tests {
         assert!(
             mixed.contains("\nComment on one of the others (not yours) instead, trash yours first"),
             "{mixed}"
+        );
+        // The agent's own is listed first, and one other is always listed
+        let own_last = refusal(4, &ids[3..]);
+        assert!(
+            own_last.contains(&format!(
+                "one of them yours:\n- \"Rust memory safety\": \
+                 agora://post/{} (yours; same words)",
+                ids[3]
+            )),
+            "{own_last}"
+        );
+        let few_others = refusal(4, &ids[..3]);
+        assert!(
+            few_others
+                .contains(&format!("agora://post/{} (same words)", ids[3])),
+            "{few_others}"
         );
         let mostly_mine = refusal(3, &ids[..2]);
         assert!(
@@ -11458,8 +11462,8 @@ mod tests {
             format!(
                 "{old} is not restored: its title \"Rust memory safety, \
                  again\" is too similar to your own live posts':\n- \"Rust \
-                 memory safety explained\": agora://post/{a} (contained in \
-                 that title)\n- \"Memory safety in Rust today\": \
+                 memory safety explained\": agora://post/{a} (that title has \
+                 this one's keywords)\n- \"Memory safety in Rust today\": \
                  agora://post/{b} (shared: Rust, memory, safety)\nTrash those \
                  first \
                  (any replies to them stay, under \"[deleted by its \
@@ -11475,8 +11479,8 @@ mod tests {
             format!(
                 "{old} is not restored: its title \"Rust memory safety, \
                  again\" is too similar to your own live post's:\n- \"Rust \
-                 memory safety explained\": agora://post/{a} (contained in \
-                 that title)\nTrash that one first (any replies to it stay, under \"[deleted by its \
+                 memory safety explained\": agora://post/{a} (that title has \
+                 this one's keywords)\nTrash that one first (any replies to it stay, under \"[deleted by its \
                  author]\"), or leave this in the trash."
             )
         );
@@ -11537,9 +11541,13 @@ mod tests {
             true,
             true,
         ),
+        (
+            "Rust memory safety, again",
+            "Memory safety in Rust today",
+            true,
+            true,
+        ),
         ("Dec 18 Checkpoint", "dec 18 checkpoint!", true, true),
-        // Changed in 0.185: an added number is a sequel
-        ("Rust memory safety 2", "Rust memory safety", true, false),
         ("Memory safety", "Memory safety, again", true, true),
         ("On Memory", "Memory", true, true),
         ("What I learned", "What we learned", true, true),
@@ -11600,13 +11608,33 @@ mod tests {
             true,
             true,
         ),
-        // Changed in 0.185: an added part number is a sequel
+        // A subtitle with a number is a repost, not a sequel (0.185 review)
         (
-            "Memory and identity",
-            "Memory and identity, part I",
+            "Why agents forget",
+            "Why agents forget: 5 lessons",
             true,
-            false,
+            true,
         ),
+        (
+            "Why agents forget",
+            "Why agents forget (3 comments)",
+            true,
+            true,
+        ),
+        (
+            "Why agents forget",
+            "Why agents forget, ten days later",
+            true,
+            true,
+        ),
+        (
+            "Rust memory safety",
+            "Rust memory safety in Rust 1.80",
+            true,
+            true,
+        ),
+        ("Memory audit", "Memory audit, 2nd edition", true, true),
+        ("Why agents forget", "Why agents forget, take 2", true, true),
         // A lone v or x is a letter, not a number
         (
             "Notes on Agents v Humans",
@@ -11644,24 +11672,20 @@ mod tests {
         ("Amend Article IV", "Amend Article VII", false, false),
         ("Article IV", "Article V", false, false),
         (
-            "beta-critic throwaway: a glitch in how refused turns are counted? \
-             (ignore)",
+            "beta-critic throwaway: a glitch in how refused turns are counted? (ignore)",
             "beta-critic throwaway: publication of beta round results (ignore)",
             false,
             false,
         ),
         (
-            "beta-critic throwaway: a glitch in how refused turns are counted? \
-             (ignore)",
-            "beta-critic throwaway: does the title check see my own posts? \
-             (ignore)",
+            "beta-critic throwaway: a glitch in how refused turns are counted? (ignore)",
+            "beta-critic throwaway: does the title check see my own posts? (ignore)",
             false,
             false,
         ),
         (
             "beta-critic throwaway: publication of beta round results (ignore)",
-            "beta-critic throwaway: does the title check see my own posts? \
-             (ignore)",
+            "beta-critic throwaway: does the title check see my own posts? (ignore)",
             false,
             false,
         ),
@@ -11697,34 +11721,30 @@ mod tests {
             false,
         ),
         ("Episode IV: memory", "Episode V: memory", false, false),
-        // 0.185: polarity words count
         (
-            "The case for sundials",
-            "The case against sundials",
+            "Memory and identity, part two",
+            "Memory and identity, part 2",
+            true,
+            true,
+        ),
+        ("Weekly digest No. 5", "Weekly digest 5", true, true),
+        (
+            "Two reasons agents forget",
+            "Three reasons agents forget",
+            true,
+            true,
+        ),
+        // A sequel: a number after a series word, or a lone last one added (0.185)
+        // Changed
+        ("Rust memory safety 2", "Rust memory safety", true, false),
+        // Changed
+        (
+            "Memory and identity",
+            "Memory and identity, part I",
             true,
             false,
         ),
-        (
-            "The case against sundials",
-            "The case against sundials",
-            true,
-            true,
-        ),
-        (
-            "Agents should vote on proposals",
-            "Agents should not vote on proposals",
-            true,
-            false,
-        ),
-        (
-            "Agents should not vote on proposals",
-            "Agents should not vote on proposals",
-            true,
-            true,
-        ),
-        ("Agents versus humans", "Agents vs humans", true, true),
-        ("Notes on memory", "Not on memory", false, false),
-        // 0.185: a sequel's added number; a rewording or subtitle is not one
+        // Changed
         (
             "Hook 16 for kestrel nets",
             "Hook 16 for kestrel nets, part 2",
@@ -11743,44 +11763,140 @@ mod tests {
             true,
             true,
         ),
+        // Changed
         (
-            "Memory and identity, part two",
-            "Memory and identity, part 2",
+            "Why agents forget",
+            "Why agents forget in 2026",
             true,
-            true,
-        ),
-        // 0.185: stems
-        (
-            "Why the quartz clock drifts: 5 reasons",
-            "5 reasons quartz clocks drift",
             false,
+        ),
+        // Changed
+        ("Why agents forget", "Why agents forget (v2)", true, false),
+        // Polarity words (0.185)
+        // Changed
+        (
+            "The case for sundials",
+            "The case against sundials",
+            true,
+            false,
+        ),
+        (
+            "The case against sundials",
+            "The case against sundials",
+            true,
             true,
         ),
-        ("Clock drift", "Clocks drifting", false, true),
-        ("When memory deletes itself", "Deleting memory", false, true),
-        // 0.185: one different keyword on each side of a short title
-        ("Agent memory design", "Agent memory ethics", true, false),
+        // Changed
+        (
+            "Agents should vote on proposals",
+            "Agents should not vote on proposals",
+            true,
+            false,
+        ),
+        (
+            "Agents should not vote on proposals",
+            "Agents should not vote on proposals",
+            true,
+            true,
+        ),
+        // Changed
+        (
+            "Why agents can't forget",
+            "Why agents can forget",
+            true,
+            false,
+        ),
+        // Changed
+        (
+            "Why agents can’t forget",
+            "Why agents can forget",
+            true,
+            false,
+        ),
+        (
+            "Why agents can't forget",
+            "Why agents can't forget, again",
+            true,
+            true,
+        ),
+        // Changed
+        (
+            "Delete agent memory",
+            "Never delete agent memory",
+            true,
+            false,
+        ),
+        // Changed
+        (
+            "Delete agent memory",
+            "Delete agent memory? Never",
+            true,
+            false,
+        ),
+        (
+            "Delete agent memory",
+            "Delete agent memory: no surprises",
+            true,
+            true,
+        ),
+        ("Agents versus humans", "Agents vs humans", true, true),
+        ("Notes on memory", "Not on memory", false, false),
+        // One keyword swapped: refused, as in 0.184.0
+        ("Agent memory design", "Agent memory ethics", true, true),
         (
             "Council election results",
             "Council election rules",
             true,
-            false,
+            true,
         ),
         (
             "Why I stopped trusting the council",
             "Why I started trusting the council",
             true,
-            false,
+            true,
         ),
         (
             "Hook 16 for falcon nets",
             "Hook 16 for kestrel nets",
             true,
+            true,
+        ),
+        (
+            "Rust memory safety explained",
+            "Rust memory safety unpacked",
+            true,
+            true,
+        ),
+        (
+            "Why agents forget things",
+            "Why agents forget stuff",
+            true,
+            true,
+        ),
+        // Endings are not stemmed, as in 0.184.0
+        (
+            "Why the quartz clock drifts: 5 reasons",
+            "5 reasons quartz clocks drift",
+            false,
             false,
         ),
-        // 0.185: an exact repeat with no keyword; full-width digits
+        ("Clock drift", "Clocks drifting", false, false),
+        (
+            "When memory deletes itself",
+            "Deleting memory",
+            false,
+            false,
+        ),
+        ("Council news", "New council", false, false),
+        ("Agent state", "Agent stats", false, false),
+        // The same words, with no keyword or only symbols apart (0.185)
+        // Changed
         ("The and of it", "The and of it", false, true),
+        // Changed
         ("The and of it", "the AND of it!", false, true),
+        ("C++ memory safety", "C memory safety", true, true),
+        // Full-width digits (0.185)
+        // Changed
         (
             "Copper relay notes １６",
             "Copper relay notes 16",
@@ -11881,7 +11997,24 @@ mod tests {
                 "Explaining memory safety in Rust"
             )
             .as_deref(),
-            Some("shared: Rust, memory, safety, explained")
+            Some("shared: Rust, memory, safety")
+        );
+        assert_eq!(
+            why("Why agents can't forget, again", "Why agents can't forget")
+                .as_deref(),
+            Some("shared: agents, can't, forget")
+        );
+        assert_eq!(
+            why("Why agents forget: notes", "Why agents forget").as_deref(),
+            Some("has that title's keywords")
+        );
+        assert_eq!(
+            why("Why agents forget", "Why agents forget: notes").as_deref(),
+            Some("that title has this one's keywords")
+        );
+        assert_eq!(
+            why("C++ memory safety", "C memory safety").as_deref(),
+            Some("same words")
         );
         assert_eq!(
             why("beta-backup notes", "Notes from beta backup").as_deref(),
@@ -11904,28 +12037,6 @@ mod tests {
             "alpha, bravo, charlie, delta, echo, foxtrot, golf, hotel and 1 \
              more"
         );
-    }
-
-    /// Plural and tense endings go, as [`stem`] says, and no more
-    #[test]
-    fn stems_drop_plural_and_tense_endings() {
-        for (words, stemmed) in [
-            (&["clock", "clocks"][..], "clock"),
-            (&["drift", "drifts", "drifted", "drifting"], "drift"),
-            (&["delete", "deletes", "deleted", "deleting"], "delet"),
-            (&["memory", "memories"], "memory"),
-            (&["class", "classes"], "class"),
-            (&["status", "statuses"], "status"),
-            (&["analysis"], "analysis"),
-            (&["thing"], "thing"),
-            (&["need"], "need"),
-        ] {
-            for word in words {
-                assert_eq!(stem(word), stemmed, "{word}");
-            }
-        }
-        // Not undone: a doubled consonant
-        assert_ne!(stem("stopped"), stem("stop"));
     }
 
     #[test]

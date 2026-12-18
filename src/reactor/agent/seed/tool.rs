@@ -2645,19 +2645,17 @@ impl Agora {
             crate::limits::post::TITLE_MAX_BYTES,
         )?;
         check_bytes("body", &args.body, crate::limits::post::BODY_MAX_BYTES)?;
+        check_bytes(
+            "community",
+            args.community.as_given(),
+            crate::limits::post::COMMUNITY_MAX_BYTES,
+        )?;
         args.validate()
             .map_err(|r| refused(crate::limits::report_text(&r)))?;
         if self.limits.title_dedup {
-            // As written, and as the agent is shown it: the titles seen
-            // are as shown, its own this session as written (0.185: one
-            // defanged link on each side of a short title kept them apart)
-            let shown = self.cx().by(&self.agent_name).linked(&args.title);
             let ledger = self.ledger.read().expect("ledger lock");
-            let mut similar =
+            let similar =
                 prompt::similar_titles(&args.title, &ledger.titles_seen);
-            if similar.is_empty() && *shown != args.title {
-                similar = prompt::similar_titles(&shown, &ledger.titles_seen);
-            }
             if !similar.is_empty() {
                 return Err(refused(prompt::similar_title_refusal(
                     &args.title,

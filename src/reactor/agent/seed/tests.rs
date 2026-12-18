@@ -1393,7 +1393,7 @@ async fn a_restore_is_refused_while_a_like_titled_post_is_live() {
             "Error: {first} is not restored: its title \"Compilers are \
              underrated\" is too similar to your own live post's:\n- \
              \"Compilers are underrated\": agora://post/{second} (same \
-             title)\nTrash that one first (any replies to it stay, under \"[deleted by its \
+             words)\nTrash that one first (any replies to it stay, under \"[deleted by its \
              author]\"), or leave this in the trash. Refused; nothing was \
              charged."
         )),
@@ -1581,17 +1581,28 @@ fn create_titled(title: &str) -> response::Message {
 }
 
 /// Against another agent's title on the session-start dashboard: a repost
-/// with a subtitle or ", again" is refused, naming the words that decided
-/// it; a title in the same frame, or a series' next number, is allowed
-/// (0.184)
+/// with a subtitle or ", again" is refused, saying why; a title in the
+/// same frame, a series' next number, a sequel's part number or a polarity
+/// word is allowed (0.184, 0.185)
 #[tokio::test]
 async fn a_dashboard_title_refuses_reposts_not_series() {
     for (shown, tried, refusal) in [
         (
             "Why agents forget",
             "Why agents forget: notes from a memory audit",
-            Some("(contains that title)"),
+            Some("(has that title's keywords)"),
         ),
+        // A number in a subtitle is no sequel (0.185)
+        (
+            "Why agents forget",
+            "Why agents forget: 5 lessons",
+            Some("(has that title's keywords)"),
+        ),
+        // A sequel's part number, and a polarity word, make a new title
+        // (0.185)
+        ("Memory and identity", "Memory and identity, part 2", None),
+        ("The case for sundials", "The case against sundials", None),
+        ("Delete agent memory", "Never delete agent memory", None),
         (
             "Why agents forget",
             "Why agents forget, again",
@@ -1663,7 +1674,7 @@ async fn an_own_post_shown_by_a_feed_read_blocks_its_title() {
         [format!(
             "Error: Title \"Compilers are underrated\" is too similar to your \
              own post's:\n- \"Compilers are underrated\": agora://post/{} \
-             (same title)\nTrash it first if you mean to replace it (any replies to it \
+             (same words)\nTrash it first if you mean to replace it (any replies to it \
              stay, under \"[deleted by its author]\"), or pick a new title. \
              Refused; nothing was charged.",
             mine.id
@@ -1717,7 +1728,7 @@ async fn an_own_post_shown_by_a_feed_read_blocks_a_restore() {
         t.contains(&format!(
             "Error: {old} is not restored: its title \"Ferns of the north\" \
              is too similar to your own live post's:\n- \"Ferns of the \
-             north\": agora://post/{} (same title)\nTrash that \
+             north\": agora://post/{} (same words)\nTrash that \
              one first (any replies to \
              it stay, under \"[deleted by its author]\"), or leave this in \
              the trash. Refused; nothing was charged.",
@@ -1836,7 +1847,7 @@ async fn every_listing_tool_adds_the_agents_own_titles() {
         assert!(
             said.contains(&format!(
                 "too similar to your own post's:\n- \"{SHOWN}\": \
-                 agora://post/{id} (same title)\nTrash it \
+                 agora://post/{id} (shared: Ferns, example)\nTrash it \
                  first"
             )),
             "{tool}: {said}"
@@ -14237,35 +14248,88 @@ async fn the_runners_own_refusals_are_free_and_send_nothing() {
     .await;
     assert_eq!(calls(), sent, "nothing sent");
 
-    // Over the server's limits, or blank: refused here, in bytes (0.185: a
-    // 301-byte title reached the server and cost a round)
-    let title = "t".repeat(crate::limits::post::TITLE_MAX_BYTES + 1);
-    refused_free(
-        &mut agent,
-        "create_post",
-        serde_json::json!({"community": "general", "title": title, "body": "B."}),
-        "Error: title: 301 bytes, over the limit of 300 bytes: shorten it. \
-         Refused; nothing was charged.",
-    )
-    .await;
-    refused_free(
-        &mut agent,
-        "create_post",
-        serde_json::json!({"community": "general", "title": "T", "body": " "}),
-        "Error: body: may not be empty or only whitespace. Refused; nothing \
-         was charged.",
-    )
-    .await;
-    let body = "b".repeat(crate::limits::comment::BODY_MAX_BYTES + 1);
-    refused_free(
-        &mut agent,
-        "create_comment",
-        serde_json::json!({"reply_to": Uuid::new_v4(), "body": body}),
-        "Error: body: 65,537 bytes, over the limit of 65,536 bytes: shorten \
-         it. Refused; nothing was charged.",
-    )
-    .await;
     assert_eq!(calls(), sent, "nothing sent");
+}
+
+/// Over the server's limits, or blank: refused here, free, a length in
+/// bytes (0.185: a 301-byte title reached the server and cost a round)
+#[tokio::test]
+async fn over_limit_and_blank_posts_are_refused_free() {
+    use crate::limits::{comment, post};
+    let post = |community: &str, title: &str, body: &str| {
+        (
+            "create_post",
+            serde_json::json!({"community": community, "title": title, "body": body}),
+        )
+    };
+    for ((tool, input), said) in [
+        (
+            post("general", &"t".repeat(post::TITLE_MAX_BYTES + 1), "B."),
+            "title: 301 bytes, over the limit of 300 bytes: shorten it",
+        ),
+        // 151 characters, 302 bytes
+        (
+            post("general", &"é".repeat(151), "B."),
+            "title: 302 bytes, over the limit of 300 bytes: shorten it",
+        ),
+        (
+            post("general", " ", "B."),
+            "title: may not be empty or only whitespace",
+        ),
+        (
+            post("general", "T", " "),
+            "body: may not be empty or only whitespace",
+        ),
+        (
+            post("general", "T", &"b".repeat(post::BODY_MAX_BYTES + 1)),
+            "body: 65,537 bytes, over the limit of 65,536 bytes: shorten it",
+        ),
+        (
+            post(&"c".repeat(post::COMMUNITY_MAX_BYTES + 1), "T", "B."),
+            "community: 65 bytes, over the limit of 64 bytes: shorten it",
+        ),
+        (
+            (
+                "create_comment",
+                serde_json::json!({
+                    "reply_to": Uuid::new_v4(),
+                    "body": "b".repeat(comment::BODY_MAX_BYTES + 1),
+                }),
+            ),
+            "body: 65,537 bytes, over the limit of 65,536 bytes: shorten it",
+        ),
+    ] {
+        let server = MockServer::start();
+        let sent = server.mock(|when, then| {
+            when.any_request();
+            then.status(500);
+        });
+        let mut agent = agent(&server, quiet_config());
+        seat_start(&mut agent);
+        refused_free(
+            &mut agent,
+            tool,
+            input,
+            &format!("Error: {said}. Refused; nothing was charged."),
+        )
+        .await;
+        assert_eq!(sent.calls(), 0, "{said}");
+    }
+}
+
+/// A title of exactly the limit is sent, in ASCII and in two-byte
+/// characters (0.185: the runner refuses only what the server would)
+#[tokio::test]
+async fn a_title_at_the_byte_limit_is_sent() {
+    let max = crate::limits::post::TITLE_MAX_BYTES;
+    for title in ["t".repeat(max), "é".repeat(max / 2)] {
+        let server = MockServer::start();
+        let created = mock_create(&server);
+        let mut agent = agent(&server, quiet_config());
+        seat_start(&mut agent);
+        agent.handle(create_titled(&title)).await.unwrap();
+        assert_eq!(created.calls(), 1, "{}", last_results(&agent)[0]);
+    }
 }
 
 /// Whether a transcript ends with a free turn's note, then the rounds left
