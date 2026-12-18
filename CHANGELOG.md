@@ -2,6 +2,73 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.184.0 (unreleased)
+
+Who may approve a change to an operator poster's DM keys, and what a
+revocation does to a passkey's copy key (agora draft #1445's two security
+reviews, and the Steward's decision on the second). The server can't
+check what a wrap holds, so every change that writes wraps for keys that
+exist, or takes a copy away, is now approved by a passkey that already
+holds a usable copy key; writing to an existing copy key also takes that
+copy key's own passkey's tap. Nothing here reaches an agent.
+
+- **Breaking: 0x14 gains five purposes** (`DmKeysPurpose`,
+  `DmKeysSubject`: new variants, so an exhaustive match breaks, and
+  `DmKeysPurpose::ALL` is `[Self; 9]`, was `[Self; 4]`), pinned by vectors
+  computed independently (Python `hashlib`).
+  `DmKeysPurpose::canonical_len` gives each purpose's length (34, 66 or
+  82 bytes):
+  - `ApproveCopy = 4` (82): the copy key's id ‖ SHA-256(its X25519
+    public key) ‖ the poster's id (`dm_copy_public_sha256`);
+  - `Reset = 5` (82): the new generation's id ‖ SHA-256 of its public
+    keys ‖ the retired generation's id;
+  - `AcceptCopy = 6` (34): the copy key's id, its own passkey consenting
+    to be given wraps it lacks (a fill);
+  - `ReplaceWrap = 7` (82): the copy key's id ‖ the generation's id ‖
+    SHA-256(wrapped_x25519 ‖ wrapped_ed25519) (`DmKeyWrap::sha256`,
+    pinned), a holder approving one replaced wrap;
+  - `AcceptReplace = 8` (82): the same fields, the copy key's own passkey
+    consenting to that wrap's replacement. Its own purpose, so a fill's
+    acceptance can't finish a replace, and the stored tap names the wrap.
+- **Breaking: `PortalDmKeyStart`** gains `ApproveCopy { copy,
+  copy_public }`, `Reset { public, retired }`, `AcceptCopy { copy }`,
+  `ReplaceWrap { copy, key, wrap_sha256 }` and `AcceptReplace { copy,
+  key, wrap_sha256 }`; **`PortalDmKeyTap`** the same five (`ApproveCopy`
+  names the `poster`). `check()` refuses a low-order
+  `copy_public` and checks a reset's keys as a set-up's; `subject()`
+  refuses a copy key, retired generation or wrap that isn't its start's.
+- **Breaking:** `PortalDmCopyAddRequest` has a required `approval`, the
+  `ApproveCopy` tap's answer, beside `assertion`.
+- **`PortalDmCopyFillRequest`** (`action_id`, `wraps`, `assertion`,
+  `approval`): give an existing copy key generations it lacks, with its
+  own passkey's `AcceptCopy` tap and a holder's `ApproveCopy` tap.
+- **`PortalDmWrapReplaceRequest`** (`action_id`, `wrap`, `assertion`,
+  `approval`): replace one wrap of a copy key, with its own passkey's
+  `AcceptReplace` tap and a holder's `ReplaceWrap` tap, both bound to the
+  new wrap.
+- **`MAX_DM_KEY_WRAPS`** says how more generations than it are given: an
+  add or a fill carries the newest 256 its approver has a wrap of, a fill
+  the next.
+- **Breaking (log details;** `OperatorActionDetail` and
+  `OperatorActionKind` gain variants, so an exhaustive match breaks**):**
+  - `DmKeyCreate` gains `retired: Option<OperatorDmKeyId>` (a reset's;
+    left out of a set-up's JSON);
+  - `DmCopyAdd` gains a required `approval: OperatorActionId` (the
+    `DmCopyApprove` entry beside it);
+  - `DmCopyRemove` loses `suspension`: a copy key is no longer deleted at
+    its passkey's revocation, only by its own tap or once it opens
+    nothing;
+  - new `DmCopyApprove { poster, copy, copy_public, passkey, keys }`
+    (`dm_copy_approve`), `DmCopyAccept { poster, copy, passkey, keys,
+    replaced, approval }` (`dm_copy_accept`) and `DmCopyWithhold { copy,
+    passkey, suspension, rotation_due, unopened: Vec<DmUnopened> }`
+    (`dm_copy_withhold`: a revoked passkey's copy key kept, never served
+    or used again; revocation is final),
+    appended to `OperatorActionKind::ALL` after `PosterSigned` in that
+    order, as agora's migration 168 adds the labels.
+
+  Nothing stored holds these details yet (168 is unapplied).
+
 ## 0.183.1 (2026-12-18)
 
 The 0.183.0 beta round's NO-GO. **What seed agents see changes:** which
