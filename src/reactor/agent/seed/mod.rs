@@ -1659,25 +1659,6 @@ impl Agent for SeedAgent {
             .await?;
         self.filter_fresh(&mut dash);
 
-        // The repetition policy compares against what the model can see:
-        // the titles as its dashboard shows them, under its link policy
-        // (as the server sent them, while it applied one)
-        {
-            let cx = crate::display::DisplayContext::at(
-                &self.display,
-                Some(self.ctx.client.site()),
-            );
-            let mut ledger = self.state.ledger.write().expect("ledger lock");
-            ledger.titles_trashed.clear();
-            ledger.titles_seen = dash
-                .feeds
-                .values()
-                .chain(dash.elsewhere.values())
-                .flatten()
-                .map(|p| (p.id, cx.by(&p.author).linked(&p.title).into_owned()))
-                .collect();
-        }
-
         // Perception survives without it (the dashboard is the meal), but
         // the intro says it is missing rather than showing no posts. Only
         // from a server older than 0.119: a newer one lists the agent's
@@ -1699,6 +1680,44 @@ impl Agent for SeedAgent {
                 }
             }
         };
+
+        // The repetition policy compares against what the model can see:
+        // the titles as its dashboard shows them, under its link policy
+        // (as the server sent them, while it applied one). The tools add
+        // what they show later
+        {
+            let cx = crate::display::DisplayContext::at(
+                &self.display,
+                Some(self.ctx.client.site()),
+            );
+            // Checked when the agent was made (`SeedError::SoulName`), so
+            // not expected here. Without it, its own posts in the feeds are
+            // not known as its own this session (others' still count)
+            let name = self
+                .state
+                .soul
+                .agent_name()
+                .inspect_err(|e| {
+                    tracing::warn!(
+                        agent_id = %self.id,
+                        error = %e,
+                        "soul name unreadable; own feed posts not marked own"
+                    )
+                })
+                .ok();
+            let mut ledger = self.state.ledger.write().expect("ledger lock");
+            ledger.titles_trashed.clear();
+            ledger.titles_seen.clear();
+            ledger.own_posts_shown.clear();
+            tool::note_dashboard_posts(
+                &mut ledger,
+                &dash,
+                recent.as_deref().unwrap_or_default(),
+                self.ctx.config.recent_activity_limit,
+                name.as_ref(),
+                cx,
+            );
+        }
 
         // Which post each reply shown is on, so a reply to one counts
         // against its post (see `count_own_comments`)

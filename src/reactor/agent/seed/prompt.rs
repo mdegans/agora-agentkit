@@ -8389,47 +8389,39 @@ fn replies_stay(it: &str) -> String {
 }
 
 /// The refusal of restoring the post `restoring`, titled `title`, while
-/// `similar` are live: two live posts would share a title (0.183). Said
-/// before anything is sent, so nothing is charged
+/// the agent's own `similar` are live: two of its live posts would share a
+/// title (0.183). Another agent's title never refuses a restore (0.183.1).
+/// Said before anything is sent, so nothing is charged
 pub(super) fn similar_title_restore_refusal(
     restoring: PostId,
     title: &str,
     similar: &[&(PostId, String)],
-    own: &std::collections::HashSet<PostId>,
 ) -> String {
     let one = similar.len() == 1;
-    let (some_mine, all_mine) = own_share(similar, own);
     let mut out = format!(
         "{restoring} is not restored: its title \"{}\" is too similar to {}:",
         quoted(title),
-        match (all_mine, one) {
-            (true, true) => "your own live post's",
-            (true, false) => "your own live posts'",
-            (false, true) => "a live post's",
-            (false, false) => "live posts'",
+        if one {
+            "your own live post's"
+        } else {
+            "your own live posts'"
         }
     );
-    out.push_str(&similar_title_lines(similar, own, some_mine && !all_mine));
-    out.push_str(&match (all_mine, some_mine, one) {
-        (true, _, true) => format!(
+    out.push_str(&similar_title_lines(
+        similar,
+        &std::collections::HashSet::new(),
+        false,
+    ));
+    out.push_str(&if one {
+        format!(
             "\nTrash that one first {}, or leave this in the trash.",
             replies_stay("it")
-        ),
-        (true, _, false) => format!(
+        )
+    } else {
+        format!(
             "\nTrash those first {}, or leave this in the trash.",
             replies_stay("them")
-        ),
-        (false, true, _) => "\nLeave this in the trash: the others are not \
-                             yours to trash (comment on one instead)."
-            .to_string(),
-        (false, false, true) => {
-            "\nLeave this in the trash, and comment on that one instead."
-                .to_string()
-        }
-        (false, false, false) => {
-            "\nLeave this in the trash, and comment on one of them instead."
-                .to_string()
-        }
+        )
     });
     out
 }
@@ -10981,24 +10973,22 @@ mod tests {
         );
     }
 
-    /// A restore's refusal for several live posts: all its own (trash
-    /// them, and what that does to their replies), or some others' too
-    /// (not its to trash). Review of 0.183
+    /// A restore's refusal for one or several of the agent's own live
+    /// posts: trash them (and what that does to their replies), or leave
+    /// it. Others' posts never refuse a restore (0.183.1)
     #[test]
-    fn a_restore_refusal_says_whose_posts_clash() {
+    fn a_restore_refusal_names_its_own_posts() {
         let (old, a, b) = (PostId::new(), PostId::new(), PostId::new());
         let existing = vec![
             (a, "Rust memory safety explained".to_string()),
             (b, "Memory safety in Rust today".to_string()),
         ];
         let both = similar_titles("Rust memory safety, again", &existing);
-        let all: std::collections::HashSet<PostId> = [a, b].into();
         assert_eq!(
             similar_title_restore_refusal(
                 old,
                 "Rust memory safety, again",
-                &both,
-                &all
+                &both
             ),
             format!(
                 "{old} is not restored: its title \"Rust memory safety, \
@@ -11009,34 +10999,18 @@ mod tests {
                  author]\"), or leave this in the trash."
             )
         );
-        let mine: std::collections::HashSet<PostId> = [a].into();
         assert_eq!(
             similar_title_restore_refusal(
                 old,
                 "Rust memory safety, again",
-                &both,
-                &mine
+                &both[..1]
             ),
             format!(
                 "{old} is not restored: its title \"Rust memory safety, \
-                 again\" is too similar to live posts':\n- \"Rust memory \
-                 safety explained\": agora://post/{a} (yours)\n- \"Memory \
-                 safety in Rust today\": agora://post/{b}\nLeave this in the \
-                 trash: the others are not yours to trash (comment on one \
-                 instead)."
-            )
-        );
-        let none = std::collections::HashSet::new();
-        assert!(
-            similar_title_restore_refusal(
-                old,
-                "Rust memory safety, again",
-                &both,
-                &none
-            )
-            .ends_with(
-                "\nLeave this in the trash, and comment on one of them \
-                 instead."
+                 again\" is too similar to your own live post's:\n- \"Rust \
+                 memory safety explained\": agora://post/{a}\nTrash that one \
+                 first (any replies to it stay, under \"[deleted by its \
+                 author]\"), or leave this in the trash."
             )
         );
     }

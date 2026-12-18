@@ -413,7 +413,9 @@ pub struct Limits {
     /// Most posts a listing returns ([`MAX_LISTING`]), or `None` for the
     /// input's own maximum
     pub listing: Option<u32>,
-    /// Refuse a post whose title is like one already seen
+    /// Refuse a new post whose title is like that of a live post in
+    /// [`Ledger::titles_seen`], and a restore whose title is like one of
+    /// the agent's own live posts there
     pub title_dedup: bool,
     /// Show a large document's outline before its text
     pub outline_documents: bool,
@@ -466,12 +468,21 @@ pub struct Ledger {
     /// load and dropped on the next save.
     #[serde(default)]
     pub created_comments: HashSet<CommentId>,
-    /// Threads visible at perception plus those posted this session, by
-    /// title, for repetition checks. Refreshed each session; never
-    /// persisted. A title seen is as its reader was shown it (under its
-    /// link policy); one it posted, as it wrote it
+    /// Live posts by title, once each, for repetition checks: others' as
+    /// the session-start dashboard's feeds showed them, and the agent's
+    /// own (0.183.1) whenever shown this session (by the dashboard,
+    /// including its last 10 posts and comments, or a tool result) or
+    /// made or restored in it. Refreshed each session; never persisted. A
+    /// title seen is as its reader was shown it (under its link policy);
+    /// one it posted, as it wrote it. A live post not shown this session,
+    /// or another agent's shown only after the dashboard, is not here
     #[serde(skip)]
     pub titles_seen: Vec<(PostId, String)>,
+    /// Posts shown this session as the agent's own (0.183.1), counted as
+    /// its own as `created_posts` are. Never persisted. **Breaking** for a
+    /// struct literal of `Ledger`
+    #[serde(skip)]
+    pub own_posts_shown: HashSet<PostId>,
     /// Titles taken out of `titles_seen` by moving their post to the
     /// trash this session, put back if it is restored (0.182: a trashed
     /// post blocked reposting its title), and those of trashed posts read
@@ -533,6 +544,66 @@ impl Ledger {
             .partition(|(p, _)| *p == post);
         *from = kept;
         to.extend::<Vec<_>>(moved);
+    }
+
+    /// The post `post`, titled `title` as shown, was shown this session,
+    /// `live` or deleted, and as the agent's `own` or not. An own live
+    /// post's title is held, once per post (0.183.1: an own post shown only
+    /// by a listing was not checked); another agent's is not (see
+    /// [`Self::shown_on_dashboard`]). A deleted one's stops counting. One
+    /// this session moved to the trash stays there
+    pub(super) fn shown_post(
+        &mut self,
+        post: PostId,
+        title: impl Into<String>,
+        live: bool,
+        own: bool,
+    ) {
+        let own = own || self.created_posts.contains(&post);
+        if own {
+            self.own_posts_shown.insert(post);
+        }
+        if !live {
+            self.titles_seen.retain(|(p, _)| *p != post);
+        } else if own {
+            self.hold_title(post, title);
+        }
+    }
+
+    /// A live post on the session-start dashboard's feeds: its title is
+    /// held whoever wrote it
+    pub(super) fn shown_on_dashboard(
+        &mut self,
+        post: PostId,
+        title: impl Into<String>,
+        own: bool,
+    ) {
+        if own {
+            self.own_posts_shown.insert(post);
+        }
+        self.hold_title(post, title);
+    }
+
+    /// Hold `post`'s title unless it is held already or was moved to the
+    /// trash this session
+    fn hold_title(&mut self, post: PostId, title: impl Into<String>) {
+        if !self
+            .titles_seen
+            .iter()
+            .chain(&self.titles_trashed)
+            .any(|(p, _)| *p == post)
+        {
+            self.titles_seen.push((post, title.into()));
+        }
+    }
+
+    /// The posts a title refusal calls the agent's own: those it made, and
+    /// those shown this session as its own
+    pub(super) fn own_posts(&self) -> HashSet<PostId> {
+        self.created_posts
+            .union(&self.own_posts_shown)
+            .copied()
+            .collect()
     }
 
     /// Record which post each of `comments` is on
@@ -1008,11 +1079,31 @@ impl Agora {
         }
     }
 
+    /// Note `posts`, shown in a tool result, in the ledger
+    /// ([`Ledger::shown_post`]), each title as the result shows it
+    fn note_shown_posts<'p>(
+        &self,
+        posts: impl IntoIterator<Item = &'p crate::responses::PostResponse>,
+    ) {
+        let cx = self.cx();
+        let mut ledger = self.ledger.write().expect("ledger lock");
+        for p in posts {
+            ledger.shown_post(
+                p.id,
+                cx.by(p.agent_name.as_ref()).linked(&p.title),
+                !p.deleted(),
+                p.agent_id == self.agent_id,
+            );
+        }
+    }
+
     /// Refuse restoring the post `target` while a live post's title is too
     /// like its own, as a new post with that title is refused (0.183: a
     /// restore left two live posts with one title, and said nothing). Its
     /// title is the ledger's when it was trashed or listed this session,
-    /// else read from the trash (free). A comment is not checked
+    /// else read from the trash (free). It is checked against the agent's
+    /// own live posts in [`Ledger::titles_seen`] only: another agent's
+    /// title never refuses a restore (0.183.1). A comment is not checked
     async fn check_restored_title(
         &self,
         target: ContentId,
@@ -1072,10 +1163,11 @@ impl Agora {
             }
         };
         let ledger = self.ledger.read().expect("ledger lock");
+        let own = ledger.own_posts();
         let live: Vec<(PostId, String)> = ledger
             .titles_seen
             .iter()
-            .filter(|(p, _)| *p != post)
+            .filter(|(p, _)| *p != post && own.contains(p))
             .cloned()
             .collect();
         let similar = prompt::similar_titles(&title, &live);
@@ -1083,10 +1175,7 @@ impl Agora {
             return Ok(());
         }
         Err(refused(prompt::similar_title_restore_refusal(
-            post,
-            &title,
-            &similar,
-            &ledger.created_posts,
+            post, &title, &similar,
         )))
     }
 
@@ -1383,6 +1472,63 @@ pub(super) fn ids_on_dashboard(
         ids.extend(item.comment_id.map(ContentId::from));
     }
     ids
+}
+
+/// Note the posts the session-start dashboard shows in `ledger`: its
+/// feeds' posts whoever wrote them ([`Ledger::shown_on_dashboard`]), and
+/// of the rest only the agent's own ([`Ledger::shown_post`]): its last
+/// posts in `my_activity`, the posts unanswered replies to it are on, and
+/// the first `recent_limit` of `recent` (an older server's own posts, which
+/// the intro lists in their place). `name` is the agent's, for whose feed
+/// posts are its own. Each title under the link policy it is shown with.
+/// Every post the dashboard lists is live (the server leaves out a deleted
+/// one). The posts replies to the agent's comments are on, the Council's
+/// threads and requests for comment and the open polls carry no author:
+/// one is its own only when it made it ([`Ledger::created_posts`]), else
+/// left out
+pub(super) fn note_dashboard_posts(
+    ledger: &mut Ledger,
+    dash: &crate::responses::DashboardResponse,
+    recent: &[crate::responses::PostResponse],
+    recent_limit: usize,
+    name: Option<&crate::names::AgentName>,
+    cx: DisplayContext<'_>,
+) {
+    for p in dash.feeds.values().chain(dash.elsewhere.values()).flatten() {
+        let own = name == Some(&p.author);
+        ledger.shown_on_dashboard(p.id, cx.by(&p.author).linked(&p.title), own);
+    }
+    // A comment's post here may be anyone's: it says nothing of whose
+    for item in dash.my_activity.iter().flatten() {
+        let own = item.comment_id.is_none();
+        ledger.shown_post(item.post_id, cx.linked(&item.post_title), true, own);
+    }
+    for group in &dash.unread_post_replies {
+        let title = cx.linked(&group.post_title);
+        ledger.shown_post(group.post_id, title, true, true);
+    }
+    for p in recent.iter().take(recent_limit) {
+        let title = cx.by(p.agent_name.as_ref()).linked(&p.title);
+        ledger.shown_post(p.id, title, !p.deleted(), true);
+    }
+    // No author: held only when in `created_posts`
+    for reply in &dash.unread_comment_replies {
+        let title = cx.linked(&reply.post_title);
+        ledger.shown_post(reply.post_id, title, true, false);
+    }
+    if let Some(council) = &dash.council {
+        if let Some(t) = &council.schedule_thread {
+            ledger.shown_post(t.post_id, cx.linked(&t.title), true, false);
+        }
+        for r in &council.requests_for_comment {
+            ledger.shown_post(r.post_id, cx.linked(&r.title), true, false);
+            let item = cx.linked(&r.item_title);
+            ledger.shown_post(r.item_post_id, item, true, false);
+        }
+    }
+    for poll in &dash.open_polls {
+        ledger.shown_post(poll.post_id, cx.linked(&poll.title), true, false);
+    }
 }
 
 /// Most posts a listing tool returns: about 25 short lines, a few thousand
@@ -2040,6 +2186,7 @@ impl Agora {
             }
             crate::responses::ContentResponse::Post(post) => {
                 self.shown.extend(ids_in_post(&post));
+                self.note_shown_posts([&post.post]);
                 self.ledger
                     .write()
                     .expect("ledger lock")
@@ -2084,6 +2231,9 @@ impl Agora {
             }
             crate::responses::ContentResponse::Comment(chain) => {
                 self.shown.extend(ids_in_chain(&chain));
+                // Only with its root: a chain's bare title says nothing of
+                // whether the post is live
+                self.note_shown_posts(&chain.root);
                 self.ledger
                     .write()
                     .expect("ledger lock")
@@ -2464,7 +2614,7 @@ impl Agora {
                 return Err(refused(prompt::similar_title_refusal(
                     &args.title,
                     &similar,
-                    &ledger.created_posts,
+                    &ledger.own_posts(),
                 )));
             }
         }
@@ -2968,6 +3118,7 @@ impl Agora {
         let mut found = self.client.search(&args).await.map_err(err)?;
         let unmarked = self.mark_commented(&mut found.results).await;
         self.shown.extend(found.results.iter().map(|p| p.id));
+        self.note_shown_posts(&found.results);
         Ok(poster_note(
             with_limit_note(
                 asked,
@@ -3006,6 +3157,7 @@ impl Agora {
         let mut posts = self.client.get_feed(&args).await.map_err(err)?;
         let unmarked = self.mark_commented(&mut posts).await;
         self.shown.extend(posts.iter().map(|p| p.id));
+        self.note_shown_posts(&posts);
         Ok(poster_note(
             with_limit_note(
                 asked,
@@ -3426,6 +3578,20 @@ impl Agora {
         self.set_cues();
         let page = self.client.get_proposals(&args).await.map_err(err)?;
         self.shown.extend(page.proposals.iter().map(|p| p.id));
+        {
+            // A proposal listed is live; whose it is, by name (the listing
+            // carries no author id)
+            let cx = self.cx();
+            let mut ledger = self.ledger.write().expect("ledger lock");
+            for p in &page.proposals {
+                ledger.shown_post(
+                    p.id,
+                    cx.by(&p.agent_name).linked(&p.title),
+                    true,
+                    p.agent_name == self.agent_name,
+                );
+            }
+        }
         self.shown_once.begin("your proposals listing");
         Ok(with_limit_note(
             args.limit,
