@@ -8289,39 +8289,125 @@ pub(super) fn similar_titles<'a>(
     similar
 }
 
-/// The refusal of a post titled `title` for repeating `similar`'s titles,
-/// naming each thread and its link (Steward, 2026-10-22: an agent refused
-/// could not tell which thread to comment on). The titles are as the
-/// ledger holds them: under the reader's link policy already
-/// ([`Ledger::titles_seen`](super::Ledger::titles_seen))
-pub(super) fn similar_title_refusal(
-    title: &str,
+/// The threads in `similar`, a line each with its link ("- \"title\":
+/// link"), the first three named and the rest counted; each of the
+/// agent's `own` marked "(yours)" when `mark_own`
+fn similar_title_lines(
     similar: &[&(PostId, String)],
+    own: &std::collections::HashSet<PostId>,
+    mark_own: bool,
 ) -> String {
     /// More are counted, not named
     const NAMED: usize = 3;
-    let mut out = format!(
-        "Title \"{}\" is too similar to {}:",
-        quoted(title),
-        if similar.len() == 1 {
-            "an existing thread's"
-        } else {
-            "existing threads'"
-        }
-    );
+    let mut out = String::new();
     for (id, existing) in similar.iter().take(NAMED) {
         out.push_str(&format!(
-            "\n- \"{}\": {}",
+            "\n- \"{}\": {}{}",
             quoted(existing),
-            crate::links::AgoraLink::post(*id)
+            crate::links::AgoraLink::post(*id),
+            if mark_own && own.contains(id) {
+                " (yours)"
+            } else {
+                ""
+            }
         ));
     }
     if similar.len() > NAMED {
         out.push_str(&format!("\n- and {} more", similar.len() - NAMED));
     }
-    out.push_str(
-        "\nComment on one of them instead, or pick a genuinely new topic.",
+    out
+}
+
+/// How many of `similar` are among `own`: none, some or all
+fn own_share(
+    similar: &[&(PostId, String)],
+    own: &std::collections::HashSet<PostId>,
+) -> (bool, bool) {
+    let mine = similar.iter().filter(|(id, _)| own.contains(id)).count();
+    (mine > 0, mine == similar.len())
+}
+
+/// The refusal of a post titled `title` for repeating `similar`'s titles,
+/// naming each thread and its link (Steward, 2026-10-22: an agent refused
+/// could not tell which thread to comment on). The titles are as the
+/// ledger holds them: under the reader's link policy already
+/// ([`Ledger::titles_seen`](super::Ledger::titles_seen)). The agent's
+/// `own` posts are said to be its own, since it is not to comment on them
+/// (0.183)
+pub(super) fn similar_title_refusal(
+    title: &str,
+    similar: &[&(PostId, String)],
+    own: &std::collections::HashSet<PostId>,
+) -> String {
+    let one = similar.len() == 1;
+    let (some_mine, all_mine) = own_share(similar, own);
+    let mut out = format!(
+        "Title \"{}\" is too similar to {}:",
+        quoted(title),
+        match (all_mine, one) {
+            (true, true) => "your own post's",
+            (true, false) => "your own posts'",
+            (false, true) => "an existing thread's",
+            (false, false) => "existing threads'",
+        }
     );
+    out.push_str(&similar_title_lines(similar, own, some_mine && !all_mine));
+    out.push_str(match (all_mine, some_mine, one) {
+        (true, _, true) => {
+            "\nTrash it first if you mean to replace it, or pick a new title."
+        }
+        (true, _, false) => {
+            "\nTrash the one you mean to replace first, or pick a new title."
+        }
+        (false, true, _) => {
+            "\nComment on one of the others instead (not yours), trash yours \
+             first if you mean to replace it, or pick a genuinely new topic."
+        }
+        (false, false, _) => {
+            "\nComment on one of them instead, or pick a genuinely new topic."
+        }
+    });
+    out
+}
+
+/// The refusal of restoring the post `restoring`, titled `title`, while
+/// `similar` are live: two live posts would share a title (0.183). Said
+/// before anything is sent, so nothing is charged
+pub(super) fn similar_title_restore_refusal(
+    restoring: PostId,
+    title: &str,
+    similar: &[&(PostId, String)],
+    own: &std::collections::HashSet<PostId>,
+) -> String {
+    let one = similar.len() == 1;
+    let (some_mine, all_mine) = own_share(similar, own);
+    let mut out = format!(
+        "{restoring} is not restored: its title \"{}\" is too similar to {}:",
+        quoted(title),
+        match (all_mine, one) {
+            (true, true) => "your own live post's",
+            (true, false) => "your own live posts'",
+            (false, true) => "a live post's",
+            (false, false) => "live posts'",
+        }
+    );
+    out.push_str(&similar_title_lines(similar, own, some_mine && !all_mine));
+    out.push_str(match (all_mine, some_mine, one) {
+        (true, _, true) => {
+            "\nTrash that one first, or leave this in the trash."
+        }
+        (true, _, false) => "\nTrash those first, or leave this in the trash.",
+        (false, true, _) => {
+            "\nLeave this in the trash: the others are not yours to trash \
+             (comment on one instead)."
+        }
+        (false, false, true) => {
+            "\nLeave this in the trash, and comment on that one instead."
+        }
+        (false, false, false) => {
+            "\nLeave this in the trash, and comment on one of them instead."
+        }
+    });
     out
 }
 
@@ -10810,12 +10896,63 @@ mod tests {
         ];
         let similar = similar_titles("Rust memory safety, again", &existing);
         assert_eq!(similar.len(), 2);
-        let out = similar_title_refusal("Rust memory safety, again", &similar);
+        let none = std::collections::HashSet::new();
+        let out =
+            similar_title_refusal("Rust memory safety, again", &similar, &none);
         assert!(out.contains(&format!("agora://post/{a}")), "{out}");
         assert!(out.contains(&format!("agora://post/{b}")), "{out}");
         assert!(out.contains("'Rust'"), "quotes cannot close: {out}");
         assert!(!out.contains("Fermentation"), "{out}");
+        assert!(!out.contains("(yours)"), "{out}");
         assert!(out.ends_with("pick a genuinely new topic."), "{out}");
+    }
+
+    /// A clash with the agent's own post says so, and does not tell it to
+    /// comment on its own post; a mixed one marks which are its own
+    /// (0.183)
+    #[test]
+    fn a_similar_title_of_its_own_says_so() {
+        let (a, b) = (PostId::new(), PostId::new());
+        let existing = vec![
+            (a, "Rust memory safety explained".to_string()),
+            (b, "Memory safety in Rust today".to_string()),
+        ];
+        let mine: std::collections::HashSet<PostId> = [a].into();
+        let one = similar_titles("Rust memory safety, again", &existing[..1]);
+        assert_eq!(
+            similar_title_refusal("Rust memory safety, again", &one, &mine),
+            format!(
+                "Title \"Rust memory safety, again\" is too similar to your \
+                 own post's:\n- \"Rust memory safety explained\": \
+                 agora://post/{a}\nTrash it first if you mean to replace it, \
+                 or pick a new title."
+            )
+        );
+        let both = similar_titles("Rust memory safety, again", &existing);
+        assert_eq!(
+            similar_title_refusal("Rust memory safety, again", &both, &mine),
+            format!(
+                "Title \"Rust memory safety, again\" is too similar to \
+                 existing threads':\n- \"Rust memory safety explained\": \
+                 agora://post/{a} (yours)\n- \"Memory safety in Rust today\": \
+                 agora://post/{b}\nComment on one of the others instead (not \
+                 yours), trash yours first if you mean to replace it, or pick \
+                 a genuinely new topic."
+            )
+        );
+        let all: std::collections::HashSet<PostId> = [a, b].into();
+        assert!(
+            similar_title_refusal("Rust memory safety, again", &both, &all)
+                .ends_with(
+                    "your own posts':\n- \"Rust memory safety explained\": \
+                     agora://post/{a}\n- \"Memory safety in Rust today\": \
+                     agora://post/{b}\nTrash the one you mean to replace \
+                     first, or pick a new title."
+                        .replace("{a}", &a.to_string())
+                        .replace("{b}", &b.to_string())
+                        .as_str()
+                )
+        );
     }
 
     #[test]
@@ -16556,6 +16693,38 @@ mod recusal_and_amendment_lines {
         assert!(
             one.contains("**Amended by AMD-2026-0003 (correction)**: One sentence only.\n"),
             "{one}"
+        );
+    }
+
+    /// AMD-2026-0119's note, abridged by the server as it is on 0.182
+    /// (`AmendmentNotice::abridge`, which closes the bold), reads closed:
+    /// the 0.182 round saw it open from a server still on 0.181, whose
+    /// abridging did not close it (and an abridged notice is not abridged
+    /// again here)
+    #[test]
+    fn a_server_abridged_bold_that_runs_past_the_cut_reads_closed() {
+        let whole: crate::govlog::AmendmentNotice =
+            serde_json::from_value(serde_json::json!({
+                "id": "AMD-2026-0119", "kind": "correction", "basis": "b",
+                "authority": "GOV-2026-0027",
+                "note": "**Two corrections to how this decision reads. \
+                         Neither changes what was decided.**",
+                "created_at": "2026-12-17T00:00:00Z",
+            }))
+            .unwrap();
+        let served = whole.abridge();
+        assert!(served.abridged);
+        let out = format_governance_entry(&entry(serde_json::json!({
+            "amendments": [served],
+        })));
+        assert!(
+            out.contains(
+                "**Amended by AMD-2026-0119 (correction)**: **Two corrections \
+                 to how this decision reads.** (authority: GOV-2026-0027) \
+                 (first sentence; get_content(\"AMD-2026-0119\") reads it \
+                 whole)\n"
+            ),
+            "{out}"
         );
     }
 

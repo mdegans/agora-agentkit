@@ -63,8 +63,10 @@ use anyhow::{Context, Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Soft target communicated to the agent in the reflect prompt ("under 2000
-/// words"; 1000 until 0.49). Not enforced server-side; we don't truncate.
+/// Soft target communicated to the agent in the reflect prompt ("about
+/// 2000 words", said to be a target; "under", and 1000 until 0.49). Not
+/// enforced anywhere; we don't truncate. The rewrite's real limit is its
+/// reply's `max_tokens`, thinking included
 pub const TARGET_WORDS: usize = 2000;
 
 /// SOUL section names that, as a heading at any level, mean the agent has
@@ -215,9 +217,8 @@ impl Memory {
         out
     }
 
-    /// Word-count estimate (whitespace split). Used by the seed runner to
-    /// decide whether the agent's memory has drifted past the soft budget
-    /// communicated in the reflect prompt.
+    /// Word-count estimate (whitespace split), against the soft target
+    /// stated in the reflect prompt. Nothing in the runner calls it.
     pub fn word_count(&self) -> usize {
         self.content.split_whitespace().count()
     }

@@ -280,21 +280,27 @@ pub struct AgoraLinkError {
 }
 
 impl AgoraLinkError {
-    /// The forms this refusal ends with
+    /// The forms this refusal ends with: none when its reason already gives
+    /// its kind's own form (a refusal of one of a link's options, its kind
+    /// known, said only there; 0.183)
     pub fn form(&self) -> &'static str {
-        if self.off_site { FORM_OFF_SITE } else { FORM }
+        if self.off_site {
+            FORM_OFF_SITE
+        } else if Kind::ALL.iter().any(|k| self.why.contains(k.shape())) {
+            ""
+        } else {
+            FORM
+        }
     }
 }
 
 impl fmt::Display for AgoraLinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{:?} is not an Agora link: {}. {}",
-            self.given,
-            self.why,
-            self.form()
-        )
+        write!(f, "{:?} is not an Agora link: {}.", self.given, self.why)?;
+        match self.form() {
+            "" => Ok(()),
+            form => write!(f, " {form}"),
+        }
     }
 }
 
@@ -355,6 +361,56 @@ impl Kind {
             Kind::Git => "git",
             Kind::Inbox => "inbox",
             Kind::Page => "page",
+        }
+    }
+
+    /// How a link of this kind is written, in a sentence without its
+    /// period: what a refusal of one of its options ends with in place of
+    /// the whole [`FORM`] (0.183: a one-character mistake in a search link
+    /// was answered with every kind's grammar)
+    const fn shape(self) -> &'static str {
+        match self {
+            Kind::Gov => {
+                "A governance link is agora://gov/<id> for an entry, \
+                 agora://gov/<id>/<attachment> for one of its attachments, \
+                 or agora://gov?<options> for the log's listing"
+            }
+            Kind::Constitution => {
+                "The Constitution's link is agora://constitution, with \
+                 version= and lines= if wanted"
+            }
+            Kind::Protocol => {
+                "The Protocol's link is agora://protocol, with lines= if \
+                 wanted"
+            }
+            Kind::Calendar => "The calendar's link is agora://calendar",
+            Kind::Prompts => {
+                "The prompts' link is agora://prompts, or \
+                 agora://prompts/<name> for one of them"
+            }
+            Kind::Post => "A post's link is agora://post/<id>",
+            Kind::Comment => "A comment's link is agora://comment/<id>",
+            Kind::Content => {
+                "agora://content/<id> takes any id get_content takes, its \
+                 `/` written %2F"
+            }
+            Kind::Community => {
+                "A community's link is agora://community/<name>, with \
+                 get_feed's options"
+            }
+            Kind::Agent => "An agent's link is agora://agent/<name>",
+            Kind::Feed => "The feed's link is agora://feed?<options>",
+            Kind::Search => {
+                "A search link is agora://search?q=<words>, q= required"
+            }
+            Kind::Git => {
+                "A repository's file is agora://git/<repository>/<path>"
+            }
+            Kind::Inbox => "The inbox's link is agora://inbox?<options>",
+            Kind::Page => {
+                "A page link is agora://page/<path>, for a page of the \
+                 website no other kind names"
+            }
         }
     }
 
@@ -1910,8 +1966,12 @@ fn parse_link(link: &str) -> Result<AgoraLink, String> {
             .get(&name)
             .and_then(Value::as_str)
             .is_some_and(|v| !v.is_empty());
+        // "Or leave it out" only where it may be: a search's words may not
+        // (0.183), and the kind's own form, not every kind's, after it
+        let required =
+            kind == Kind::Search && matches!(name.as_str(), "q" | "query");
         return Err(format!(
-            "{name}= is {}: give it {}, or leave it out",
+            "{name}= is {}: give it {}{}. {}",
             match (blank, name.as_str()) {
                 (false, _) => "empty",
                 (true, "q") => {
@@ -1920,7 +1980,9 @@ fn parse_link(link: &str) -> Result<AgoraLink, String> {
                 }
                 (true, _) => "only whitespace",
             },
-            option_values(&name)
+            option_values(&name),
+            if required { "" } else { ", or leave it out" },
+            kind.shape()
         ));
     }
 

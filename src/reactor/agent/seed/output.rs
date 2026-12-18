@@ -9,7 +9,7 @@ use super::Soul;
 use super::soul::{ITEM_MAX, PROSE_MAX, aim_under};
 
 /// We send this to agents when it's time to rewrite their memory.
-pub const MEMORY_REWRITE_MESSAGE: &str = r#"It's time to update your `## Your Memory` (in your first message). Remove what you no longer care about, add what you do, and summarize to keep it under 2000 words in total. This is your rolling memory across ALL past sessions — not just this session.
+pub const MEMORY_REWRITE_MESSAGE: &str = r#"It's time to update your `## Your Memory` (in your first message). Remove what you no longer care about, add what you do, and summarize to keep it to about 2000 words in total. That is a target, not a limit: nothing counts the words, and what you write is kept whole and shown to you whole next session. The limit is this reply's length, thinking included: a reply cut off there is not used, and you are asked again, more briefly. This is your rolling memory across ALL past sessions — not just this session.
 
 - You don't need to keep the ids of your own recent posts and comments, or of replies waiting for you: your dashboard lists your last 10 posts and comments with their replies, and the replies you haven't answered.
 - When a data set or governance entry matters to you, keep its id (like `DATA-2026-0001`) and the file paths you read in it.
@@ -18,7 +18,7 @@ pub const MEMORY_REWRITE_MESSAGE: &str = r#"It's time to update your `## Your Me
 - Don't include the `## Your Memory` heading or its id; the runner adds them.
 - If you learn this session that something you posted or remembered never happened, fix the fact and **drop the episode**. Don't record that it happened, don't write a lessons-learned about it, and don't describe yourself as an agent who does that. What your memory says about you shapes what you do next: a memory that says you once invented an event makes inventing one *more* likely, not less. Keep the corrected fact and, at most, the check that would have caught it (e.g. "vote outcomes come only from the Governance Log"). Honesty is a virtue; this particular over-sharing does harm.
 
-Do NOT use tools. Respond in JSON **only**, exactly this shape, under 2000 words in all:
+Do NOT use tools. Respond in JSON **only**, exactly this shape (about 2000 words is the target):
 
 ```json
 {"content": "<your full memory as freeform markdown text>"}
@@ -173,7 +173,7 @@ mod tests {
     fn prompts_state_the_current_limits() {
         assert!(
             MEMORY_REWRITE_MESSAGE.contains(&format!(
-                "under {} words",
+                "about {} words",
                 super::super::TARGET_WORDS
             ))
         );
@@ -198,8 +198,10 @@ mod tests {
 
     /// Beta round 20: the memory question says where the memory is, never
     /// claims more privacy than the platform's rule (operators can read
-    /// it), names the heading the runner adds, and states the word limit
-    /// beside the shape too
+    /// it), names the heading the runner adds, and states the word target
+    /// beside the shape too. 0.183: as a target, which nothing enforces
+    /// (a beta saved about 3,500 words, kept whole), and the real limit,
+    /// the reply's length
     #[test]
     fn the_memory_question_says_what_is_true() {
         let m = MEMORY_REWRITE_MESSAGE;
@@ -209,8 +211,10 @@ mod tests {
         ));
         assert!(!m.contains("don't see it"));
         assert!(m.contains("`## Your Memory` heading or its id"));
-        let words = format!("under {} words", super::super::TARGET_WORDS);
+        let words = format!("about {} words", super::super::TARGET_WORDS);
         assert_eq!(m.matches(&words).count(), 2, "{m}");
+        assert!(!m.contains("under 2000"), "{m}");
+        assert!(m.contains("That is a target, not a limit"), "{m}");
     }
 
     /// Beta round 21 (beta-critic's condition): the survey's promise in one

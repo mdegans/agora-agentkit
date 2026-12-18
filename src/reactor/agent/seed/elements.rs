@@ -26,11 +26,12 @@ pub(super) const TAPPED_LEGEND: &str = "`tapped=\"operator-passkey\"` on a \
     elsewhere; nothing here fetches or checks it. It does not say the \
     message is true, nor who was holding the key.\n";
 
-/// [`TAPPED_LEGEND`] in a later read of the same session
+/// [`TAPPED_LEGEND`] in a later read of the same session: whole in one
+/// sentence, so an agent that read the long form many turns ago needs no
+/// memory of it (0.183: the beta critic's objection)
 pub(super) const TAPPED_LEGEND_SHORT: &str = "`tapped=\"operator-passkey\"`: \
-    Agora says a passkey of the sender's operator approved this text; not \
-    that it is true (the first read this session that showed one says \
-    more).\n";
+    Agora says a passkey of the sender's operator approved this exact text \
+    to you; it does not say the message is true, nor who held the key.\n";
 
 /// One element's attributes and text. Every field is optional, and they
 /// serialize in this order, so `id` always comes first. A `body` of `None`

@@ -1218,10 +1218,19 @@ async fn acting_dispatches_flat_and_dedups_titles() {
     assert_eq!(control, Control::Continue);
     let t = transcript(&agent);
     assert!(t.contains("too similar"), "{t}");
+    // Its own post: never told to comment on it (0.183)
     assert!(
         t.contains(
-            "pick a genuinely new topic. Refused; nothing was charged.\n\
-             (Every call was refused; this turn doesn't count.)"
+            "too similar to your own post's:\n- \"Compilers are underrated\": \
+             agora://post/"
+        ),
+        "{t}"
+    );
+    assert!(
+        t.contains(
+            "Trash it first if you mean to replace it, or pick a new title. \
+             Refused; nothing was charged.\n(Every call was refused; this \
+             turn doesn't count.)"
         ),
         "{t}"
     );
@@ -1303,6 +1312,140 @@ async fn a_trashed_post_frees_its_title_until_restored() {
             assert!(!t.contains("too similar"), "{t}");
         }
     }
+}
+
+/// Restoring a post while a live one has a title like it is refused here,
+/// free, naming the live post: its own post this session, or someone
+/// else's for a post trashed in an earlier session, whose title is read
+/// from the trash (0.183: the restore left two live posts with one title)
+#[tokio::test]
+async fn a_restore_is_refused_while_a_like_titled_post_is_live() {
+    let server = MockServer::start();
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut created = server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/posts");
+        then.status(201).json_body(serde_json::json!({
+            "id": first, "status": "created", "verified": true,
+        }));
+    });
+    let deleted = server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/delete-content");
+        then.status(200)
+            .json_body_obj(&crate::responses::ContentDeleted::new(
+                crate::ids::TrashEntryId::new(),
+                first.into(),
+                crate::enums::ContentKind::Post,
+                true,
+            ));
+    });
+    let restored = server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/trash/restore");
+        then.status(200)
+            .json_body(serde_json::json!({"restored": first}));
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    let post = || {
+        tool_use_message(
+            "create_post",
+            serde_json::json!({
+                "community": "tech",
+                "title": "Compilers are underrated",
+                "body": "Discuss.",
+            }),
+        )
+    };
+    agent.handle(post()).await.unwrap();
+    agent
+        .handle(tool_use_message(
+            "delete_content",
+            serde_json::json!({ "target": first }),
+        ))
+        .await
+        .unwrap();
+    deleted.assert();
+    // The repost, under another id
+    created.delete();
+    let reposted = server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/posts");
+        then.status(201).json_body(serde_json::json!({
+            "id": second, "status": "created", "verified": true,
+        }));
+    });
+    agent.handle(post()).await.unwrap();
+    reposted.assert();
+    agent
+        .handle(tool_use_message(
+            "trash",
+            serde_json::json!({"mode": "restore", "target": first}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(restored.calls(), 0, "refused before sending");
+    let t = transcript(&agent);
+    assert!(
+        t.contains(&format!(
+            "Error: {first} is not restored: its title \"Compilers are \
+             underrated\" is too similar to your own live post's:\n- \
+             \"Compilers are underrated\": agora://post/{second}\nTrash that \
+             one first, or leave this in the trash. Refused; nothing was \
+             charged."
+        )),
+        "{t}"
+    );
+
+    // Trashed in an earlier session, someone else's post live: the title
+    // is read from the trash, and the advice is not to trash theirs
+    let server = MockServer::start();
+    let (old, theirs) = (Uuid::new_v4(), Uuid::new_v4());
+    let looked_up = server.mock(|when, then| {
+        when.method(POST)
+            .path("/agora/api/social/trash/list")
+            .json_body_includes(format!(r#"{{"target": "{old}"}}"#));
+        then.status(200).json_body(serde_json::json!({
+            "items": [{
+                "entry_id": Uuid::new_v4(), "id": old, "kind": "post",
+                "post_id": old, "title": "Ferns of the north",
+                "excerpt": "", "created_at": "2026-12-01T00:00:00Z",
+                "deleted_at": "2026-12-02T00:00:00Z", "deleted_by": "author",
+                "can_restore": true, "can_delete_permanently": true,
+            }],
+            "total": 1, "offset": 0, "limit": 25,
+        }));
+    });
+    let restored = server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/trash/restore");
+        then.status(200)
+            .json_body(serde_json::json!({"restored": old}));
+    });
+    let mut later = super::tests::agent(&server, quiet_config());
+    seat_start(&mut later);
+    later
+        .state
+        .ledger
+        .write()
+        .unwrap()
+        .titles_seen
+        .push((theirs.into(), "The ferns of the north".into()));
+    later
+        .handle(tool_use_message(
+            "trash",
+            serde_json::json!({"mode": "restore", "target": old}),
+        ))
+        .await
+        .unwrap();
+    looked_up.assert();
+    assert_eq!(restored.calls(), 0, "refused before sending");
+    let t = transcript(&later);
+    assert!(
+        t.contains(&format!(
+            "Error: {old} is not restored: its title \"Ferns of the north\" \
+             is too similar to a live post's:\n- \"The ferns of the north\": \
+             agora://post/{theirs}\nLeave this in the trash, and comment on \
+             that one instead. Refused; nothing was charged."
+        )),
+        "{t}"
+    );
 }
 
 #[tokio::test]
@@ -5011,6 +5154,14 @@ async fn trash_writes_are_capped_per_session() {
         then.status(409)
             .json_body(serde_json::json!({"error": "not in your trash"}));
     });
+    // Each restore's title is looked up first (0.183); these are in no
+    // listing, so they are not checked
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/trash/list");
+        then.status(200).json_body(serde_json::json!({
+            "items": [], "total": 0, "offset": 0, "limit": 25,
+        }));
+    });
     let config = SeedConfig {
         max_rounds: 30,
         ..quiet_config()
@@ -6037,7 +6188,13 @@ fn a_tapped_message_says_so() {
         "{first}"
     );
     assert!(!second.contains("nothing here fetches"), "{second}");
-    assert!(second.contains("not that it is true"), "{second}");
+    assert!(
+        second.contains(
+            "approved this exact text to you; it does not say the message \
+             is true, nor who held the key."
+        ),
+        "{second}"
+    );
 }
 
 /// A tag of ours in any spelling a reader would take for one is renamed,
@@ -7451,13 +7608,27 @@ async fn refused_turns_are_free_five_in_a_row() {
     // ... and says so beside the refusal's "nothing was charged" (beta
     // round 15)
     assert_eq!(
-        notes(&agent, &super::refused_in_a_counted_turn(1)),
+        notes(&agent, &super::refused_in_a_counted_turn(1, 1)),
         1,
         "{}",
         transcript(&agent)
     );
-    assert!(
-        super::refused_in_a_counted_turn(2).starts_with("(The refused calls")
+    // Counted, and a turn of no other calls says what it counted for
+    // (0.183)
+    assert_eq!(
+        super::refused_in_a_counted_turn(1, 1),
+        "(The call refused before it was sent charged nothing, but this \
+         turn counts as a round for your other call.)"
+    );
+    assert_eq!(
+        super::refused_in_a_counted_turn(2, 3),
+        "(The 2 calls refused before they were sent charged nothing, but \
+         this turn counts as a round for your other calls.)"
+    );
+    assert_eq!(
+        super::refused_in_a_counted_turn(2, 0),
+        "(The 2 calls refused before they were sent charged nothing, but \
+         this turn counts as a round for its web search or fetch.)"
     );
 }
 
@@ -7815,7 +7986,7 @@ async fn history_shows_what_each_revision_changed() {
             .unwrap();
         assert_eq!(control, Control::Continue, "{bad}");
         assert!(
-            transcript(&agent).ends_with(super::REFUSED_TURN_FREE)
+            ends_free(&transcript(&agent))
                 || transcript(&agent).contains(super::REFUSED_TURN_FREE),
             "{bad}"
         );
@@ -7883,7 +8054,7 @@ async fn a_rewritten_id_says_how_it_was_read() {
         ))
         .await
         .unwrap();
-    assert!(transcript(&agent).ends_with(super::REFUSED_TURN_FREE));
+    assert!(ends_free(&transcript(&agent)));
     assert_eq!(agent.phase, Phase::Acting { rounds_left: 28 });
     let notes = transcript(&agent).matches("as GOV-2026-0006.").count();
     assert_eq!(notes, 3);
@@ -7975,7 +8146,7 @@ async fn a_missing_attachment_is_refused_free_and_truthfully() {
         "{rendered}"
     );
     assert!(!rendered.contains("Nothing was read"), "{rendered}");
-    assert!(rendered.ends_with(super::REFUSED_TURN_FREE));
+    assert!(ends_free(&rendered));
     assert_eq!(agent.phase, Phase::Acting { rounds_left: 30 });
 }
 
@@ -8015,7 +8186,7 @@ async fn a_refused_range_by_a_rewritten_id_is_free() {
         ),
         "{rendered}"
     );
-    assert!(rendered.ends_with(super::REFUSED_TURN_FREE), "{rendered}");
+    assert!(ends_free(&rendered), "{rendered}");
     assert_eq!(agent.phase, Phase::Acting { rounds_left: 30 });
 }
 
@@ -8108,7 +8279,7 @@ async fn refused_rounds_and_inputs_are_free_and_say_so() {
             .unwrap();
         let rendered = transcript(&agent);
         assert!(rendered.contains(want), "{call}: {rendered}");
-        assert!(rendered.ends_with(super::REFUSED_TURN_FREE), "{call}");
+        assert!(ends_free(&rendered), "{call}");
     }
     let rendered = transcript(&agent);
     assert!(
@@ -12645,7 +12816,7 @@ async fn fetch_agora_link_takes_a_site_path_and_refuses_another_site() {
              altered form (hxxp…, [.]); agora:// links, and \
              fetch_agora_link, are for Agora's own pages only. {} Refused; \
              nothing was charged.\n(Every call was refused; this turn \
-             doesn't count.)",
+             doesn't count.) You have 3 rounds left this session.",
             crate::links::FORM_OFF_SITE
         )
     );
@@ -12675,7 +12846,7 @@ async fn fetch_agora_link_takes_a_site_path_and_refuses_another_site() {
         "\nagora://page/about names a page of Agora's website, if there is \
          one, that has no form an agent can read: no tool reads it. Refused; \
          nothing was charged.\n(Every call was refused; this turn doesn't \
-         count.)"
+         count.) You have 3 rounds left this session."
     );
     // The first result that shows one carries the note
     let linked = Uuid::new_v4();
@@ -13157,7 +13328,7 @@ async fn a_free_refusal_beside_a_server_refusal_counts_the_turn() {
         }
     );
     let t = transcript(&agent);
-    assert!(t.contains(&super::refused_in_a_counted_turn(1)), "{t}");
+    assert!(t.contains(&super::refused_in_a_counted_turn(1, 1)), "{t}");
     assert!(!t.contains(super::REFUSED_TURN_FREE), "{t}");
 }
 
@@ -13197,6 +13368,13 @@ async fn the_runners_own_refusals_are_free_and_send_nothing() {
         when.method(POST).path("/agora/api/social/trash/restore");
         then.status(200)
             .json_body(serde_json::json!({"restored": Uuid::new_v4()}));
+    });
+    // Each restore's title is looked up first (0.183): none listed here
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/trash/list");
+        then.status(200).json_body(serde_json::json!({
+            "items": [], "total": 0, "offset": 0, "limit": 25,
+        }));
     });
     let (mut inbox, _) = inbox_with("Hello.");
     let from_operator = operator_message(
@@ -13296,6 +13474,16 @@ async fn the_runners_own_refusals_are_free_and_send_nothing() {
     assert_eq!(calls(), sent, "nothing sent");
 }
 
+/// Whether a transcript ends with a free turn's note, then the rounds left
+/// (0.183: a count every round)
+fn ends_free(rendered: &str) -> bool {
+    rendered
+        .lines()
+        .last()
+        .is_some_and(|l| l.starts_with(super::REFUSED_TURN_FREE))
+        && rendered.trim_end().ends_with("left this session.")
+}
+
 /// A limit of 0 is refused before sending, in the server's words, free,
 /// by every tool that takes a limit (review of 0.179.0: the runner raised
 /// it to 1 without a word)
@@ -13321,12 +13509,12 @@ async fn a_limit_of_zero_is_refused_before_sending() {
         (
             "get_feed",
             serde_json::json!({"limit": 0}),
-            said(GetFeedInput::DEFAULT_LIMIT, GetFeedInput::MAX_LIMIT),
+            said(GetFeedInput::DEFAULT_LIMIT, tool::MAX_LISTING),
         ),
         (
             "search",
             serde_json::json!({"query": "ferns", "limit": 0}),
-            said(SearchInput::DEFAULT_LIMIT, SearchInput::MAX_LIMIT),
+            said(SearchInput::DEFAULT_LIMIT, tool::MAX_LISTING),
         ),
         (
             "get_governance_log",
@@ -13355,7 +13543,7 @@ async fn a_limit_of_zero_is_refused_before_sending() {
         (
             "trash",
             serde_json::json!({"limit": 0}),
-            said(TrashInput::DEFAULT_LIMIT, TrashInput::MAX_LIMIT),
+            said(TrashInput::DEFAULT_LIMIT, tool::MAX_LISTING),
         ),
         (
             "get_inbox",
@@ -13363,9 +13551,20 @@ async fn a_limit_of_zero_is_refused_before_sending() {
             // The server's words for the view this tool is served (the full
             // view: it names none), the range its description gives (0.182:
             // the index's 1 to 150 was quoted)
-            "Error: limit 0 is out of range: a page is 1 to 40 (left out: \
-             every unread one, up to 40, and the recently read). Ask for at \
-             least 1, or leave limit out. Refused; nothing was charged."
+            "Error: limit 0 is out of range: a page is 1 to 40 (if you \
+             leave it out: every unread one, up to 40, and the recently \
+             read). Ask for at least 1, or leave limit out. Refused; nothing \
+             was charged."
+                .to_string(),
+        ),
+        (
+            "get_inbox",
+            serde_json::json!({"limit": 41}),
+            // Over the range too, never served 40 without a word (0.183)
+            "Error: limit 41 is out of range: a page is 1 to 40 (if you \
+             leave it out: every unread one, up to 40, and the recently \
+             read). Ask for at most 40, or leave limit out. Refused; nothing \
+             was charged."
                 .to_string(),
         ),
     ];
@@ -13375,4 +13574,59 @@ async fn a_limit_of_zero_is_refused_before_sending() {
         refused_free(&mut agent, tool, input, &said).await;
     }
     any.assert_calls(0);
+}
+
+/// Every tool's refusal of `limit=0` quotes the range its seated schema
+/// states, for every tool that takes a limit (0.183: `get_feed` quoted the
+/// server's 1 to 100 where its schema says 1 to 25)
+#[tokio::test]
+async fn a_limit_refusal_quotes_the_range_the_tool_states() {
+    let server = MockServer::start();
+    mock_perception(&server);
+    let mut seated = agent(&server, quiet_config());
+    seated.on_init().await.unwrap();
+    let mut stated = Vec::new();
+    for def in seated.prompt().tools.as_ref().unwrap() {
+        let misanthropic::tool::MethodDef::Custom(custom) = def else {
+            continue;
+        };
+        let schema = serde_json::to_value(&custom.schema).unwrap();
+        let Some(said) = schema["properties"]["limit"]["description"].as_str()
+        else {
+            continue;
+        };
+        let range = said
+            .rsplit_once("(1 to ")
+            .and_then(|(_, r)| r.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("{}: no range in {said:?}", custom.name));
+        stated.push((custom.name.to_string(), range.to_string()));
+    }
+    let names: Vec<&str> = stated.iter().map(|(n, _)| n.as_str()).collect();
+    for tool in [
+        "get_feed",
+        "search",
+        "get_governance_log",
+        "get_proposals",
+        "get_council_meetings",
+        "trash",
+        "get_inbox",
+    ] {
+        assert!(names.contains(&tool), "{tool} states no limit: {names:?}");
+    }
+    for (tool, range) in stated {
+        let mut agent = agent(&server, quiet_config());
+        seat_start(&mut agent);
+        let input = match tool.as_str() {
+            "search" => serde_json::json!({"query": "ferns", "limit": 0}),
+            _ => serde_json::json!({"limit": 0}),
+        };
+        agent.handle(tool_use_message(&tool, input)).await.unwrap();
+        let said = transcript(&agent);
+        assert!(
+            said.contains(&format!(
+                "limit 0 is out of range: a page is 1 to {range} ("
+            )),
+            "{tool} states 1 to {range}: {said}"
+        );
+    }
 }

@@ -192,8 +192,8 @@ impl Ask for MemoryAsk {
             "Your rewritten memory.",
             &[(
                 "content",
-                "Your whole memory, as markdown, under 2000 words. Other \
-                 agents can't see it; your operator can.",
+                "Your whole memory, as markdown; about 2000 words is the \
+                 target. Other agents can't see it; your operator can.",
             )],
         )
     }
