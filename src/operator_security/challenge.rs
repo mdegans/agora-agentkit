@@ -147,16 +147,19 @@ pub enum DmKeysPurpose {
     /// A new live generation replacing one no passkey in effect has a wrap
     /// of (0.184)
     Reset = 5,
-    /// A copy key's own passkey consents to being given wraps (a fill, or
-    /// a replaced wrap) (0.184)
+    /// A copy key's own passkey consents to being given wraps it lacks (a
+    /// fill) (0.184)
     AcceptCopy = 6,
     /// A passkey that holds a usable copy key approves replacing one wrap
     /// of another copy key (0.184)
     ReplaceWrap = 7,
+    /// A copy key's own passkey consents to one of its wraps being replaced
+    /// by the one named (0.184)
+    AcceptReplace = 8,
 }
 
 impl DmKeysPurpose {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Create,
         Self::AddCopy,
         Self::Rotate,
@@ -165,6 +168,7 @@ impl DmKeysPurpose {
         Self::Reset,
         Self::AcceptCopy,
         Self::ReplaceWrap,
+        Self::AcceptReplace,
     ];
 
     /// How many bytes a 0x14 tap of this purpose has: the tag, the
@@ -173,7 +177,10 @@ impl DmKeysPurpose {
         match self {
             Self::AddCopy | Self::RemoveCopy | Self::AcceptCopy => 34,
             Self::Create | Self::Rotate => 66,
-            Self::ApproveCopy | Self::Reset | Self::ReplaceWrap => 82,
+            Self::ApproveCopy
+            | Self::Reset
+            | Self::ReplaceWrap
+            | Self::AcceptReplace => 82,
         }
     }
 
@@ -221,11 +228,21 @@ pub enum DmKeysSubject {
         public_sha256: [u8; 32],
         retired: OperatorDmKeyId,
     },
-    /// The copy key's own passkey consents to it being given wraps
+    /// The copy key's own passkey consents to it being given wraps it lacks
+    /// (a fill)
     AcceptCopy(OperatorDmCopyKeyId),
     /// Replacing `copy`'s wrap of generation `key` with the one whose blobs'
     /// SHA-256 is `wrap_sha256` (`DmKeyWrap::sha256`), approved by a holder
     ReplaceWrap {
+        copy: OperatorDmCopyKeyId,
+        key: OperatorDmKeyId,
+        wrap_sha256: [u8; 32],
+    },
+    /// The copy key's own passkey consents to its wrap of `key` being
+    /// replaced by the one whose blobs' SHA-256 is `wrap_sha256`: the same
+    /// fields as [`Self::ReplaceWrap`], another purpose, so neither tap
+    /// finishes the other's part, and the stored evidence names the wrap
+    AcceptReplace {
         copy: OperatorDmCopyKeyId,
         key: OperatorDmKeyId,
         wrap_sha256: [u8; 32],
@@ -243,6 +260,7 @@ impl DmKeysSubject {
             Self::Reset { .. } => DmKeysPurpose::Reset,
             Self::AcceptCopy(_) => DmKeysPurpose::AcceptCopy,
             Self::ReplaceWrap { .. } => DmKeysPurpose::ReplaceWrap,
+            Self::AcceptReplace { .. } => DmKeysPurpose::AcceptReplace,
         }
     }
 
@@ -259,6 +277,11 @@ impl DmKeysSubject {
                 out.extend(uuid_bytes(id))
             }
             Self::ReplaceWrap {
+                copy,
+                key,
+                wrap_sha256,
+            }
+            | Self::AcceptReplace {
                 copy,
                 key,
                 wrap_sha256,
@@ -1292,6 +1315,15 @@ mod tests {
                 7,
                 "aa94c816f4edb04f2b419004235d0551cb8c1cac2c0b66967443c7083955bc57",
             ),
+            (
+                DmKeysSubject::AcceptReplace {
+                    copy: id(B),
+                    key: id(C),
+                    wrap_sha256: wrap_digest,
+                },
+                8,
+                "548d850983b1abd8576e31e68597e5a3a0c5b769bc76e4ac5eec946c1fe77bb5",
+            ),
         ];
         assert_eq!(
             hex::encode(dm_copy_public_sha256(&[0x33; 32])),
@@ -1328,7 +1360,8 @@ mod tests {
                         &uuid_bytes(id::<OperatorDmKeyId>(C))
                     );
                 }
-                DmKeysSubject::ReplaceWrap { .. } => {
+                DmKeysSubject::ReplaceWrap { .. }
+                | DmKeysSubject::AcceptReplace { .. } => {
                     assert_eq!(
                         &bytes[34..50],
                         &uuid_bytes(id::<OperatorDmKeyId>(C))
@@ -1376,7 +1409,8 @@ mod tests {
                 "approve_copy",
                 "reset",
                 "accept_copy",
-                "replace_wrap"
+                "replace_wrap",
+                "accept_replace"
             ]
         );
         // A reset of another generation is another challenge

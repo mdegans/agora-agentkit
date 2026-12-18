@@ -1498,8 +1498,8 @@ pub enum OperatorActionKind {
     /// A copy key's own passkey accepted being given wraps (a fill or a
     /// replaced wrap), by a 0x14 tap (0.184)
     DmCopyAccept,
-    /// A revoked passkey's copy key kept, never used again unless the
-    /// passkey is reinstated (0.184)
+    /// A revoked passkey's copy key kept, never served or used again
+    /// (revocation is final) (0.184)
     DmCopyWithhold,
     /// A kind this build does not know, from a newer server. Never stored
     /// or sent by the server; exists so an older client still reads the

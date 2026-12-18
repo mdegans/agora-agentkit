@@ -940,11 +940,10 @@ pub enum OperatorActionDetail {
         rotation_due: Vec<OperatorDmKeyId>,
     },
     /// `passkey` was revoked (`suspension`, the `credential_suspend` entry
-    /// the revocation ends): its copy key and wraps are kept, stored but
-    /// never served or used, opening nothing unless a recovery case
-    /// reinstates the passkey. `rotation_due` are the live generations it
-    /// marked due; `unopened`, by poster, the generations no copy key of a
-    /// passkey in effect has a wrap of now
+    /// the revocation ends): its copy key and wraps are kept, never served
+    /// or used again (revocation is final). `rotation_due` are the live
+    /// generations it marked due; `unopened`, by poster, the generations no
+    /// copy key of a passkey in effect has a wrap of now
     DmCopyWithhold {
         copy: OperatorDmCopyKeyId,
         passkey: OperatorPasskeyId,
@@ -2233,16 +2232,27 @@ pub enum PortalDmKeyStart {
         public: DmKeyPublic,
         retired: OperatorDmKeyId,
     },
-    /// The copy key's own passkey consents to `copy` being given wraps: the
-    /// first tap of a fill or a replaced wrap; the holder's tap
-    /// ([`Self::ApproveCopy`] or [`Self::ReplaceWrap`]) follows, and the
-    /// request carries both (0.184)
+    /// The copy key's own passkey consents to `copy` being given wraps it
+    /// lacks: a fill's first tap; the holder's [`Self::ApproveCopy`]
+    /// follows, and the request carries both. Its stored PRF salt is
+    /// offered, so the page can open the new wraps before sending them
+    /// (0.184)
     AcceptCopy { copy: OperatorDmCopyKeyId },
+    /// The copy key's own passkey consents to its wrap of `key` being
+    /// replaced by the one whose [`DmKeyWrap::sha256`] is `wrap_sha256`: a
+    /// replace's first tap; the holder's [`Self::ReplaceWrap`] of the same
+    /// wrap follows. Its stored PRF salt is offered, so the page can confirm
+    /// the old wrap doesn't open and the new one does (0.184)
+    AcceptReplace {
+        copy: OperatorDmCopyKeyId,
+        key: OperatorDmKeyId,
+        wrap_sha256: Sha256Hex,
+    },
     /// Approve replacing `copy`'s wrap of generation `key` with the one
     /// whose [`DmKeyWrap::sha256`] is `wrap_sha256`: only a passkey that
     /// holds a usable copy key with a wrap of `key`, other than `copy`, may
-    /// tap. The session's [`Self::AcceptCopy`] tap for `copy` must be
-    /// pending, and stays so (0.184)
+    /// tap. The session's [`Self::AcceptReplace`] tap for the same wrap must
+    /// be pending, and stays so (0.184)
     ReplaceWrap {
         copy: OperatorDmCopyKeyId,
         key: OperatorDmKeyId,
@@ -2261,6 +2271,7 @@ impl PortalDmKeyStart {
             Self::Reset { .. } => DmKeysPurpose::Reset,
             Self::AcceptCopy { .. } => DmKeysPurpose::AcceptCopy,
             Self::ReplaceWrap { .. } => DmKeysPurpose::ReplaceWrap,
+            Self::AcceptReplace { .. } => DmKeysPurpose::AcceptReplace,
         }
     }
 
@@ -2277,7 +2288,8 @@ impl PortalDmKeyStart {
             Self::AddCopy { .. }
             | Self::RemoveCopy { .. }
             | Self::AcceptCopy { .. }
-            | Self::ReplaceWrap { .. } => Ok(()),
+            | Self::ReplaceWrap { .. }
+            | Self::AcceptReplace { .. } => Ok(()),
         }
     }
 }
@@ -2328,6 +2340,11 @@ pub enum PortalDmKeyTap {
         tap: serde_json::Value,
     },
     ReplaceWrap {
+        copy: OperatorDmCopyKeyId,
+        key: OperatorDmKeyId,
+        tap: serde_json::Value,
+    },
+    AcceptReplace {
         copy: OperatorDmCopyKeyId,
         key: OperatorDmKeyId,
         tap: serde_json::Value,
@@ -2405,6 +2422,20 @@ impl PortalDmKeyTap {
                     wrap_sha256: *wrap_sha256.as_bytes(),
                 })
             }
+            (
+                Self::AcceptReplace { copy, key, .. },
+                PortalDmKeyStart::AcceptReplace {
+                    copy: asked_copy,
+                    key: asked_key,
+                    wrap_sha256,
+                },
+            ) if copy == asked_copy && key == asked_key => {
+                Ok(DmKeysSubject::AcceptReplace {
+                    copy: *copy,
+                    key: *key,
+                    wrap_sha256: *wrap_sha256.as_bytes(),
+                })
+            }
             _ => Err(format!(
                 "the tap's purpose or copy key doesn't match the start's ({:?})",
                 start.purpose()
@@ -2421,7 +2452,8 @@ impl PortalDmKeyTap {
             | Self::ApproveCopy { tap, .. }
             | Self::Reset { tap, .. }
             | Self::AcceptCopy { tap, .. }
-            | Self::ReplaceWrap { tap, .. } => tap,
+            | Self::ReplaceWrap { tap, .. }
+            | Self::AcceptReplace { tap, .. } => tap,
         }
     }
 }
@@ -2534,7 +2566,7 @@ impl PortalDmCopyFillRequest {
 
 /// Replace one wrap of a copy key (one that doesn't open, say: the server
 /// can't check what a wrap holds), with its own passkey's
-/// [`PortalDmKeyTap::AcceptCopy`] tap (`assertion`) and the
+/// [`PortalDmKeyTap::AcceptReplace`] tap (`assertion`) and the
 /// [`PortalDmKeyTap::ReplaceWrap`] tap of a passkey that holds a usable copy
 /// key with a wrap of the same generation (`approval`), bound to `wrap`'s
 /// [`DmKeyWrap::sha256`]. Nothing else overwrites a wrap. Answered with
@@ -3682,6 +3714,11 @@ mod tests {
                 key,
                 wrap_sha256: Sha256Hex::from(dm_wrap(key, copy).sha256()),
             },
+            PortalDmKeyStart::AcceptReplace {
+                copy,
+                key,
+                wrap_sha256: Sha256Hex::from(dm_wrap(key, copy).sha256()),
+            },
         ];
         let tap = serde_json::json!({"challenge": "x"});
         let taps = [
@@ -3718,6 +3755,11 @@ mod tests {
                 tap: tap.clone(),
             },
             PortalDmKeyTap::ReplaceWrap {
+                copy,
+                key,
+                tap: tap.clone(),
+            },
+            PortalDmKeyTap::AcceptReplace {
                 copy,
                 key,
                 tap: tap.clone(),
@@ -3788,7 +3830,35 @@ mod tests {
                 wrap_sha256: dm_wrap(key, copy).sha256()
             })
         );
-        // The wrap's digest is of both blobs, in order
+        assert_eq!(
+            taps[8].subject(&starts[8]),
+            Ok(DmKeysSubject::AcceptReplace {
+                copy,
+                key,
+                wrap_sha256: dm_wrap(key, copy).sha256()
+            })
+        );
+        // Neither replace tap finishes the other's part: their subjects
+        // differ, and so do their bytes
+        assert!(taps[7].subject(&starts[8]).is_err());
+        assert!(taps[8].subject(&starts[7]).is_err());
+        assert!(taps[6].subject(&starts[8]).is_err());
+        // The wrap's digest is of both blobs, in order, pinned (Python
+        // `hashlib`: 0x01 then 80 × 0xa1, 0x01 then 80 × 0xb2)
+        let mut x = vec![1u8];
+        x.extend([0xa1; 80]);
+        let mut ed = vec![1u8];
+        ed.extend([0xb2; 80]);
+        let pinned = DmKeyWrap {
+            key,
+            copy,
+            wrapped_x25519: WrappedDmPrivateKey::try_from(x).unwrap(),
+            wrapped_ed25519: WrappedDmPrivateKey::try_from(ed).unwrap(),
+        };
+        assert_eq!(
+            hex::encode(pinned.sha256()),
+            "4da02892552af19bd30b13713a1b1b0213cdcdc49cbcd72498b49dbdfb15e713"
+        );
         let w = dm_wrap(key, copy);
         let mut both = w.wrapped_x25519.as_bytes().to_vec();
         both.extend(w.wrapped_ed25519.as_bytes());
