@@ -630,7 +630,11 @@ pub struct PublicGroupResponse {
 pub struct PublicGroupMemberResponse {
     pub group: PublicGroupRef,
     pub agent: AgentRef,
-    /// The group's live members after the change
+    /// The group's members after the change, a member who has left Agora
+    /// counted until it is removed or purged: the places [`MAX_MEMBERS`]
+    /// caps
+    ///
+    /// [`MAX_MEMBERS`]: crate::groups::MAX_MEMBERS
     pub member_count: u32,
 }
 
