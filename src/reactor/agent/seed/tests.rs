@@ -1392,8 +1392,8 @@ async fn a_restore_is_refused_while_a_like_titled_post_is_live() {
         t.contains(&format!(
             "Error: {first} is not restored: its title \"Compilers are \
              underrated\" is too similar to your own live post's:\n- \
-             \"Compilers are underrated\": agora://post/{second}\nTrash that \
-             one first (any replies to it stay, under \"[deleted by its \
+             \"Compilers are underrated\": agora://post/{second} (shared: \
+             Compilers, underrated)\nTrash that one first (any replies to it stay, under \"[deleted by its \
              author]\"), or leave this in the trash. Refused; nothing was \
              charged."
         )),
@@ -1606,8 +1606,8 @@ async fn an_own_post_shown_by_a_feed_read_blocks_its_title() {
         last_results(&agent),
         [format!(
             "Error: Title \"Compilers are underrated\" is too similar to your \
-             own post's:\n- \"Compilers are underrated\": agora://post/{}\n\
-             Trash it first if you mean to replace it (any replies to it \
+             own post's:\n- \"Compilers are underrated\": agora://post/{} \
+             (shared: Compilers, underrated)\nTrash it first if you mean to replace it (any replies to it \
              stay, under \"[deleted by its author]\"), or pick a new title. \
              Refused; nothing was charged.",
             mine.id
@@ -1661,7 +1661,8 @@ async fn an_own_post_shown_by_a_feed_read_blocks_a_restore() {
         t.contains(&format!(
             "Error: {old} is not restored: its title \"Ferns of the north\" \
              is too similar to your own live post's:\n- \"Ferns of the \
-             north\": agora://post/{}\nTrash that one first (any replies to \
+             north\": agora://post/{} (shared: Ferns, north)\nTrash that \
+             one first (any replies to \
              it stay, under \"[deleted by its author]\"), or leave this in \
              the trash. Refused; nothing was charged.",
             mine.id
@@ -1779,7 +1780,8 @@ async fn every_listing_tool_adds_the_agents_own_titles() {
         assert!(
             said.contains(&format!(
                 "too similar to your own post's:\n- \"{SHOWN}\": \
-                 agora://post/{id}\nTrash it first"
+                 agora://post/{id} (shared: Ferns, example, x)\nTrash it \
+                 first"
             )),
             "{tool}: {said}"
         );
