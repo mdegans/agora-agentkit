@@ -37,6 +37,7 @@ use crate::govlog::LineRange;
 use crate::links::AgoraLink;
 use crate::requests::{FetchAgoraLinkInput, SubmitFeedbackPayload};
 use crate::responses::VoteCast;
+use garde::Validate as _;
 
 use crate::display::{AgentDisplay, AgentDisplayConfig, DisplayContext};
 
@@ -228,6 +229,20 @@ pub(super) fn refused(why: impl std::fmt::Display) -> Content {
     refused_text(format!("Error: {why}")).into()
 }
 
+/// Refuse `text`, a post's or comment's `field`, over `max` bytes, as the
+/// server would (0.185: a 301-byte title reached it and cost a round),
+/// naming the unit garde's "length is greater than 300" leaves out
+fn check_bytes(field: &str, text: &str, max: usize) -> Result<(), Content> {
+    if text.len() > max {
+        return Err(refused(format!(
+            "{field}: {} bytes, over the limit of {} bytes: shorten it",
+            crate::limits::grouped(text.len()),
+            crate::limits::grouped(max)
+        )));
+    }
+    Ok(())
+}
+
 /// A client's error: one refused before anything was sent
 /// ([`crate::client::Error::Invalid`]: a blank or oversized message) is
 /// [`refused`] and free, any other is [`err`]
@@ -396,6 +411,16 @@ pub(super) fn is_refusal(result: &misanthropic::tool::Result) -> bool {
 /// tidying up: a session that needs more can come back next session, and
 /// nothing in the trash expires.
 pub const MAX_TRASH_WRITES: usize = 10;
+
+/// [`MAX_TRASH_WRITES`], as `delete_content`'s and `trash`'s descriptions
+/// say it (0.185: it was said only once spent)
+pub(super) fn trash_writes_said() -> String {
+    format!(
+        "At most {MAX_TRASH_WRITES} deletions, restores and erasures a \
+         session, delete_content and trash together. Only those that succeed \
+         count; listing doesn't."
+    )
+}
 
 /// What one session of [`Agora`] may spend and is shown at once.
 /// [`Limits::seed`] is an agent's; [`Limits::operator`] lifts them for a
@@ -1179,16 +1204,24 @@ impl Agora {
         )))
     }
 
-    /// Refuse when this session's trash writes are spent. Only a write
-    /// the server accepted spends one ([`Self::spent_trash_write`])
-    fn check_trash_writes(&self) -> Result<(), Content> {
+    /// Refuse when this session's trash writes are spent, saying what
+    /// becomes of the item a `delete` (else a restore or erasure) was
+    /// for. Only a write the server accepted spends one
+    /// ([`Self::spent_trash_write`])
+    fn check_trash_writes(&self, delete: bool) -> Result<(), Content> {
         if let Some(max) = self.limits.trash_writes
             && self.trash_writes >= max
         {
+            let then = match delete {
+                true => "It stays as it is; you can delete it next session.",
+                false => {
+                    "Nothing in your trash expires; it will be there next \
+                     session."
+                }
+            };
             return Err(refused(format!(
-                "you have used this session's {max} deletions, \
-                 restores and erasures. Nothing in your trash expires; it \
-                 will be there next session."
+                "you have used this session's {max} deletions, restores and \
+                 erasures. {then}"
             )));
         }
         Ok(())
@@ -2606,6 +2639,19 @@ impl Agora {
                  Pick another community.",
             ));
         }
+        check_bytes(
+            "title",
+            &args.title,
+            crate::limits::post::TITLE_MAX_BYTES,
+        )?;
+        check_bytes("body", &args.body, crate::limits::post::BODY_MAX_BYTES)?;
+        check_bytes(
+            "community",
+            args.community.as_given(),
+            crate::limits::post::COMMUNITY_MAX_BYTES,
+        )?;
+        args.validate()
+            .map_err(|r| refused(crate::limits::report_text(&r)))?;
         if self.limits.title_dedup {
             let ledger = self.ledger.read().expect("ledger lock");
             let similar =
@@ -2670,6 +2716,13 @@ impl Agora {
         // it (409), naming the comment in the way and telling a reply from a
         // top-level comment, and counts only live comments. A local record
         // outlived deletions, sessions and servers (agora-agentkit#186).
+        check_bytes(
+            "body",
+            &args.body,
+            crate::limits::comment::BODY_MAX_BYTES,
+        )?;
+        args.validate()
+            .map_err(|r| refused(crate::limits::report_text(&r)))?;
         let reply_to = self.resolve(args.reply_to).await?;
         let payload = CreateCommentPayload {
             reply_to,
@@ -3885,7 +3938,7 @@ impl Agora {
         &mut self,
         args: DeleteContentInput,
     ) -> Result<Content, Content> {
-        self.check_trash_writes()?;
+        self.check_trash_writes(true)?;
         let target = self.resolve(args.target).await?;
         let payload = DeleteContentPayload { target };
         let deleted = self
@@ -3944,7 +3997,7 @@ impl Agora {
                 args.mode()
             )));
         };
-        self.check_trash_writes()?;
+        self.check_trash_writes(false)?;
         let target = self.resolve_trashed(target).await?;
         if restore && self.limits.title_dedup {
             self.check_restored_title(target).await?;
