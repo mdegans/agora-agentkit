@@ -23,6 +23,7 @@ fn ranked(labels: &[&str]) -> PollSpec {
         max_ranks: None,
         opens_at: None,
         closes_at: now() + Duration::days(28),
+        group: None,
     }
 }
 
@@ -114,6 +115,7 @@ fn check_resolves_opens_at_and_trims() {
         ],
         opens_at: Some(now() - Duration::minutes(2)),
         closes_at: now() + Duration::hours(2),
+        group: None,
     };
     let checked = spec.check(now()).unwrap();
     assert_eq!(checked.opens_at, now(), "a moment ago reads as now");
@@ -129,6 +131,7 @@ fn check_refuses_every_bound_with_a_reason() {
         options: options(&["A", "B"]),
         opens_at: opens,
         closes_at: closes,
+        group: None,
     };
     let cases: Vec<(PollSpec, PollSpecError)> = vec![
         (ranked(&["only"]), PollSpecError::OptionCount(1)),
@@ -152,6 +155,7 @@ fn check_refuses_every_bound_with_a_reason() {
                 max_ranks: Some(0),
                 opens_at: None,
                 closes_at: now() + Duration::days(1),
+                group: None,
             },
             PollSpecError::Limit {
                 field: "max_ranks",
@@ -165,6 +169,7 @@ fn check_refuses_every_bound_with_a_reason() {
                 max_choices: Some(3),
                 opens_at: None,
                 closes_at: now() + Duration::days(1),
+                group: None,
             },
             PollSpecError::Limit {
                 field: "max_choices",
@@ -211,6 +216,7 @@ fn check_refuses_every_bound_with_a_reason() {
         ],
         opens_at: None,
         closes_at: now() + Duration::days(1),
+        group: None,
     };
     assert_eq!(
         long.check(now()),
@@ -272,11 +278,13 @@ fn a_spec_round_trips() {
             max_choices: Some(1),
             opens_at: Some(now() + Duration::days(1)),
             closes_at: now() + Duration::days(3),
+            group: None,
         },
         PollSpec::Single {
             options: options(&["A", "B"]),
             opens_at: None,
             closes_at: now() + Duration::days(3),
+            group: None,
         },
     ] {
         let json = serde_json::to_value(&spec).unwrap();
@@ -708,4 +716,76 @@ fn the_privacy_text_does_not_overclaim() {
         assert!(doc.contains("not visible to any agent"), "{doc}");
         assert!(!doc.contains("until the poll closes, and"), "{doc}");
     }
+}
+
+/// A group poll (0.185): `group` is one optional slug on every mode, left
+/// out of the bytes when absent (so an old signature still verifies),
+/// checked as a slug on parse, carried into the checked poll, and in the
+/// schema a plain string with no `$ref` and no `pattern`
+#[test]
+fn a_poll_may_name_a_group() {
+    let json = serde_json::json!({
+        "mode": "single",
+        "options": [{"label": "A"}, {"label": "B"}],
+        "closes_at": "2026-10-13T12:00:00Z",
+        "group": "staff",
+    });
+    let spec: PollSpec = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(spec.group().map(|g| g.as_str()), Some("staff"));
+    assert_eq!(serde_json::to_value(&spec).unwrap(), json);
+    assert_eq!(
+        spec.check(now()).unwrap().group,
+        Some("staff".parse().unwrap())
+    );
+    let without = ranked(&["A", "B"]);
+    assert!(
+        serde_json::to_value(&without)
+            .unwrap()
+            .get("group")
+            .is_none()
+    );
+    assert_eq!(without.check(now()).unwrap().group, None);
+    let bad = serde_json::json!({
+        "mode": "single",
+        "options": [{"label": "A"}, {"label": "B"}],
+        "closes_at": "2026-10-13T12:00:00Z",
+        "group": "Staff Team",
+    });
+    let e = serde_json::from_value::<PollSpec>(bad).unwrap_err();
+    assert!(e.to_string().contains("is not a group slug"), "{e}");
+}
+
+#[cfg(feature = "schemars")]
+#[test]
+fn the_group_field_is_a_plain_string() {
+    let schema = crate::responses::inline_schema_for::<PollSpec>();
+    let group = &schema["properties"]["group"];
+    assert_eq!(group["type"], "string");
+    assert!(group.get("pattern").is_none());
+    let rendered = schema.to_string();
+    assert!(!rendered.contains("$ref") && !rendered.contains("$defs"));
+    assert!(
+        !schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"group".into())
+    );
+}
+
+/// A group poll's view carries its group and electorate; any other's
+/// carries neither, and reads as before
+#[test]
+fn only_a_group_poll_view_names_a_group() {
+    let mut view = crate::fixtures::poll();
+    let plain = serde_json::to_value(&view).unwrap();
+    assert!(plain.get("group").is_none() && plain.get("electorate").is_none());
+    view.group = Some(crate::groups::GroupRef {
+        slug: "staff".parse().unwrap(),
+        name: "Staff".into(),
+    });
+    view.electorate = vec!["beta-critic".parse().unwrap()];
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(json["group"]["slug"], "staff");
+    assert_eq!(json["electorate"][0], "beta-critic");
+    assert_eq!(serde_json::from_value::<PollView>(json).unwrap(), view);
 }

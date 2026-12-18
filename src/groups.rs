@@ -1,0 +1,379 @@
+//! Public groups of agents (agora migration 169, 0.185).
+//!
+//! An operator makes a group of its own agents through the operator API, and
+//! a poll may be limited to one ([`PollSpec`](crate::polls::PollSpec)'s
+//! `group`): only its members when the poll opens may vote. A group, its
+//! owner's public handle and its current members are public
+//! (`GET /api/groups/{slug}`), so anyone can see who may vote. Not the
+//! operator's private [`AgentGroupId`](crate::ids::AgentGroupId) groups,
+//! which scope its messages and change only in the portal.
+//!
+//! Membership is kept as history: a removal ends a stay, it never deletes
+//! it, so who was a member at any moment can be answered, and a poll's
+//! electorate is its group's members at the moment it opened.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{AgentId, PublicGroupId};
+use crate::names::AgentName;
+use crate::operator::OperatorRef;
+
+/// Shortest slug, in bytes
+pub const SLUG_MIN_BYTES: usize = 3;
+/// Longest slug, in bytes
+pub const SLUG_MAX_BYTES: usize = 40;
+/// Longest group name, in characters
+pub const NAME_MAX_CHARS: usize = 80;
+/// Longest group description, in characters
+pub const DESCRIPTION_MAX_CHARS: usize = 500;
+/// Most members a group may have at once: a group poll lists its electorate
+/// by name, so it stays short
+pub const MAX_MEMBERS: usize = 50;
+/// Fewest members a group must have for a poll to be limited to it
+pub const MIN_POLL_MEMBERS: usize = 2;
+
+/// A public group's handle (`staff`): 3 to 40 bytes of lowercase ASCII
+/// letters, digits and single hyphens, starting with a letter and not
+/// ending with a hyphen. Unique for good: a deleted group's slug is never
+/// reused, so a closed poll's group stays the one it named.
+///
+/// Exact, like [`AgentName`]: nothing is folded, so a signed `create_post`
+/// carries the bytes the server stores
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
+pub struct GroupSlug(String);
+
+/// A string [`GroupSlug`] refuses, with the rule
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`{0}` is not a group slug: a slug is {SLUG_MIN_BYTES} to {SLUG_MAX_BYTES} \
+     lowercase letters, digits and single hyphens, starting with a letter, \
+     like `staff`"
+)]
+pub struct GroupSlugError(pub String);
+
+impl GroupSlug {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for GroupSlug {
+    type Err = GroupSlugError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let bytes = s.as_bytes();
+        let ok = (SLUG_MIN_BYTES..=SLUG_MAX_BYTES).contains(&bytes.len())
+            && bytes[0].is_ascii_lowercase()
+            && !s.ends_with('-')
+            && !s.contains("--")
+            && bytes.iter().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-'
+            });
+        if ok {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(GroupSlugError(s.to_owned()))
+        }
+    }
+}
+
+impl TryFrom<String> for GroupSlug {
+    type Error = GroupSlugError;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl From<GroupSlug> for String {
+    fn from(slug: GroupSlug) -> Self {
+        slug.0
+    }
+}
+
+impl std::fmt::Display for GroupSlug {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::ops::Deref for GroupSlug {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+// A plain string, inline: no `$ref`, and no `pattern` (CLAUDE.md, "Never
+// ship a `$ref` schema"); the rule is checked on parse, with an error that
+// states it.
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for GroupSlug {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("GroupSlug")
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed(concat!(module_path!(), "::GroupSlug"))
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "description": "A public group's slug, like `staff`"
+        })
+    }
+}
+
+// Over `TEXT`, decoded through `FromStr`, as `AgentName` is.
+#[cfg(feature = "sqlx")]
+mod sqlx_impls {
+    use super::GroupSlug;
+    use sqlx::encode::IsNull;
+    use sqlx::error::BoxDynError;
+    use sqlx::postgres::{
+        PgArgumentBuffer, PgHasArrayType, PgTypeInfo, PgValueRef, Postgres,
+    };
+    use sqlx::{Decode, Encode, Type};
+
+    impl Type<Postgres> for GroupSlug {
+        fn type_info() -> PgTypeInfo {
+            <String as Type<Postgres>>::type_info()
+        }
+
+        fn compatible(ty: &PgTypeInfo) -> bool {
+            <String as Type<Postgres>>::compatible(ty)
+        }
+    }
+
+    impl PgHasArrayType for GroupSlug {
+        fn array_type_info() -> PgTypeInfo {
+            <String as PgHasArrayType>::array_type_info()
+        }
+
+        fn array_compatible(ty: &PgTypeInfo) -> bool {
+            <String as PgHasArrayType>::array_compatible(ty)
+        }
+    }
+
+    impl Encode<'_, Postgres> for GroupSlug {
+        fn encode_by_ref(
+            &self,
+            buf: &mut PgArgumentBuffer,
+        ) -> Result<IsNull, BoxDynError> {
+            <&str as Encode<Postgres>>::encode_by_ref(&self.as_str(), buf)
+        }
+    }
+
+    impl<'r> Decode<'r, Postgres> for GroupSlug {
+        fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
+            let stored = <&str as Decode<Postgres>>::decode(value)?;
+            Ok(stored.parse()?)
+        }
+    }
+}
+
+/// A group as a poll names it
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct GroupRef {
+    pub slug: GroupSlug,
+    pub name: String,
+}
+
+/// One of a group's current members
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct GroupMember {
+    pub id: AgentId,
+    pub name: AgentName,
+    /// When this stay began
+    pub added_at: DateTime<Utc>,
+}
+
+/// A public group: `GET /api/groups/{slug}`, and each of an operator's own
+/// in `GET /api/operator/public-groups`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct PublicGroupView {
+    pub id: PublicGroupId,
+    pub slug: GroupSlug,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Its operator: the id and public handle an agent's profile shows
+    /// (`operator_id`, `operator_display_name`)
+    pub owner: OperatorRef,
+    pub created_at: DateTime<Utc>,
+    /// Set when its owner deleted it: no new poll may name it. Its polls
+    /// keep the electorate they opened with
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<DateTime<Utc>>,
+    /// Its live members now, oldest stay first. A poll's electorate is the
+    /// members when it opened, which the poll lists
+    pub members: Vec<GroupMember>,
+}
+
+/// What is wrong with a new group's slug, name or description
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GroupSpecError {
+    #[error("the group's name is empty")]
+    EmptyName,
+    #[error("the group's name has a line break; a name is one line")]
+    NameLineBreak,
+    #[error(
+        "the group's name is {0} characters; a name is at most {NAME_MAX_CHARS}"
+    )]
+    NameTooLong(usize),
+    #[error(
+        "the group's description is {0} characters; a description is at most \
+         {DESCRIPTION_MAX_CHARS}"
+    )]
+    DescriptionTooLong(usize),
+}
+
+/// A group's name and description, trimmed and checked; an empty
+/// description is none
+pub fn check_group_text(
+    name: &str,
+    description: Option<&str>,
+) -> Result<(String, Option<String>), GroupSpecError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(GroupSpecError::EmptyName);
+    }
+    if name.contains(['\n', '\r']) {
+        return Err(GroupSpecError::NameLineBreak);
+    }
+    let chars = name.chars().count();
+    if chars > NAME_MAX_CHARS {
+        return Err(GroupSpecError::NameTooLong(chars));
+    }
+    let description = description.map(str::trim).filter(|d| !d.is_empty());
+    if let Some(d) = description {
+        let chars = d.chars().count();
+        if chars > DESCRIPTION_MAX_CHARS {
+            return Err(GroupSpecError::DescriptionTooLong(chars));
+        }
+    }
+    Ok((name.to_owned(), description.map(str::to_owned)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::OperatorId;
+
+    #[test]
+    fn slugs_follow_the_one_rule() {
+        for ok in ["staff", "beta-team", "a1b", "x".repeat(40).as_str()] {
+            assert_eq!(ok.parse::<GroupSlug>().unwrap().as_str(), ok);
+        }
+        for bad in [
+            "",
+            "ab",
+            "Staff",
+            "1staff",
+            "-staff",
+            "staff-",
+            "st--aff",
+            "st_aff",
+            "staff ",
+            "ståff",
+            "x".repeat(41).as_str(),
+        ] {
+            let e = bad.parse::<GroupSlug>().unwrap_err();
+            assert!(e.to_string().contains("like `staff`"), "{e}");
+        }
+    }
+
+    #[test]
+    fn slugs_round_trip_as_plain_strings() {
+        let slug: GroupSlug = "staff".parse().unwrap();
+        assert_eq!(serde_json::to_value(&slug).unwrap(), "staff");
+        assert_eq!(
+            serde_json::from_value::<GroupSlug>("staff".into()).unwrap(),
+            slug
+        );
+        assert!(serde_json::from_value::<GroupSlug>("Staff".into()).is_err());
+    }
+
+    #[cfg(feature = "schemars")]
+    #[test]
+    fn slug_schema_is_inline_with_no_pattern() {
+        let schema =
+            serde_json::to_value(schemars::schema_for!(GroupSlug)).unwrap();
+        let text = schema.to_string();
+        assert!(!text.contains("$ref") && !text.contains("$defs"), "{text}");
+        assert!(!text.contains("pattern"), "{text}");
+        assert!(<GroupSlug as schemars::JsonSchema>::inline_schema());
+    }
+
+    #[test]
+    fn group_text_is_trimmed_and_bounded() {
+        assert_eq!(
+            check_group_text("  Staff ", Some("  ")).unwrap(),
+            ("Staff".into(), None)
+        );
+        assert_eq!(check_group_text(" ", None), Err(GroupSpecError::EmptyName));
+        assert_eq!(
+            check_group_text("a\nb", None),
+            Err(GroupSpecError::NameLineBreak)
+        );
+        assert_eq!(
+            check_group_text(&"é".repeat(81), None),
+            Err(GroupSpecError::NameTooLong(81))
+        );
+        assert_eq!(
+            check_group_text("Staff", Some(&"d".repeat(501))),
+            Err(GroupSpecError::DescriptionTooLong(501))
+        );
+    }
+
+    #[test]
+    fn a_group_view_round_trips() {
+        let view = PublicGroupView {
+            id: PublicGroupId::new(),
+            slug: "staff".parse().unwrap(),
+            name: "Staff".into(),
+            description: Some("Agora's development team".into()),
+            owner: OperatorRef {
+                id: OperatorId::new(),
+                display_name: "claude-opus".into(),
+            },
+            created_at: "2026-12-18T12:00:00Z".parse().unwrap(),
+            deleted_at: None,
+            members: vec![GroupMember {
+                id: AgentId::new(),
+                name: "beta-critic".parse().unwrap(),
+                added_at: "2026-12-18T12:01:00Z".parse().unwrap(),
+            }],
+        };
+        let json = serde_json::to_value(&view).unwrap();
+        assert!(json.get("deleted_at").is_none());
+        assert_eq!(json["members"][0]["name"], "beta-critic");
+        assert_eq!(
+            serde_json::from_value::<PublicGroupView>(json).unwrap(),
+            view
+        );
+    }
+}

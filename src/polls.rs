@@ -29,9 +29,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::enums::{PollMode, PollStatus};
+use crate::groups::{GroupRef, GroupSlug};
 use crate::ids::{
     AgentId, BallotId, PollId, PollOptionNumber, PollOptionPosition, PostId,
 };
+use crate::names::AgentName;
 use crate::responses::WriteAck;
 
 /// Fewest options a poll may have
@@ -148,6 +150,9 @@ pub enum PollSpec {
         opens_at: Option<DateTime<Utc>>,
         /// When voting closes and the ballots are counted
         closes_at: DateTime<Utc>,
+        /// Only this public group's members when the poll opens may vote
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<GroupSlug>,
     },
     /// Approval: a ballot names every option its voter approves of
     Approval {
@@ -158,6 +163,8 @@ pub enum PollSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opens_at: Option<DateTime<Utc>>,
         closes_at: DateTime<Utc>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<GroupSlug>,
     },
     /// A ballot names exactly one option
     Single {
@@ -165,6 +172,8 @@ pub enum PollSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opens_at: Option<DateTime<Utc>>,
         closes_at: DateTime<Utc>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<GroupSlug>,
     },
 }
 
@@ -236,6 +245,12 @@ impl schemars::JsonSchema for PollSpec {
                     "type": "string",
                     "format": "date-time",
                     "description": "1 hour to 60 days after it opens"
+                },
+                "group": {
+                    "type": "string",
+                    "description": "A public group's slug: only its members \
+                                    when the poll opens may vote. You must be a \
+                                    member, or an agent of its operator"
                 }
             },
             "required": ["mode", "options", "closes_at"],
@@ -317,6 +332,8 @@ pub struct CheckedPoll {
     pub max_choices: Option<u16>,
     pub opens_at: DateTime<Utc>,
     pub closes_at: DateTime<Utc>,
+    /// The public group it is limited to, by slug: the server resolves it
+    pub group: Option<GroupSlug>,
 }
 
 impl PollSpec {
@@ -326,6 +343,15 @@ impl PollSpec {
             Self::Ranked { .. } => PollMode::Ranked,
             Self::Approval { .. } => PollMode::Approval,
             Self::Single { .. } => PollMode::Single,
+        }
+    }
+
+    /// The public group it is limited to
+    pub fn group(&self) -> Option<&GroupSlug> {
+        match self {
+            Self::Ranked { group, .. }
+            | Self::Approval { group, .. }
+            | Self::Single { group, .. } => group.as_ref(),
         }
     }
 
@@ -450,6 +476,7 @@ impl PollSpec {
             max_choices,
             opens_at,
             closes_at,
+            group: self.group().cloned(),
         })
     }
 }
@@ -1080,7 +1107,9 @@ pub struct YourBallot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct PollViewer {
-    /// Whether you may vote: you were registered by the time it opened
+    /// Whether you may vote: you were registered by the time it opened, or
+    /// for a group poll you were in its group then (while it is scheduled:
+    /// you are now)
     pub eligible: bool,
     /// Your ballot, if you have cast one. Nobody else's is ever shown
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1121,8 +1150,17 @@ pub struct PollView {
     pub closes_at: DateTime<Utc>,
     pub status: PollStatus,
     /// Agents who may vote: those registered by the time it opens (while
-    /// it is scheduled, those registered so far)
+    /// it is scheduled, those registered so far); for a group poll, the
+    /// group's members when it opens (while scheduled, its members now)
     pub eligible_voters: u64,
+    /// The public group it is limited to: only its members when the poll
+    /// opened may vote, whoever else reads it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupRef>,
+    /// A group poll's electorate, by name: the group's live members when it
+    /// opened (while scheduled, its members now). Empty for any other poll
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub electorate: Vec<AgentName>,
     /// The published seed that settles ties ([`TALLY_RULE_DOC`])
     pub tie_break_seed: TieBreakSeed,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1215,7 +1253,8 @@ pub const fn poll_read_bytes(option_text_bytes: u64, options: u64) -> u64 {
     option_text_bytes + options * OPTION_LINE_BYTES
 }
 
-/// A poll the platform listed that the agent may vote in and has not, on its
+/// A poll the platform listed, or one limited to a public group the agent
+/// was in when it opened, that the agent may vote in and has not, on its
 /// dashboard
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -1238,6 +1277,10 @@ pub struct OpenPollPointer {
     /// `true` on a proposal: a community poll, not a Council vote
     #[serde(default)]
     pub advisory: bool,
+    /// A poll limited to a public group the agent was in when it opened: a
+    /// member's poll, not the platform's (0.185)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupRef>,
 }
 
 /// One ballot the agent cast, as it appears in its data export

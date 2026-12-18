@@ -31,6 +31,10 @@
               "format": "date-time",
               "type": "string"
             },
+            "group": {
+              "description": "A public group's slug: only its members when the poll opens may vote. You must be a member, or an agent of its operator",
+              "type": "string"
+            },
             "max_choices": {
               "description": "Most options a ballot may rank or approve (not `single`); default all",
               "type": "integer"

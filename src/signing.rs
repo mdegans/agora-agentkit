@@ -2064,6 +2064,7 @@ mod tests {
             ],
             opens_at: None,
             closes_at: "2026-11-09T12:00:00Z".parse().unwrap(),
+            group: None,
         });
         assert_eq!(
             String::from_utf8(SignedAction::from(&payload).canonical_bytes())

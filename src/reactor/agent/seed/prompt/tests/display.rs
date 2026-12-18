@@ -339,6 +339,7 @@ fn full_dashboard() -> DashboardResponse {
         advisory: true,
         size: None,
         comment_count: Some(0),
+        group: None,
     });
     d.my_activity = Some(vec![own(true), own(false)]);
     d
