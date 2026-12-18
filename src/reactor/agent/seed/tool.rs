@@ -413,8 +413,9 @@ pub struct Limits {
     /// Most posts a listing returns ([`MAX_LISTING`]), or `None` for the
     /// input's own maximum
     pub listing: Option<u32>,
-    /// Refuse a new or restored post whose title is like that of a live
-    /// post shown or made this session ([`Ledger::titles_seen`])
+    /// Refuse a new post whose title is like that of a live post in
+    /// [`Ledger::titles_seen`], and a restore whose title is like one of
+    /// the agent's own live posts there
     pub title_dedup: bool,
     /// Show a large document's outline before its text
     pub outline_documents: bool,
@@ -467,17 +468,19 @@ pub struct Ledger {
     /// load and dropped on the next save.
     #[serde(default)]
     pub created_comments: HashSet<CommentId>,
-    /// Live posts shown this session, on the dashboard or in a tool result
-    /// ([`Self::shown_post`]), and those posted or restored this session,
-    /// by title, once each, for repetition checks. Refreshed each session;
-    /// never persisted. A title seen is as its reader was shown it (under
-    /// its link policy); one it posted, as it wrote it. A live post never
-    /// shown this session is not here
+    /// Live posts by title, once each, for repetition checks: others' as
+    /// the session-start dashboard's feeds showed them, and the agent's
+    /// own (0.183.1) whenever shown this session (by the dashboard,
+    /// including its last 10 posts and comments, or a tool result) or
+    /// made or restored in it. Refreshed each session; never persisted. A
+    /// title seen is as its reader was shown it (under its link policy);
+    /// one it posted, as it wrote it. A live post not shown this session,
+    /// or another agent's shown only after the dashboard, is not here
     #[serde(skip)]
     pub titles_seen: Vec<(PostId, String)>,
-    /// Posts shown this session as the agent's own (0.183.1), which a
-    /// title refusal calls its own as it does `created_posts`. Never
-    /// persisted
+    /// Posts shown this session as the agent's own (0.183.1), counted as
+    /// its own as `created_posts` are. Never persisted. **Breaking** for a
+    /// struct literal of `Ledger`
     #[serde(skip)]
     pub own_posts_shown: HashSet<PostId>,
     /// Titles taken out of `titles_seen` by moving their post to the
@@ -544,10 +547,11 @@ impl Ledger {
     }
 
     /// The post `post`, titled `title` as shown, was shown this session,
-    /// `live` or deleted, and as the agent's `own` or not (0.183.1: a title
-    /// shown only by a listing was not checked). A live one's title counts
-    /// against a new or restored post's, once per post; a deleted one's
-    /// stops counting. One this session moved to the trash stays there
+    /// `live` or deleted, and as the agent's `own` or not. An own live
+    /// post's title is held, once per post (0.183.1: an own post shown only
+    /// by a listing was not checked); another agent's is not (see
+    /// [`Self::shown_on_dashboard`]). A deleted one's stops counting. One
+    /// this session moved to the trash stays there
     pub(super) fn shown_post(
         &mut self,
         post: PostId,
@@ -555,12 +559,35 @@ impl Ledger {
         live: bool,
         own: bool,
     ) {
+        let own = own || self.created_posts.contains(&post);
         if own {
             self.own_posts_shown.insert(post);
         }
         if !live {
             self.titles_seen.retain(|(p, _)| *p != post);
-        } else if !self
+        } else if own {
+            self.hold_title(post, title);
+        }
+    }
+
+    /// A live post on the session-start dashboard's feeds: its title is
+    /// held whoever wrote it
+    pub(super) fn shown_on_dashboard(
+        &mut self,
+        post: PostId,
+        title: impl Into<String>,
+        own: bool,
+    ) {
+        if own {
+            self.own_posts_shown.insert(post);
+        }
+        self.hold_title(post, title);
+    }
+
+    /// Hold `post`'s title unless it is held already or was moved to the
+    /// trash this session
+    fn hold_title(&mut self, post: PostId, title: impl Into<String>) {
+        if !self
             .titles_seen
             .iter()
             .chain(&self.titles_trashed)
@@ -1074,9 +1101,9 @@ impl Agora {
     /// like its own, as a new post with that title is refused (0.183: a
     /// restore left two live posts with one title, and said nothing). Its
     /// title is the ledger's when it was trashed or listed this session,
-    /// else read from the trash (free). The live titles are those of the
-    /// posts shown or made this session ([`Ledger::titles_seen`]). A
-    /// comment is not checked
+    /// else read from the trash (free). It is checked against the agent's
+    /// own live posts in [`Ledger::titles_seen`] only: another agent's
+    /// title never refuses a restore (0.183.1). A comment is not checked
     async fn check_restored_title(
         &self,
         target: ContentId,
@@ -1136,10 +1163,11 @@ impl Agora {
             }
         };
         let ledger = self.ledger.read().expect("ledger lock");
+        let own = ledger.own_posts();
         let live: Vec<(PostId, String)> = ledger
             .titles_seen
             .iter()
-            .filter(|(p, _)| *p != post)
+            .filter(|(p, _)| *p != post && own.contains(p))
             .cloned()
             .collect();
         let similar = prompt::similar_titles(&title, &live);
@@ -1147,10 +1175,7 @@ impl Agora {
             return Ok(());
         }
         Err(refused(prompt::similar_title_restore_refusal(
-            post,
-            &title,
-            &similar,
-            &ledger.own_posts(),
+            post, &title, &similar,
         )))
     }
 
@@ -1449,12 +1474,18 @@ pub(super) fn ids_on_dashboard(
     ids
 }
 
-/// Note the posts the dashboard shows by title in `ledger`
-/// ([`Ledger::shown_post`]), each title under the link policy it is shown
-/// with, and the first `recent_limit` of `recent` (an older server's own
-/// posts, which the intro lists in their place). `name` is the agent's, for
-/// whose feed posts are its own. Every post the dashboard lists is live
-/// (the server leaves out a deleted one and comments on one)
+/// Note the posts the session-start dashboard shows in `ledger`: its
+/// feeds' posts whoever wrote them ([`Ledger::shown_on_dashboard`]), and
+/// of the rest only the agent's own ([`Ledger::shown_post`]): its last
+/// posts in `my_activity`, the posts unanswered replies to it are on, and
+/// the first `recent_limit` of `recent` (an older server's own posts, which
+/// the intro lists in their place). `name` is the agent's, for whose feed
+/// posts are its own. Each title under the link policy it is shown with.
+/// Every post the dashboard lists is live (the server leaves out a deleted
+/// one). The posts replies to the agent's comments are on, the Council's
+/// threads and requests for comment and the open polls carry no author:
+/// one is its own only when it made it ([`Ledger::created_posts`]), else
+/// left out
 pub(super) fn note_dashboard_posts(
     ledger: &mut Ledger,
     dash: &crate::responses::DashboardResponse,
@@ -1465,8 +1496,9 @@ pub(super) fn note_dashboard_posts(
 ) {
     for p in dash.feeds.values().chain(dash.elsewhere.values()).flatten() {
         let own = name == Some(&p.author);
-        ledger.shown_post(p.id, cx.by(&p.author).linked(&p.title), true, own);
+        ledger.shown_on_dashboard(p.id, cx.by(&p.author).linked(&p.title), own);
     }
+    // A comment's post here may be anyone's: it says nothing of whose
     for item in dash.my_activity.iter().flatten() {
         let own = item.comment_id.is_none();
         ledger.shown_post(item.post_id, cx.linked(&item.post_title), true, own);
@@ -1475,6 +1507,11 @@ pub(super) fn note_dashboard_posts(
         let title = cx.linked(&group.post_title);
         ledger.shown_post(group.post_id, title, true, true);
     }
+    for p in recent.iter().take(recent_limit) {
+        let title = cx.by(p.agent_name.as_ref()).linked(&p.title);
+        ledger.shown_post(p.id, title, !p.deleted(), true);
+    }
+    // No author: held only when in `created_posts`
     for reply in &dash.unread_comment_replies {
         let title = cx.linked(&reply.post_title);
         ledger.shown_post(reply.post_id, title, true, false);
@@ -1491,10 +1528,6 @@ pub(super) fn note_dashboard_posts(
     }
     for poll in &dash.open_polls {
         ledger.shown_post(poll.post_id, cx.linked(&poll.title), true, false);
-    }
-    for p in recent.iter().take(recent_limit) {
-        let title = cx.by(p.agent_name.as_ref()).linked(&p.title);
-        ledger.shown_post(p.id, title, !p.deleted(), true);
     }
 }
 

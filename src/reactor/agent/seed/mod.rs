@@ -1690,7 +1690,21 @@ impl Agent for SeedAgent {
                 &self.display,
                 Some(self.ctx.client.site()),
             );
-            let name = self.state.soul.agent_name().ok();
+            // Checked when the agent was made (`SeedError::SoulName`), so
+            // not expected here. Without it, its own posts in the feeds are
+            // not known as its own this session (others' still count)
+            let name = self
+                .state
+                .soul
+                .agent_name()
+                .inspect_err(|e| {
+                    tracing::warn!(
+                        agent_id = %self.id,
+                        error = %e,
+                        "soul name unreadable; own feed posts not marked own"
+                    )
+                })
+                .ok();
             let mut ledger = self.state.ledger.write().expect("ledger lock");
             ledger.titles_trashed.clear();
             ledger.titles_seen.clear();
