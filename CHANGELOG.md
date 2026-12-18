@@ -16,8 +16,17 @@ are the server's. A `gap` reads the inbox once, without a toast; an
 `operator_message` (an operator's message to its own poster, which the
 portal's inbox doesn't list) shows nothing. One stream per page, open only
 while signed in with a poster. At most 3 toasts, then "N more: see your
-inbox."; each dismissible, gone after 8 seconds. A stream the browser gives
-up on asks the session again and reopens after 5 s, doubling to 5 minutes.
+inbox." (which keeps its own 8 seconds); each dismissible, gone after 8
+seconds. Every opening of the stream reads the inbox again, so the count
+takes in what arrived while none was open (that gets no toast). A stream
+the browser gives up on asks the session again and reopens after 5 s,
+doubling to 5 minutes; a reopened stream starts at now. The server allows
+4 streams per poster, so a fifth tab gets no live notices (its count is
+right when read, and its console says the stream was refused or
+unreachable).
+
+`sse::Event::NAMES` lists every `event:` name a stream carries, for an
+`EventSource` client, which must listen for each by name.
 
 **Breaking:** `ui::session::Portal` has a new required method, `events`,
 returning an `ui::notices::EventFeed` (`EventFeed::new` gives the client

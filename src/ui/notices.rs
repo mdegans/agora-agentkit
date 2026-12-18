@@ -38,9 +38,19 @@
 //! clears the toasts, which name senders. Another operator's or poster's
 //! session closes the last one's stream and opens its own.
 //!
+//! **The count is right after every opening; toasts are only for what
+//! arrives while open.** Each time a stream opens ([`Arrival::Opened`]: the
+//! first time, after the browser's own reconnect, after the page opens a
+//! new one) the inbox is read again, so the unread count and an open inbox
+//! take in whatever arrived while no stream was open. What arrived then
+//! gets no toast.
+//!
 //! **Reconnecting is the browser's.** `EventSource` reconnects by itself
-//! after a dropped connection, with `Last-Event-ID`, so nothing is missed
-//! or repeated across a reconnect. When it gives up (the server refused
+//! after a dropped connection, with `Last-Event-ID`, so the events after
+//! its last one are replayed and none is repeated. A stream the *page*
+//! opens again (below) is a new source with no `Last-Event-ID`: the server
+//! starts it at now, and what arrived during the wait is learned only from
+//! the inbox read at its opening. When it gives up (the server refused
 //! the stream: a 401 or a 403 once the session ended or its check window
 //! closed, a 429 at the stream limits) the client says so
 //! ([`Arrival::Ended`]): the page asks the server about its session at once
@@ -53,7 +63,9 @@
 //! **Toasts** ([`ToastsView`]): at most [`MAX_TOASTS`] at once; past them
 //! the page says how many more arrived ("N more: see your inbox"), never
 //! drops one silently. Each can be dismissed, and goes by itself after
-//! [`TOAST_FOR`]. The region is `role="status"` (`aria-live="polite"`),
+//! [`TOAST_FOR`]; the "N more" line stays [`TOAST_FOR`] after the last
+//! arrival it counts. They are cleared when the session's owner changes or
+//! there is none, never while the page waits to reopen a stream. The region is `role="status"` (`aria-live="polite"`),
 //! always drawn, so a screen reader announces each as it comes. The sender's
 //! name is the server's text, drawn as text, never markup.
 //!
@@ -283,6 +295,12 @@ pub struct Notices {
     more: Signal<u32>,
     next_toast: CopyValue<u64>,
     open: CopyValue<Option<Open>>,
+    /// Whose toasts are shown: the session's operator and poster, apart
+    /// from whether a stream is open for them now
+    owner: CopyValue<Option<Owner>>,
+    /// Bumped by every arrival counted in `more`, so only the last one's
+    /// timer takes the line away
+    more_counted: CopyValue<u64>,
     openings: CopyValue<u64>,
     reopen: CopyValue<Reopen>,
     inbox: InboxStore,
@@ -309,6 +327,8 @@ impl Notices {
             more: Signal::new_in_scope(0, ScopeId::ROOT),
             next_toast: CopyValue::new_in_scope(0, ScopeId::ROOT),
             open: CopyValue::new_in_scope(None, ScopeId::ROOT),
+            owner: CopyValue::new_in_scope(None, ScopeId::ROOT),
+            more_counted: CopyValue::new_in_scope(0, ScopeId::ROOT),
             openings: CopyValue::new_in_scope(0, ScopeId::ROOT),
             reopen: CopyValue::new_in_scope(Reopen::default(), ScopeId::ROOT),
             inbox,
@@ -345,8 +365,16 @@ impl Notices {
         if current.is_some() && current != wanted {
             self.close();
         }
-        if wanted.is_none() || current != wanted {
+        // The toasts are the owner's: kept while its stream is down and
+        // the page waits to open another
+        if wanted.is_none() || *self.owner.peek() != wanted {
             self.clear();
+        }
+        {
+            let mut owner = self.owner;
+            if *owner.peek() != wanted {
+                owner.set(wanted);
+            }
         }
         if let Some(owner) = wanted
             && !self.is_open()
@@ -373,6 +401,8 @@ impl Notices {
         if *self.more.peek() != 0 {
             put(self.more, 0);
         }
+        let mut counted = self.more_counted;
+        *counted.write() += 1;
     }
 
     /// Opens `owner`'s stream, and reads it until it ends or is closed
@@ -404,9 +434,12 @@ impl Notices {
     /// What the source said, for `owner`'s stream
     fn arrived(self, handle: SessionHandle, owner: Owner, arrival: Arrival) {
         match arrival {
+            // Whatever arrived while no stream was open (or before this one
+            // read where it begins) is in the inbox: read it again
             Arrival::Opened => {
                 let mut reopen = self.reopen;
                 reopen.write().failures = 0;
+                self.inbox.notice_arrived(handle);
             }
             Arrival::Event(signed) => match shown_for(&signed.event, owner.1) {
                 Shown::Toast(words) => {
@@ -463,6 +496,18 @@ impl Notices {
         if self.toasts.peek().len() >= MAX_TOASTS {
             let more = *self.more.peek() + 1;
             put(self.more, more);
+            let counted = {
+                let mut counted = self.more_counted;
+                *counted.write() += 1;
+                *counted.peek()
+            };
+            let gone = handle.portal().after(TOAST_FOR);
+            dioxus::core::spawn_forever(async move {
+                gone.await;
+                if *self.more_counted.peek() == counted {
+                    put(self.more, 0);
+                }
+            });
             return;
         }
         let id = {
@@ -480,8 +525,9 @@ impl Notices {
         });
     }
 
-    /// Takes toast `id` away (dismissed, or its time is up); with the last
-    /// one goes the count of those past [`MAX_TOASTS`]
+    /// Takes toast `id` away (dismissed, or its time is up). The count of
+    /// those past [`MAX_TOASTS`] keeps its own time ([`TOAST_FOR`] after
+    /// the last it counts)
     pub fn dismiss(self, id: u64) {
         let mut toasts = self.toasts.peek().clone();
         let before = toasts.len();
@@ -489,11 +535,7 @@ impl Notices {
         if toasts.len() == before {
             return;
         }
-        let empty = toasts.is_empty();
         put(self.toasts, toasts);
-        if empty {
-            put(self.more, 0);
-        }
     }
 }
 

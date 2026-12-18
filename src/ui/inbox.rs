@@ -363,6 +363,12 @@ impl InboxStore {
                         put(self.inbox, Load::Failed(words));
                     }
                     handle.note_write_error(&signed_in, &e);
+                    // A notice came while this failed: one more try for
+                    // it (a session that ended meanwhile reads nothing,
+                    // `reader`), and the stale line stays until it answers
+                    if again {
+                        self.read_inbox(handle);
+                    }
                 }
             }
         });

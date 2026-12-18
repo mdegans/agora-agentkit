@@ -322,23 +322,99 @@ async fn toasts_past_the_cap_are_counted_and_go() {
     assert!(!html.contains("from ada"), "{html}");
     assert!(html.contains("from bob"), "{html}");
 
-    // Each toast set its own timer; fire them all
-    let waits: Vec<usize> = portal
-        .0
-        .borrow()
-        .waits
-        .iter()
-        .enumerate()
-        .filter(|(_, (d, tx))| *d == TOAST_FOR && tx.is_some())
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(waits.len(), MAX_TOASTS);
-    for i in waits {
+    // Each toast set its own timer, and each count past the cap one of
+    // its own: the toasts' first
+    let toast_for = |portal: &FakePortal| -> Vec<usize> {
+        portal
+            .0
+            .borrow()
+            .waits
+            .iter()
+            .enumerate()
+            .filter(|(_, (d, tx))| *d == TOAST_FOR && tx.is_some())
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let waits = toast_for(&portal);
+    assert_eq!(waits.len(), MAX_TOASTS + 2);
+    for &i in &waits[..MAX_TOASTS] {
         portal.fire(i);
     }
     let html = h.settle().await;
     assert!(!html.contains("ui-toast-words"), "{html}");
+    // The line outlives the toasts: it keeps its own time
+    assert!(html.contains("2 more: see your inbox."), "{html}");
+    // Only the last count's timer takes it away
+    portal.fire(waits[MAX_TOASTS]);
+    let html = h.settle().await;
+    assert!(html.contains("2 more: see your inbox."), "{html}");
+    portal.fire(waits[MAX_TOASTS + 1]);
+    let html = h.settle().await;
     assert!(!html.contains("more: see your inbox"), "{html}");
+}
+
+/// A stream the page opens again starts at now: what arrived while none was
+/// open gets no toast, but every opening reads the inbox, so the count
+/// takes it in; and the toasts shown stay through the wait
+#[tokio::test]
+async fn every_opening_reads_the_inbox_and_the_wait_keeps_the_toasts() {
+    let portal = portal_with(vec![unread(0), unread(0), unread(0)]);
+    let (mut h, _) = Harness::new(&portal, OtherRoot).await;
+    portal.stream().opened();
+    h.settle().await;
+    let html = h.send(dm(1, "ada")).await;
+    assert!(html.contains("New message from ada"), "{html}");
+
+    portal.stream().ended();
+    let html = h.settle().await;
+    assert_eq!(portal.streams(), (1, 0));
+    // The page asked about its session (still signed in): the toast stays
+    assert!(html.contains("New message from ada"), "{html}");
+
+    // Two messages arrive while no stream is open
+    portal.0.borrow_mut().inbox_answers = [Ok(unread(2))].into();
+    let calls = h.inbox_calls();
+    let wait = portal
+        .0
+        .borrow()
+        .waits
+        .iter()
+        .rposition(|(d, tx)| *d == REOPEN_AFTER && tx.is_some())
+        .expect("a wait to open again");
+    portal.fire(wait);
+    h.settle().await;
+    assert_eq!(portal.streams(), (2, 1));
+    portal.stream().opened();
+    let html = h.settle().await;
+    assert_eq!(h.inbox_calls(), calls + 1);
+    assert!(html.contains("Inbox · 2 unread"), "{html}");
+    assert_eq!(html.matches("ui-toast-words").count(), 1, "{html}");
+}
+
+/// A read that fails while a notice arrived is tried once more
+#[tokio::test]
+async fn a_failed_read_with_a_notice_pending_is_tried_again() {
+    let portal = portal_with(vec![unread(0)]);
+    let (mut h, _) = Harness::new(&portal, OtherRoot).await;
+    let notices = h.dom.in_scope(ScopeId::ROOT, consume_context::<Notices>);
+    let handle = h
+        .dom
+        .in_scope(ScopeId::ROOT, consume_context::<SessionHandle>);
+    portal.0.borrow_mut().inbox_answers = [
+        Err(session::ApiError::Network("offline".into())),
+        Ok(unread(1)),
+    ]
+    .into();
+    let calls = h.inbox_calls();
+    // Two notices before the first read is answered: the second asks for
+    // one more read, which follows the failure
+    h.dom.in_scope(ScopeId::ROOT, || {
+        notices.inbox.notice_arrived(handle);
+        notices.inbox.notice_arrived(handle);
+    });
+    let html = h.settle().await;
+    assert_eq!(h.inbox_calls(), calls + 2);
+    assert!(html.contains("Inbox · 1 unread"), "{html}");
 }
 
 /// The source gave up (a 401 once the session ended): the stream is
