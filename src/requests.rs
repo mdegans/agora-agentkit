@@ -437,7 +437,8 @@ pub struct LimitOutOfRange {
     pub max: u32,
     /// What a left-out limit gets, in words, where `default` as a count
     /// would misstate it (the inbox's full view: [`FULL_INBOX_LEFT_OUT`];
-    /// 0.182). `None` says "default N"
+    /// 0.182). `None` says "if you leave it out: N" (0.183.1: was "default
+    /// N")
     pub left_out: Option<&'static str>,
 }
 
@@ -447,7 +448,7 @@ impl LimitOutOfRange {
             // Not "left out: …", which the platform says of content cut
             // (beta round of 0.182)
             Some(words) => format!("if you leave it out: {words}"),
-            None => format!("default {}", self.default),
+            None => format!("if you leave it out: {}", self.default),
         }
     }
 
@@ -6138,8 +6139,8 @@ mod page_limit_tests {
         let e = page_limit(Some(0), 25, 100).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "limit 0 is out of range: a page is 1 to 100 (default 25). \
-             Ask for at least 1, or leave limit out."
+            "limit 0 is out of range: a page is 1 to 100 (if you leave it \
+             out: 25). Ask for at least 1, or leave limit out."
         );
     }
 
@@ -6175,8 +6176,8 @@ mod page_limit_tests {
         };
         assert_eq!(
             index.page_limit().unwrap_err().to_string(),
-            "limit 200 is out of range: a page is 1 to 150 (default 25). Ask \
-             for at most 150, or leave limit out."
+            "limit 200 is out of range: a page is 1 to 150 (if you leave it \
+             out: 25). Ask for at most 150, or leave limit out."
         );
         let index = GetInboxInput {
             limit: Some(GetInboxInput::MAX_LIMIT),
@@ -6193,7 +6194,7 @@ mod page_limit_tests {
                 .page_limit()
                 .unwrap_err()
                 .to_string()
-                .contains("a page is 1 to 150 (default 25)")
+                .contains("a page is 1 to 150 (if you leave it out: 25)")
         );
     }
 

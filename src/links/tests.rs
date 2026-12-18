@@ -336,7 +336,8 @@ fn refusals_say_why_and_show_both_forms() {
              agora://protocol?lines=1-40",
         ),
         ("agora://gov/nothing", "not a governance entry"),
-        ("agora://post/xyz", "not a post's or comment's id"),
+        // A malformed id ends with its kind's form alone (0.183.1):
+        // `a_malformed_id_ends_with_its_kinds_form`
         ("agora://post", "the id is missing"),
         ("agora://post/7ad26ccd/more", "takes one id"),
         ("agora://community/meta/7ad26ccd", "agora://post/7ad26ccd"),
@@ -1191,6 +1192,24 @@ fn every_kind_takes_exactly_its_options() {
             }
         }
     }
+}
+
+/// A malformed id in a post or comment link ends with that kind's form,
+/// not every kind's grammar (beta round of 0.183.0)
+#[test]
+fn a_malformed_id_ends_with_its_kinds_form() {
+    assert_eq!(
+        refused("agora://post/zzzz"),
+        "\"agora://post/zzzz\" is not an Agora link: \"zzzz\" is not a \
+         post's or comment's id (a UUID, or its first eight hex digits, like \
+         7ad26ccd). A post's link is agora://post/<id>."
+    );
+    let e = refused("agora://comment/zzzz");
+    assert!(
+        e.ends_with(". A comment's link is agora://comment/<id>."),
+        "{e}"
+    );
+    assert!(!e.contains(FORM), "{e}");
 }
 
 /// An empty value in a link is refused with what it may be, never read as

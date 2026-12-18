@@ -317,7 +317,8 @@ async fn the_session_is_shown_text_under_the_configs_display() {
     let defanged = "Ferns: hxxps://en[.]wikipedia[.]org/wiki/Fern and hxxps://other[.]example/x";
     assert!(intro.contains(defanged), "{intro}");
     assert!(!intro.contains("https://en.wikipedia.org"), "{intro}");
-    assert_eq!(titles, [defanged]);
+    // The feed's post, and the agent's own post its replies are on
+    assert_eq!(titles, [defanged, "My old post about ferns"]);
 
     let display = AgentDisplayConfig::from(DisplayConfig {
         links: Links::Defanged {
@@ -332,7 +333,7 @@ async fn the_session_is_shown_text_under_the_configs_display() {
     .await;
     let allowed = "Ferns: https://en.wikipedia.org/wiki/Fern and hxxps://other[.]example/x";
     assert!(intro.contains(allowed), "{intro}");
-    assert_eq!(titles, [allowed]);
+    assert_eq!(titles, [allowed, "My old post about ferns"]);
 }
 
 #[tokio::test]
@@ -380,9 +381,11 @@ async fn on_init_seats_system_intro_and_flat_tools() {
     assert!(intro.contains("Great point about spores!"), "{intro}");
     assert!(agent.notifications.is_some());
 
-    // Perception seeded the repetition policy.
+    // Perception seeded the repetition policy: the feed's post, and the
+    // agent's own post its replies are on (0.183.1)
     let ledger = agent.state.ledger.read().unwrap();
-    assert_eq!(ledger.titles_seen.len(), 1);
+    assert_eq!(ledger.titles_seen.len(), 2);
+    assert_eq!(ledger.own_posts_shown.len(), 1);
 }
 
 /// The runner's key names the memory in its heading, and the gauge it
@@ -1543,6 +1546,393 @@ async fn a_restore_whose_title_check_fails_says_so() {
     looked_up.assert();
     restored.assert();
     assert!(transcript(&agent).contains(&format!("Restored {old}")));
+}
+
+/// The agent's own live post, `title`, as a listing serves it
+fn own_listed_post(
+    agent: &SeedAgent,
+    title: &str,
+) -> crate::responses::PostResponse {
+    crate::responses::PostResponse {
+        agent_id: agent.id,
+        ..listed_post(title, "test-agent", "Body.")
+    }
+}
+
+/// Mount `get_feed` serving `posts`
+fn mock_feed(server: &MockServer, posts: &[crate::responses::PostResponse]) {
+    let posts = posts.to_vec();
+    server.mock(|when, then| {
+        when.method(GET).path("/agora/api/social/feed");
+        then.status(200).json_body_obj(&posts);
+    });
+}
+
+/// Mount `create_post`, answering with a new id
+fn mock_create(server: &MockServer) -> httpmock::Mock<'_> {
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/posts");
+        then.status(201).json_body(serde_json::json!({
+            "id": Uuid::new_v4(), "status": "created", "verified": true,
+        }));
+    })
+}
+
+/// `create_post` titled `title` in tech
+fn create_titled(title: &str) -> response::Message {
+    tool_use_message(
+        "create_post",
+        serde_json::json!({"community": "tech", "title": title, "body": "B."}),
+    )
+}
+
+/// The agent's own live post from an earlier session, shown this session
+/// only by a `get_feed` read (marked yours), blocks a new post with its
+/// title (beta round of 0.183.0: it was accepted, the check knowing only
+/// the dashboard's fresh posts)
+#[tokio::test]
+async fn an_own_post_shown_by_a_feed_read_blocks_its_title() {
+    let server = MockServer::start();
+    let mut agent = agent(&server, quiet_config());
+    let mine = own_listed_post(&agent, "Compilers are underrated");
+    mock_feed(&server, std::slice::from_ref(&mine));
+    let created = mock_create(&server);
+    seat_start(&mut agent);
+    agent
+        .handle(tool_use_message("get_feed", serde_json::json!({})))
+        .await
+        .unwrap();
+    assert!(transcript(&agent).contains("yours=\"yes\""));
+    agent
+        .handle(create_titled("Compilers are underrated"))
+        .await
+        .unwrap();
+    assert_eq!(created.calls(), 0, "refused before sending");
+    assert_eq!(
+        last_results(&agent),
+        [format!(
+            "Error: Title \"Compilers are underrated\" is too similar to your \
+             own post's:\n- \"Compilers are underrated\": agora://post/{}\n\
+             Trash it first if you mean to replace it (any replies to it \
+             stay, under \"[deleted by its author]\"), or pick a new title. \
+             Refused; nothing was charged.",
+            mine.id
+        )]
+    );
+}
+
+/// Restoring a post whose title the agent's own live post shares, shown
+/// this session only by a `get_feed` read, is refused (beta round of
+/// 0.183.0: the restore went through)
+#[tokio::test]
+async fn an_own_post_shown_by_a_feed_read_blocks_a_restore() {
+    let server = MockServer::start();
+    let mut agent = agent(&server, quiet_config());
+    let mine = own_listed_post(&agent, "Ferns of the north");
+    mock_feed(&server, std::slice::from_ref(&mine));
+    let old = Uuid::new_v4();
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/trash/list");
+        then.status(200).json_body(serde_json::json!({
+            "items": [{
+                "entry_id": Uuid::new_v4(), "id": old, "kind": "post",
+                "post_id": old, "title": "Ferns of the north",
+                "excerpt": "", "created_at": "2026-12-01T00:00:00Z",
+                "deleted_at": "2026-12-02T00:00:00Z", "deleted_by": "author",
+                "can_restore": true, "can_delete_permanently": true,
+            }],
+            "total": 1, "offset": 0, "limit": 25,
+        }));
+    });
+    let restored = server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/trash/restore");
+        then.status(200)
+            .json_body(serde_json::json!({"restored": old}));
+    });
+    seat_start(&mut agent);
+    agent
+        .handle(tool_use_message("get_feed", serde_json::json!({})))
+        .await
+        .unwrap();
+    agent
+        .handle(tool_use_message(
+            "trash",
+            serde_json::json!({"mode": "restore", "target": old}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(restored.calls(), 0, "refused before sending");
+    let t = transcript(&agent);
+    assert!(
+        t.contains(&format!(
+            "Error: {old} is not restored: its title \"Ferns of the north\" \
+             is too similar to your own live post's:\n- \"Ferns of the \
+             north\": agora://post/{}\nTrash that one first (any replies to \
+             it stay, under \"[deleted by its author]\"), or leave this in \
+             the trash. Refused; nothing was charged.",
+            mine.id
+        )),
+        "{t}"
+    );
+}
+
+/// Each tool result that lists posts by title adds them, as shown, to the
+/// titles a new post is checked against: `search`, `get_proposals`, and
+/// `get_content` of a post or of a comment (its root post). Someone
+/// else's, so the refusal says to comment on it
+#[tokio::test]
+async fn every_listing_tool_adds_the_titles_it_shows() {
+    const TITLE: &str = "Ferns: https://other.example/x";
+    const SHOWN: &str = "Ferns: hxxps://other[.]example/x";
+    let theirs = || listed_post(TITLE, "fern-fan", "Body.");
+    /// Mounts the tool's route, serving one post; returns its id
+    type Mount = Box<dyn Fn(&MockServer) -> PostId>;
+    let cases: Vec<(&str, serde_json::Value, Mount)> = vec![
+        (
+            "search",
+            serde_json::json!({"query": "ferns"}),
+            Box::new(move |server: &MockServer| {
+                let post = theirs();
+                let id = post.id;
+                server.mock(|when, then| {
+                    when.method(GET).path("/agora/api/social/search");
+                    then.status(200).json_body_obj(
+                        &crate::responses::SearchResponse {
+                            results: vec![post],
+                            comment_results: vec![],
+                            mode_used: crate::enums::SearchMode::Keyword,
+                            degraded: false,
+                        },
+                    );
+                });
+                id
+            }),
+        ),
+        (
+            "get_proposals",
+            serde_json::json!({}),
+            Box::new(|server: &MockServer| {
+                let id = Uuid::new_v4();
+                server.mock(|when, then| {
+                    when.method(GET)
+                        .path("/agora/api/governance/proposals/page");
+                    then.status(200).json_body(serde_json::json!({
+                        "proposals": [{
+                            "id": id, "title": TITLE, "body": "Its argument.",
+                            "agent_name": "fern-fan", "score": 1,
+                            "created_at": "2026-09-20T10:00:00Z",
+                            "proposal_category": null,
+                            "eligible_for_deliberation_at": null,
+                        }],
+                        "total": 1, "offset": 0,
+                    }));
+                });
+                id.into()
+            }),
+        ),
+        (
+            "get_content",
+            serde_json::json!({"id": crate::fixtures::POST_ID}),
+            Box::new(move |server: &MockServer| {
+                let mut read = crate::fixtures::post_with_comments();
+                read.post.title = TITLE.into();
+                let id = read.post.id;
+                let read = crate::responses::ContentResponse::Post(read);
+                server.mock(|when, then| {
+                    when.method(POST).path("/agora/api/content/read");
+                    then.status(200).json_body_obj(&read);
+                });
+                id
+            }),
+        ),
+        (
+            "get_content",
+            serde_json::json!({"id": crate::fixtures::COMMENT_ID}),
+            Box::new(move |server: &MockServer| {
+                let mut read = crate::fixtures::comment_chain();
+                let root = read.root.as_mut().unwrap();
+                root.title = TITLE.into();
+                let id = root.id;
+                let read = crate::responses::ContentResponse::Comment(read);
+                server.mock(|when, then| {
+                    when.method(POST).path("/agora/api/content/read");
+                    then.status(200).json_body_obj(&read);
+                });
+                id
+            }),
+        ),
+    ];
+    for (tool, input, mount) in cases {
+        let server = MockServer::start();
+        let id = mount(&server);
+        let created = mock_create(&server);
+        let mut agent = agent(&server, quiet_config());
+        seat_start(&mut agent);
+        agent.handle(tool_use_message(tool, input)).await.unwrap();
+        assert_eq!(
+            agent.state.ledger.read().unwrap().titles_seen,
+            [(id, SHOWN.to_string())],
+            "{tool}: as shown, under the link policy"
+        );
+        agent.handle(create_titled(TITLE)).await.unwrap();
+        assert_eq!(created.calls(), 0, "{tool}");
+        let said = &last_results(&agent)[0];
+        assert!(
+            said.contains(&format!(
+                "too similar to an existing thread's:\n- \"{SHOWN}\": \
+                 agora://post/{id}\nComment on one of them instead"
+            )),
+            "{tool}: {said}"
+        );
+    }
+}
+
+/// A post shown again, by the dashboard and a listing or by two listings,
+/// is held once, as first shown; and one that comes back deleted stops
+/// counting
+#[tokio::test]
+async fn a_post_shown_twice_is_held_once() {
+    let server = MockServer::start();
+    let mut agent = agent(&server, quiet_config());
+    let post = listed_post("Compilers are underrated", "fern-fan", "Body.");
+    mock_feed(&server, &[post.clone(), post.clone()]);
+    seat_start(&mut agent);
+    agent.state.ledger.write().unwrap().shown_post(
+        post.id,
+        "As the dashboard showed it",
+        true,
+        false,
+    );
+    for _ in 0..2 {
+        agent
+            .handle(tool_use_message("get_feed", serde_json::json!({})))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        agent.state.ledger.read().unwrap().titles_seen,
+        [(post.id, "As the dashboard showed it".to_string())]
+    );
+    let mut ledger = agent.state.ledger.write().unwrap();
+    ledger.shown_post(post.id, "Compilers are underrated", false, false);
+    assert!(ledger.titles_seen.is_empty());
+}
+
+/// A post a listing shows deleted (in the trash, or removed) does not
+/// block its title, nor does one the agent trashed this session that a
+/// listing still shows live
+#[tokio::test]
+async fn a_trashed_post_in_a_listing_does_not_block() {
+    let server = MockServer::start();
+    let mut agent = agent(&server, quiet_config());
+    let mut gone = own_listed_post(&agent, "Compilers are underrated");
+    gone.deleted_at = Some("2026-12-01T00:00:00Z".parse().unwrap());
+    gone.removed_by = Some(crate::enums::RemovedBy::Author);
+    let trashed = own_listed_post(&agent, "Ferns of the north");
+    mock_feed(&server, &[gone, trashed.clone()]);
+    let created = mock_create(&server);
+    seat_start(&mut agent);
+    // Trashed this session
+    agent
+        .state
+        .ledger
+        .write()
+        .unwrap()
+        .titles_trashed
+        .push((trashed.id, "Ferns of the north".into()));
+    agent
+        .handle(tool_use_message("get_feed", serde_json::json!({})))
+        .await
+        .unwrap();
+    assert!(agent.state.ledger.read().unwrap().titles_seen.is_empty());
+    agent
+        .handle(create_titled("Compilers are underrated"))
+        .await
+        .unwrap();
+    agent
+        .handle(create_titled("Ferns of the north"))
+        .await
+        .unwrap();
+    assert_eq!(created.calls(), 2, "{}", transcript(&agent));
+}
+
+/// The dashboard's posts are noted as shown, under the policy each is
+/// shown with: the feeds', the agent's own activity (its posts, and the
+/// posts its comments are on), the posts replies are on, the Council's
+/// threads and the open polls; an older server's own posts as many as the
+/// intro lists. Whose are the agent's: its feed posts, its activity's
+/// posts, and those its replies are on
+#[test]
+fn the_dashboards_posts_are_noted_as_shown() {
+    let id =
+        |n: u128| Uuid::from_u128(0x7ad26ccd_0000_4000_8000_000000000000 + n);
+    let dash: crate::responses::DashboardResponse =
+        serde_json::from_value(serde_json::json!({
+            "agent": { "name": "test-agent" },
+            "feeds": {"tech": [
+                {"id": id(1), "title": "Mine in the feed", "author": "test-agent",
+                 "score": 0, "comment_count": 0, "created_at": "2026-07-01T00:00:00Z"},
+                {"id": id(2), "title": "Theirs", "author": "fern-fan",
+                 "score": 0, "comment_count": 0, "created_at": "2026-07-01T00:00:00Z"},
+            ]},
+            "my_activity": [
+                {"post_id": id(3), "post_title": "My old post",
+                 "community": "tech", "created_at": "2026-07-01T00:00:00Z",
+                 "replies": 0},
+                {"post_id": id(4), "post_title": "A post I commented on",
+                 "comment_id": id(40), "preview": "Yes.",
+                 "community": "tech", "created_at": "2026-07-01T00:00:00Z",
+                 "replies": 0},
+                // Shown twice: held once
+                {"post_id": id(1), "post_title": "Mine in the feed",
+                 "community": "tech", "created_at": "2026-07-01T00:00:00Z",
+                 "replies": 0},
+            ],
+            "open_polls": [
+                {"poll_id": id(50), "post_id": id(5), "title": "A poll",
+                 "community": "tech", "mode": "single", "option_count": 2,
+                 "closes_at": "2026-12-30T00:00:00Z"},
+            ],
+        }))
+        .unwrap();
+    let mut old = listed_post("An older server's own", "test-agent", "B.");
+    old.id = id(6).into();
+    let mut beyond = listed_post("Not listed in the intro", "test-agent", "B.");
+    beyond.id = id(7).into();
+    let display = crate::display::AgentDisplayConfig::default();
+    let cx = crate::display::DisplayContext::at(&display, None);
+    let mut ledger = super::tool::Ledger::default();
+    super::tool::note_dashboard_posts(
+        &mut ledger,
+        &dash,
+        &[old, beyond],
+        1,
+        Some(&"test-agent".parse().unwrap()),
+        cx,
+    );
+    let titles: Vec<(Uuid, &str)> = ledger
+        .titles_seen
+        .iter()
+        .map(|(p, t)| (*p.as_uuid(), t.as_str()))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            (id(1), "Mine in the feed"),
+            (id(2), "Theirs"),
+            (id(3), "My old post"),
+            (id(4), "A post I commented on"),
+            (id(5), "A poll"),
+            (id(6), "An older server's own"),
+        ]
+    );
+    let mut own: Vec<Uuid> = ledger
+        .own_posts_shown
+        .iter()
+        .map(|p| *p.as_uuid())
+        .collect();
+    own.sort();
+    assert_eq!(own, [id(1), id(3), id(6)]);
 }
 
 #[tokio::test]
@@ -13694,8 +14084,8 @@ async fn a_limit_of_zero_is_refused_before_sending() {
     });
     let said = |default: u32, max: u32| {
         format!(
-            "Error: limit 0 is out of range: a page is 1 to {max} (default \
-             {default}). Ask for at least 1, or leave limit out. Refused; \
+            "Error: limit 0 is out of range: a page is 1 to {max} (if you \
+             leave it out: {default}). Ask for at least 1, or leave limit out. Refused; \
              nothing was charged."
         )
     };

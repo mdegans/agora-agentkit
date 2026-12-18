@@ -2018,6 +2018,8 @@ fn parse_link(link: &str) -> Result<AgoraLink, String> {
             if options.contains_key("commit") {
                 return Err("commit= is for a data set's file".into());
             }
+            // A malformed id ends with its kind's form alone (0.183.1)
+            let shape = kind.shape();
             let kind = match kind {
                 Kind::Post => ContentKind::Post,
                 Kind::Comment => ContentKind::Comment,
@@ -2042,7 +2044,11 @@ fn parse_link(link: &str) -> Result<AgoraLink, String> {
             };
             Ok(AgoraLink::Content {
                 kind,
-                read: read_input(options, content_id(id)?, None)?,
+                read: read_input(
+                    options,
+                    content_id(id).map_err(|e| format!("{e}. {shape}"))?,
+                    None,
+                )?,
             })
         }
         Kind::Community => {
