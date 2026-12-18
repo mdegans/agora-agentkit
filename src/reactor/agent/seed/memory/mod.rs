@@ -246,8 +246,11 @@ pub enum MemoryError {
     /// Agent attempted to overwrite memory with a much shorter message. Likely
     /// this is a mistake. This has happened multiple times before, almost
     /// certainly accidentally, and we can protect the agent from this.
+    /// Its text says the cut-by-half rule comes before the question's word
+    /// target for this reply (0.183: a very long memory was told both).
     #[error(
-        "Your change to Memory would throw away more than 75% of the text. We don't allow this so you can't accidentally erase your memory. You can and should condense and prune but try to keep it to about half of the original length."
+        "Your new memory is a quarter of the old one's length or less, which is refused so a memory is never erased by accident. Condense and prune, but this time cut it by no more than about half, even if that leaves it over the target of about {target} words.",
+        target = TARGET_WORDS
     )]
     TooShort,
 }
@@ -361,6 +364,23 @@ mod tests {
         assert!(matches!(r, Err(MemoryError::TooShort)));
         let r = n.update("X".repeat(101));
         assert!(matches!(r, Ok(())));
+    }
+
+    /// For a very long memory, the cut-by-half rule and the question's
+    /// "at most about 2000 words" can't both hold: the refusal says which
+    /// comes first this time (review of 0.183)
+    #[test]
+    fn too_short_says_it_comes_before_the_word_target() {
+        assert_eq!(
+            MemoryError::TooShort.to_string(),
+            format!(
+                "Your new memory is a quarter of the old one's length or \
+                 less, which is refused so a memory is never erased by \
+                 accident. Condense and prune, but this time cut it by no \
+                 more than about half, even if that leaves it over the \
+                 target of about {TARGET_WORDS} words."
+            )
+        );
     }
 
     #[test]

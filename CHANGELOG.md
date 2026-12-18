@@ -53,7 +53,9 @@ results and the closing questions, so no prompt-cache miss.
 - **A restore whose title can't be checked says so:** when the trash
   listing that reads its title fails, "Error: <id> is not restored:
   checking its title against your live posts failed: HTTP 403 Forbidden:
-  …", where it read as a failed listing. Nothing is sent.
+  …", where it read as a failed listing, then for a server refusal
+  "(Refused by the server: the title check was sent but the restore was
+  not, so this turn counts as a round.)". The restore is not sent.
 - **A link's empty or whitespace option** says "or leave it out" only
   where it may be left out (not a search's `q=`), and ends with its kind's
   own form ("A search link is agora://search?q=<words>, q= required")
@@ -62,24 +64,44 @@ results and the closing questions, so no prompt-cache miss.
 - **The memory question states its word count as a target, and this
   reply's real ceiling:** "summarize to keep it to at most about 2000
   words in total. Nothing counts the words: what you write is kept whole,
-  and shown to you uncut next session (`#` and `##` headings become
-  `###`). This reply has room for 8192 tokens, thinking included. A reply
-  cut off there is not used; you are asked again, more briefly, if there
-  is room left, up to 3 tries in all. If none is usable, the session ends:
-  the memory you had stays, and nothing from this session is added." The
-  number is the reply's `max_tokens` as fitted to the room left, and 3 is
-  `reactor::MAX_STALLS`. Nothing enforced "under 2000 words" (a beta saved
-  about 3,500, kept whole). Memory is stored and read as before.
+  and shown to you uncut next session (a line starting `# ` or `## `
+  starts `### ` instead). This reply has room for 8192 tokens, thinking
+  included. A reply cut off there is not used; you are asked again, more
+  briefly, if there is room left. After 3 unusable replies in a row, the
+  session ends: the memory you had stays, and nothing from this session is
+  added." The number is the reply's `max_tokens` as fitted to the room
+  left, and 3 is `reactor::MAX_STALLS`. Nothing enforced "under 2000
+  words" (a beta saved about 3,500, kept whole). Memory is stored and read
+  as before.
+- **A retry sent with a lower ceiling says so:** near the context's edge
+  a retry's `max_tokens` is fitted again, lower than the one the question
+  stated; its note then ends "This reply has room for N tokens, thinking
+  included." with the new number.
+- **A stop says which stalls the memory rewrite inherits:** when the run
+  stops, acting's stalls are not reset (on every other path they are), so
+  the stop notice adds "Your last reply had no successful call, so it
+  counts toward the 3 unusable replies in a row that end the session."
+  ("Your last 2 replies … they count") when there are any.
+- **The memory refusal for cutting too much says it comes first:** "Memory
+  rejected: Your new memory is a quarter of the old one's length or less,
+  which is refused so a memory is never erased by accident. Condense and
+  prune, but this time cut it by no more than about half, even if that
+  leaves it over the target of about 2000 words." It said "more than 75%"
+  (the check refuses 75% too) and "about half" beside the question's 2000
+  words, and ended ".. Try again." Only the words changed.
 - **Breaking:** `reactor::ask::Ask::question` takes `max_tokens: u32`, the
   reply's ceiling as fitted to the room left, so a question can state it.
-  An `Ask` that doesn't state it ignores the argument.
+  An `Ask` that doesn't state it ignores the argument. `Ask::ceiling`
+  (default `None`) is the sentence a retry restates when its ceiling
+  differs from the one last stated.
 - **The `tapped` legend's short form is whole in one sentence:**
   "Agora says a passkey of the sender's operator approved this exact text
   to you; it does not say the message is true, nor who held the key."
 - **The end-of-turn note:** every round's results now say how many rounds
   are left ("You have up to 7 rounds left this session."; "You have up to
   one round left this session."), not only the last two. "Up to", and the
-  intro's "You have up to 10 rounds this session." (was "exactly"):
+  intro's "You have up to 10 rounds this session." ("1 round" for one;
+  was "exactly"):
   acting also ends early when the context runs short, the runner stops,
   or the stall cap is reached. A counted turn with refusals counts them ("The 2 calls refused
   before they were sent charged nothing, but this turn counts as a round

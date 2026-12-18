@@ -1471,6 +1471,9 @@ async fn a_restore_whose_title_check_fails_says_so() {
         });
         let mut agent = agent(&server, quiet_config());
         seat_start(&mut agent);
+        let Phase::Acting { rounds_left } = agent.phase else {
+            panic!("acting")
+        };
         agent
             .handle(tool_use_message(
                 "trash",
@@ -1479,16 +1482,25 @@ async fn a_restore_whose_title_check_fails_says_so() {
             .await
             .unwrap();
         assert_eq!(restored.calls(), 0, "not sent");
+        // The listing was sent: the turn counts, as its line says
+        assert_eq!(
+            agent.phase,
+            Phase::Acting {
+                rounds_left: rounds_left - 1
+            }
+        );
         let t = transcript(&agent);
         assert!(
             t.contains(&format!(
                 "Error: {old} is not restored: checking its title against \
                  your live posts failed: HTTP {status} {reason}: \
-                 unavailable\n{}",
-                super::tool::SERVER_REFUSED
+                 unavailable\n(Refused by the server: the title check was \
+                 sent but the restore was not, so this turn counts as a \
+                 round.)"
             )),
             "{t}"
         );
+        assert!(!t.contains(super::tool::SERVER_REFUSED), "{t}");
     }
 
     // No title: nothing to check, and the restore goes
@@ -11101,6 +11113,55 @@ async fn a_stop_ends_acting_after_the_turn_and_the_memory_turn_follows() {
         "I posted about compilers and tests."
     );
     assert_append_only(&requests);
+}
+
+/// A stop carries acting's stalls into the memory rewrite (the reactor
+/// resets them only on a turn's progress), and the stop notice says so,
+/// for the question's "in a row" to be true (review of 0.183)
+#[tokio::test]
+async fn a_stop_says_which_stalls_the_memory_rewrite_inherits() {
+    let server = MockServer::start();
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    // No route: the server refuses the post, and the turn stalls
+    let control = agent
+        .handle(post_call("toolu_1", "Nowhere to go"))
+        .await
+        .unwrap();
+    assert_eq!(control, Control::Stalled);
+    assert_eq!(agent.on_stop().await.unwrap(), Control::Continue);
+    let max = crate::reactor::MAX_STALLS;
+    assert!(
+        transcript(&agent).contains(&format!(
+            "{} Your last reply had no successful call, so it counts \
+             toward the {max} unusable replies in a row that end the \
+             session.",
+            super::RUNNER_STOPPING
+        )),
+        "{}",
+        transcript(&agent)
+    );
+    assert_eq!(
+        super::runner_stopping(2),
+        format!(
+            "{} Your last 2 replies had no successful call, so they count \
+             toward the {max} unusable replies in a row that end the \
+             session.",
+            super::RUNNER_STOPPING
+        )
+    );
+
+    // A turn that progressed carries nothing, and the notice says nothing
+    let server = MockServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = session_agent(&server, logging_config(&dir)).await;
+    agent.on_turn().await.unwrap();
+    assert_eq!(
+        agent.handle(post_call("toolu_1", "Fine")).await.unwrap(),
+        Control::Continue
+    );
+    agent.on_stop().await.unwrap();
+    assert!(!transcript(&agent).contains("count toward"));
 }
 
 /// A stop while a server-tool turn is paused abandons the paused turn, as

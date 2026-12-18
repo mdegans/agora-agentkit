@@ -123,6 +123,14 @@ pub trait Ask: Send + Sync + 'static {
     /// (the memory rewrite).
     fn question(&self, max_tokens: u32) -> Content;
 
+    /// For a question that states its reply's ceiling, the sentence that
+    /// states it: a retry sent with a different ceiling from the one last
+    /// stated restates it with this, after the retry note.
+    fn ceiling(&self, max_tokens: u32) -> Option<String> {
+        let _ = max_tokens;
+        None
+    }
+
     /// The answer's `max_tokens`, before it is fitted to the room left.
     fn max_tokens(&self) -> u32;
 
@@ -603,7 +611,8 @@ impl Who {
 /// A queued [`Ask`] and its attempt state
 struct AskTurn<A: Ask> {
     ask: A,
-    /// The `max_tokens` the question was asked with, as fitted
+    /// The `max_tokens` of the last request sent (the question or a retry),
+    /// as fitted: the ceiling last stated, for a question that states it
     fitted: u32,
     attempts: Vec<Attempt>,
     constrained: bool,
@@ -895,7 +904,18 @@ impl<A: Ask> AskTurn<A> {
                 .map(Taken::Done);
         }
         let (_, prompt) = host.parts();
-        seat_user(prompt, self.retry_note(note, kind)).map_err(error)?;
+        let mut retry = self.retry_note(note, kind);
+        // Near the edge the retry's ceiling is lower than the one stated:
+        // the new one is said, so the agent writes to it
+        let sent = prompt.max_tokens.get();
+        if sent != self.fitted
+            && let Some(ceiling) = self.ask.ceiling(sent)
+        {
+            retry.push_str("\n\n");
+            retry.push_str(&ceiling);
+        }
+        self.fitted = sent;
+        seat_user(prompt, retry).map_err(error)?;
         let control = self.retry_control();
         Ok(Taken::Again(self, control))
     }

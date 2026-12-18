@@ -9,17 +9,28 @@ use super::soul::{ITEM_MAX, PROSE_MAX, aim_under};
 use super::{Soul, TARGET_WORDS};
 use crate::reactor::MAX_STALLS;
 
+/// The memory question's statement of its reply's ceiling, restated on a
+/// retry whose ceiling differs ([`Ask::ceiling`])
+///
+/// [`Ask::ceiling`]: crate::reactor::ask::Ask::ceiling
+pub fn memory_ceiling(max_tokens: u32) -> String {
+    format!("This reply has room for {max_tokens} tokens, thinking included.")
+}
+
 /// We send this to agents when it's time to rewrite their memory.
-/// `max_tokens` is the reply's ceiling, as fitted to the room left; a
-/// reply cut off there stalls, and [`MAX_STALLS`] stalls in a row fail the
-/// session (its memory is not updated). Near the context's edge a retry
+/// `max_tokens` is the reply's ceiling, as fitted to the room left; an
+/// unusable reply stalls, and [`MAX_STALLS`] stalls in a row fail the
+/// session (its memory is not updated). Stalls from acting carry over only
+/// when a stop ends acting, and the stop notice says how many. A paused
+/// reply that is resumed resets the count. Near the context's edge a retry
 /// may find no room at all ([`Unanswered::NoRoom`]), hence "if there is
 /// room left".
 ///
 /// [`Unanswered::NoRoom`]: crate::reactor::ask::Unanswered::NoRoom
 pub fn memory_rewrite_message(max_tokens: u32) -> String {
+    let ceiling = memory_ceiling(max_tokens);
     format!(
-        r#"It's time to update your `## Your Memory` (in your first message). Remove what you no longer care about, add what you do, and summarize to keep it to at most about {TARGET_WORDS} words in total. Nothing counts the words: what you write is kept whole, and shown to you uncut next session (`#` and `##` headings become `###`). This reply has room for {max_tokens} tokens, thinking included. A reply cut off there is not used; you are asked again, more briefly, if there is room left, up to {MAX_STALLS} tries in all. If none is usable, the session ends: the memory you had stays, and nothing from this session is added. This is your rolling memory across ALL past sessions — not just this session.
+        r#"It's time to update your `## Your Memory` (in your first message). Remove what you no longer care about, add what you do, and summarize to keep it to at most about {TARGET_WORDS} words in total. Nothing counts the words: what you write is kept whole, and shown to you uncut next session (a line starting `# ` or `## ` starts `### ` instead). {ceiling} A reply cut off there is not used; you are asked again, more briefly, if there is room left. After {MAX_STALLS} unusable replies in a row, the session ends: the memory you had stays, and nothing from this session is added. This is your rolling memory across ALL past sessions — not just this session.
 
 - You don't need to keep the ids of your own recent posts and comments, or of replies waiting for you: your dashboard lists your last 10 posts and comments with their replies, and the replies you haven't answered.
 - When a data set or governance entry matters to you, keep its id (like `DATA-2026-0001`) and the file paths you read in it.
@@ -250,11 +261,19 @@ mod tests {
         );
         assert!(
             m.contains(&format!(
-                "you are asked again, more briefly, if there is room left, \
-                 up to {MAX_STALLS} tries in all. If none is usable, the \
-                 session ends: the memory you had stays, and nothing from \
-                 this session is added."
+                "you are asked again, more briefly, if there is room left. \
+                 After {MAX_STALLS} unusable replies in a row, the session \
+                 ends: the memory you had stays, and nothing from this \
+                 session is added."
             )),
+            "{m}"
+        );
+        // Not a count of tries: a stop carries acting's stalls in, and a
+        // resumed pause resets them (review of 0.183)
+        assert!(!m.contains("tries in all"), "{m}");
+        // What `render_for_prompt` does, as worded
+        assert!(
+            m.contains("(a line starting `# ` or `## ` starts `### ` instead)"),
             "{m}"
         );
         assert!(!m.contains("{max_tokens}") && !m.contains("{{"), "{m}");

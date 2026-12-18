@@ -65,6 +65,10 @@ impl Ask for NoteAsk {
         .into()
     }
 
+    fn ceiling(&self, max_tokens: u32) -> Option<String> {
+        Some(format!("Room for {max_tokens} tokens."))
+    }
+
     fn anonymous(&self) -> bool {
         self.anonymous
     }
@@ -535,6 +539,35 @@ async fn near_the_edge_a_failed_reply_is_left_out() {
         "the note joined the turn"
     );
     assert!(last_text(&host).contains("Invalid JSON"));
+    // The retry's ceiling is lower than the one the question stated: the
+    // note states the one sent (review of 0.183)
+    let sent = host.prompt.max_tokens.get();
+    assert!(sent < 2_000, "{sent}");
+    let note = last_text(&host);
+    assert!(note.contains(&format!("Room for {sent} tokens.")), "{note}");
+    // Not restated when the next retry goes with the same ceiling
+    let gauge = host.gauge.clone().unwrap();
+    let mut garbage = text("nope");
+    garbage.usage.input_tokens = gauge.get();
+    garbage.usage.output_tokens = 0;
+    handle(&mut host, garbage).await.unwrap();
+    assert_eq!(host.prompt.max_tokens.get(), sent);
+    let note = last_text(&host);
+    assert_eq!(note.matches("Invalid JSON").count(), 2, "{note}");
+    assert_eq!(note.matches("Room for").count(), 1, "{note}");
+}
+
+#[tokio::test]
+async fn a_retry_with_the_stated_ceiling_does_not_restate_it() {
+    let mut host = host();
+    asked(&mut host, [NoteAsk::required()]).await;
+    handle(&mut host, text("nope")).await.unwrap();
+    assert!(last_text(&host).contains("Invalid JSON"));
+    assert!(
+        !last_text(&host).contains("Room for"),
+        "{}",
+        last_text(&host)
+    );
 }
 
 #[tokio::test]

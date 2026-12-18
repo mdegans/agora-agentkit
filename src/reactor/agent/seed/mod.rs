@@ -599,6 +599,26 @@ pub(crate) const RUNNER_STOPPING: &str = "Your session ends early: the runner th
      going down for a routine stop. The results above are your last this session. Your memory \
      update comes next.";
 
+/// [`RUNNER_STOPPING`], and the stalls acting carries into the memory
+/// rewrite: on this path alone they are not reset, so the question's "in a
+/// row" counts them (review of 0.183)
+fn runner_stopping(carried: usize) -> String {
+    let max = crate::reactor::MAX_STALLS;
+    match carried {
+        0 => RUNNER_STOPPING.to_string(),
+        1 => format!(
+            "{RUNNER_STOPPING} Your last reply had no successful call, so it \
+             counts toward the {max} unusable replies in a row that \
+             end the session."
+        ),
+        n => format!(
+            "{RUNNER_STOPPING} Your last {n} replies had no successful call, \
+             so they count toward the {max} unusable replies in a row \
+             that end the session."
+        ),
+    }
+}
+
 /// What the agent is told with a round's results about the rounds left:
 /// every round, so it can plan (0.183: no count was shown until the last
 /// two, and some turns are free). "Up to": acting also ends early when the
@@ -1799,7 +1819,7 @@ impl Agent for SeedAgent {
         // A paused server-tool turn waits on an assistant continuation; a
         // user turn can't follow it. Abandoned, as the pause cap does.
         self.drop_abandoned_turn();
-        seat_user(&mut self.state.prompt, RUNNER_STOPPING.to_string())
+        seat_user(&mut self.state.prompt, runner_stopping(self.stalls))
             .map_err(|e| SeedError::Prompt(e.to_string()))?;
         self.begin_reflect().await
     }

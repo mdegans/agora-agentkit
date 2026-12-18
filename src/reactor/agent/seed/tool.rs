@@ -1052,7 +1052,7 @@ impl Agora {
                                  title against your live posts failed: "
                             ),
                             e,
-                            SERVER_REFUSED,
+                            SERVER_REFUSED_CHECK,
                         )
                     })?;
                 self.note_trashed_titles(&page.items);
@@ -1607,6 +1607,12 @@ fn err_after(
 pub(super) const SERVER_REFUSED: &str = "(Refused by the server: nothing \
      was done, but the call was sent, so this turn counts as a round.)";
 
+/// [`SERVER_REFUSED`] for a restore whose title check (the runner's own
+/// trash listing) the server refused: the restore itself was not sent
+pub(super) const SERVER_REFUSED_CHECK: &str = "(Refused by the server: the \
+     title check was sent but the restore was not, so this turn counts as a \
+     round.)";
+
 /// [`SERVER_REFUSED`] after a read that could have spent a full read (a
 /// governance record's, while some are left): a read's budget is spent
 /// only on what it shows
@@ -1619,7 +1625,8 @@ pub(super) const SERVER_REFUSED_READ: &str = "(Refused by the server: \
 pub(super) const NO_FULL_READ_SPENT: &str = "(No full read was spent.)";
 
 /// The cost of a turn's refusals by the server, said once: the first
-/// result carrying [`SERVER_REFUSED`] or [`SERVER_REFUSED_READ`] keeps it,
+/// result carrying [`SERVER_REFUSED`], [`SERVER_REFUSED_CHECK`] or
+/// [`SERVER_REFUSED_READ`] keeps it,
 /// a later one's is dropped, or for a read said as [`NO_FULL_READ_SPENT`]
 /// (beta round of 0.178.0: the line was on every refused call of a turn)
 pub(super) fn cost_once_a_turn<'a>(
@@ -1637,7 +1644,9 @@ pub(super) fn cost_once_a_turn<'a>(
             let Block::Text { text, .. } = block else {
                 continue;
             };
-            for line in [SERVER_REFUSED, SERVER_REFUSED_READ] {
+            for line in
+                [SERVER_REFUSED, SERVER_REFUSED_CHECK, SERVER_REFUSED_READ]
+            {
                 let line_at = text.rfind(&format!("\n{line}"));
                 if let Some(at) = line_at
                     && last.is_none_or(|(lb, la, _)| (b, at) > (lb, la))

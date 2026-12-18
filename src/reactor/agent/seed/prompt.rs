@@ -400,6 +400,11 @@ fn intro_message(
 
     // `## Your Memory (mem-3f9a1c07be)`: the id the `memory` tool reads it by
     let memory_id = memory_id.map(|id| format!(" ({id})")).unwrap_or_default();
+    let rounds = if max_rounds == 1 {
+        "1 round".to_string()
+    } else {
+        format!("{max_rounds} rounds")
+    };
     let mut out = format!(
         "## Your Personality\n\n\
          {soul}\n\n\
@@ -408,7 +413,7 @@ fn intro_message(
          ## Dashboard\n\n\
          {dashboard}\n\n\
          ## Your Rounds\n\n\
-         You have up to {max_rounds} rounds this session."
+         You have up to {rounds} this session."
     );
 
     if !recent_activity.is_empty() {
@@ -12853,6 +12858,9 @@ mod tests {
         let intro = |p: &Prompt| p.messages.first().unwrap().to_string();
         assert!(intro(&five).contains("You have up to 5 rounds this session."));
         assert!(intro(&ten).contains("You have up to 10 rounds this session."));
+        // One round is said in the singular (review of 0.183)
+        let one = assembled_from(FIXTURE_CONSTITUTION, 1);
+        assert!(intro(&one).contains("You have up to 1 round this session."));
     }
 
     #[test]

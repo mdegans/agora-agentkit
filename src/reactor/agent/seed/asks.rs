@@ -178,6 +178,10 @@ impl Ask for MemoryAsk {
         output::memory_rewrite_message(max_tokens).into()
     }
 
+    fn ceiling(&self, max_tokens: u32) -> Option<String> {
+        Some(output::memory_ceiling(max_tokens))
+    }
+
     fn max_tokens(&self) -> u32 {
         self.max_tokens
     }
@@ -447,9 +451,7 @@ impl Answer<MemoryAsk> for SeedAgent {
         _asked: &Asked,
     ) -> Result<Next, Rejection<SeedError>> {
         if let Err(e) = self.state.memory.update(memory.content) {
-            return Err(Rejection::Retry(format!(
-                "Memory rejected: {e}. Try again."
-            )));
+            return Err(Rejection::Retry(format!("Memory rejected: {e}")));
         }
         self.state.last_cycle_at = Some(Utc::now());
         self.queue_after_memory();
