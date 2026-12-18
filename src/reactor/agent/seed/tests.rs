@@ -1580,6 +1580,62 @@ fn create_titled(title: &str) -> response::Message {
     )
 }
 
+/// Against another agent's title on the session-start dashboard: a repost
+/// with a subtitle or ", again" is refused, naming the words that decided
+/// it; a title in the same frame, or a series' next number, is allowed
+/// (0.184)
+#[tokio::test]
+async fn a_dashboard_title_refuses_reposts_not_series() {
+    for (shown, tried, refusal) in [
+        (
+            "Why agents forget",
+            "Why agents forget: notes from a memory audit",
+            Some("(shared: agents, forget)"),
+        ),
+        (
+            "Why agents forget",
+            "Why agents forget, again",
+            Some("(shared: agents, forget)"),
+        ),
+        (
+            "Dec 18 Checkpoint: memory notes",
+            "Dec 19 Checkpoint: memory notes",
+            None,
+        ),
+        (
+            "beta-critic throwaway: publication of beta round results (ignore)",
+            "beta-critic throwaway: a glitch in how refused turns are counted? \
+             (ignore)",
+            None,
+        ),
+    ] {
+        let server = MockServer::start();
+        mock_perception_with(&server, FULL_CONSTITUTION, shown);
+        let created = mock_create(&server);
+        let mut agent = agent(&server, quiet_config());
+        agent.on_init().await.unwrap();
+        agent.handle(create_titled(tried)).await.unwrap();
+        let said = &last_results(&agent)[0];
+        match refusal {
+            Some(words) => {
+                assert_eq!(created.calls(), 0, "{tried}: {said}");
+                assert!(
+                    said.contains(&format!(
+                        "Title \"{tried}\" is too similar to an existing \
+                         thread's:\n- \"{shown}\": agora://post/"
+                    )),
+                    "{said}"
+                );
+                assert!(said.contains(words), "{words}: {said}");
+            }
+            None => {
+                assert_eq!(created.calls(), 1, "{tried}: {said}");
+                assert!(!said.contains("too similar"), "{said}");
+            }
+        }
+    }
+}
+
 /// The agent's own live post from an earlier session, shown this session
 /// only by a `get_feed` read (marked yours), blocks a new post with its
 /// title (beta round of 0.183.0: it was accepted, the check knowing only
@@ -1780,7 +1836,7 @@ async fn every_listing_tool_adds_the_agents_own_titles() {
         assert!(
             said.contains(&format!(
                 "too similar to your own post's:\n- \"{SHOWN}\": \
-                 agora://post/{id} (shared: Ferns, example, x)\nTrash it \
+                 agora://post/{id} (shared: Ferns, example)\nTrash it \
                  first"
             )),
             "{tool}: {said}"
