@@ -100,9 +100,11 @@ error_code!(
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RefusalCode {
-    /// 409: an operator action id already used for a different request
-    /// (the operator API's and the portal's idempotent writes). Nothing was
-    /// written by this request; the first one under the id may have been
+    /// 409: an operator action id already used, and this request can't be
+    /// matched to it: a different request, or a log entry that no longer
+    /// keeps what a retry is matched by (the operator API's and the portal's
+    /// idempotent writes). Nothing was written by this request; the first
+    /// one under the id may have been
     ReusedActionId,
     /// 409: the thread is locked; no new comments
     ThreadLocked,

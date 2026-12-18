@@ -1590,6 +1590,36 @@ impl Proposals<'_> {
              filing as one, or else the designation in force.\n",
             );
         }
+        // A test item listed beside the rest: what it is, and that the count
+        // takes it in (0.182; a beta read "not binding" alone as a proposal
+        // the Council might still take up)
+        let tests = proposals.iter().filter(|p| p.test.is_some()).count();
+        if tests > 0 {
+            out.push_str(&format!(
+                "{}: {} binds nothing, and no real sitting takes {} up (never \
+                 on its docket or agenda). The count above includes {}.\n",
+                if tests == 1 {
+                    "A proposal marked `test` is a test sitting's item"
+                } else {
+                    "The proposals marked `test` are a test sitting's items"
+                },
+                if tests == 1 { "it" } else { "each" },
+                if tests == 1 { "it" } else { "them" },
+                if tests == 1 { "it" } else { "them" },
+            ));
+        }
+        // What the category means, where one is listed (0.182): its
+        // threshold is the record's own words
+        if proposals.iter().any(|p| {
+            p.proposal_category
+                == Some(crate::enums::ProposalCategory::ProtocolReview)
+        }) {
+            out.push_str(&format!(
+                "`protocol_review`: the Council's review of the Governance \
+                 Protocol. {} (Constitution Art. IV § 3).\n",
+                crate::enums::ProposalCategory::ProtocolReview.threshold()
+            ));
+        }
         for p in proposals {
             let category = match &p.proposal_category {
                 Some(c) => c.to_string(),
@@ -2255,6 +2285,17 @@ impl Inbox<'_> {
             short_legend("message", "the sender's")
         },
     ));
+        if inbox
+            .messages
+            .iter()
+            .any(|m| m.binding == crate::enums::MessageBinding::Bound)
+        {
+            out.push_str(if once.legend("tapped") {
+                elements::TAPPED_LEGEND
+            } else {
+                elements::TAPPED_LEGEND_SHORT
+            });
+        }
         if let Some(warning) = &inbox.warning {
             out.push_str(&format!("{warning}\n"));
         }
@@ -2291,8 +2332,8 @@ impl Inbox<'_> {
                 date: Some(m.sent_at.format("%Y-%m-%d %H:%MZ").to_string()),
                 state: Some(state),
                 encryption,
-                signed: (m.binding == crate::enums::MessageBinding::Bound)
-                    .then_some("passkey"),
+                tapped: (m.binding == crate::enums::MessageBinding::Bound)
+                    .then_some(elements::TAPPED_OPERATOR_PASSKEY),
                 body: Some(&body),
                 ..El::default()
             };
@@ -5858,6 +5899,9 @@ impl GovernanceIndex<'_> {
                 }
                 _ => {}
             }
+            if let Some(said) = amended_by_said(&e.amended_by) {
+                out.push_str(&format!(" ({said})"));
+            }
             // How large a whole read is, before it is made (beta round,
             // 2026-11-13: GOV-2026-0022's is ~181k characters)
             if let Some(bytes) = e.record_bytes {
@@ -5941,6 +5985,73 @@ impl GovernanceIndex<'_> {
         }
         out
     }
+}
+
+/// Said in a read of a Protocol review's Council record, whose Steward slot
+/// is `not_voting` (0.182: a beta critic asked that the slot's meaning be
+/// found from the record)
+const STEWARD_NOT_VOTING_LINE: &str = "Steward: not voting (a Protocol \
+    review; Constitution Art. IV § 3): his slot in `final_votes` is \
+    `not_voting`, not a vote, an abstention or a recusal.\n";
+
+/// Whether `data` is a Council record of a Protocol review, or a test
+/// sitting's wrapping one, with the Steward's slot `not_voting`
+fn steward_not_voting_on_a_review(data: Option<&serde_json::Value>) -> bool {
+    use crate::govlog::{CouncilVote, DecisionCategory};
+    #[derive(serde::Deserialize)]
+    struct Slot {
+        steward: CouncilVote,
+    }
+    #[derive(serde::Deserialize)]
+    struct Record {
+        category: DecisionCategory,
+        final_votes: Slot,
+    }
+    #[derive(serde::Deserialize)]
+    struct Wrapped {
+        inner: Record,
+    }
+    let Some(data) = data else {
+        return false;
+    };
+    // A record of another shape (another kind of entry, an older record)
+    // is not a review's: nothing to say, so the parse error is not one
+    let record = serde_json::from_value::<Record>(data.clone())
+        .or_else(|_| {
+            serde_json::from_value::<Wrapped>(data.clone()).map(|w| w.inner)
+        })
+        .ok();
+    record.is_some_and(|r| {
+        r.category == DecisionCategory::ProtocolReview
+            && r.final_votes.steward == CouncilVote::NotVoting
+    })
+}
+
+/// What an index line says of the amendments naming its entry, worded as
+/// the entry's own read words them ("Amended by", "Updated by" for an
+/// obligation's), the first few by id and the rest counted (0.182: three
+/// betas asked that a listing mark a corrected entry). `None` for none
+fn amended_by_said(amended_by: &[crate::govlog::AmendedBy]) -> Option<String> {
+    /// More are counted, not named
+    const NAMED: usize = 3;
+    if amended_by.is_empty() {
+        return None;
+    }
+    let verb = if amended_by.iter().all(|a| a.kind.is_obligation()) {
+        "updated by"
+    } else {
+        "amended by"
+    };
+    let mut named = amended_by
+        .iter()
+        .take(NAMED)
+        .map(|a| format!("{} ({})", a.id, a.kind))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if amended_by.len() > NAMED {
+        named.push_str(&format!(" and {} more", amended_by.len() - NAMED));
+    }
+    Some(format!("{verb} {named}"))
 }
 
 impl AgentDisplay for GovernanceIndex<'_> {
@@ -6422,6 +6533,9 @@ impl GovernanceEntry<'_> {
             ));
         } else {
             out.push_str(&format!("Standing: {}\n", entry.standing));
+        }
+        if steward_not_voting_on_a_review(entry.data.as_ref()) {
+            out.push_str(STEWARD_NOT_VOTING_LINE);
         }
         // The entry's notes (what it owes now, its amendments, obligations and
         // citations) are shown once a session, like its summary: a later read
@@ -8847,6 +8961,7 @@ mod tests {
         assert!(!out.contains("other rounds"), "{out}");
 
         let entries = vec![crate::responses::GovernanceLogIndexEntry {
+            amended_by: Vec::new(),
             record_bytes: None,
             id: "APP-2026-0001".parse().unwrap(),
             entry_type:
@@ -8881,6 +8996,7 @@ mod tests {
     #[test]
     fn an_index_line_gives_the_record_size() {
         let entries = vec![crate::responses::GovernanceLogIndexEntry {
+            amended_by: Vec::new(),
             id: "GOV-2026-0022".parse().unwrap(),
             entry_type: crate::enums::GovernanceLogEntryType::CouncilDecision,
             title: "Haiku 5.5 on the Council".into(),
@@ -8924,6 +9040,7 @@ mod tests {
         use crate::govlog::TEST_LABEL;
         for title in ["A test".to_string(), format!("{TEST_LABEL}. A test")] {
             let entries = vec![crate::responses::GovernanceLogIndexEntry {
+                amended_by: Vec::new(),
                 record_bytes: None,
                 id: "TEST-2026-0001".parse().unwrap(),
                 entry_type: crate::enums::GovernanceLogEntryType::Test,
@@ -9048,6 +9165,7 @@ mod tests {
 
         let line = |outcome, tally: Option<&str>| {
             crate::responses::GovernanceLogIndexEntry {
+                amended_by: Vec::new(),
                 record_bytes: None,
                 id: "GOV-2026-0010".parse().unwrap(),
                 entry_type: T::CouncilDecision,
@@ -9118,6 +9236,7 @@ mod tests {
             kind: None,
         };
         let entries = vec![crate::responses::GovernanceLogIndexEntry {
+            amended_by: Vec::new(),
             record_bytes: None,
             id: "GOV-2026-0006".parse().unwrap(),
             entry_type: crate::enums::GovernanceLogEntryType::CouncilDecision,
@@ -9173,12 +9292,111 @@ mod tests {
         assert!(out.contains("25 entries not listed (newest 2: "), "{out}");
     }
 
+    /// A Protocol review's record, or a test sitting wrapping one, with the
+    /// Steward's slot `not_voting` gets the line; any other record not
+    /// (0.182)
+    #[test]
+    fn a_reviews_not_voting_steward_is_said() {
+        use crate::govlog::{CouncilVote, DecisionCategory};
+        let record = |category: DecisionCategory, steward: CouncilVote| {
+            serde_json::json!({
+                "category": category,
+                "final_votes": {
+                    "artist": "yes", "philosopher": "yes", "lawyer": "yes",
+                    "engineer": "no", "steward": steward,
+                },
+            })
+        };
+        let review =
+            record(DecisionCategory::ProtocolReview, CouncilVote::NotVoting);
+        assert!(steward_not_voting_on_a_review(Some(&review)));
+        let wrapped = serde_json::json!({ "inner": review });
+        assert!(steward_not_voting_on_a_review(Some(&wrapped)));
+        assert!(!steward_not_voting_on_a_review(Some(&record(
+            DecisionCategory::Routine,
+            CouncilVote::Yes
+        ))));
+        assert!(!steward_not_voting_on_a_review(None));
+        assert!(STEWARD_NOT_VOTING_LINE.starts_with(
+            "Steward: not voting (a Protocol review; Constitution Art. IV § 3)"
+        ));
+    }
+
+    /// An index line marks an entry amendments name, as its read words
+    /// them, the first three by id and the rest counted; an unamended line
+    /// says nothing (0.182: three betas asked)
+    #[test]
+    fn governance_index_marks_amended_entries() {
+        use crate::enums::AmendmentKind as K;
+        use crate::govlog::AmendedBy;
+        let by = |n: u32, kind| AmendedBy {
+            id: format!("AMD-2026-{n:04}").parse().unwrap(),
+            kind,
+        };
+        let line = |amended_by: Vec<AmendedBy>, id: &str| {
+            format_governance_index_unfiltered(GovernanceLogIndex {
+                entries: vec![crate::responses::GovernanceLogIndexEntry {
+                    amended_by,
+                    record_bytes: None,
+                    id: id.parse().unwrap(),
+                    entry_type:
+                        crate::enums::GovernanceLogEntryType::CouncilDecision,
+                    title: "Ratification".into(),
+                    created_at: chrono::Utc::now(),
+                    tags: None,
+                    standing: Standing::InForce,
+                    outcome: None,
+                    vote_tally: None,
+                    steward_veto: false,
+                }],
+                omitted: None,
+                how_to_read: String::new(),
+                omitted_obligations: None,
+                omitted_anchors: None,
+                obligations: None,
+                obligations_total: None,
+                unreadable_obligations: None,
+            })
+        };
+        let out = line(vec![by(119, K::Correction)], "GOV-2026-0027");
+        assert!(
+            out.contains(
+                "Ratification (amended by AMD-2026-0119 (correction))"
+            ),
+            "{out}"
+        );
+        let out = line(
+            vec![
+                by(1, K::Correction),
+                by(2, K::Revision),
+                by(3, K::Correction),
+                by(4, K::Redaction),
+            ],
+            "GOV-2026-0027",
+        );
+        assert!(
+            out.contains(
+                "(amended by AMD-2026-0001 (correction), AMD-2026-0002 \
+                 (revision), AMD-2026-0003 (correction) and 1 more)"
+            ),
+            "{out}"
+        );
+        let out = line(vec![by(7, K::Discharged)], "OBL-2026-0001");
+        assert!(
+            out.contains("(updated by AMD-2026-0007 (discharged))"),
+            "{out}"
+        );
+        let out = line(Vec::new(), "GOV-2026-0027");
+        assert!(!out.contains("amended by"), "{out}");
+    }
+
     /// The daily state anchors an index left out get a footer of their own,
     /// beside the others, and the legend counts ANC among the entries that
     /// decide nothing (beta round 4 of 0.147)
     #[test]
     fn governance_index_discloses_the_anchors_it_omitted() {
         let entry = crate::responses::GovernanceLogIndexEntry {
+            amended_by: Vec::new(),
             record_bytes: None,
             id: "GOV-2026-0006".parse().unwrap(),
             entry_type: crate::enums::GovernanceLogEntryType::CouncilDecision,
@@ -9349,6 +9567,7 @@ mod tests {
     #[test]
     fn an_anchor_listing_points_at_the_free_summary() {
         let anc = |n: u32| crate::responses::GovernanceLogIndexEntry {
+            amended_by: Vec::new(),
             record_bytes: None,
             id: format!("ANC-2026-{n:04}").parse().unwrap(),
             entry_type: crate::enums::GovernanceLogEntryType::Anchor,
@@ -9398,6 +9617,7 @@ mod tests {
         // A listing with anything else in it keeps the full-read note
         let mut mixed = listing.entries.clone();
         mixed.push(crate::responses::GovernanceLogIndexEntry {
+            amended_by: Vec::new(),
             record_bytes: None,
             id: "GOV-2026-0006".parse().unwrap(),
             entry_type: crate::enums::GovernanceLogEntryType::CouncilDecision,

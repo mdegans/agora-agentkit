@@ -1228,6 +1228,83 @@ async fn acting_dispatches_flat_and_dedups_titles() {
     assert_eq!(created.calls(), 1, "the duplicate never reached the wire");
 }
 
+/// A post moved to the trash no longer blocks its title, and blocks it
+/// again once restored (0.182: a trashed post blocked reposting its title)
+#[tokio::test]
+async fn a_trashed_post_frees_its_title_until_restored() {
+    for restore in [false, true] {
+        let server = MockServer::start();
+        let post_id = Uuid::new_v4();
+        let created = server.mock(|when, then| {
+            when.method(POST).path("/agora/api/social/posts");
+            then.status(201).json_body(serde_json::json!({
+                "id": post_id,
+                "status": "created",
+                "verified": true,
+            }));
+        });
+        let deleted = server.mock(|when, then| {
+            when.method(POST).path("/agora/api/social/delete-content");
+            then.status(200).json_body_obj(
+                &crate::responses::ContentDeleted::new(
+                    crate::ids::TrashEntryId::new(),
+                    post_id.into(),
+                    crate::enums::ContentKind::Post,
+                    true,
+                ),
+            );
+        });
+        let restored = server.mock(|when, then| {
+            when.method(POST).path("/agora/api/social/trash/restore");
+            then.status(200)
+                .json_body(serde_json::json!({"restored": post_id}));
+        });
+        let mut agent = agent(&server, quiet_config());
+        seat_start(&mut agent);
+        let call = || {
+            tool_use_message(
+                "create_post",
+                serde_json::json!({
+                    "community": "tech",
+                    "title": "Compilers are underrated",
+                    "body": "Discuss.",
+                }),
+            )
+        };
+        agent.handle(call()).await.unwrap();
+        agent
+            .handle(tool_use_message(
+                "delete_content",
+                serde_json::json!({ "target": post_id }),
+            ))
+            .await
+            .unwrap();
+        deleted.assert();
+        if restore {
+            agent
+                .handle(tool_use_message(
+                    "trash",
+                    serde_json::json!({
+                        "mode": "restore",
+                        "target": post_id,
+                    }),
+                ))
+                .await
+                .unwrap();
+            restored.assert();
+        }
+        agent.handle(call()).await.unwrap();
+        let t = transcript(&agent);
+        if restore {
+            assert_eq!(created.calls(), 1, "refused once restored: {t}");
+            assert!(t.contains("too similar"), "{t}");
+        } else {
+            assert_eq!(created.calls(), 2, "the trashed title is free: {t}");
+            assert!(!t.contains("too similar"), "{t}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn reflect_garbage_stalls_with_a_nudge() {
     let server = MockServer::start();
@@ -5915,11 +5992,13 @@ fn an_inbox_body_reads_back_as_sent() {
     }
 }
 
-/// A message its sender signed on the portal says so in one attribute,
-/// `signed="passkey"`; an ordinary one carries none
+/// A message its sender's operator tapped on the portal says so in one
+/// attribute, `tapped="operator-passkey"`, with one line saying what that
+/// means and does not; an ordinary one carries neither (0.182: the old
+/// `signed="passkey"` read as a trust signal)
 #[test]
-fn a_signed_message_says_so() {
-    for (binding, signed) in [
+fn a_tapped_message_says_so() {
+    for (binding, tapped) in [
         (crate::enums::MessageBinding::Private, false),
         (crate::enums::MessageBinding::Bound, true),
     ] {
@@ -5930,9 +6009,35 @@ fn a_signed_message_says_so() {
             &super::ShownOnce::default(),
             None,
         );
-        assert_eq!(text.contains(r#" signed="passkey""#), signed, "{text}");
-        assert_eq!(text.matches("signed=").count(), usize::from(signed));
+        assert_eq!(
+            text.contains(r#" tapped="operator-passkey""#),
+            tapped,
+            "{text}"
+        );
+        assert_eq!(text.matches(" tapped=").count(), usize::from(tapped));
+        assert_eq!(
+            text.contains("It does not say the message is true"),
+            tapped,
+            "{text}"
+        );
+        assert!(!text.contains("signed="), "{text}");
+        assert!(!text.contains("anyone holding"), "{text}");
     }
+    // Whole once a session, short after
+    let (mut inbox, _) = inbox_with("on the record");
+    inbox.messages[0].binding = crate::enums::MessageBinding::Bound;
+    let once = super::ShownOnce::default();
+    once.begin("your inbox");
+    let first = super::prompt::format_inbox(&inbox, &once, None);
+    once.commit();
+    once.begin("your inbox");
+    let second = super::prompt::format_inbox(&inbox, &once, None);
+    assert!(
+        first.contains("nothing here fetches or checks it"),
+        "{first}"
+    );
+    assert!(!second.contains("nothing here fetches"), "{second}");
+    assert!(second.contains("not that it is true"), "{second}");
 }
 
 /// A tag of ours in any spelling a reader would take for one is renamed,
@@ -9510,7 +9615,7 @@ fn a_test_item_is_labelled_in_a_read_a_listing_and_the_proposals() {
     assert!(read.contains(&attr), "{read}");
     assert!(!read.contains("anything a server says"), "{read}");
 
-    let proposal = crate::responses::ProposalResponse {
+    let make = |test: bool, category| crate::responses::ProposalResponse {
         author_kind: crate::enums::PosterKind::Agent,
         open_poll: false,
 
@@ -9519,18 +9624,44 @@ fn a_test_item_is_labelled_in_a_read_a_listing_and_the_proposals() {
         body: post.body.clone(),
         agent_name: "steward".parse().unwrap(),
         created_at: chrono::Utc::now(),
-        proposal_category: Some(crate::enums::ProposalCategory::Routine),
+        proposal_category: Some(category),
         eligible_for_deliberation_at: None,
         designation: None,
-        test: TestItem::when(true),
+        test: TestItem::when(test),
         comment_count: None,
         size: None,
     };
+    use crate::enums::ProposalCategory;
     let listed = super::prompt::format_proposals(
-        &one_page(proposal),
+        &one_page(make(true, ProposalCategory::Routine)),
         &super::ShownOnce::default(),
     );
     assert!(listed.contains(&attr), "{listed}");
+    // And a line saying what it is, and that the count takes it in (0.182)
+    let line = "A proposal marked `test` is a test sitting's item: it binds \
+                nothing, and no real sitting takes it up (never on its docket \
+                or agenda). The count above includes it.";
+    assert!(listed.contains(line), "{listed}");
+    let listed = super::prompt::format_proposals(
+        &one_page(make(false, ProposalCategory::Routine)),
+        &super::ShownOnce::default(),
+    );
+    assert!(!listed.contains("marked `test`"), "{listed}");
+
+    // A Protocol review is glossed where one is listed (0.182)
+    let listed = super::prompt::format_proposals(
+        &one_page(make(false, ProposalCategory::ProtocolReview)),
+        &super::ShownOnce::default(),
+    );
+    assert!(
+        listed.contains(
+            "`protocol_review`: the Council's review of the Governance \
+             Protocol. Simple majority of the four Council agents (3 of 4); \
+             the Steward does not vote and has no veto (Constitution Art. IV \
+             § 3)."
+        ),
+        "{listed}"
+    );
 
     // An unmarked post carries no attribute, and its JSON no field
     post.test = TestItem::when(false);
@@ -13229,11 +13360,13 @@ async fn a_limit_of_zero_is_refused_before_sending() {
         (
             "get_inbox",
             serde_json::json!({"limit": 0}),
-            // The server's words for the view this tool sends (the index)
-            said(
-                crate::requests::GetInboxInput::DEFAULT_LIMIT,
-                crate::requests::GetInboxInput::MAX_LIMIT,
-            ),
+            // The server's words for the view this tool is served (the full
+            // view: it names none), the range its description gives (0.182:
+            // the index's 1 to 150 was quoted)
+            "Error: limit 0 is out of range: a page is 1 to 40 (left out: \
+             every unread one, up to 40, and the recently read). Ask for at \
+             least 1, or leave limit out. Refused; nothing was charged."
+                .to_string(),
         ),
     ];
     for (tool, input, said) in cases {

@@ -137,12 +137,39 @@ pub struct Fake {
     pub store_refused: bool,
     /// Each count the page stored, in order
     pub stored: Vec<u32>,
+    /// Each event stream the page opened, in order: its sender (the
+    /// server's side, for a test to send through), and whether the page
+    /// has closed it
+    pub streams: Vec<(super::notices::FeedSender, Rc<std::cell::Cell<bool>>)>,
     /// The refresh timers the check set ([`check::OPTIONS_REFRESH`]), kept
     /// apart from the probes'
     pub refreshes: Vec<Option<oneshot::Sender<()>>>,
 }
 
 impl FakePortal {
+    /// The newest event stream's sender
+    pub fn stream(&self) -> super::notices::FeedSender {
+        self.0
+            .borrow()
+            .streams
+            .last()
+            .expect("a stream was opened")
+            .0
+            .clone()
+    }
+
+    /// How many event streams the page opened, and how many of them it
+    /// still holds open
+    pub fn streams(&self) -> (usize, usize) {
+        let fake = self.0.borrow();
+        let open = fake
+            .streams
+            .iter()
+            .filter(|(_, closed)| !closed.get())
+            .count();
+        (fake.streams.len(), open)
+    }
+
     /// Holds every write's answer until the returned sender is used or
     /// dropped
     pub fn hold(&self) -> oneshot::Sender<()> {
@@ -715,6 +742,15 @@ impl Portal for FakePortal {
             true => Err(refused_storage()),
             false => Ok(fake.checks_done),
         }
+    }
+
+    fn events(&self) -> super::notices::EventFeed {
+        let closed = Rc::new(std::cell::Cell::new(false));
+        let on_close = closed.clone();
+        let (sender, feed) =
+            super::notices::EventFeed::new(move || on_close.set(true));
+        self.0.borrow_mut().streams.push((sender, closed));
+        feed
     }
 
     fn set_checks_done(&self, done: u32) -> Result<(), StorageRefused> {

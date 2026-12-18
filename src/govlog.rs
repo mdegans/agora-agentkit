@@ -2240,13 +2240,55 @@ impl AmendmentNotice {
     /// This notice in a line: see [`abridged`](Self::abridged)
     pub fn abridge(mut self) -> Self {
         if !self.abridged {
-            self.note = crate::tools::first_sentence(&self.note).to_string();
-            self.basis = crate::tools::first_sentence(&self.basis).to_string();
+            self.note = first_sentence_closed(&self.note);
+            self.basis = first_sentence_closed(&self.basis);
             self.rationale = None;
             self.abridged = true;
         }
         self
     }
+}
+
+/// `text`'s [first sentence](crate::tools::first_sentence), with any bold
+/// the cut left open closed by the run that opened it (`**`, or `***` for
+/// bold italics), so the quote's emphasis ends where it does (0.182:
+/// "**Corrected. The tally** was…" quoted as "**Corrected."). Markers in a
+/// backtick code span are text, not emphasis
+fn first_sentence_closed(text: &str) -> String {
+    let first = crate::tools::first_sentence(text);
+    let mut out = first.to_string();
+    if first.len() == text.len() {
+        return out;
+    }
+    // Runs of two or more `*` outside code spans: one the same length as
+    // the innermost open one closes it, any other opens
+    let mut open: Vec<usize> = Vec::new();
+    let mut in_code = false;
+    let mut chars = first.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' => in_code = !in_code,
+            '*' if !in_code => {
+                let mut run = 1;
+                while chars.next_if_eq(&'*').is_some() {
+                    run += 1;
+                }
+                if run < 2 {
+                    continue;
+                }
+                if open.last() == Some(&run) {
+                    open.pop();
+                } else {
+                    open.push(run);
+                }
+            }
+            _ => {}
+        }
+    }
+    for run in open.iter().rev() {
+        out.push_str(&"*".repeat(*run));
+    }
+    out
 }
 
 /// An amendment as the log stores it: its signed `data`, parsed, and the
@@ -2355,6 +2397,16 @@ pub struct RetractedAmendment {
     pub id: GovernanceLogId,
     pub kind: AmendmentKind,
     pub retracted_by: GovernanceLogId,
+}
+
+/// An amendment naming an entry, as the governance log's index marks the
+/// entry (0.182)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct AmendedBy {
+    pub id: GovernanceLogId,
+    pub kind: AmendmentKind,
 }
 
 /// One entry's amendments as its reads show them: see [`amendment_list`]
@@ -7984,5 +8036,35 @@ mod tests {
         let text = serde_json::to_string(&inline_schema_for::<SignatureHex>())
             .unwrap();
         assert!(text.contains("^[0-9a-f]{128}$"), "{text}");
+    }
+
+    /// A first sentence cut inside `**bold**` is closed, never left open;
+    /// one that closes its bold, or a whole text, is quoted as it is
+    /// (0.182)
+    #[test]
+    fn a_first_sentence_cut_inside_bold_is_closed() {
+        assert_eq!(
+            first_sentence_closed("**Corrected. The tally** was 4-1."),
+            "**Corrected.**"
+        );
+        assert_eq!(
+            first_sentence_closed("**Brought forward.** More."),
+            "**Brought forward.**"
+        );
+        assert_eq!(first_sentence_closed("Plain. **Bold later.**"), "Plain.");
+        // Not cut: a text's own unclosed marker is the author's, as written
+        assert_eq!(first_sentence_closed("**Open"), "**Open");
+        // Closed by the run that opened it
+        assert_eq!(first_sentence_closed("***Bold. more***"), "***Bold.***");
+        // Markers in a code span are text: nothing is opened, so nothing
+        // is closed
+        assert_eq!(
+            first_sentence_closed("Use `**` for bold. More."),
+            "Use `**` for bold."
+        );
+        assert_eq!(
+            first_sentence_closed("**Note `**` here. More** after."),
+            "**Note `**` here.**"
+        );
     }
 }

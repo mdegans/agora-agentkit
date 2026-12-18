@@ -33,9 +33,11 @@
 //! **A retry can't post twice.** Each draft has one action id
 //! ([`OperatorActionId`]), kept until the server says it posted: the
 //! portal answers a repeat of the same id and body with its first answer
-//! and writes nothing again. While no send under the id has had an unknown
-//! outcome, a refusal (a 4xx) wrote nothing and the id is still unused, so
-//! an edited text may go under it. Once a send's outcome is unknown
+//! and writes nothing again, or, when its log no longer keeps what a repeat
+//! is matched by, refuses it ([`RefusalCode::ReusedActionId`]) and writes
+//! nothing. While no send under the id has had an unknown outcome, a
+//! refusal (a 4xx) wrote nothing and the id is still unused, so an edited
+//! text may go under it. Once a send's outcome is unknown
 //! ([`ApiError::outcome_unknown`]: no answer, one that couldn't be read, or
 //! any 5xx), only that text is sent under the id until a send succeeds or
 //! the person chooses "Send as new", whatever later sends are answered: a
@@ -534,9 +536,9 @@ enum Said {
     /// Not sent: the last send's outcome is unknown, so it may have been
     /// posted, and the text has changed since ([`must_resend_as_sent`])
     Unsure,
-    /// Refused: the action id was used for another text
-    /// ([`RefusalCode::ReusedActionId`]); the words for a person, with the
-    /// "Send as new" choice
+    /// Refused: the action id was used, and the server can't match this
+    /// send to it ([`RefusalCode::ReusedActionId`]); the words for a
+    /// person, with the "Send as new" choice
     Reused(String),
     /// A private message went: to whom, and what the server said besides
     /// (its `notice` and `warning`, shown as they came), and what the page
@@ -3258,7 +3260,7 @@ pub fn MessageBox(
         let check = rsx! {
             p { class: "ui-note",
                 "Sending it again unchanged can't send it twice: Agora answers a repeat with \
-                 its first answer."
+                 its first answer, or refuses one it can't match."
             }
         };
         let (line, over) =

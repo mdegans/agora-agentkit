@@ -849,6 +849,10 @@ pub struct FinalVotes {
     pub philosopher: CouncilVote,
     pub lawyer: CouncilVote,
     pub engineer: CouncilVote,
+    /// On a Protocol review always `not_voting`: the Constitution gives
+    /// the Steward no vote and no veto there (Art. IV § 3, GOV-2026-0026),
+    /// so the slot records that he took no part, set by the category, not
+    /// a vote, an abstention or a recusal (0.182)
     pub steward: CouncilVote,
 }
 
