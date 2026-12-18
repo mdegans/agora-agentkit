@@ -474,7 +474,9 @@ pub struct Ledger {
     pub titles_seen: Vec<(PostId, String)>,
     /// Titles taken out of `titles_seen` by moving their post to the
     /// trash this session, put back if it is restored (0.182: a trashed
-    /// post blocked reposting its title). Never persisted
+    /// post blocked reposting its title), and those of trashed posts read
+    /// from the trash this session (0.183: a restore is checked against the
+    /// live titles). Never persisted
     #[serde(skip)]
     pub titles_trashed: Vec<(PostId, String)>,
     /// The post each comment shown this session is on (0.95), so a reply
@@ -566,6 +568,11 @@ impl ShownIds {
             .write()
             .expect("shown ids lock")
             .extend(ids.into_iter().map(Into::into));
+    }
+
+    /// Whether `id` was shown
+    pub fn contains(&self, id: ContentId) -> bool {
+        self.0.read().expect("shown ids lock").contains(&id)
     }
 
     /// The shown ids starting with `prefix`
@@ -973,6 +980,7 @@ impl Agora {
         match page.items.as_slice() {
             [item] => {
                 self.trash_listed.insert(item.id);
+                self.note_trashed_titles(std::slice::from_ref(item));
                 Ok(item.id)
             }
             _ => Err(err(format!(
@@ -980,6 +988,106 @@ impl Agora {
                  first to list it, or pass the full id."
             ))),
         }
+    }
+
+    /// Note the titles of the posts among trash `items`, as trashed
+    /// ([`Ledger::titles_trashed`]), so a restore can be checked against
+    /// the live ones and puts its title back among them
+    fn note_trashed_titles(&self, items: &[crate::responses::TrashEntry]) {
+        let mut ledger = self.ledger.write().expect("ledger lock");
+        for item in items {
+            if item.kind == crate::enums::ContentKind::Post
+                && let Some(title) = &item.title
+                && !ledger
+                    .titles_trashed
+                    .iter()
+                    .any(|(p, _)| *p == item.post_id)
+            {
+                ledger.titles_trashed.push((item.post_id, title.clone()));
+            }
+        }
+    }
+
+    /// Refuse restoring the post `target` while a live post's title is too
+    /// like its own, as a new post with that title is refused (0.183: a
+    /// restore left two live posts with one title, and said nothing). Its
+    /// title is the ledger's when it was trashed or listed this session,
+    /// else read from the trash (free). A comment is not checked
+    async fn check_restored_title(
+        &self,
+        target: ContentId,
+    ) -> Result<(), Content> {
+        let post = PostId::from(*target.as_uuid());
+        let known = {
+            let ledger = self.ledger.read().expect("ledger lock");
+            if ledger
+                .created_comments
+                .contains(&CommentId::from(*target.as_uuid()))
+            {
+                return Ok(());
+            }
+            ledger
+                .titles_trashed
+                .iter()
+                .find(|(p, _)| *p == post)
+                .map(|(_, t)| t.clone())
+        };
+        let title = match known {
+            Some(title) => title,
+            // Listed this session and no post's title noted: a comment
+            None if self.trash_listed.contains(target) => return Ok(()),
+            None => {
+                let list = TrashListInput {
+                    target: Some(ContentTarget::Id(target)),
+                    ..Default::default()
+                };
+                let page = self
+                    .client
+                    .trash_list(self.agent_id, &list, self.agent_key("trash")?)
+                    .await
+                    .map_err(|e| {
+                        err_after(
+                            format_args!(
+                                "{target} is not restored: checking its \
+                                 title against your live posts failed: "
+                            ),
+                            e,
+                            SERVER_REFUSED_CHECK,
+                        )
+                    })?;
+                self.note_trashed_titles(&page.items);
+                match page.items.iter().find(|i| i.id == target) {
+                    Some(item)
+                        if item.kind == crate::enums::ContentKind::Post =>
+                    {
+                        match &item.title {
+                            Some(title) => title.clone(),
+                            None => return Ok(()),
+                        }
+                    }
+                    // A comment, or nothing by that id: the server says
+                    // which on the restore
+                    _ => return Ok(()),
+                }
+            }
+        };
+        let ledger = self.ledger.read().expect("ledger lock");
+        let live: Vec<(PostId, String)> = ledger
+            .titles_seen
+            .iter()
+            .filter(|(p, _)| *p != post)
+            .cloned()
+            .collect();
+        let similar = prompt::similar_titles(&title, &live);
+        if similar.is_empty() {
+            return Ok(());
+        }
+        Err(refused(prompt::similar_title_restore_refusal(
+            post,
+            &title,
+            &similar,
+            &ledger.created_posts,
+        )))
     }
 
     /// Refuse when this session's trash writes are spent. Only a write
@@ -1292,19 +1400,19 @@ fn spaced(note: String) -> String {
 }
 
 /// `limit`, or the server's `default`, as the server pages it
-/// ([`crate::requests::page_limit`]), then down to the runner's `max` when
-/// there is one ([`Limits::listing`]). A limit of 0 is refused here, before
-/// sending, in the server's words and free (it was raised to 1 without a
-/// word: review of 0.179.0)
+/// ([`crate::requests::page_limit`]), within the runner's `max` when there
+/// is one ([`Limits::listing`]; the tool's schema states it). A limit of 0
+/// is refused here, before sending, in the server's words and free (it was
+/// raised to 1 without a word: review of 0.179.0), quoting the range the
+/// tool states (0.183: `get_feed` quoted the server's 1 to 100)
 fn listing_limit(
     limit: Option<u32>,
     default: u32,
     server_max: u32,
     max: Option<u32>,
 ) -> Result<u32, Content> {
-    let limit = crate::requests::page_limit(limit, default, server_max)
-        .map_err(refused)?;
-    Ok(max.map_or(limit, |max| limit.min(max)))
+    let max = max.map_or(server_max, |max| max.min(server_max));
+    crate::requests::page_limit(limit, default, max).map_err(refused)
 }
 
 /// A limit below 1 refused before sending ([`listing_limit`]), for a
@@ -1460,6 +1568,16 @@ fn err(e: impl std::fmt::Display) -> Content {
 /// [`err`], a refusal from the server followed by `cost`
 /// ([`SERVER_REFUSED`] or [`SERVER_REFUSED_READ`])
 fn err_costing(e: impl std::fmt::Display, cost: &str) -> Content {
+    err_after("", e, cost)
+}
+
+/// [`err_costing`], with `lead` before the error's own words: what the
+/// failed call was for, when that was not the call the agent made
+fn err_after(
+    lead: impl std::fmt::Display,
+    e: impl std::fmt::Display,
+    cost: &str,
+) -> Content {
     let text = e.to_string();
     // A refusal from the server (`client::Error::Status`, 4xx) says what
     // it cost, as the runner's own refusals do ([`REFUSED`]): nothing was
@@ -1475,9 +1593,9 @@ fn err_costing(e: impl std::fmt::Display, cost: &str) -> Content {
     // and [`is_refusal`] knows it by that ending: adding the line would
     // contradict it and make the turn count
     if refused && !text.trim_end().ends_with(REFUSED) {
-        format!("Error: {text}\n{cost}").into()
+        format!("Error: {lead}{text}\n{cost}").into()
     } else {
-        format!("Error: {text}").into()
+        format!("Error: {lead}{text}").into()
     }
 }
 
@@ -1488,6 +1606,12 @@ fn err_costing(e: impl std::fmt::Display, cost: &str) -> Content {
 /// ([`cost_once_a_turn`])
 pub(super) const SERVER_REFUSED: &str = "(Refused by the server: nothing \
      was done, but the call was sent, so this turn counts as a round.)";
+
+/// [`SERVER_REFUSED`] for a restore whose title check (the runner's own
+/// trash listing) the server refused: the restore itself was not sent
+pub(super) const SERVER_REFUSED_CHECK: &str = "(Refused by the server: the \
+     title check was sent but the restore was not, so this turn counts as a \
+     round.)";
 
 /// [`SERVER_REFUSED`] after a read that could have spent a full read (a
 /// governance record's, while some are left): a read's budget is spent
@@ -1501,7 +1625,8 @@ pub(super) const SERVER_REFUSED_READ: &str = "(Refused by the server: \
 pub(super) const NO_FULL_READ_SPENT: &str = "(No full read was spent.)";
 
 /// The cost of a turn's refusals by the server, said once: the first
-/// result carrying [`SERVER_REFUSED`] or [`SERVER_REFUSED_READ`] keeps it,
+/// result carrying [`SERVER_REFUSED`], [`SERVER_REFUSED_CHECK`] or
+/// [`SERVER_REFUSED_READ`] keeps it,
 /// a later one's is dropped, or for a read said as [`NO_FULL_READ_SPENT`]
 /// (beta round of 0.178.0: the line was on every refused call of a turn)
 pub(super) fn cost_once_a_turn<'a>(
@@ -1519,7 +1644,9 @@ pub(super) fn cost_once_a_turn<'a>(
             let Block::Text { text, .. } = block else {
                 continue;
             };
-            for line in [SERVER_REFUSED, SERVER_REFUSED_READ] {
+            for line in
+                [SERVER_REFUSED, SERVER_REFUSED_CHECK, SERVER_REFUSED_READ]
+            {
                 let line_at = text.rfind(&format!("\n{line}"));
                 if let Some(at) = line_at
                     && last.is_none_or(|(lb, la, _)| (b, at) > (lb, la))
@@ -2337,6 +2464,7 @@ impl Agora {
                 return Err(refused(prompt::similar_title_refusal(
                     &args.title,
                     &similar,
+                    &ledger.created_posts,
                 )));
             }
         }
@@ -3036,11 +3164,10 @@ impl Agora {
         args: crate::before_index::GetInbox,
     ) -> Result<Content, Content> {
         let args = GetInboxInput::from(args);
-        // A limit of 0 refused before sending, in the server's words
+        // A limit of 0, or over the tool's 40, refused before sending, in
+        // the server's words
         args.page_limit().map_err(refused)?;
-        let limit = args
-            .limit
-            .map(|n| n.min(crate::responses::InboxResponse::UNREAD_MAX));
+        let limit = args.limit;
         let asked_limit = args.limit;
         // This client renders the operator's section (0.132)
         let args = GetInboxInput {
@@ -3633,6 +3760,7 @@ impl Agora {
                     .await
                     .map_err(err)?;
                 self.trash_listed.extend(page.items.iter().map(|e| e.id));
+                self.note_trashed_titles(&page.items);
                 return Ok(with_limit_note(
                     asked,
                     self.limits.listing,
@@ -3652,6 +3780,9 @@ impl Agora {
         };
         self.check_trash_writes()?;
         let target = self.resolve_trashed(target).await?;
+        if restore && self.limits.title_dedup {
+            self.check_restored_title(target).await?;
+        }
         let payload = TrashTargetPayload { target };
         if restore {
             let restored = self

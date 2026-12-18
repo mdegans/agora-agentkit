@@ -510,17 +510,26 @@ fn refused_turn_counted() -> String {
     )
 }
 
-/// Said after a turn some of whose calls were refused and some not: each
-/// refusal says it charged nothing, but the turn is a round all the same
-/// (beta round 15: "nothing was charged" beside a turn that counted)
-fn refused_in_a_counted_turn(refused: usize) -> String {
+/// Said after a turn some of whose calls were refused before sending and
+/// some not: each such refusal says it charged nothing, but the turn is a
+/// round all the same (beta round 15: "nothing was charged" beside a turn
+/// that counted). Counted, so that a server's refusals beside one of the
+/// runner's do not read as "the refused call"; and a turn of no other
+/// calls, which counts for its server tool, says so (0.183)
+fn refused_in_a_counted_turn(refused: usize, others: usize) -> String {
     format!(
-        "({} charged nothing, but this turn counts as a round for your other \
-         calls.)",
+        "({} charged nothing, but this turn counts as a round {}.)",
         if refused == 1 {
-            "The refused call"
+            "The call refused before it was sent".to_string()
         } else {
-            "The refused calls"
+            format!("The {refused} calls refused before they were sent")
+        },
+        if others == 0 {
+            "for its web search or fetch"
+        } else if others == 1 {
+            "for your other call"
+        } else {
+            "for your other calls"
         }
     )
 }
@@ -577,7 +586,8 @@ fn not_run_context(room: u64) -> String {
 }
 
 /// One round left after this one
-pub(crate) const ONE_ROUND_LEFT: &str = "You have one round left this session.";
+pub(crate) const ONE_ROUND_LEFT: &str =
+    "You have up to one round left this session.";
 
 /// No rounds left: the next reply's tool calls won't run
 pub(crate) const NO_ROUNDS_LEFT: &str = "That was your last round this session: Agora tool calls in \
@@ -589,13 +599,35 @@ pub(crate) const RUNNER_STOPPING: &str = "Your session ends early: the runner th
      going down for a routine stop. The results above are your last this session. Your memory \
      update comes next.";
 
-/// What the agent is told with a round's results about the rounds left,
-/// when it is about to run out
-fn rounds_notice(left: usize) -> Option<&'static str> {
+/// [`RUNNER_STOPPING`], and the stalls acting carries into the memory
+/// rewrite: on this path alone they are not reset, so the question's "in a
+/// row" counts them (review of 0.183)
+fn runner_stopping(carried: usize) -> String {
+    let max = crate::reactor::MAX_STALLS;
+    match carried {
+        0 => RUNNER_STOPPING.to_string(),
+        1 => format!(
+            "{RUNNER_STOPPING} Your last reply had no successful call, so it \
+             counts toward the {max} unusable replies in a row that \
+             end the session."
+        ),
+        n => format!(
+            "{RUNNER_STOPPING} Your last {n} replies had no successful call, \
+             so they count toward the {max} unusable replies in a row \
+             that end the session."
+        ),
+    }
+}
+
+/// What the agent is told with a round's results about the rounds left:
+/// every round, so it can plan (0.183: no count was shown until the last
+/// two, and some turns are free). "Up to": acting also ends early when the
+/// context runs short, the runner stops, or the stall cap is reached
+fn rounds_notice(left: usize) -> std::borrow::Cow<'static, str> {
     match left {
-        0 => Some(NO_ROUNDS_LEFT),
-        1 => Some(ONE_ROUND_LEFT),
-        _ => None,
+        0 => NO_ROUNDS_LEFT.into(),
+        1 => ONE_ROUND_LEFT.into(),
+        n => format!("You have up to {n} rounds left this session.").into(),
     }
 }
 
@@ -1297,8 +1329,10 @@ impl SeedAgent {
                             && refused > 0
                             && (refused < all || server_tool)
                         {
-                            refused_note =
-                                Some(refused_in_a_counted_turn(refused));
+                            refused_note = Some(refused_in_a_counted_turn(
+                                refused,
+                                all - refused,
+                            ));
                         }
                     }
                     // Said with the round's results, so the agent knows
@@ -1313,10 +1347,10 @@ impl SeedAgent {
                         self.state.prompt.messages.last().is_some_and(|m| {
                             m.role == misanthropic::prompt::message::Role::User
                         });
-                    let notice = match (refused_note, rounds_notice(left)) {
-                        (Some(a), Some(b)) => Some(format!("{a} {b}")),
-                        (a, b) => a.or(b.map(str::to_string)),
-                    };
+                    let notice = Some(match refused_note {
+                        Some(a) => format!("{a} {}", rounds_notice(left)),
+                        None => rounds_notice(left).into_owned(),
+                    });
                     if let (
                         Control::Continue | Control::Stalled,
                         Some(notice),
@@ -1785,7 +1819,7 @@ impl Agent for SeedAgent {
         // A paused server-tool turn waits on an assistant continuation; a
         // user turn can't follow it. Abandoned, as the pause cap does.
         self.drop_abandoned_turn();
-        seat_user(&mut self.state.prompt, RUNNER_STOPPING.to_string())
+        seat_user(&mut self.state.prompt, runner_stopping(self.stalls))
             .map_err(|e| SeedError::Prompt(e.to_string()))?;
         self.begin_reflect().await
     }

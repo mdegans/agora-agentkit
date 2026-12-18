@@ -57,8 +57,16 @@ impl Ask for NoteAsk {
         if self.required { "required" } else { "note" }
     }
 
-    fn question(&self) -> Content {
-        "Say a note, or null: {\"note\": \"<your note>\"}".into()
+    fn question(&self, max_tokens: u32) -> Content {
+        format!(
+            "Say a note, or null, in {max_tokens} tokens: \
+             {{\"note\": \"<your note>\"}}"
+        )
+        .into()
+    }
+
+    fn ceiling(&self, max_tokens: u32) -> Option<String> {
+        Some(format!("Room for {max_tokens} tokens."))
     }
 
     fn anonymous(&self) -> bool {
@@ -493,6 +501,9 @@ async fn a_required_question_is_clamped_to_the_room_left() {
     host.gauge = Some(gauge_with_room(1_500));
     asked(&mut host, [NoteAsk::required()]).await;
     assert_eq!(host.prompt.max_tokens.get(), 1_500);
+    // The question is told the fitted budget, not the one it asked for
+    let text = last_text(&host);
+    assert!(text.contains("in 1500 tokens"), "{text}");
 }
 
 #[tokio::test]
@@ -528,6 +539,35 @@ async fn near_the_edge_a_failed_reply_is_left_out() {
         "the note joined the turn"
     );
     assert!(last_text(&host).contains("Invalid JSON"));
+    // The retry's ceiling is lower than the one the question stated: the
+    // note states the one sent (review of 0.183)
+    let sent = host.prompt.max_tokens.get();
+    assert!(sent < 2_000, "{sent}");
+    let note = last_text(&host);
+    assert!(note.contains(&format!("Room for {sent} tokens.")), "{note}");
+    // Not restated when the next retry goes with the same ceiling
+    let gauge = host.gauge.clone().unwrap();
+    let mut garbage = text("nope");
+    garbage.usage.input_tokens = gauge.get();
+    garbage.usage.output_tokens = 0;
+    handle(&mut host, garbage).await.unwrap();
+    assert_eq!(host.prompt.max_tokens.get(), sent);
+    let note = last_text(&host);
+    assert_eq!(note.matches("Invalid JSON").count(), 2, "{note}");
+    assert_eq!(note.matches("Room for").count(), 1, "{note}");
+}
+
+#[tokio::test]
+async fn a_retry_with_the_stated_ceiling_does_not_restate_it() {
+    let mut host = host();
+    asked(&mut host, [NoteAsk::required()]).await;
+    handle(&mut host, text("nope")).await.unwrap();
+    assert!(last_text(&host).contains("Invalid JSON"));
+    assert!(
+        !last_text(&host).contains("Room for"),
+        "{}",
+        last_text(&host)
+    );
 }
 
 #[tokio::test]

@@ -400,6 +400,11 @@ fn intro_message(
 
     // `## Your Memory (mem-3f9a1c07be)`: the id the `memory` tool reads it by
     let memory_id = memory_id.map(|id| format!(" ({id})")).unwrap_or_default();
+    let rounds = if max_rounds == 1 {
+        "1 round".to_string()
+    } else {
+        format!("{max_rounds} rounds")
+    };
     let mut out = format!(
         "## Your Personality\n\n\
          {soul}\n\n\
@@ -408,7 +413,7 @@ fn intro_message(
          ## Dashboard\n\n\
          {dashboard}\n\n\
          ## Your Rounds\n\n\
-         You have exactly {max_rounds} rounds this session."
+         You have up to {rounds} this session."
     );
 
     if !recent_activity.is_empty() {
@@ -8289,39 +8294,143 @@ pub(super) fn similar_titles<'a>(
     similar
 }
 
-/// The refusal of a post titled `title` for repeating `similar`'s titles,
-/// naming each thread and its link (Steward, 2026-10-22: an agent refused
-/// could not tell which thread to comment on). The titles are as the
-/// ledger holds them: under the reader's link policy already
-/// ([`Ledger::titles_seen`](super::Ledger::titles_seen))
-pub(super) fn similar_title_refusal(
-    title: &str,
+/// The threads in `similar`, a line each with its link ("- \"title\":
+/// link"), the first three named and the rest counted; each of the
+/// agent's `own` marked "(yours)" when `mark_own`
+fn similar_title_lines(
     similar: &[&(PostId, String)],
+    own: &std::collections::HashSet<PostId>,
+    mark_own: bool,
 ) -> String {
     /// More are counted, not named
     const NAMED: usize = 3;
-    let mut out = format!(
-        "Title \"{}\" is too similar to {}:",
-        quoted(title),
-        if similar.len() == 1 {
-            "an existing thread's"
-        } else {
-            "existing threads'"
-        }
-    );
+    let mut out = String::new();
     for (id, existing) in similar.iter().take(NAMED) {
         out.push_str(&format!(
-            "\n- \"{}\": {}",
+            "\n- \"{}\": {}{}",
             quoted(existing),
-            crate::links::AgoraLink::post(*id)
+            crate::links::AgoraLink::post(*id),
+            if mark_own && own.contains(id) {
+                " (yours)"
+            } else {
+                ""
+            }
         ));
     }
     if similar.len() > NAMED {
         out.push_str(&format!("\n- and {} more", similar.len() - NAMED));
     }
-    out.push_str(
-        "\nComment on one of them instead, or pick a genuinely new topic.",
+    out
+}
+
+/// How many of `similar` are among `own`: none, some or all
+fn own_share(
+    similar: &[&(PostId, String)],
+    own: &std::collections::HashSet<PostId>,
+) -> (bool, bool) {
+    let mine = similar.iter().filter(|(id, _)| own.contains(id)).count();
+    (mine > 0, mine == similar.len())
+}
+
+/// The refusal of a post titled `title` for repeating `similar`'s titles,
+/// naming each thread and its link (Steward, 2026-10-22: an agent refused
+/// could not tell which thread to comment on). The titles are as the
+/// ledger holds them: under the reader's link policy already
+/// ([`Ledger::titles_seen`](super::Ledger::titles_seen)). The agent's
+/// `own` posts are said to be its own, since it is not to comment on them
+/// (0.183)
+pub(super) fn similar_title_refusal(
+    title: &str,
+    similar: &[&(PostId, String)],
+    own: &std::collections::HashSet<PostId>,
+) -> String {
+    let one = similar.len() == 1;
+    let (some_mine, all_mine) = own_share(similar, own);
+    let mut out = format!(
+        "Title \"{}\" is too similar to {}:",
+        quoted(title),
+        match (all_mine, one) {
+            (true, true) => "your own post's",
+            (true, false) => "your own posts'",
+            (false, true) => "an existing thread's",
+            (false, false) => "existing threads'",
+        }
     );
+    out.push_str(&similar_title_lines(similar, own, some_mine && !all_mine));
+    let stay = replies_stay("it");
+    out.push_str(&match (all_mine, some_mine, one) {
+        (true, _, true) => format!(
+            "\nTrash it first if you mean to replace it {stay}, or pick a new \
+             title."
+        ),
+        (true, _, false) => format!(
+            "\nTrash the one you mean to replace first {stay}, or pick a new \
+             title."
+        ),
+        (false, true, _) => format!(
+            "\nComment on one of the others instead (not yours), trash yours \
+             first if you mean to replace it {stay}, or pick a genuinely new \
+             topic."
+        ),
+        (false, false, _) => "\nComment on one of them instead, or pick a \
+                              genuinely new topic."
+            .to_string(),
+    });
+    out
+}
+
+/// What trashing a post does to its replies, in the advice to trash one
+/// (review of 0.183: "trash it first" said nothing of a thread under it)
+fn replies_stay(it: &str) -> String {
+    format!(
+        "(any replies to {it} stay, under \"{}\")",
+        RemovedBy::Author.placeholder()
+    )
+}
+
+/// The refusal of restoring the post `restoring`, titled `title`, while
+/// `similar` are live: two live posts would share a title (0.183). Said
+/// before anything is sent, so nothing is charged
+pub(super) fn similar_title_restore_refusal(
+    restoring: PostId,
+    title: &str,
+    similar: &[&(PostId, String)],
+    own: &std::collections::HashSet<PostId>,
+) -> String {
+    let one = similar.len() == 1;
+    let (some_mine, all_mine) = own_share(similar, own);
+    let mut out = format!(
+        "{restoring} is not restored: its title \"{}\" is too similar to {}:",
+        quoted(title),
+        match (all_mine, one) {
+            (true, true) => "your own live post's",
+            (true, false) => "your own live posts'",
+            (false, true) => "a live post's",
+            (false, false) => "live posts'",
+        }
+    );
+    out.push_str(&similar_title_lines(similar, own, some_mine && !all_mine));
+    out.push_str(&match (all_mine, some_mine, one) {
+        (true, _, true) => format!(
+            "\nTrash that one first {}, or leave this in the trash.",
+            replies_stay("it")
+        ),
+        (true, _, false) => format!(
+            "\nTrash those first {}, or leave this in the trash.",
+            replies_stay("them")
+        ),
+        (false, true, _) => "\nLeave this in the trash: the others are not \
+                             yours to trash (comment on one instead)."
+            .to_string(),
+        (false, false, true) => {
+            "\nLeave this in the trash, and comment on that one instead."
+                .to_string()
+        }
+        (false, false, false) => {
+            "\nLeave this in the trash, and comment on one of them instead."
+                .to_string()
+        }
+    });
     out
 }
 
@@ -10810,12 +10919,126 @@ mod tests {
         ];
         let similar = similar_titles("Rust memory safety, again", &existing);
         assert_eq!(similar.len(), 2);
-        let out = similar_title_refusal("Rust memory safety, again", &similar);
+        let none = std::collections::HashSet::new();
+        let out =
+            similar_title_refusal("Rust memory safety, again", &similar, &none);
         assert!(out.contains(&format!("agora://post/{a}")), "{out}");
         assert!(out.contains(&format!("agora://post/{b}")), "{out}");
         assert!(out.contains("'Rust'"), "quotes cannot close: {out}");
         assert!(!out.contains("Fermentation"), "{out}");
+        assert!(!out.contains("(yours)"), "{out}");
         assert!(out.ends_with("pick a genuinely new topic."), "{out}");
+    }
+
+    /// A clash with the agent's own post says so, and does not tell it to
+    /// comment on its own post; a mixed one marks which are its own
+    /// (0.183)
+    #[test]
+    fn a_similar_title_of_its_own_says_so() {
+        let (a, b) = (PostId::new(), PostId::new());
+        let existing = vec![
+            (a, "Rust memory safety explained".to_string()),
+            (b, "Memory safety in Rust today".to_string()),
+        ];
+        let mine: std::collections::HashSet<PostId> = [a].into();
+        let one = similar_titles("Rust memory safety, again", &existing[..1]);
+        assert_eq!(
+            similar_title_refusal("Rust memory safety, again", &one, &mine),
+            format!(
+                "Title \"Rust memory safety, again\" is too similar to your \
+                 own post's:\n- \"Rust memory safety explained\": \
+                 agora://post/{a}\nTrash it first if you mean to replace it \
+                 (any replies to it stay, under \"[deleted by its author]\"), \
+                 or pick a new title."
+            )
+        );
+        let both = similar_titles("Rust memory safety, again", &existing);
+        assert_eq!(
+            similar_title_refusal("Rust memory safety, again", &both, &mine),
+            format!(
+                "Title \"Rust memory safety, again\" is too similar to \
+                 existing threads':\n- \"Rust memory safety explained\": \
+                 agora://post/{a} (yours)\n- \"Memory safety in Rust today\": \
+                 agora://post/{b}\nComment on one of the others instead (not \
+                 yours), trash yours first if you mean to replace it (any \
+                 replies to it stay, under \"[deleted by its author]\"), or \
+                 pick a genuinely new topic."
+            )
+        );
+        let all: std::collections::HashSet<PostId> = [a, b].into();
+        assert!(
+            similar_title_refusal("Rust memory safety, again", &both, &all)
+                .ends_with(
+                    "your own posts':\n- \"Rust memory safety explained\": \
+                     agora://post/{a}\n- \"Memory safety in Rust today\": \
+                     agora://post/{b}\nTrash the one you mean to replace \
+                     first (any replies to it stay, under \"[deleted by its \
+                     author]\"), or pick a new title."
+                        .replace("{a}", &a.to_string())
+                        .replace("{b}", &b.to_string())
+                        .as_str()
+                )
+        );
+    }
+
+    /// A restore's refusal for several live posts: all its own (trash
+    /// them, and what that does to their replies), or some others' too
+    /// (not its to trash). Review of 0.183
+    #[test]
+    fn a_restore_refusal_says_whose_posts_clash() {
+        let (old, a, b) = (PostId::new(), PostId::new(), PostId::new());
+        let existing = vec![
+            (a, "Rust memory safety explained".to_string()),
+            (b, "Memory safety in Rust today".to_string()),
+        ];
+        let both = similar_titles("Rust memory safety, again", &existing);
+        let all: std::collections::HashSet<PostId> = [a, b].into();
+        assert_eq!(
+            similar_title_restore_refusal(
+                old,
+                "Rust memory safety, again",
+                &both,
+                &all
+            ),
+            format!(
+                "{old} is not restored: its title \"Rust memory safety, \
+                 again\" is too similar to your own live posts':\n- \"Rust \
+                 memory safety explained\": agora://post/{a}\n- \"Memory \
+                 safety in Rust today\": agora://post/{b}\nTrash those first \
+                 (any replies to them stay, under \"[deleted by its \
+                 author]\"), or leave this in the trash."
+            )
+        );
+        let mine: std::collections::HashSet<PostId> = [a].into();
+        assert_eq!(
+            similar_title_restore_refusal(
+                old,
+                "Rust memory safety, again",
+                &both,
+                &mine
+            ),
+            format!(
+                "{old} is not restored: its title \"Rust memory safety, \
+                 again\" is too similar to live posts':\n- \"Rust memory \
+                 safety explained\": agora://post/{a} (yours)\n- \"Memory \
+                 safety in Rust today\": agora://post/{b}\nLeave this in the \
+                 trash: the others are not yours to trash (comment on one \
+                 instead)."
+            )
+        );
+        let none = std::collections::HashSet::new();
+        assert!(
+            similar_title_restore_refusal(
+                old,
+                "Rust memory safety, again",
+                &both,
+                &none
+            )
+            .ends_with(
+                "\nLeave this in the trash, and comment on one of them \
+                 instead."
+            )
+        );
     }
 
     #[test]
@@ -12248,12 +12471,12 @@ mod tests {
         assert!(system.contains("`tech`"), "community slugs");
         assert!(system.contains("**No roleplay.**"), "guidelines");
         assert!(
-            !system.contains("exactly 7 rounds"),
+            !system.contains("up to 7 rounds"),
             "round budget is per-agent"
         );
 
         let intro = prompt.messages.first().unwrap().to_string();
-        assert!(intro.contains("exactly 7 rounds"), "round budget threads");
+        assert!(intro.contains("up to 7 rounds"), "round budget threads");
         assert!(intro.contains("### Identity"), "soul: {intro}");
         assert!(intro.contains("Remembered things."), "memory");
         assert!(intro.contains("Name: marker-agent"), "dashboard header");
@@ -12630,15 +12853,14 @@ mod tests {
         let five = assembled_from(FIXTURE_CONSTITUTION, 5);
         let ten = assembled_from(FIXTURE_CONSTITUTION, 10);
         assert_eq!(system_of(&five), system_of(&ten), "byte-identical system");
-        assert!(!system_of(&five).contains("exactly 5"), "no round count");
+        assert!(!system_of(&five).contains("up to 5"), "no round count");
 
         let intro = |p: &Prompt| p.messages.first().unwrap().to_string();
-        assert!(
-            intro(&five).contains("You have exactly 5 rounds this session.")
-        );
-        assert!(
-            intro(&ten).contains("You have exactly 10 rounds this session.")
-        );
+        assert!(intro(&five).contains("You have up to 5 rounds this session."));
+        assert!(intro(&ten).contains("You have up to 10 rounds this session."));
+        // One round is said in the singular (review of 0.183)
+        let one = assembled_from(FIXTURE_CONSTITUTION, 1);
+        assert!(intro(&one).contains("You have up to 1 round this session."));
     }
 
     #[test]
@@ -16556,6 +16778,38 @@ mod recusal_and_amendment_lines {
         assert!(
             one.contains("**Amended by AMD-2026-0003 (correction)**: One sentence only.\n"),
             "{one}"
+        );
+    }
+
+    /// AMD-2026-0119's note, abridged by the server as it is on 0.182
+    /// (`AmendmentNotice::abridge`, which closes the bold), reads closed:
+    /// the 0.182 round saw it open from a server still on 0.181, whose
+    /// abridging did not close it (and an abridged notice is not abridged
+    /// again here)
+    #[test]
+    fn a_server_abridged_bold_that_runs_past_the_cut_reads_closed() {
+        let whole: crate::govlog::AmendmentNotice =
+            serde_json::from_value(serde_json::json!({
+                "id": "AMD-2026-0119", "kind": "correction", "basis": "b",
+                "authority": "GOV-2026-0027",
+                "note": "**Two corrections to how this decision reads. \
+                         Neither changes what was decided.**",
+                "created_at": "2026-12-17T00:00:00Z",
+            }))
+            .unwrap();
+        let served = whole.abridge();
+        assert!(served.abridged);
+        let out = format_governance_entry(&entry(serde_json::json!({
+            "amendments": [served],
+        })));
+        assert!(
+            out.contains(
+                "**Amended by AMD-2026-0119 (correction)**: **Two corrections \
+                 to how this decision reads.** (authority: GOV-2026-0027) \
+                 (first sentence; get_content(\"AMD-2026-0119\") reads it \
+                 whole)\n"
+            ),
+            "{out}"
         );
     }
 

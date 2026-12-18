@@ -1231,8 +1231,35 @@ fn an_empty_option_is_refused() {
     ] {
         let e = AgoraLink::parse_at(s, Some(&site)).unwrap_err().to_string();
         assert!(e.contains(why), "{s}: {e}");
-        assert!(e.contains("or leave it out"), "{s}: {e}");
+        // A search's words are required: never "leave it out" (0.183)
+        assert_eq!(
+            e.contains("or leave it out"),
+            !s.starts_with("agora://search"),
+            "{s}: {e}"
+        );
+        // Its kind's form only, not every kind's (0.183)
+        assert!(!e.contains(FORM), "{s}: {e}");
+        assert!(!e.contains("the kinds are"), "{s}: {e}");
     }
+    assert_eq!(
+        "agora://search?q=+"
+            .parse::<AgoraLink>()
+            .unwrap_err()
+            .to_string(),
+        "\"agora://search?q=+\" is not an Agora link: q= is only whitespace \
+         (a `+` in a link is a space; a plus sign is written %2B): give it \
+         the words to look for. A search link is agora://search?q=<words>, \
+         q= required."
+    );
+    assert_eq!(
+        "agora://feed?sort=%20"
+            .parse::<AgoraLink>()
+            .unwrap_err()
+            .to_string(),
+        "\"agora://feed?sort=%20\" is not an Agora link: sort= is only \
+         whitespace: give it a value, or leave it out. The feed's link is \
+         agora://feed?<options>."
+    );
 }
 
 /// A read link's unknown or path-named option is refused with that kind's

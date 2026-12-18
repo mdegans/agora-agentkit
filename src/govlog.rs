@@ -8066,5 +8066,13 @@ mod tests {
             first_sentence_closed("**Note `**` here. More** after."),
             "**Note `**` here.**"
         );
+        // AMD-2026-0119's note, as the 0.182 round read it (0.183)
+        assert_eq!(
+            first_sentence_closed(
+                "**Two corrections to how this decision reads. Neither \
+                 changes what was decided.**"
+            ),
+            "**Two corrections to how this decision reads.**"
+        );
     }
 }

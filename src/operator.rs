@@ -2339,7 +2339,32 @@ impl PortalDmKeyRotateRequest {
 #[serde(deny_unknown_fields)]
 pub struct PortalDmCopyRemoveRequest {
     pub action_id: OperatorActionId,
+    /// The copy key removed: the one the start named. In the body, so a
+    /// retried removal (same `action_id`, same body) can be told from a
+    /// different one under the same id (0.183)
+    pub copy: OperatorDmCopyKeyId,
     pub assertion: serde_json::Value,
+}
+
+impl PortalDmCopyRemoveRequest {
+    /// Why the request would be refused before its tap is checked, if it
+    /// would be: `copy` is not the copy key `start` (the ceremony's) named
+    /// for removal, or `start` is not a removal
+    pub fn check(&self, start: &PortalDmKeyStart) -> Result<(), String> {
+        match start {
+            PortalDmKeyStart::RemoveCopy { copy } if *copy == self.copy => {
+                Ok(())
+            }
+            PortalDmKeyStart::RemoveCopy { copy } => Err(format!(
+                "copy is {}, but this removal's start named {copy}",
+                self.copy
+            )),
+            other => Err(format!(
+                "this tap's start is {:?}, not a removal",
+                other.purpose()
+            )),
+        }
+    }
 }
 
 /// Refuse a low-order X25519 key ([`crate::envelope::is_low_order`])
@@ -3714,12 +3739,36 @@ mod tests {
         rotate.wraps[0].wrapped_x25519 = blob(&low_order[2]);
         assert!(rotate.check().is_err());
 
+        let copy = OperatorDmCopyKeyId::new();
         let remove = serde_json::json!({
-            "action_id": OperatorActionId::new(), "assertion": assertion,
+            "action_id": OperatorActionId::new(), "copy": copy,
+            "assertion": assertion,
         });
         let req: PortalDmCopyRemoveRequest =
             serde_json::from_value(remove.clone()).unwrap();
         assert_eq!(serde_json::to_value(&req).unwrap(), remove);
+        // The copy key is the start's, and the start a removal (0.183)
+        assert_eq!(req.check(&PortalDmKeyStart::RemoveCopy { copy }), Ok(()));
+        let other = OperatorDmCopyKeyId::new();
+        assert_eq!(
+            req.check(&PortalDmKeyStart::RemoveCopy { copy: other }),
+            Err(format!(
+                "copy is {copy}, but this removal's start named {other}"
+            ))
+        );
+        assert!(
+            req.check(&PortalDmKeyStart::AddCopy {
+                passkey: OperatorPasskeyId::new()
+            })
+            .unwrap_err()
+            .contains("not a removal")
+        );
+        // Without the copy key it no longer reads
+        let mut bare = remove;
+        bare.as_object_mut().unwrap().remove("copy");
+        assert!(
+            serde_json::from_value::<PortalDmCopyRemoveRequest>(bare).is_err()
+        );
     }
 
     /// The operator's agent list tells its operator poster apart; an

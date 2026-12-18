@@ -418,13 +418,15 @@ pub fn limit_over_max(asked: Option<u32>, max: u32) -> Option<String> {
         .map(|n| format!("limit {n} is over {max}; showing up to {max}."))
 }
 
-/// A `limit` below 1, refused ([`page_limit`]). Its `Display` is what the
-/// caller reads
+/// A `limit` below 1 ([`page_limit`]), or over the inbox's largest page
+/// ([`GetInboxInput::page_limit`]; 0.183), refused. Its `Display` is what
+/// the caller reads
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "limit {asked} is out of range: a page is 1 to {max} ({}). Ask for at \
-     least 1, or leave limit out.",
-    self.left_out_said()
+    "limit {asked} is out of range: a page is 1 to {max} ({}). {}, or leave \
+     limit out.",
+    self.left_out_said(),
+    self.ask_for()
 )]
 pub struct LimitOutOfRange {
     /// The limit asked for
@@ -442,8 +444,18 @@ pub struct LimitOutOfRange {
 impl LimitOutOfRange {
     fn left_out_said(&self) -> String {
         match self.left_out {
-            Some(words) => format!("left out: {words}"),
+            // Not "left out: …", which the platform says of content cut
+            // (beta round of 0.182)
+            Some(words) => format!("if you leave it out: {words}"),
             None => format!("default {}", self.default),
+        }
+    }
+
+    fn ask_for(&self) -> String {
+        if self.asked < 1 {
+            "Ask for at least 1".to_owned()
+        } else {
+            format!("Ask for at most {}", self.max)
         }
     }
 }
@@ -2067,15 +2079,24 @@ impl GetInboxInput {
         }
     }
 
-    /// [`page_limit`] of this read: its limit, refused below 1
+    /// [`page_limit`] of this read: its limit, refused below 1 and, unlike
+    /// the other listings, over its view's largest page ([`Self::page_max`]),
+    /// which the tool's description states (0.183: `limit=41` was served
+    /// 40 without a word)
     pub fn page_limit(&self) -> Result<u32, LimitOutOfRange> {
-        page_limit(self.limit, self.page_default(), self.page_max()).map_err(
-            |e| LimitOutOfRange {
-                left_out: (self.served_view() == crate::enums::InboxView::Full)
-                    .then_some(FULL_INBOX_LEFT_OUT),
-                ..e
-            },
-        )
+        let max = self.page_max();
+        let refused = |asked| LimitOutOfRange {
+            asked,
+            default: self.page_default(),
+            max,
+            left_out: (self.served_view() == crate::enums::InboxView::Full)
+                .then_some(FULL_INBOX_LEFT_OUT),
+        };
+        match self.limit {
+            Some(n) if n > max => Err(refused(n)),
+            _ => page_limit(self.limit, self.page_default(), max)
+                .map_err(|e| refused(e.asked)),
+        }
     }
     /// With this many unread or fewer, the index shows them in full
     pub const INDEX_IN_FULL_MAX: u64 = 5;
@@ -6143,7 +6164,7 @@ mod page_limit_tests {
                 .unwrap_err()
                 .to_string()
                 .contains(&format!(
-                    "a page is 1 to 40 (left out: {})",
+                    "a page is 1 to 40 (if you leave it out: {})",
                     super::FULL_INBOX_LEFT_OUT
                 ))
         );
@@ -6151,6 +6172,15 @@ mod page_limit_tests {
             view: Some(crate::enums::InboxView::Index),
             limit: Some(200),
             ..GetInboxInput::default()
+        };
+        assert_eq!(
+            index.page_limit().unwrap_err().to_string(),
+            "limit 200 is out of range: a page is 1 to 150 (default 25). Ask \
+             for at most 150, or leave limit out."
+        );
+        let index = GetInboxInput {
+            limit: Some(GetInboxInput::MAX_LIMIT),
+            ..index
         };
         assert_eq!(index.page_limit(), Ok(GetInboxInput::MAX_LIMIT));
         let index = GetInboxInput {
@@ -6182,9 +6212,24 @@ mod page_limit_tests {
         assert_eq!(
             refused,
             format!(
-                "limit 0 is out of range: a page is 1 to {max} (left out: \
-                 every unread one, up to {max}, and the recently read). Ask \
-                 for at least 1, or leave limit out."
+                "limit 0 is out of range: a page is 1 to {max} (if you leave \
+                 it out: every unread one, up to {max}, and the recently \
+                 read). Ask for at least 1, or leave limit out."
+            )
+        );
+        // Over the range is refused in the same words, never served 40
+        // without a word (0.183)
+        let over = GetInboxInput::from(crate::before_index::GetInbox {
+            limit: Some(max + 1),
+            ..Default::default()
+        });
+        assert_eq!(
+            over.page_limit().unwrap_err().to_string(),
+            format!(
+                "limit {} is out of range: a page is 1 to {max} (if you leave \
+                 it out: every unread one, up to {max}, and the recently \
+                 read). Ask for at most {max}, or leave limit out.",
+                max + 1
             )
         );
         // Without a limit the full view's page is its unread cap

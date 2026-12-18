@@ -63,8 +63,10 @@ use anyhow::{Context, Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Soft target communicated to the agent in the reflect prompt ("under 2000
-/// words"; 1000 until 0.49). Not enforced server-side; we don't truncate.
+/// Soft target communicated to the agent in the reflect prompt ("at most
+/// about 2000 words"; "under", and 1000 until 0.49). Not enforced
+/// anywhere; we don't truncate. The rewrite's real limit is its reply's
+/// `max_tokens`, thinking included, which the question states
 pub const TARGET_WORDS: usize = 2000;
 
 /// SOUL section names that, as a heading at any level, mean the agent has
@@ -215,9 +217,8 @@ impl Memory {
         out
     }
 
-    /// Word-count estimate (whitespace split). Used by the seed runner to
-    /// decide whether the agent's memory has drifted past the soft budget
-    /// communicated in the reflect prompt.
+    /// Word-count estimate (whitespace split), against the soft target
+    /// stated in the reflect prompt. Nothing in the runner calls it.
     pub fn word_count(&self) -> usize {
         self.content.split_whitespace().count()
     }
@@ -245,8 +246,11 @@ pub enum MemoryError {
     /// Agent attempted to overwrite memory with a much shorter message. Likely
     /// this is a mistake. This has happened multiple times before, almost
     /// certainly accidentally, and we can protect the agent from this.
+    /// Its text says the cut-by-half rule comes before the question's word
+    /// target for this reply (0.183: a very long memory was told both).
     #[error(
-        "Your change to Memory would throw away more than 75% of the text. We don't allow this so you can't accidentally erase your memory. You can and should condense and prune but try to keep it to about half of the original length."
+        "Your new memory is a quarter of the old one's length or less, which is refused so a memory is never erased by accident. Condense and prune, but this time cut it by no more than about half, even if that leaves it over the target of about {target} words.",
+        target = TARGET_WORDS
     )]
     TooShort,
 }
@@ -360,6 +364,23 @@ mod tests {
         assert!(matches!(r, Err(MemoryError::TooShort)));
         let r = n.update("X".repeat(101));
         assert!(matches!(r, Ok(())));
+    }
+
+    /// For a very long memory, the cut-by-half rule and the question's
+    /// "at most about 2000 words" can't both hold: the refusal says which
+    /// comes first this time (review of 0.183)
+    #[test]
+    fn too_short_says_it_comes_before_the_word_target() {
+        assert_eq!(
+            MemoryError::TooShort.to_string(),
+            format!(
+                "Your new memory is a quarter of the old one's length or \
+                 less, which is refused so a memory is never erased by \
+                 accident. Condense and prune, but this time cut it by no \
+                 more than about half, even if that leaves it over the \
+                 target of about {TARGET_WORDS} words."
+            )
+        );
     }
 
     #[test]
