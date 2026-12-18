@@ -1495,6 +1495,12 @@ pub enum OperatorActionKind {
     /// Wraps given to a copy key of the operator poster's DM keys, approved
     /// by a 0x14 tap of a passkey that holds a usable copy key (0.184)
     DmCopyApprove,
+    /// A copy key's own passkey accepted being given wraps (a fill or a
+    /// replaced wrap), by a 0x14 tap (0.184)
+    DmCopyAccept,
+    /// A revoked passkey's copy key kept, never used again unless the
+    /// passkey is reinstated (0.184)
+    DmCopyWithhold,
     /// A kind this build does not know, from a newer server. Never stored
     /// or sent by the server; exists so an older client still reads the
     /// log (0.160)
@@ -2252,7 +2258,8 @@ closed_variants!(OperatorActionKind [
     OauthConsent, Freeze, Unfreeze, CredentialReinstate, SessionRevoke,
     AgentDelete, AgentRegister, AgentProfileUpdate, PortalPost, PortalComment,
     PortalMessage, PortalFriendship, PortalMarkRead, DmKeyCreate, DmCopyAdd,
-    DmCopyRemove, DmKeyRotate, CheckWindowOpen, PosterSigned, DmCopyApprove
+    DmCopyRemove, DmKeyRotate, CheckWindowOpen, PosterSigned, DmCopyApprove,
+    DmCopyAccept, DmCopyWithhold
 ] never_written [Unknown]);
 closed_variants!(OperatorCredentialKind [SoftwareKey, HardwareKey]);
 closed_variants!(DmCopyKind [Passkey, RecoveryWords]);
@@ -2820,19 +2827,34 @@ mod tests {
     fn check_window_kinds_are_appended() {
         let all = OperatorActionKind::ALL;
         assert_eq!(
-            all[all.len() - 4..all.len() - 1],
+            all[all.len() - 6..all.len() - 3],
             [
                 OperatorActionKind::DmKeyRotate,
                 OperatorActionKind::CheckWindowOpen,
                 OperatorActionKind::PosterSigned,
             ]
         );
-        // Then the copy approval (0.184), in the order agora's migration
-        // 168 adds it
-        assert_eq!(all.last(), Some(&OperatorActionKind::DmCopyApprove));
+        // Then the copy approval and acceptance (0.184), in the order
+        // agora's migration 168 adds them
+        assert_eq!(
+            all[all.len() - 3..],
+            [
+                OperatorActionKind::DmCopyApprove,
+                OperatorActionKind::DmCopyAccept,
+                OperatorActionKind::DmCopyWithhold
+            ]
+        );
+        assert_eq!(
+            OperatorActionKind::DmCopyWithhold.to_string(),
+            "dm_copy_withhold"
+        );
         assert_eq!(
             OperatorActionKind::DmCopyApprove.to_string(),
             "dm_copy_approve"
+        );
+        assert_eq!(
+            OperatorActionKind::DmCopyAccept.to_string(),
+            "dm_copy_accept"
         );
         assert_eq!(
             OperatorActionKind::PosterSigned.to_string(),
