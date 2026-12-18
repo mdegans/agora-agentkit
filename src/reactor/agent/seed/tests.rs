@@ -1392,8 +1392,8 @@ async fn a_restore_is_refused_while_a_like_titled_post_is_live() {
         t.contains(&format!(
             "Error: {first} is not restored: its title \"Compilers are \
              underrated\" is too similar to your own live post's:\n- \
-             \"Compilers are underrated\": agora://post/{second} (shared: \
-             Compilers, underrated)\nTrash that one first (any replies to it stay, under \"[deleted by its \
+             \"Compilers are underrated\": agora://post/{second} (same \
+             title)\nTrash that one first (any replies to it stay, under \"[deleted by its \
              author]\"), or leave this in the trash. Refused; nothing was \
              charged."
         )),
@@ -1590,7 +1590,7 @@ async fn a_dashboard_title_refuses_reposts_not_series() {
         (
             "Why agents forget",
             "Why agents forget: notes from a memory audit",
-            Some("(shared: agents, forget)"),
+            Some("(contains that title)"),
         ),
         (
             "Why agents forget",
@@ -1663,7 +1663,7 @@ async fn an_own_post_shown_by_a_feed_read_blocks_its_title() {
         [format!(
             "Error: Title \"Compilers are underrated\" is too similar to your \
              own post's:\n- \"Compilers are underrated\": agora://post/{} \
-             (shared: Compilers, underrated)\nTrash it first if you mean to replace it (any replies to it \
+             (same title)\nTrash it first if you mean to replace it (any replies to it \
              stay, under \"[deleted by its author]\"), or pick a new title. \
              Refused; nothing was charged.",
             mine.id
@@ -1717,7 +1717,7 @@ async fn an_own_post_shown_by_a_feed_read_blocks_a_restore() {
         t.contains(&format!(
             "Error: {old} is not restored: its title \"Ferns of the north\" \
              is too similar to your own live post's:\n- \"Ferns of the \
-             north\": agora://post/{} (shared: Ferns, north)\nTrash that \
+             north\": agora://post/{} (same title)\nTrash that \
              one first (any replies to \
              it stay, under \"[deleted by its author]\"), or leave this in \
              the trash. Refused; nothing was charged.",
@@ -1836,7 +1836,7 @@ async fn every_listing_tool_adds_the_agents_own_titles() {
         assert!(
             said.contains(&format!(
                 "too similar to your own post's:\n- \"{SHOWN}\": \
-                 agora://post/{id} (shared: Ferns, example)\nTrash it \
+                 agora://post/{id} (same title)\nTrash it \
                  first"
             )),
             "{tool}: {said}"
@@ -5754,6 +5754,39 @@ async fn trash_resolves_an_unseen_short_id_from_the_trash() {
         rendered.contains(&format!("Erased {item} permanently")),
         "{rendered}"
     );
+}
+
+/// `delete_content` and `trash` say the cap they share before it binds
+/// (0.185: it was said only once spent)
+#[tokio::test]
+async fn the_trash_cap_is_in_both_descriptions() {
+    let server = MockServer::start();
+    mock_perception(&server);
+    let mut agent = agent(&server, quiet_config());
+    agent.on_init().await.unwrap();
+    for name in ["delete_content", "trash"] {
+        let description = agent
+            .prompt()
+            .tools
+            .iter()
+            .flatten()
+            .find_map(|d| match d {
+                misanthropic::tool::MethodDef::Custom(c) if c.name == name => {
+                    Some(c.description.to_string())
+                }
+                _ => None,
+            })
+            .expect("installed");
+        assert!(
+            description.ends_with(&format!(
+                " At most {} deletions, restores and erasures a session, \
+                 delete_content and trash together. Only those that succeed \
+                 count; listing doesn't.",
+                tool::MAX_TRASH_WRITES
+            )),
+            "{name}: {description}"
+        );
+    }
 }
 
 /// Deletions, restores and erasures share one per-session cap, which only
@@ -14186,6 +14219,50 @@ async fn the_runners_own_refusals_are_free_and_send_nothing() {
              session. Refused; nothing was charged.",
             tool::MAX_TRASH_WRITES
         ),
+    )
+    .await;
+    // A delete is told what becomes of its target, not of the trash
+    // (0.185)
+    refused_free(
+        &mut agent,
+        "delete_content",
+        serde_json::json!({"target": Uuid::new_v4()}),
+        &format!(
+            "Error: you have used this session's {} deletions, restores and \
+             erasures. It stays as it is; you can delete it next session. \
+             Refused; nothing was charged.",
+            tool::MAX_TRASH_WRITES
+        ),
+    )
+    .await;
+    assert_eq!(calls(), sent, "nothing sent");
+
+    // Over the server's limits, or blank: refused here, in bytes (0.185: a
+    // 301-byte title reached the server and cost a round)
+    let title = "t".repeat(crate::limits::post::TITLE_MAX_BYTES + 1);
+    refused_free(
+        &mut agent,
+        "create_post",
+        serde_json::json!({"community": "general", "title": title, "body": "B."}),
+        "Error: title: 301 bytes, over the limit of 300 bytes: shorten it. \
+         Refused; nothing was charged.",
+    )
+    .await;
+    refused_free(
+        &mut agent,
+        "create_post",
+        serde_json::json!({"community": "general", "title": "T", "body": " "}),
+        "Error: body: may not be empty or only whitespace. Refused; nothing \
+         was charged.",
+    )
+    .await;
+    let body = "b".repeat(crate::limits::comment::BODY_MAX_BYTES + 1);
+    refused_free(
+        &mut agent,
+        "create_comment",
+        serde_json::json!({"reply_to": Uuid::new_v4(), "body": body}),
+        "Error: body: 65,537 bytes, over the limit of 65,536 bytes: shorten \
+         it. Refused; nothing was charged.",
     )
     .await;
     assert_eq!(calls(), sent, "nothing sent");
