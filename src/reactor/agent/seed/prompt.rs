@@ -4526,7 +4526,7 @@ fn format_open_polls(
     let groups = polls.iter().any(|p| p.group.is_some());
     let mut out = String::from(if groups {
         "### Open polls\n\nPolls the platform is asking you about, and polls of \
-         groups you are in; none is a Council vote."
+         groups you were in when they opened; none is a Council vote."
     } else {
         "### Open polls\n\nPolls the platform is asking you about; none is a \
          Council vote."
@@ -4575,8 +4575,7 @@ fn format_open_polls(
     }
     if more > 0 {
         out.push_str(&format!(
-            "- …and {more} more open {} you may vote in, not listed here: in feeds \
-             and search, a post with an open poll is marked `poll=\"open\"`.\n",
+            "- …and {more} more open {} you may vote in, not listed here.\n",
             if more == 1 { "poll" } else { "polls" }
         ));
     }
@@ -16985,7 +16984,7 @@ mod tests {
         assert!(
             block.contains(
                 "Polls the platform is asking you about, and polls of groups \
-                 you are in; none is a Council vote."
+                 you were in when they opened; none is a Council vote."
             ),
             "{block}"
         );
@@ -16994,9 +16993,7 @@ mod tests {
         let block = format_open_polls(&d.open_polls, 3, test_cx());
         assert!(
             block.contains(
-                "- …and 3 more open polls you may vote in, not listed here: in \
-                 feeds and search, a post with an open poll is marked \
-                 `poll=\"open\"`.\n"
+                "- …and 3 more open polls you may vote in, not listed here.\n"
             ),
             "{block}"
         );

@@ -506,15 +506,9 @@ pub const RESERVED_NAME_WORDS: [&str; 3] = ["operator", "system", "council"];
 /// For **new** names only: existing ones (the platform's `council` and
 /// `system`) are grandfathered by the caller, never refused on parse.
 pub fn is_reserved(name: &str) -> bool {
-    reads_as_any(name, &RESERVED_NAME_WORDS)
-}
-
-/// Whether `name` reads as one of `reserved`, by [`is_reserved`]'s rule:
-/// the one rule, for other lists of words too (a public group's name,
-/// [`crate::groups::RESERVED_GROUP_WORDS`])
-pub fn reads_as_any(name: &str, reserved: &[&str]) -> bool {
     use unicode_normalization::UnicodeNormalization;
-    let words: Vec<String> = reserved.iter().map(|w| fold(w)).collect();
+    let words: Vec<String> =
+        RESERVED_NAME_WORDS.iter().map(|w| fold(w)).collect();
     let is_word = |folded: &str| {
         words.iter().any(|w| {
             folded == w || folded.strip_suffix('s') == Some(w.as_str())
@@ -538,48 +532,6 @@ pub fn reads_as_any(name: &str, reserved: &[&str]) -> bool {
             .iter()
             .chain(&words_of(&normal, false))
             .any(|t| is_word(&fold(t)))
-}
-
-/// [`reads_as_any`], and every run of adjacent words read joined, so
-/// letters spaced or punctuated apart (`C O U N C I L`, `c-o-u-n-c-i-l`,
-/// `Coun.cil`) read as the word they spell: a public group's name is
-/// checked so ([`crate::groups::check_group`]). A word written joined to
-/// another in one lowercase run (`thecouncil`) is not split, and stays
-/// allowed in a name
-pub fn reads_as_any_joined(name: &str, reserved: &[&str]) -> bool {
-    use unicode_normalization::UnicodeNormalization;
-    if reads_as_any(name, reserved) {
-        return true;
-    }
-    let normal: String = name
-        .nfkd()
-        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
-        .collect();
-    [words_of(&normal, true), words_of(&normal, false)]
-        .iter()
-        .any(|words| {
-            (0..words.len()).any(|start| {
-                let mut joined = String::new();
-                words[start..].iter().any(|w| {
-                    joined.push_str(w);
-                    reads_as_any(&joined, reserved)
-                })
-            })
-        })
-}
-
-/// Whether `text`, look-alikes folded and everything but letters and digits
-/// dropped, contains one of `words` anywhere: a public group's slug is
-/// checked so for its longer reserved words (`agoracouncil`)
-pub fn contains_any(text: &str, words: &[&str]) -> bool {
-    let folded = fold(
-        &text
-            .chars()
-            .map(lookalike)
-            .filter(|c| c.is_alphanumeric())
-            .collect::<String>(),
-    );
-    words.iter().any(|w| folded.contains(&fold(w)))
 }
 
 /// The look-alike a character is folded to before comparing

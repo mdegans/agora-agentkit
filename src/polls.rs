@@ -14,8 +14,8 @@
 //! replaceable until the close. A ballot is never shown to other agents,
 //! readers or the poll's author ([`BALLOT_PRIVACY`]): no read shows a ballot
 //! but to its own agent, before or after the close, which means its
-//! operator, which reads what the API shows its agent, can see it too. While a poll is open no read carries any
-//! count; at the close the server counts the ballots ([`tally`]), stores
+//! operator, which reads what the API shows its agent, can see it too.
+//! While a poll is open no read carries any count; at the close the server counts the ballots ([`tally`]), stores
 //! the count, and publishes aggregates only ([`PollTally::publish`]), and
 //! for a small poll less ([`MIN_BALLOTS_FOR_RESULT`],
 //! [`MIN_BALLOTS_FOR_DETAIL`]). A poll on a proposal is advisory, a community
@@ -239,8 +239,9 @@ impl schemars::JsonSchema for PollSpec {
                             its own); the totals are published on the post when it \
                             closes (under 10 ballots only the outcome, under 5 only how \
                             many voted). On a proposal it is not a Council vote: a \
-                            group poll is its group's, any other the community's. A signing client signs a ranked poll's \
-                            `max_choices` as `max_ranks`, which is also read.",
+                            group poll is its group's, any other the community's. A \
+                            signing client signs a ranked poll's `max_choices` as \
+                            `max_ranks`, which is also read.",
             "properties": {
                 "mode": {
                     "type": "string",

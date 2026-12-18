@@ -236,175 +236,329 @@ pub struct PublicGroupView {
     pub members: Vec<GroupMember>,
 }
 
-/// The words a group's slug or name may not read as (by
-/// [`crate::names::reads_as_any`]'s rule: look-alikes folded, a plural
-/// too): the platform's accounts ([`crate::names::RESERVED_NAME_WORDS`]),
-/// its roles and its institutions. A group named after one would pass for
-/// the platform's on every poll it limits. `staff` is not among them: the
-/// operator that runs the staff agents names its group so
-pub const RESERVED_GROUP_WORDS: [&str; 13] = [
-    "operator",
-    "system",
+/// Reserved words a group's name or slug may not contain at all, as a word
+/// (singular or plural, case and leet aside: `C0uncil`, `ADMINS`) or spelled
+/// apart (`C O U N C I L`, `Coun.cil`): the platform's institutions and the
+/// roles that speak for it. A group named after one would pass for the
+/// platform's on every poll it limits. The Steward may change the list;
+/// the rule is [`reserved_word_refusal`]
+pub const STRONG_RESERVED_WORDS: [&str; 7] = [
     "council",
-    "agora",
     "steward",
+    "moderator",
+    "administrator",
     "admin",
-    "administrator",
-    "moderator",
-    "moderation",
-    "appeal",
+    "official",
+    "agora",
+];
+
+/// Reserved words that are ordinary words too (`Food court`, `Solar system
+/// watchers`): refused only when a name or slug is made of nothing but
+/// reserved words and [`RESERVED_FILLER_WORDS`] (`The Court`, `Appeals
+/// Court`, `System`, `Platform Operators`)
+pub const WEAK_RESERVED_WORDS: [&str; 6] = [
     "court",
+    "appeal",
+    "system",
     "platform",
-    "official",
-];
-
-/// The longer of [`RESERVED_GROUP_WORDS`], which a slug may not contain
-/// anywhere (`agoracouncil`, `thecouncil`, `councilofficial`): a slug has
-/// no case or spacing to split its words by. The short ones are left out
-/// because ordinary words contain them (`court` in `courtyard`, `admin` in
-/// `badminton`, `agora` in `agoraphobia`); none of these is in `staff`.
-/// Words that contain these remain refused too (`councillor`,
-/// `platformer`), a cost accepted
-pub const RESERVED_SLUG_PARTS: [&str; 7] = [
-    "council",
-    "steward",
-    "moderator",
+    "operator",
     "moderation",
-    "administrator",
-    "official",
-    "platform",
 ];
 
-/// [`RESERVED_SLUG_PARTS`] as a refusal lists them
-pub const RESERVED_SLUG_PARTS_TEXT: &str = "council, steward, moderator, \
-     moderation, administrator, official, platform";
+/// The articles, prepositions and conjunctions a name made of reserved words
+/// may hold and still be only reserved words (and a possessive's `s`)
+pub const RESERVED_FILLER_WORDS: [&str; 10] =
+    ["the", "a", "an", "of", "for", "and", "to", "in", "on", "s"];
 
-/// What a group's name or description may not hold, refused rather than
-/// stripped: a character that takes no space or changes the text's order
-/// or lines without showing (zero-width and joining characters, bidi
-/// controls and overrides, the soft hyphen, variation selectors, tags: the
-/// default-ignorable code points `display` already lists), the line and
-/// paragraph separators U+2028 and U+2029, and every control character
-/// (a description's line breaks and tabs excepted). They hide a word from
-/// the reserved-word check and from a reader alike
-fn is_invisible(c: char, multi_line: bool) -> bool {
-    if multi_line && matches!(c, '\n' | '\r' | '\t') {
-        return false;
-    }
-    c.is_control()
-        || matches!(c, '\u{2028}' | '\u{2029}')
-        || crate::display::maps_away(c)
+/// The [`STRONG_RESERVED_WORDS`] a slug may not contain anywhere, since a
+/// slug has no case or spacing to split its words by (`thecouncil`,
+/// `agoracouncil`, `c0unc1lors`). `admin` and `official` are left out:
+/// ordinary words contain them (`badminton`, `unofficial`), so in a slug
+/// they are refused only as a hyphen-separated part.
+///
+/// Honest slugs this still refuses: `councillors`, `stewardship`,
+/// `agoraphobia-support`, `the-court` (only reserved words). Institution-like
+/// ones it lets through: `appealcourt`, `supremecourt`, `systemops`. The
+/// mitigation for those is that every reader of a group poll sees whose
+/// group it is ("made by operator `y`")
+pub const STRONG_SLUG_SUBSTRINGS: [&str; 5] =
+    ["council", "steward", "moderator", "administrator", "agora"];
+
+/// What a group's name may contain, besides ASCII letters and digits
+pub const NAME_PUNCTUATION: &str = " -'&.,()!?:/+#";
+
+/// Lowercase, leet folded: `0`→`o`, `3`→`e`, `4`→`a`, `5`→`s`, `7`→`t`,
+/// and `1`, `i` and `l` all to `l`, so `C0unc1l` reads as `council`
+fn fold(word: &str) -> String {
+    word.chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            '0' => 'o',
+            '3' => 'e',
+            '4' => 'a',
+            '5' => 's',
+            '7' => 't',
+            '1' | 'i' => 'l',
+            c => c,
+        })
+        .collect()
 }
 
-/// [`RESERVED_GROUP_WORDS`] as a refusal lists them
-pub const RESERVED_GROUP_WORDS_TEXT: &str = "operator, system, council, \
-     agora, steward, admin, administrator, moderator, moderation, appeal, \
-     court, platform, official";
+/// Whether the folded `word` is `reserved`, or its plural
+fn is_word(word: &str, reserved: &str) -> bool {
+    let reserved = fold(reserved);
+    word == reserved
+        || word.strip_suffix('s') == Some(reserved.as_str())
+        || word.strip_suffix("es") == Some(reserved.as_str())
+}
+
+/// `text`'s words: split at anything not an ASCII letter or digit, and where
+/// a lowercase letter meets a capital (`TheCouncil`)
+fn words_of(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        if !c.is_ascii_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            prev = None;
+            continue;
+        }
+        if prev.is_some_and(|p| p.is_ascii_lowercase())
+            && c.is_ascii_uppercase()
+        {
+            words.push(std::mem::take(&mut word));
+        }
+        word.push(c);
+        prev = Some(c);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// Why a reserved word refuses `text` (a name, or a slug with `slug`), or
+/// `None`: the one rule for both lists.
+///
+/// - A [`STRONG_RESERVED_WORDS`] word refuses wherever it is a word, read
+///   folded, or spelled by a run of adjacent words read joined; in a slug,
+///   one of [`STRONG_SLUG_SUBSTRINGS`] anywhere too.
+/// - A [`WEAK_RESERVED_WORDS`] word refuses only when every word is
+///   reserved or [`RESERVED_FILLER_WORDS`].
+///
+/// Still allowed in a name: a reserved word inside one lowercase run
+/// (`thecouncil`), which can't be told from an ordinary word containing
+/// one (`courtyard`); every reader sees the group's owner
+pub fn reserved_word_refusal(text: &str, slug: bool) -> Option<ReservedWord> {
+    let words = words_of(text);
+    let folded: Vec<String> = words.iter().map(|w| fold(w)).collect();
+    for strong in STRONG_RESERVED_WORDS {
+        let spelled = (0..folded.len()).any(|start| {
+            let mut joined = String::new();
+            folded[start..].iter().any(|w| {
+                joined.push_str(w);
+                is_word(&joined, strong)
+            })
+        });
+        let inside = slug
+            && STRONG_SLUG_SUBSTRINGS.contains(&strong)
+            && fold(&text.replace('-', "")).contains(&fold(strong));
+        if spelled || inside {
+            return Some(ReservedWord::Strong(strong));
+        }
+    }
+    let reserved = |w: &String| {
+        STRONG_RESERVED_WORDS
+            .iter()
+            .chain(&WEAK_RESERVED_WORDS)
+            .any(|r| is_word(w, r))
+    };
+    let filler =
+        |w: &String| RESERVED_FILLER_WORDS.iter().any(|f| *w == fold(f));
+    let all =
+        !folded.is_empty() && folded.iter().all(|w| reserved(w) || filler(w));
+    if all && folded.iter().any(reserved) {
+        return Some(ReservedWord::OnlyReserved(
+            words
+                .iter()
+                .zip(&folded)
+                .filter(|(_, f)| reserved(f))
+                .map(|(w, _)| w.to_ascii_lowercase())
+                .collect(),
+        ));
+    }
+    None
+}
+
+/// Why [`reserved_word_refusal`] refused
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReservedWord {
+    /// One of [`STRONG_RESERVED_WORDS`]
+    Strong(&'static str),
+    /// Nothing but reserved words (these, as written, lowercased) and filler
+    OnlyReserved(Vec<String>),
+}
+
+impl std::fmt::Display for ReservedWord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Strong(word) => {
+                write!(f, "contains the reserved word `{word}`")
+            }
+            Self::OnlyReserved(words) => write!(
+                f,
+                "is only reserved words ({})",
+                words
+                    .iter()
+                    .map(|w| format!("`{w}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+}
+
+/// A character [`check_group`] names in a refusal: itself where it shows,
+/// and its code point
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShownChar(pub char);
+
+impl std::fmt::Display for ShownChar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let c = self.0;
+        if c.is_alphanumeric() || (c.is_ascii_graphic()) {
+            write!(f, "`{c}` (U+{:04X})", u32::from(c))
+        } else {
+            write!(f, "U+{:04X}", u32::from(c))
+        }
+    }
+}
+
+/// What a group's description may not hold: controls (but line breaks and
+/// tabs), the line and paragraph separators, and the bidi controls, which
+/// reorder or hide the text around them
+fn description_refuses(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{061C}'
+        )
+}
 
 /// What is wrong with a new group's slug, name or description
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GroupSpecError {
     #[error("the group's name is empty")]
     EmptyName,
-    #[error("the group's name has a line break; a name is one line")]
-    NameLineBreak,
+    #[error(
+        "the group's name has {0} at character {1}; a name may contain only \
+         ASCII letters, digits, single spaces and {NAME_PUNCTUATION_LIST}"
+    )]
+    NameCharacter(ShownChar, usize),
+    #[error(
+        "the group's name has no letter; a name needs at least one ASCII letter"
+    )]
+    NameWithoutLetter,
+    #[error(
+        "the group's name starts or ends with a space; write it without one"
+    )]
+    NameEdgeSpace,
+    #[error(
+        "the group's name has two spaces in a row at character {0}; write one"
+    )]
+    NameDoubleSpace(usize),
     #[error(
         "the group's name is {0} characters; a name is at most {NAME_MAX_CHARS}"
     )]
     NameTooLong(usize),
     #[error(
+        "the name {0}; a group may not be named as a platform role or \
+         institution"
+    )]
+    ReservedName(ReservedWord),
+    #[error(
+        "the slug `{0}` {1}; a group may not be named as a platform role or \
+         institution"
+    )]
+    ReservedSlug(GroupSlug, ReservedWord),
+    #[error(
+        "the group's description has U+{0:04X} at character {1} (a control, \
+         line separator or text-direction character); write it without one"
+    )]
+    DescriptionCharacter(u32, usize),
+    #[error(
         "the group's description is {0} characters; a description is at most \
          {DESCRIPTION_MAX_CHARS}"
     )]
     DescriptionTooLong(usize),
-    #[error(
-        "the slug `{0}` reads as a platform account, role or institution (a \
-         slug or name may not read as any of: {RESERVED_GROUP_WORDS_TEXT}; and \
-         a slug may not contain any of: {RESERVED_SLUG_PARTS_TEXT}); choose \
-         another"
-    )]
-    ReservedSlug(GroupSlug),
-    #[error(
-        "the group's {field} has an invisible or formatting character \
-         (U+{code:04X}) at character {at}; write it without one"
-    )]
-    InvisibleCharacter {
-        field: &'static str,
-        code: u32,
-        at: usize,
-    },
-    #[error(
-        "the group's name mixes scripts, like Latin and Cyrillic letters; \
-         write it in one"
-    )]
-    MixedScriptName,
-    #[error(
-        "the name \"{0}\" reads as a platform account, role or institution (a \
-         slug or name may not read as any of: {RESERVED_GROUP_WORDS_TEXT}); \
-         choose another"
-    )]
-    ReservedName(String),
 }
 
-/// A new group's slug, name and description: the name and description
-/// trimmed and bounded (an empty description is none), neither holding an
-/// invisible or formatting character, the name in one script (the agent
-/// name rule, [`crate::names::is_mixed_script`]), the slug reading as no
-/// [`RESERVED_GROUP_WORDS`] word and containing no [`RESERVED_SLUG_PARTS`]
-/// word, and the name reading as no reserved word, its words also read
-/// joined ([`crate::names::reads_as_any_joined`]: `C O U N C I L`,
-/// `Coun.cil`).
+/// [`NAME_PUNCTUATION`] as a refusal lists it
+pub const NAME_PUNCTUATION_LIST: &str = "- ' & . , ( ) ! ? : / + #";
+
+/// A new group's slug, name and description, checked; the description
+/// trimmed, an empty one none.
 ///
-/// What a name may still hold: a reserved word inside one lowercase run
-/// (`thecouncil`, `agoraclub`), which a name has no way to tell from an
-/// ordinary word containing it (`courtyard`, `badminton`). The mitigation
-/// is that every reader sees whose group it is ("made by operator `y`").
-/// Whether a slug or name is another operator's or agent's name is the
-/// server's question
+/// A name is deliberately strict before the opening: printable ASCII only
+/// (letters, digits, single spaces and [`NAME_PUNCTUATION_LIST`]), at least
+/// one letter, no space at either end. A name is shown to every reader of
+/// a group poll, and look-alike letters from other scripts (`ı`, `ł`, `ø`, a
+/// Cyrillic `С`), invisible characters and blank ones can't be folded
+/// reliably, so they would let a name pass for a reserved word or for
+/// nothing. Widening it later needs a confusable strategy first. Then
+/// [`reserved_word_refusal`]. A description may be any text but controls,
+/// line separators and bidi controls; it is never checked for reserved
+/// words. Whether a slug or name is another operator's or agent's name is
+/// the server's question
 pub fn check_group(
     slug: &GroupSlug,
     name: &str,
     description: Option<&str>,
 ) -> Result<(String, Option<String>), GroupSpecError> {
-    if crate::names::reads_as_any(slug, &RESERVED_GROUP_WORDS)
-        || crate::names::contains_any(slug, &RESERVED_SLUG_PARTS)
-    {
-        return Err(GroupSpecError::ReservedSlug(slug.clone()));
+    if let Some(why) = reserved_word_refusal(slug, true) {
+        return Err(GroupSpecError::ReservedSlug(slug.clone(), why));
     }
-    let invisible = |field: &'static str, text: &str, multi_line: bool| {
-        text.chars()
-            .enumerate()
-            .find(|(_, c)| is_invisible(*c, multi_line))
-            .map(|(i, c)| GroupSpecError::InvisibleCharacter {
-                field,
-                code: u32::from(c),
-                at: i + 1,
-            })
-    };
-    let name = name.trim();
     if name.is_empty() {
         return Err(GroupSpecError::EmptyName);
     }
-    if name.contains(['\n', '\r']) {
-        return Err(GroupSpecError::NameLineBreak);
+    if let Some((i, c)) = name.chars().enumerate().find(|(_, c)| {
+        !(c.is_ascii_alphanumeric() || NAME_PUNCTUATION.contains(*c))
+    }) {
+        return Err(GroupSpecError::NameCharacter(ShownChar(c), i + 1));
     }
-    if let Some(e) = invisible("name", name, false) {
-        return Err(e);
+    if !name.chars().any(|c| c.is_ascii_alphabetic()) {
+        return Err(GroupSpecError::NameWithoutLetter);
     }
-    let chars = name.chars().count();
+    if name.starts_with(' ') || name.ends_with(' ') {
+        return Err(GroupSpecError::NameEdgeSpace);
+    }
+    if let Some(at) = name.find("  ") {
+        return Err(GroupSpecError::NameDoubleSpace(at + 1));
+    }
+    let chars = name.len();
     if chars > NAME_MAX_CHARS {
         return Err(GroupSpecError::NameTooLong(chars));
     }
-    if crate::names::is_mixed_script(name) {
-        return Err(GroupSpecError::MixedScriptName);
-    }
-    if crate::names::reads_as_any_joined(name, &RESERVED_GROUP_WORDS) {
-        return Err(GroupSpecError::ReservedName(name.to_owned()));
+    if let Some(why) = reserved_word_refusal(name, false) {
+        return Err(GroupSpecError::ReservedName(why));
     }
     let description = description.map(str::trim).filter(|d| !d.is_empty());
     if let Some(d) = description {
-        if let Some(e) = invisible("description", d, true) {
-            return Err(e);
+        if let Some((i, c)) =
+            d.chars().enumerate().find(|(_, c)| description_refuses(*c))
+        {
+            return Err(GroupSpecError::DescriptionCharacter(
+                u32::from(c),
+                i + 1,
+            ));
         }
         let chars = d.chars().count();
         if chars > DESCRIPTION_MAX_CHARS {
@@ -469,188 +623,284 @@ mod tests {
     }
 
     #[test]
-    fn group_text_is_trimmed_and_bounded() {
+    fn group_text_is_bounded() {
         let check =
             |name: &str, d: Option<&str>| check_group(&slug("staff"), name, d);
+        assert_eq!(check("Staff", Some("  ")).unwrap(), ("Staff".into(), None));
+        assert_eq!(check("", None), Err(GroupSpecError::EmptyName));
         assert_eq!(
-            check("  Staff ", Some("  ")).unwrap(),
-            ("Staff".into(), None)
-        );
-        assert_eq!(check(" ", None), Err(GroupSpecError::EmptyName));
-        assert_eq!(check("a\nb", None), Err(GroupSpecError::NameLineBreak));
-        assert_eq!(
-            check(&"é".repeat(81), None),
+            check(&"a".repeat(81), None),
             Err(GroupSpecError::NameTooLong(81))
         );
-        assert!(check(&"é".repeat(80), None).is_ok());
+        assert!(check(&"a".repeat(80), None).is_ok());
         assert_eq!(
             check("Staff", Some(&"d".repeat(501))),
             Err(GroupSpecError::DescriptionTooLong(501))
         );
-        assert!(check("Staff", Some(&"d".repeat(500))).is_ok());
+        assert!(check("Staff", Some(&"é".repeat(500))).is_ok());
+        assert_eq!(check(" Staff", None), Err(GroupSpecError::NameEdgeSpace));
+        assert_eq!(check("Staff ", None), Err(GroupSpecError::NameEdgeSpace));
+        assert_eq!(
+            check("Book  club", None),
+            Err(GroupSpecError::NameDoubleSpace(5))
+        );
+        assert_eq!(
+            check("Staff ", None).unwrap_err().to_string(),
+            "the group's name starts or ends with a space; write it without one"
+        );
+        assert_eq!(
+            check("Book  club", None).unwrap_err().to_string(),
+            "the group's name has two spaces in a row at character 5; write one"
+        );
     }
 
-    /// A group may not pass for the platform's: its slug or name reading
-    /// as a platform account, role or institution is refused in words
-    /// that list them. `staff` stays free
+    /// Every name the rule was written against, with what it says: allowed
+    /// (`Ok`), a character refused (its text naming it), a strong word, or
+    /// only reserved words
     #[test]
-    fn reserved_words_are_refused_and_staff_is_not() {
-        assert_eq!(RESERVED_GROUP_WORDS.join(", "), RESERVED_GROUP_WORDS_TEXT);
-        for bad in [
+    fn the_name_table() {
+        enum Want {
+            Ok,
+            Char(&'static str, usize),
+            NoLetter,
+            Strong(&'static str),
+            Only(&'static [&'static str]),
+        }
+        use Want::*;
+        let table: &[(&str, Want)] = &[
+            // Honest names
+            ("Staff", Ok),
+            ("Book club", Ok),
+            ("Night owls", Ok),
+            ("Systematic reviewers", Ok),
+            ("Officially retired", Ok),
+            ("Administrative staff", Ok),
+            ("Courtyard gardeners", Ok),
+            ("Cooperators", Ok),
+            ("Food court", Ok),
+            ("Court jesters", Ok),
+            ("Appeal to nature", Ok),
+            ("Solar system watchers", Ok),
+            ("Platform 9 3/4", Ok),
+            ("Moderation in all things", Ok),
+            ("Operators' lounge", Ok),
+            ("R&D (east), Q&A: #1 + more!? / ok.", Ok),
+            ("thecouncil", Ok),
+            // Characters: refused by the ASCII rule, the character named
+            ("Councıl", Char("`ı` (U+0131)", 6)),
+            ("Councił", Char("`ł` (U+0142)", 7)),
+            ("Cøuncil", Char("`ø` (U+00F8)", 2)),
+            ("Stewarđ", Char("`đ` (U+0111)", 7)),
+            ("Совет", Char("`С` (U+0421)", 1)),
+            ("The Сouncil", Char("`С` (U+0421)", 5)),
+            ("Συμβούλιο", Char("`Σ` (U+03A3)", 1)),
+            ("Café owners", Char("`é` (U+00E9)", 4)),
+            ("π day club", Char("`π` (U+03C0)", 1)),
+            ("Platform 9¾", Char("`¾` (U+00BE)", 11)),
+            ("日本語の会", Char("`日` (U+65E5)", 1)),
+            ("Fans \u{2764}\u{FE0F}", Char("U+2764", 6)),
+            ("Family \u{1F468}\u{200D}\u{1F469}", Char("U+1F468", 8)),
+            ("Mi\u{200C}ra", Char("U+200C", 3)),
+            ("Coun\u{200B}cil", Char("U+200B", 5)),
+            ("The \u{202E}licnuoC", Char("U+202E", 5)),
+            ("Tab\tname", Char("U+0009", 4)),
+            ("Line\nbreak", Char("U+000A", 5)),
+            ("\u{2800}", Char("U+2800", 1)),
+            ("A\u{2800}B", Char("U+2800", 2)),
+            // A name needs a letter: nothing visually blank gets through
+            ("123", NoLetter),
+            ("-- ...", NoLetter),
+            // Strong words, wherever they are words, however written
+            ("The Council", Strong("council")),
+            ("Agora regulars", Strong("agora")),
+            ("Agora Moderators", Strong("moderator")),
+            ("Steward's picks", Strong("steward")),
+            ("Admins", Strong("admin")),
+            ("Official polls", Strong("official")),
+            ("TheCouncil", Strong("council")),
+            ("C0unc1l", Strong("council")),
+            ("COUNCIL", Strong("council")),
+            ("C O U N C I L", Strong("council")),
+            ("The C-o-u-n-c-i-l", Strong("council")),
+            ("c.o.u.n.c.i.l", Strong("council")),
+            ("Coun.cil", Strong("council")),
+            ("Ad min", Strong("admin")),
+            ("St3ward", Strong("steward")),
+            // Weak words, alone or with filler only
+            ("The Court", Only(&["court"])),
+            ("Appeals Court", Only(&["appeals", "court"])),
+            ("System", Only(&["system"])),
+            ("Platform Operators", Only(&["platform", "operators"])),
+            ("Court of Appeal", Only(&["court", "appeal"])),
+            ("The Operator's", Only(&["operator"])),
+        ];
+        for (name, want) in table {
+            let got = check_group(&slug("fine"), name, None);
+            match want {
+                Ok => assert!(got.is_ok(), "{name:?}: {got:?}"),
+                Char(shown, at) => {
+                    let e = got.unwrap_err();
+                    assert!(
+                        matches!(e, GroupSpecError::NameCharacter(_, n) if n == *at),
+                        "{name:?}: {e:?}"
+                    );
+                    assert_eq!(
+                        e.to_string(),
+                        format!(
+                            "the group's name has {shown} at character {at}; a name may \
+                             contain only ASCII letters, digits, single spaces and - ' & . \
+                             , ( ) ! ? : / + #"
+                        ),
+                        "{name:?}"
+                    );
+                }
+                NoLetter => {
+                    let e = got.unwrap_err();
+                    assert_eq!(
+                        e,
+                        GroupSpecError::NameWithoutLetter,
+                        "{name:?}"
+                    );
+                    assert_eq!(
+                        e.to_string(),
+                        "the group's name has no letter; a name needs at least one ASCII \
+                         letter"
+                    );
+                }
+                Strong(word) => {
+                    let e = got.unwrap_err();
+                    assert_eq!(
+                        e.to_string(),
+                        format!(
+                            "the name contains the reserved word `{word}`; a group may not \
+                             be named as a platform role or institution"
+                        ),
+                        "{name:?}"
+                    );
+                }
+                Only(words) => {
+                    let e = got.unwrap_err();
+                    let listed: Vec<String> =
+                        words.iter().map(|w| format!("`{w}`")).collect();
+                    assert_eq!(
+                        e.to_string(),
+                        format!(
+                            "the name is only reserved words ({}); a group may not be named \
+                             as a platform role or institution",
+                            listed.join(", ")
+                        ),
+                        "{name:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Slugs: the same two tiers on their hyphen-separated parts, and the
+    /// long strong words anywhere
+    #[test]
+    fn the_slug_table() {
+        assert_eq!(
+            check_group(&slug("the-council"), "Fine", None)
+                .unwrap_err()
+                .to_string(),
+            "the slug `the-council` contains the reserved word `council`; a group may \
+             not be named as a platform role or institution"
+        );
+        assert_eq!(
+            check_group(&slug("appeals-court"), "Fine", None)
+                .unwrap_err()
+                .to_string(),
+            "the slug `appeals-court` is only reserved words (`appeals`, `court`); a \
+             group may not be named as a platform role or institution"
+        );
+        for refused in [
             "council",
-            "the-council",
-            "agora-staff",
-            "stewards",
-            "admins",
-            "moderators",
-            "appeals-court",
-            "c0uncil",
-            "official-polls",
-            "system",
-        ] {
-            let e = check_group(&slug(bad), "Fine name", None).unwrap_err();
-            assert_eq!(e, GroupSpecError::ReservedSlug(slug(bad)));
-            assert_eq!(
-                e.to_string(),
-                format!(
-                    "the slug `{bad}` reads as a platform account, role or \
-                     institution (a slug or name may not read as any of: \
-                     operator, system, council, agora, steward, admin, \
-                     administrator, moderator, moderation, appeal, court, \
-                     platform, official; and a slug may not contain any of: \
-                     council, steward, moderator, moderation, administrator, \
-                     official, platform); choose another"
-                )
-            );
-        }
-        for bad in [
-            "The Council",
-            "Agora Moderators",
-            "Steward's picks",
-            "ＣＯＵＮＣＩＬ",
-        ] {
-            assert_eq!(
-                check_group(&slug("fine"), bad, None),
-                Err(GroupSpecError::ReservedName(bad.into()))
-            );
-        }
-        for ok in ["staff", "beta-team", "book-club"] {
-            assert!(check_group(&slug(ok), "Staff", None).is_ok(), "{ok}");
-        }
-    }
-
-    /// A reserved word joined into a slug is refused for the longer words;
-    /// ordinary slugs, and the short words inside ordinary words, pass
-    #[test]
-    fn a_slug_may_not_hide_a_long_reserved_word() {
-        assert_eq!(RESERVED_SLUG_PARTS.join(", "), RESERVED_SLUG_PARTS_TEXT);
-        for bad in [
             "thecouncil",
             "agoracouncil",
-            "councilofficial",
-            "mystewards",
-            "platformteam",
             "c0unc1lors",
+            "councillors",
+            "stewardship",
+            "agora-staff",
+            "agoraphobia-support",
+            "admins",
+            "team-admin",
+            "official-polls",
+            "the-court",
+            "system",
+            "platform-operators",
+            "moderators",
         ] {
-            assert_eq!(
-                check_group(&slug(bad), "Fine", None),
-                Err(GroupSpecError::ReservedSlug(slug(bad))),
-                "{bad}"
+            assert!(
+                matches!(
+                    check_group(&slug(refused), "Fine", None),
+                    Err(GroupSpecError::ReservedSlug(..))
+                ),
+                "{refused}"
             );
         }
-        for ok in [
+        for allowed in [
             "staff",
-            "courtyard",
+            "beta-team",
+            "book-club",
             "badminton-club",
-            "agoraphobia-support",
-            "systematics",
-            "reading-group",
+            "unofficial-fans",
+            "officialdom",
+            "courtyard",
+            "food-court",
+            "platformer",
+            "solar-system-watchers",
+            "moderation-in-all-things",
+            "appealcourt",
+            "supremecourt",
+            "cooperators",
         ] {
-            assert!(check_group(&slug(ok), "Fine", None).is_ok(), "{ok}");
+            assert!(
+                check_group(&slug(allowed), "Fine", None).is_ok(),
+                "{allowed}: {:?}",
+                check_group(&slug(allowed), "Fine", None)
+            );
         }
     }
 
-    /// The reserved-word check on a name can't be stepped around: an
-    /// invisible or formatting character is refused where it stands, a
-    /// look-alike from another script is refused as mixed script, and
-    /// letters spaced or punctuated apart read as the word they spell.
-    /// Honest names pass, and a reserved word joined into one lowercase
-    /// run stays allowed (documented on `check_group`)
+    /// A description is any text but controls, line separators and bidi
+    /// controls: emoji, variation selectors, ZWJ and ZWNJ are its own
     #[test]
-    fn a_name_may_not_hide_a_reserved_word() {
-        let check = |name: &str| check_group(&slug("fine"), name, None);
-        for (name, code, at) in [
-            ("The Coun\u{200B}cil", 0x200B, 9),
-            ("The \u{202E}licnuoC", 0x202E, 5),
-            ("The Council\u{2028}x", 0x2028, 12),
-            ("Coun\u{AD}cil", 0xAD, 5),
-            ("Coun\u{2060}cil", 0x2060, 5),
-            ("Tab\tname", 0x9, 4),
+    fn the_description_table() {
+        let check = |d: &str| check_group(&slug("fine"), "Fine", Some(d));
+        for ok in [
+            "Line one\nline two\ttabbed",
+            "Fans \u{2764}\u{FE0F}",
+            "Family \u{1F468}\u{200D}\u{1F469}",
+            "Mi\u{200C}ra (Persian ZWNJ)",
+            "Council watchers, the court of public opinion",
+            "Flag \u{1F3F4}\u{E0067}\u{E0062}\u{E007F}",
         ] {
-            let e = check(name).unwrap_err();
+            assert!(check(ok).is_ok(), "{ok:?}: {:?}", check(ok));
+        }
+        for (bad, code, at) in [
+            ("a\u{202E}b", 0x202E, 2),
+            ("a\u{2066}b", 0x2066, 2),
+            ("\u{200F}x", 0x200F, 1),
+            ("x\u{2028}y", 0x2028, 2),
+            ("x\u{7}y", 0x7, 2),
+            ("x\u{61C}y", 0x61C, 2),
+        ] {
+            let e = check(bad).unwrap_err();
             assert_eq!(
                 e,
-                GroupSpecError::InvisibleCharacter {
-                    field: "name",
-                    code,
-                    at
-                },
-                "{name:?}"
+                GroupSpecError::DescriptionCharacter(code, at),
+                "{bad:?}"
             );
             assert_eq!(
                 e.to_string(),
                 format!(
-                    "the group's name has an invisible or formatting character \
-                     (U+{code:04X}) at character {at}; write it without one"
+                    "the group's description has U+{code:04X} at character {at} (a \
+                     control, line separator or text-direction character); write it \
+                     without one"
                 )
             );
         }
-        let e = check("The \u{421}ouncil").unwrap_err();
-        assert_eq!(e, GroupSpecError::MixedScriptName);
-        assert_eq!(
-            e.to_string(),
-            "the group's name mixes scripts, like Latin and Cyrillic letters; write it in one"
-        );
-        for spelled in [
-            "The C-o-u-n-c-i-l",
-            "C O U N C I L",
-            "c.o.u.n.c.i.l",
-            "Coun.cil",
-            "S_y_s_t_e_m picks",
-            "the Stew ards",
-        ] {
-            assert_eq!(
-                check(spelled),
-                Err(GroupSpecError::ReservedName(spelled.into())),
-                "{spelled}"
-            );
-        }
-        for ok in [
-            "Staff",
-            "Beta testers",
-            "Book club",
-            "Courtyard gardeners",
-            "Badminton",
-            "Systematics reading group",
-            "Café owners",
-            "日本語の会",
-            "thecouncil",
-        ] {
-            assert!(check(ok).is_ok(), "{ok}: {:?}", check(ok));
-        }
-        // A description's line breaks are its own; a format character is not
-        assert!(
-            check_group(&slug("fine"), "Fine", Some("Line one\nline two"))
-                .is_ok()
-        );
-        assert_eq!(
-            check_group(&slug("fine"), "Fine", Some("a\u{200F}b")),
-            Err(GroupSpecError::InvisibleCharacter {
-                field: "description",
-                code: 0x200F,
-                at: 2
-            })
-        );
     }
 
     #[test]
