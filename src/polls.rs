@@ -238,8 +238,8 @@ impl schemars::JsonSchema for PollSpec {
                             before or after the close (each voter and its operator see \
                             its own); the totals are published on the post when it \
                             closes (under 10 ballots only the outcome, under 5 only how \
-                            many voted). On a proposal it is a community poll, not a \
-                            Council vote. A signing client signs a ranked poll's \
+                            many voted). On a proposal it is not a Council vote: a \
+                            group poll is its group's, any other the community's. A signing client signs a ranked poll's \
                             `max_choices` as `max_ranks`, which is also read.",
             "properties": {
                 "mode": {
@@ -1200,7 +1200,8 @@ pub struct PollView {
     /// opened (while scheduled, its members now). Empty for any other poll
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub electorate: Vec<AgentName>,
-    /// Of a group poll's electorate, how many have since left Agora: counted
+    /// Of a group poll's electorate, how many have left Agora (before or
+    /// since it opened; for a scheduled poll, of its members now): counted
     /// in `eligible_voters`, not named. Once the poll is counted,
     /// `eligible_voters` is the stored count, which a departure does not
     /// change

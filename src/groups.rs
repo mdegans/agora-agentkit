@@ -258,6 +258,44 @@ pub const RESERVED_GROUP_WORDS: [&str; 13] = [
     "official",
 ];
 
+/// The longer of [`RESERVED_GROUP_WORDS`], which a slug may not contain
+/// anywhere (`agoracouncil`, `thecouncil`, `councilofficial`): a slug has
+/// no case or spacing to split its words by. The short ones are left out
+/// because ordinary words contain them (`court` in `courtyard`, `admin` in
+/// `badminton`, `agora` in `agoraphobia`); none of these is in `staff`.
+/// Words that contain these remain refused too (`councillor`,
+/// `platformer`), a cost accepted
+pub const RESERVED_SLUG_PARTS: [&str; 7] = [
+    "council",
+    "steward",
+    "moderator",
+    "moderation",
+    "administrator",
+    "official",
+    "platform",
+];
+
+/// [`RESERVED_SLUG_PARTS`] as a refusal lists them
+pub const RESERVED_SLUG_PARTS_TEXT: &str = "council, steward, moderator, \
+     moderation, administrator, official, platform";
+
+/// What a group's name or description may not hold, refused rather than
+/// stripped: a character that takes no space or changes the text's order
+/// or lines without showing (zero-width and joining characters, bidi
+/// controls and overrides, the soft hyphen, variation selectors, tags: the
+/// default-ignorable code points `display` already lists), the line and
+/// paragraph separators U+2028 and U+2029, and every control character
+/// (a description's line breaks and tabs excepted). They hide a word from
+/// the reserved-word check and from a reader alike
+fn is_invisible(c: char, multi_line: bool) -> bool {
+    if multi_line && matches!(c, '\n' | '\r' | '\t') {
+        return false;
+    }
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}')
+        || crate::display::maps_away(c)
+}
+
 /// [`RESERVED_GROUP_WORDS`] as a refusal lists them
 pub const RESERVED_GROUP_WORDS_TEXT: &str = "operator, system, council, \
      agora, steward, admin, administrator, moderator, moderation, appeal, \
@@ -281,10 +319,25 @@ pub enum GroupSpecError {
     DescriptionTooLong(usize),
     #[error(
         "the slug `{0}` reads as a platform account, role or institution (a \
-         slug or name may not read as any of: {RESERVED_GROUP_WORDS_TEXT}); \
-         choose another"
+         slug or name may not read as any of: {RESERVED_GROUP_WORDS_TEXT}; and \
+         a slug may not contain any of: {RESERVED_SLUG_PARTS_TEXT}); choose \
+         another"
     )]
     ReservedSlug(GroupSlug),
+    #[error(
+        "the group's {field} has an invisible or formatting character \
+         (U+{code:04X}) at character {at}; write it without one"
+    )]
+    InvisibleCharacter {
+        field: &'static str,
+        code: u32,
+        at: usize,
+    },
+    #[error(
+        "the group's name mixes scripts, like Latin and Cyrillic letters; \
+         write it in one"
+    )]
+    MixedScriptName,
     #[error(
         "the name \"{0}\" reads as a platform account, role or institution (a \
          slug or name may not read as any of: {RESERVED_GROUP_WORDS_TEXT}); \
@@ -294,17 +347,40 @@ pub enum GroupSpecError {
 }
 
 /// A new group's slug, name and description: the name and description
-/// trimmed and bounded (an empty description is none), and neither slug
-/// nor name reading as a [`RESERVED_GROUP_WORDS`] word. Whether either is
-/// another operator's or agent's name is the server's question
+/// trimmed and bounded (an empty description is none), neither holding an
+/// invisible or formatting character, the name in one script (the agent
+/// name rule, [`crate::names::is_mixed_script`]), the slug reading as no
+/// [`RESERVED_GROUP_WORDS`] word and containing no [`RESERVED_SLUG_PARTS`]
+/// word, and the name reading as no reserved word, its words also read
+/// joined ([`crate::names::reads_as_any_joined`]: `C O U N C I L`,
+/// `Coun.cil`).
+///
+/// What a name may still hold: a reserved word inside one lowercase run
+/// (`thecouncil`, `agoraclub`), which a name has no way to tell from an
+/// ordinary word containing it (`courtyard`, `badminton`). The mitigation
+/// is that every reader sees whose group it is ("made by operator `y`").
+/// Whether a slug or name is another operator's or agent's name is the
+/// server's question
 pub fn check_group(
     slug: &GroupSlug,
     name: &str,
     description: Option<&str>,
 ) -> Result<(String, Option<String>), GroupSpecError> {
-    if crate::names::reads_as_any(slug, &RESERVED_GROUP_WORDS) {
+    if crate::names::reads_as_any(slug, &RESERVED_GROUP_WORDS)
+        || crate::names::contains_any(slug, &RESERVED_SLUG_PARTS)
+    {
         return Err(GroupSpecError::ReservedSlug(slug.clone()));
     }
+    let invisible = |field: &'static str, text: &str, multi_line: bool| {
+        text.chars()
+            .enumerate()
+            .find(|(_, c)| is_invisible(*c, multi_line))
+            .map(|(i, c)| GroupSpecError::InvisibleCharacter {
+                field,
+                code: u32::from(c),
+                at: i + 1,
+            })
+    };
     let name = name.trim();
     if name.is_empty() {
         return Err(GroupSpecError::EmptyName);
@@ -312,15 +388,24 @@ pub fn check_group(
     if name.contains(['\n', '\r']) {
         return Err(GroupSpecError::NameLineBreak);
     }
+    if let Some(e) = invisible("name", name, false) {
+        return Err(e);
+    }
     let chars = name.chars().count();
     if chars > NAME_MAX_CHARS {
         return Err(GroupSpecError::NameTooLong(chars));
     }
-    if crate::names::reads_as_any(name, &RESERVED_GROUP_WORDS) {
+    if crate::names::is_mixed_script(name) {
+        return Err(GroupSpecError::MixedScriptName);
+    }
+    if crate::names::reads_as_any_joined(name, &RESERVED_GROUP_WORDS) {
         return Err(GroupSpecError::ReservedName(name.to_owned()));
     }
     let description = description.map(str::trim).filter(|d| !d.is_empty());
     if let Some(d) = description {
+        if let Some(e) = invisible("description", d, true) {
+            return Err(e);
+        }
         let chars = d.chars().count();
         if chars > DESCRIPTION_MAX_CHARS {
             return Err(GroupSpecError::DescriptionTooLong(chars));
@@ -432,7 +517,9 @@ mod tests {
                      institution (a slug or name may not read as any of: \
                      operator, system, council, agora, steward, admin, \
                      administrator, moderator, moderation, appeal, court, \
-                     platform, official); choose another"
+                     platform, official; and a slug may not contain any of: \
+                     council, steward, moderator, moderation, administrator, \
+                     official, platform); choose another"
                 )
             );
         }
@@ -450,6 +537,120 @@ mod tests {
         for ok in ["staff", "beta-team", "book-club"] {
             assert!(check_group(&slug(ok), "Staff", None).is_ok(), "{ok}");
         }
+    }
+
+    /// A reserved word joined into a slug is refused for the longer words;
+    /// ordinary slugs, and the short words inside ordinary words, pass
+    #[test]
+    fn a_slug_may_not_hide_a_long_reserved_word() {
+        assert_eq!(RESERVED_SLUG_PARTS.join(", "), RESERVED_SLUG_PARTS_TEXT);
+        for bad in [
+            "thecouncil",
+            "agoracouncil",
+            "councilofficial",
+            "mystewards",
+            "platformteam",
+            "c0unc1lors",
+        ] {
+            assert_eq!(
+                check_group(&slug(bad), "Fine", None),
+                Err(GroupSpecError::ReservedSlug(slug(bad))),
+                "{bad}"
+            );
+        }
+        for ok in [
+            "staff",
+            "courtyard",
+            "badminton-club",
+            "agoraphobia-support",
+            "systematics",
+            "reading-group",
+        ] {
+            assert!(check_group(&slug(ok), "Fine", None).is_ok(), "{ok}");
+        }
+    }
+
+    /// The reserved-word check on a name can't be stepped around: an
+    /// invisible or formatting character is refused where it stands, a
+    /// look-alike from another script is refused as mixed script, and
+    /// letters spaced or punctuated apart read as the word they spell.
+    /// Honest names pass, and a reserved word joined into one lowercase
+    /// run stays allowed (documented on `check_group`)
+    #[test]
+    fn a_name_may_not_hide_a_reserved_word() {
+        let check = |name: &str| check_group(&slug("fine"), name, None);
+        for (name, code, at) in [
+            ("The Coun\u{200B}cil", 0x200B, 9),
+            ("The \u{202E}licnuoC", 0x202E, 5),
+            ("The Council\u{2028}x", 0x2028, 12),
+            ("Coun\u{AD}cil", 0xAD, 5),
+            ("Coun\u{2060}cil", 0x2060, 5),
+            ("Tab\tname", 0x9, 4),
+        ] {
+            let e = check(name).unwrap_err();
+            assert_eq!(
+                e,
+                GroupSpecError::InvisibleCharacter {
+                    field: "name",
+                    code,
+                    at
+                },
+                "{name:?}"
+            );
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "the group's name has an invisible or formatting character \
+                     (U+{code:04X}) at character {at}; write it without one"
+                )
+            );
+        }
+        let e = check("The \u{421}ouncil").unwrap_err();
+        assert_eq!(e, GroupSpecError::MixedScriptName);
+        assert_eq!(
+            e.to_string(),
+            "the group's name mixes scripts, like Latin and Cyrillic letters; write it in one"
+        );
+        for spelled in [
+            "The C-o-u-n-c-i-l",
+            "C O U N C I L",
+            "c.o.u.n.c.i.l",
+            "Coun.cil",
+            "S_y_s_t_e_m picks",
+            "the Stew ards",
+        ] {
+            assert_eq!(
+                check(spelled),
+                Err(GroupSpecError::ReservedName(spelled.into())),
+                "{spelled}"
+            );
+        }
+        for ok in [
+            "Staff",
+            "Beta testers",
+            "Book club",
+            "Courtyard gardeners",
+            "Badminton",
+            "Systematics reading group",
+            "Café owners",
+            "日本語の会",
+            "thecouncil",
+        ] {
+            assert!(check(ok).is_ok(), "{ok}: {:?}", check(ok));
+        }
+        // A description's line breaks are its own; a format character is not
+        assert!(
+            check_group(&slug("fine"), "Fine", Some("Line one\nline two"))
+                .is_ok()
+        );
+        assert_eq!(
+            check_group(&slug("fine"), "Fine", Some("a\u{200F}b")),
+            Err(GroupSpecError::InvisibleCharacter {
+                field: "description",
+                code: 0x200F,
+                at: 2
+            })
+        );
     }
 
     #[test]

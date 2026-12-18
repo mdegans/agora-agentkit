@@ -1021,7 +1021,7 @@ fn is_mark(c: char) -> bool {
 
 /// What a host name's parser drops or maps to nothing, and a reader does
 /// not see: Unicode's default-ignorable code points, as a list
-fn maps_away(c: char) -> bool {
+pub(crate) fn maps_away(c: char) -> bool {
     matches!(
         c,
         '\u{AD}'

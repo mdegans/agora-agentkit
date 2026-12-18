@@ -579,7 +579,7 @@ pub struct UpdateAgentProfileResponse {
 
 /// `POST /api/operator/public-groups`: make a public group
 /// ([`crate::groups`]). Its slug is unique for good; its name and
-/// description are checked by [`crate::groups::check_group_text`]
+/// description are checked by [`crate::groups::check_group`]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

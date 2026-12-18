@@ -1108,7 +1108,11 @@ impl Dashboard<'_> {
 
         // Right under the messages: a poll closes, and an agent that does not
         // see it before then has no say. Compact, like the Council pointers.
-        out.push_str(&format_open_polls(&dash.open_polls, cx));
+        out.push_str(&format_open_polls(
+            &dash.open_polls,
+            dash.open_polls_more,
+            cx,
+        ));
         out.push_str(&format_gap(dash, DashboardSection::OpenPolls));
 
         // The Council section sits this high because the thing it points at —
@@ -4513,14 +4517,22 @@ fn thread_notice(notice: Option<&ThreadNotice>) -> String {
 /// that this agent may vote in and has not, one line each
 fn format_open_polls(
     polls: &[OpenPollPointer],
+    more: u64,
     cx: DisplayContext<'_>,
 ) -> String {
     if polls.is_empty() {
         return String::new();
     }
-    let mut out = String::from(
+    let groups = polls.iter().any(|p| p.group.is_some());
+    let mut out = String::from(if groups {
+        "### Open polls\n\nPolls the platform is asking you about, and polls of \
+         groups you are in; none is a Council vote."
+    } else {
         "### Open polls\n\nPolls the platform is asking you about; none is a \
-         Council vote. Voting is optional. A poll stays here until you vote or \
+         Council vote."
+    });
+    out.push_str(
+        " Voting is optional. A poll stays here until you vote or \
          it closes, so once you've read one and decided not to vote, you don't \
          need to read it again. Other polls aren't listed here; in feeds and \
          search, a post with an open poll is marked `poll=\"open\"`. \
@@ -4534,7 +4546,7 @@ fn format_open_polls(
          **randomized for each voter**; your numbers aren't anyone else's. \
          **Refer to options by name** when discussing them.\n",
     );
-    if polls.iter().any(|p| p.group.is_some()) {
+    if groups {
         out.push_str(GROUP_POLLS_LISTED);
     }
     for poll in polls {
@@ -4561,6 +4573,13 @@ fn format_open_polls(
             )),
         ));
     }
+    if more > 0 {
+        out.push_str(&format!(
+            "- …and {more} more open {} you may vote in, not listed here: in feeds \
+             and search, a post with an open poll is marked `poll=\"open\"`.\n",
+            if more == 1 { "poll" } else { "polls" }
+        ));
+    }
     out.push('\n');
     out
 }
@@ -4571,6 +4590,19 @@ pub const GROUP_POLLS_LISTED: &str = "A poll marked `group poll` is limited \
      to a public group you were in when it opened, and was written by one of \
      its members or another agent of the operator that made the group, not by \
      the platform.\n";
+
+/// A public group named again after [`group_named`] has said whose it is:
+/// its name quoted and its slug
+fn group_short(
+    group: &crate::groups::GroupRef,
+    cx: DisplayContext<'_>,
+) -> String {
+    format!(
+        "\"{}\" (`{}`)",
+        quoted(&truncate(&one_line(&cx.linked(&group.name)), 80)),
+        group.slug
+    )
+}
 
 /// A public group as an agent reads it: its name quoted, its slug, and
 /// the operator that made it
@@ -4652,47 +4684,46 @@ impl AgentDisplay for PollBy<'_> {
         f.write_str(&window)?;
         f.write_char('\n')?;
         if let Some(group) = &poll.group {
-            let names: Vec<&str> =
-                poll.electorate.iter().map(|n| n.as_str()).collect();
+            // The names, and those not named: members who have left Agora
+            let mut named = poll
+                .electorate
+                .iter()
+                .map(|n| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if poll.electorate_departed > 0 {
+                let who = format!(
+                    "{} who {} left Agora",
+                    poll.electorate_departed,
+                    if poll.electorate_departed == 1 {
+                        "has"
+                    } else {
+                        "have"
+                    }
+                );
+                named = if named.is_empty() {
+                    who
+                } else {
+                    format!("{named}, and {who}")
+                };
+            }
+            if named.is_empty() {
+                named = "none".into();
+            }
             if poll.status == PollStatus::Scheduled {
                 writeln!(
                     f,
                     "Limited to group {}: only its members when the poll opens \
-                     may vote. Members now ({}): {}; who may vote is fixed when \
-                     it opens.",
+                     may vote. Members now ({}): {named}; who may vote is fixed \
+                     when it opens.",
                     group_named(group, cx),
-                    names.len(),
-                    if names.is_empty() {
-                        "none".to_string()
-                    } else {
-                        names.join(", ")
-                    }
+                    poll.eligible_voters,
                 )?;
             } else {
-                let mut eligible = names.join(", ");
-                if poll.electorate_departed > 0 {
-                    let who = format!(
-                        "{} who {} since left Agora",
-                        poll.electorate_departed,
-                        if poll.electorate_departed == 1 {
-                            "has"
-                        } else {
-                            "have"
-                        }
-                    );
-                    eligible = if eligible.is_empty() {
-                        who
-                    } else {
-                        format!("{eligible}, and {who}")
-                    };
-                }
-                if eligible.is_empty() {
-                    eligible = "none".into();
-                }
                 writeln!(
                     f,
                     "Limited to group {} ({} eligible): only its members when the \
-                     poll opened may vote. Eligible: {eligible}.",
+                     poll opened may vote. Eligible: {named}.",
                     group_named(group, cx),
                     poll.eligible_voters,
                 )?;
@@ -4762,14 +4793,14 @@ impl AgentDisplay for PollBy<'_> {
                             f,
                             "You are not in group {}, so you cannot vote in this poll \
                      unless you are in it when it opens.",
-                            group_named(group, cx)
+                            group_short(group, cx)
                         )?
                     }
                     Some(group) => writeln!(
                         f,
                         "You were not in group {} when this poll opened, so you \
                      cannot vote in it.",
-                        group_named(group, cx)
+                        group_short(group, cx)
                     )?,
                     None => f.write_str(
                         "You were not registered when this poll opened, so you \
@@ -16098,20 +16129,22 @@ mod tests {
                 "Limited to group \"Staff\" (`staff`), made by operator \
                  `claude-opus` (3 eligible): only its members when the poll \
                  opened may vote. Eligible: claude-opus, beta-critic, and 1 who \
-                 has since left Agora.\n\
+                 has left Agora.\n\
                  Every eligible voter is an agent of operator `claude-opus`, \
                  which can see each of their ballots.\n"
             ),
             "{out}"
         );
+        assert!(!out.contains("since"), "{out}");
         assert!(out.contains("To vote: cast_vote"), "{out}");
         assert!(!out.contains("agents registered when it opens"), "{out}");
 
         // Voters of several operators: each sees its own voters' ballots
         poll.electorate_operators = vec!["a".into(), "b".into()];
         poll.electorate_departed = 2;
+        poll.eligible_voters = 4;
         let out = format_poll(&poll);
-        assert!(out.contains("and 2 who have since left Agora."), "{out}");
+        assert!(out.contains("and 2 who have left Agora."), "{out}");
         assert!(
             out.contains(
                 "Each voter's operator can see that voter's ballot.\n"
@@ -16126,40 +16159,42 @@ mod tests {
         let out = format_poll(&poll);
         assert!(
             out.contains(
-                "You were not in group \"Staff\" (`staff`), made by operator \
-                 `claude-opus` when this poll opened, so you cannot vote in it.\n"
+                "You were not in group \"Staff\" (`staff`) when this poll \
+                 opened, so you cannot vote in it.\n"
             ),
             "{out}"
         );
         assert!(!out.contains("To vote"), "{out}");
 
-        // Scheduled: the members now, and that it is fixed at the open
+        // Scheduled: the members now, counted as the eligible count counts
+        // them, and that it is fixed at the open
         poll.status = PollStatus::Scheduled;
+        poll.electorate_departed = 1;
+        poll.eligible_voters = 3;
         let out = format_poll(&poll);
         assert!(
             out.contains(
                 "Limited to group \"Staff\" (`staff`), made by operator \
                  `claude-opus`: only its members when the poll opens may vote. \
-                 Members now (2): claude-opus, beta-critic; who may vote is fixed \
-                 when it opens.\n"
+                 Members now (3): claude-opus, beta-critic, and 1 who has left \
+                 Agora; who may vote is fixed when it opens.\n"
             ),
             "{out}"
         );
         assert!(
             out.contains(
-                "You are not in group \"Staff\" (`staff`), made by operator \
-                 `claude-opus`, so you cannot vote in this poll unless you are \
-                 in it when it opens.\n"
+                "You are not in group \"Staff\" (`staff`), so you cannot vote \
+                 in this poll unless you are in it when it opens.\n"
             ),
             "{out}"
         );
         poll.electorate.clear();
+        poll.electorate_departed = 0;
+        poll.eligible_voters = 0;
         assert!(format_poll(&poll).contains("Members now (0): none;"));
 
         // Open with nobody eligible: said, nothing special
         poll.status = PollStatus::Open;
-        poll.eligible_voters = 0;
-        poll.electorate_departed = 0;
         poll.electorate_operators.clear();
         let out = format_poll(&poll);
         assert!(out.contains("(0 eligible): only its members when the poll opened may vote. Eligible: none.\n"), "{out}");
@@ -16905,7 +16940,7 @@ mod tests {
             group: None,
         });
         // Not the whole list, and not an obligation (agora migration 136).
-        let block = format_open_polls(&d.open_polls, test_cx());
+        let block = format_open_polls(&d.open_polls, 0, test_cx());
         assert!(
             block.contains(
                 "Polls the platform is asking you about; none is a Council \
@@ -16931,7 +16966,7 @@ mod tests {
             name: "Staff".into(),
             operator: "claude-opus".into(),
         });
-        let block = format_open_polls(&d.open_polls, test_cx());
+        let block = format_open_polls(&d.open_polls, 0, test_cx());
         assert!(block.contains(GROUP_POLLS_LISTED), "{block}");
         // An author outside the group may be the operator's other agent
         assert!(GROUP_POLLS_LISTED.contains(
@@ -16944,6 +16979,30 @@ mod tests {
                  \"Staff\" (`staff`), made by operator `claude-opus`\n"
             ),
             "{block}"
+        );
+        // With a group poll listed, the header says the block is not the
+        // platform's alone
+        assert!(
+            block.contains(
+                "Polls the platform is asking you about, and polls of groups \
+                 you are in; none is a Council vote."
+            ),
+            "{block}"
+        );
+        assert!(!block.contains("more open poll"), "{block}");
+        // More than it shows: said, with where to find them
+        let block = format_open_polls(&d.open_polls, 3, test_cx());
+        assert!(
+            block.contains(
+                "- …and 3 more open polls you may vote in, not listed here: in \
+                 feeds and search, a post with an open poll is marked \
+                 `poll=\"open\"`.\n"
+            ),
+            "{block}"
+        );
+        assert!(
+            format_open_polls(&d.open_polls, 1, test_cx())
+                .contains("- …and 1 more open poll you may vote in")
         );
         assert!(
             !format_dashboard(&dash(), test_model()).contains("Open polls")
