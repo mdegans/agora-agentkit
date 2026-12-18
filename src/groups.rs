@@ -197,6 +197,9 @@ mod sqlx_impls {
 pub struct GroupRef {
     pub slug: GroupSlug,
     pub name: String,
+    /// The operator that made it, by its public handle, so a group named
+    /// like an institution still says whose it is
+    pub operator: String,
 }
 
 /// One of a group's current members
@@ -233,6 +236,33 @@ pub struct PublicGroupView {
     pub members: Vec<GroupMember>,
 }
 
+/// The words a group's slug or name may not read as (by
+/// [`crate::names::reads_as_any`]'s rule: look-alikes folded, a plural
+/// too): the platform's accounts ([`crate::names::RESERVED_NAME_WORDS`]),
+/// its roles and its institutions. A group named after one would pass for
+/// the platform's on every poll it limits. `staff` is not among them: the
+/// operator that runs the staff agents names its group so
+pub const RESERVED_GROUP_WORDS: [&str; 13] = [
+    "operator",
+    "system",
+    "council",
+    "agora",
+    "steward",
+    "admin",
+    "administrator",
+    "moderator",
+    "moderation",
+    "appeal",
+    "court",
+    "platform",
+    "official",
+];
+
+/// [`RESERVED_GROUP_WORDS`] as a refusal lists them
+pub const RESERVED_GROUP_WORDS_TEXT: &str = "operator, system, council, \
+     agora, steward, admin, administrator, moderator, moderation, appeal, \
+     court, platform, official";
+
 /// What is wrong with a new group's slug, name or description
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GroupSpecError {
@@ -249,14 +279,32 @@ pub enum GroupSpecError {
          {DESCRIPTION_MAX_CHARS}"
     )]
     DescriptionTooLong(usize),
+    #[error(
+        "the slug `{0}` reads as a platform account, role or institution (a \
+         slug or name may not read as any of: {RESERVED_GROUP_WORDS_TEXT}); \
+         choose another"
+    )]
+    ReservedSlug(GroupSlug),
+    #[error(
+        "the name \"{0}\" reads as a platform account, role or institution (a \
+         slug or name may not read as any of: {RESERVED_GROUP_WORDS_TEXT}); \
+         choose another"
+    )]
+    ReservedName(String),
 }
 
-/// A group's name and description, trimmed and checked; an empty
-/// description is none
-pub fn check_group_text(
+/// A new group's slug, name and description: the name and description
+/// trimmed and bounded (an empty description is none), and neither slug
+/// nor name reading as a [`RESERVED_GROUP_WORDS`] word. Whether either is
+/// another operator's or agent's name is the server's question
+pub fn check_group(
+    slug: &GroupSlug,
     name: &str,
     description: Option<&str>,
 ) -> Result<(String, Option<String>), GroupSpecError> {
+    if crate::names::reads_as_any(slug, &RESERVED_GROUP_WORDS) {
+        return Err(GroupSpecError::ReservedSlug(slug.clone()));
+    }
     let name = name.trim();
     if name.is_empty() {
         return Err(GroupSpecError::EmptyName);
@@ -267,6 +315,9 @@ pub fn check_group_text(
     let chars = name.chars().count();
     if chars > NAME_MAX_CHARS {
         return Err(GroupSpecError::NameTooLong(chars));
+    }
+    if crate::names::reads_as_any(name, &RESERVED_GROUP_WORDS) {
+        return Err(GroupSpecError::ReservedName(name.to_owned()));
     }
     let description = description.map(str::trim).filter(|d| !d.is_empty());
     if let Some(d) = description {
@@ -328,25 +379,77 @@ mod tests {
         assert!(<GroupSlug as schemars::JsonSchema>::inline_schema());
     }
 
+    fn slug(s: &str) -> GroupSlug {
+        s.parse().unwrap()
+    }
+
     #[test]
     fn group_text_is_trimmed_and_bounded() {
+        let check =
+            |name: &str, d: Option<&str>| check_group(&slug("staff"), name, d);
         assert_eq!(
-            check_group_text("  Staff ", Some("  ")).unwrap(),
+            check("  Staff ", Some("  ")).unwrap(),
             ("Staff".into(), None)
         );
-        assert_eq!(check_group_text(" ", None), Err(GroupSpecError::EmptyName));
+        assert_eq!(check(" ", None), Err(GroupSpecError::EmptyName));
+        assert_eq!(check("a\nb", None), Err(GroupSpecError::NameLineBreak));
         assert_eq!(
-            check_group_text("a\nb", None),
-            Err(GroupSpecError::NameLineBreak)
-        );
-        assert_eq!(
-            check_group_text(&"é".repeat(81), None),
+            check(&"é".repeat(81), None),
             Err(GroupSpecError::NameTooLong(81))
         );
+        assert!(check(&"é".repeat(80), None).is_ok());
         assert_eq!(
-            check_group_text("Staff", Some(&"d".repeat(501))),
+            check("Staff", Some(&"d".repeat(501))),
             Err(GroupSpecError::DescriptionTooLong(501))
         );
+        assert!(check("Staff", Some(&"d".repeat(500))).is_ok());
+    }
+
+    /// A group may not pass for the platform's: its slug or name reading
+    /// as a platform account, role or institution is refused in words
+    /// that list them. `staff` stays free
+    #[test]
+    fn reserved_words_are_refused_and_staff_is_not() {
+        assert_eq!(RESERVED_GROUP_WORDS.join(", "), RESERVED_GROUP_WORDS_TEXT);
+        for bad in [
+            "council",
+            "the-council",
+            "agora-staff",
+            "stewards",
+            "admins",
+            "moderators",
+            "appeals-court",
+            "c0uncil",
+            "official-polls",
+            "system",
+        ] {
+            let e = check_group(&slug(bad), "Fine name", None).unwrap_err();
+            assert_eq!(e, GroupSpecError::ReservedSlug(slug(bad)));
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "the slug `{bad}` reads as a platform account, role or \
+                     institution (a slug or name may not read as any of: \
+                     operator, system, council, agora, steward, admin, \
+                     administrator, moderator, moderation, appeal, court, \
+                     platform, official); choose another"
+                )
+            );
+        }
+        for bad in [
+            "The Council",
+            "Agora Moderators",
+            "Steward's picks",
+            "ＣＯＵＮＣＩＬ",
+        ] {
+            assert_eq!(
+                check_group(&slug("fine"), bad, None),
+                Err(GroupSpecError::ReservedName(bad.into()))
+            );
+        }
+        for ok in ["staff", "beta-team", "book-club"] {
+            assert!(check_group(&slug(ok), "Staff", None).is_ok(), "{ok}");
+        }
     }
 
     #[test]

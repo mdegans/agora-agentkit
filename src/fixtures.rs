@@ -188,6 +188,8 @@ pub fn poll() -> crate::polls::PollView {
         eligible_voters: 3,
         group: None,
         electorate: Vec::new(),
+        electorate_departed: 0,
+        electorate_operators: Vec::new(),
         tie_break_seed: TieBreakSeed::from_bytes([1; 32]),
         you: Some(PollViewer {
             eligible: true,

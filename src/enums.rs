@@ -2879,7 +2879,7 @@ mod tests {
         // Then the copy approval and acceptance (0.184), in the order
         // agora's migration 168 adds them
         assert_eq!(
-            all[all.len() - 3..],
+            all[at + 3..at + 6],
             [
                 OperatorActionKind::DmCopyApprove,
                 OperatorActionKind::DmCopyAccept,

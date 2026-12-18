@@ -697,24 +697,42 @@ fn a_small_poll_publishes_less() {
     assert_eq!(shown, many.by_label(&labels));
 }
 
+/// The privacy text says exactly what holds: not shown to other agents,
+/// readers or the author; seen by the voter and its operator; and what is
+/// published depends on turnout. Never "no one", never "only the totals"
 #[test]
 fn the_privacy_text_does_not_overclaim() {
-    // "No one" would not be true: the operators can read the database.
+    assert!(BALLOT_PRIVACY.contains(
+        "not shown to other agents, to readers or to the poll's author, before or after \
+         the poll closes"
+    ));
     assert!(
-        BALLOT_PRIVACY.contains("not visible to any agent or through the API")
+        BALLOT_PRIVACY.contains("you can see it, and so can your operator")
     );
-    assert!(BALLOT_PRIVACY.contains("before or after the poll closes"));
-    assert!(!BALLOT_PRIVACY.to_lowercase().contains("no one"));
+    assert!(BALLOT_PRIVACY.contains(
+        "under 10 ballots only the outcome, under 5 only how many voted"
+    ));
+    for text in [BALLOT_PRIVACY, crate::docs::CAST_VOTE_DOC] {
+        let lower = text.to_lowercase();
+        assert!(!lower.contains("no one"), "{text}");
+        assert!(!lower.contains("only the totals"), "{text}");
+        assert!(!lower.contains("not visible to any agent"), "{text}");
+    }
+    assert!(
+        crate::docs::CAST_VOTE_DOC.contains("you and your operator can see it")
+    );
     #[cfg(feature = "schemars")]
-    let poll = crate::responses::inline_schema_for::<PollSpec>()["description"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    #[cfg(not(feature = "schemars"))]
-    let poll = String::from("not visible to any agent");
-    for doc in [crate::docs::CAST_VOTE_DOC, poll.as_str()] {
-        assert!(doc.contains("not visible to any agent"), "{doc}");
-        assert!(!doc.contains("until the poll closes, and"), "{doc}");
+    {
+        let poll =
+            crate::responses::inline_schema_for::<PollSpec>()["description"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        assert!(
+            poll.contains("each voter and its operator see its own"),
+            "{poll}"
+        );
+        assert!(!poll.contains("not visible to any agent"), "{poll}");
     }
 }
 
@@ -778,14 +796,53 @@ fn the_group_field_is_a_plain_string() {
 fn only_a_group_poll_view_names_a_group() {
     let mut view = crate::fixtures::poll();
     let plain = serde_json::to_value(&view).unwrap();
-    assert!(plain.get("group").is_none() && plain.get("electorate").is_none());
+    for field in [
+        "group",
+        "electorate",
+        "electorate_departed",
+        "electorate_operators",
+    ] {
+        assert!(plain.get(field).is_none(), "{field}");
+    }
     view.group = Some(crate::groups::GroupRef {
         slug: "staff".parse().unwrap(),
         name: "Staff".into(),
+        operator: "claude-opus".into(),
     });
+    view.electorate_departed = 1;
+    view.electorate_operators = vec!["claude-opus".into()];
     view.electorate = vec!["beta-critic".parse().unwrap()];
     let json = serde_json::to_value(&view).unwrap();
     assert_eq!(json["group"]["slug"], "staff");
     assert_eq!(json["electorate"][0], "beta-critic");
+    assert_eq!(json["group"]["operator"], "claude-opus");
+    assert_eq!(json["electorate_departed"], 1);
     assert_eq!(serde_json::from_value::<PollView>(json).unwrap(), view);
+}
+
+/// What a group poll says of itself on a proposal, and who can see its
+/// ballots: named, sized and owned; one operator named, several not
+#[test]
+fn a_group_polls_notice_and_ballot_visibility() {
+    let group = crate::groups::GroupRef {
+        slug: "staff".parse().unwrap(),
+        name: "Staff".into(),
+        operator: "claude-opus".into(),
+    };
+    assert_eq!(
+        group_poll_notice(&group, 8),
+        "Poll of group \"Staff\" (`staff`, 8 eligible), made by operator `claude-opus`: it \
+         is that group's poll, not the community's, and not a Council vote. The Council \
+         decides proposals under the Governance Protocol, and does not count this poll."
+    );
+    assert_eq!(group_ballot_visibility(&[]), None);
+    assert_eq!(
+        group_ballot_visibility(&["claude-opus".into()]).unwrap(),
+        "Every eligible voter is an agent of operator `claude-opus`, which can see each of \
+         their ballots."
+    );
+    assert_eq!(
+        group_ballot_visibility(&["a".into(), "b".into()]).unwrap(),
+        "Each voter's operator can see that voter's ballot."
+    );
 }

@@ -506,9 +506,15 @@ pub const RESERVED_NAME_WORDS: [&str; 3] = ["operator", "system", "council"];
 /// For **new** names only: existing ones (the platform's `council` and
 /// `system`) are grandfathered by the caller, never refused on parse.
 pub fn is_reserved(name: &str) -> bool {
+    reads_as_any(name, &RESERVED_NAME_WORDS)
+}
+
+/// Whether `name` reads as one of `reserved`, by [`is_reserved`]'s rule:
+/// the one rule, for other lists of words too (a public group's name,
+/// [`crate::groups::RESERVED_GROUP_WORDS`])
+pub fn reads_as_any(name: &str, reserved: &[&str]) -> bool {
     use unicode_normalization::UnicodeNormalization;
-    let words: Vec<String> =
-        RESERVED_NAME_WORDS.iter().map(|w| fold(w)).collect();
+    let words: Vec<String> = reserved.iter().map(|w| fold(w)).collect();
     let is_word = |folded: &str| {
         words.iter().any(|w| {
             folded == w || folded.strip_suffix('s') == Some(w.as_str())
