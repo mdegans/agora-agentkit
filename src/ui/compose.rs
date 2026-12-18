@@ -639,9 +639,10 @@ impl DraftText for String {
 }
 
 impl DraftText for MessageDraft {
-    /// The text: a recipient alone (a reply's) is not a draft
+    /// The text: a recipient alone (a reply's), the text the box opened
+    /// with ([`MessageStart`]), or an empty one is not a draft
     fn typed(&self) -> bool {
-        !self.body.is_empty()
+        !self.body.is_empty() && self.body != self.start.body
     }
 }
 
@@ -913,19 +914,18 @@ impl Drafts {
         self.messages.peek().get(&to).copied()
     }
 
-    /// `to`'s draft, made for `recipient` (a reply's) if there is none
+    /// `to`'s draft, made for `recipient` (a reply's) from `start` if
+    /// there is none
     fn message_or_new(
         &self,
         to: MessageTo,
         recipient: &str,
+        start: &MessageStart,
     ) -> Signal<Draft<MessageDraft>> {
         if let Some(draft) = self.message(to) {
             return draft;
         }
-        let text = MessageDraft {
-            to: recipient.to_owned(),
-            ..MessageDraft::default()
-        };
+        let text = MessageDraft::starting(recipient.to_owned(), start.clone());
         let draft = Signal::new_in_scope(Draft::new(text), ScopeId::ROOT);
         let mut messages = self.messages;
         messages.write().insert(to, draft);
@@ -1045,10 +1045,10 @@ impl Drafts {
                 if let Some(draft) = self.message(*to) {
                     change(draft, |d| {
                         if !d.sending {
-                            *d = Draft::new(MessageDraft {
-                                to: std::mem::take(&mut d.text.to),
-                                ..MessageDraft::default()
-                            });
+                            *d = Draft::new(MessageDraft::starting(
+                                std::mem::take(&mut d.text.to),
+                                std::mem::take(&mut d.text.start),
+                            ));
                         }
                     });
                 }
@@ -2361,15 +2361,37 @@ pub enum MessageTo {
 
 /// A private message as the box holds it: whom to (a friend's name, as
 /// typed or chosen), its text, and whether it is signed so others can
-/// check it ([`MessageBinding::Bound`], off by default)
+/// check it ([`MessageBinding::Bound`], off unless its `start` says)
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MessageDraft {
     pub to: String,
     pub body: String,
     pub bound: bool,
+    /// What the box opened with, and opens with again once discarded
+    pub start: MessageStart,
+}
+
+/// What a message box opens with, before anything is typed: an answer to
+/// a Council batch opens with its code, signed
+/// ([`council_reply_start`](super::inbox::council_reply_start)). Both can
+/// be changed; the text alone is not a draft
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MessageStart {
+    pub body: String,
+    pub bound: bool,
 }
 
 impl MessageDraft {
+    /// A draft to `to`, as `start` opens it
+    pub fn starting(to: String, start: MessageStart) -> Self {
+        Self {
+            to,
+            body: start.body.clone(),
+            bound: start.bound,
+            start,
+        }
+    }
+
     /// The recipient, or why the message can't go yet: no one chosen, a
     /// name that isn't one, a blank text, or a text over
     /// [`limits::message::BODY_MAX_BYTES`]
@@ -2633,6 +2655,8 @@ struct MessageControls {
     to: MessageTo,
     /// A reply's recipient, the draft's `to` when it is first made
     recipient: CopyValue<String>,
+    /// What the draft opens with when it is first made
+    start: CopyValue<MessageStart>,
     /// The agents whose ids the box has, by name, as last drawn: a reply's
     /// recipient (the message's sender, as the inbox gives it) and the
     /// friends list. What a bound message's recipient id is taken from
@@ -2643,8 +2667,11 @@ struct MessageControls {
 
 impl MessageControls {
     fn draft(&self) -> Signal<Draft<MessageDraft>> {
-        self.drafts
-            .message_or_new(self.to, &self.recipient.peek().clone())
+        self.drafts.message_or_new(
+            self.to,
+            &self.recipient.peek().clone(),
+            &self.start.peek(),
+        )
     }
 
     fn open(self) {
@@ -3049,9 +3076,10 @@ impl MessageControls {
                 d.salts = BoundSalts::random();
             }
             if answer.is_ok() {
-                d.text.body.clear();
-                // Bound is chosen per message: the next starts ordinary
-                d.text.bound = false;
+                // The next starts as this one did: empty and ordinary, or
+                // a Council answer's code, signed (`MessageStart`)
+                d.text.body = d.text.start.body.clone();
+                d.text.bound = d.text.start.bound;
                 d.action = OperatorActionId::new();
                 d.salts = BoundSalts::random();
                 d.open = false;
@@ -3145,6 +3173,10 @@ pub fn MessageBox(
     #[props(default)]
     on_retry: Option<EventHandler>,
     #[props(default)] start_open: bool,
+    /// What a draft made here opens with (a draft kept from before keeps
+    /// its own)
+    #[props(default)]
+    start: MessageStart,
 ) -> Element {
     let session = try_use_session();
     let drafts = try_use_context::<Drafts>();
@@ -3161,6 +3193,9 @@ pub fn MessageBox(
         .map(|r| r.name.to_string())
         .unwrap_or_default();
     let recipient_value = use_hook(|| CopyValue::new(initial.clone()));
+    let mut start_value = use_hook(|| CopyValue::new(start.clone()));
+    // Written as drawn, read only when a draft is made: not reactive
+    start_value.set(start);
     let mut known = use_hook(|| CopyValue::new(Vec::<AgentRef>::new()));
     // Written as drawn, read only when sending: not reactive
     known.set(
@@ -3183,6 +3218,7 @@ pub fn MessageBox(
         drafts,
         to,
         recipient: recipient_value,
+        start: start_value,
         known,
         open: open_box,
         refocus,

@@ -1877,3 +1877,26 @@ fn a_blocked_box_says_the_reason() {
         blocked(&Session::Failed(ApiError::Network("offline".into()))).unwrap();
     assert!(failed.contains("send it once Agora answers"), "{failed}");
 }
+
+/// The text a message box opens with is not a draft until it is changed;
+/// discarding opens it with that text again
+#[test]
+fn a_message_start_alone_is_not_a_draft() {
+    let start = MessageStart {
+        body: "K7Q2M-9XD4H-TPW3N-C8RJ6\n".into(),
+        bound: true,
+    };
+    let mut draft = MessageDraft::starting("council".into(), start.clone());
+    assert_eq!(
+        (draft.body.as_str(), draft.bound),
+        (start.body.as_str(), true)
+    );
+    assert!(!draft.typed());
+    draft.bound = false;
+    assert!(!draft.typed(), "the box alone is not a draft");
+    draft.body.push_str("A1. Yes.");
+    assert!(draft.typed());
+    draft.body.clear();
+    assert!(!draft.typed(), "the start deleted is not a draft");
+    assert!(!MessageDraft::default().typed());
+}

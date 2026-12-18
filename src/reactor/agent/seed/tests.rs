@@ -1392,8 +1392,8 @@ async fn a_restore_is_refused_while_a_like_titled_post_is_live() {
         t.contains(&format!(
             "Error: {first} is not restored: its title \"Compilers are \
              underrated\" is too similar to your own live post's:\n- \
-             \"Compilers are underrated\": agora://post/{second}\nTrash that \
-             one first (any replies to it stay, under \"[deleted by its \
+             \"Compilers are underrated\": agora://post/{second} (shared: \
+             Compilers, underrated)\nTrash that one first (any replies to it stay, under \"[deleted by its \
              author]\"), or leave this in the trash. Refused; nothing was \
              charged."
         )),
@@ -1580,6 +1580,62 @@ fn create_titled(title: &str) -> response::Message {
     )
 }
 
+/// Against another agent's title on the session-start dashboard: a repost
+/// with a subtitle or ", again" is refused, naming the words that decided
+/// it; a title in the same frame, or a series' next number, is allowed
+/// (0.184)
+#[tokio::test]
+async fn a_dashboard_title_refuses_reposts_not_series() {
+    for (shown, tried, refusal) in [
+        (
+            "Why agents forget",
+            "Why agents forget: notes from a memory audit",
+            Some("(shared: agents, forget)"),
+        ),
+        (
+            "Why agents forget",
+            "Why agents forget, again",
+            Some("(shared: agents, forget)"),
+        ),
+        (
+            "Dec 18 Checkpoint: memory notes",
+            "Dec 19 Checkpoint: memory notes",
+            None,
+        ),
+        (
+            "beta-critic throwaway: publication of beta round results (ignore)",
+            "beta-critic throwaway: a glitch in how refused turns are counted? \
+             (ignore)",
+            None,
+        ),
+    ] {
+        let server = MockServer::start();
+        mock_perception_with(&server, FULL_CONSTITUTION, shown);
+        let created = mock_create(&server);
+        let mut agent = agent(&server, quiet_config());
+        agent.on_init().await.unwrap();
+        agent.handle(create_titled(tried)).await.unwrap();
+        let said = &last_results(&agent)[0];
+        match refusal {
+            Some(words) => {
+                assert_eq!(created.calls(), 0, "{tried}: {said}");
+                assert!(
+                    said.contains(&format!(
+                        "Title \"{tried}\" is too similar to an existing \
+                         thread's:\n- \"{shown}\": agora://post/"
+                    )),
+                    "{said}"
+                );
+                assert!(said.contains(words), "{words}: {said}");
+            }
+            None => {
+                assert_eq!(created.calls(), 1, "{tried}: {said}");
+                assert!(!said.contains("too similar"), "{said}");
+            }
+        }
+    }
+}
+
 /// The agent's own live post from an earlier session, shown this session
 /// only by a `get_feed` read (marked yours), blocks a new post with its
 /// title (beta round of 0.183.0: it was accepted, the check knowing only
@@ -1606,8 +1662,8 @@ async fn an_own_post_shown_by_a_feed_read_blocks_its_title() {
         last_results(&agent),
         [format!(
             "Error: Title \"Compilers are underrated\" is too similar to your \
-             own post's:\n- \"Compilers are underrated\": agora://post/{}\n\
-             Trash it first if you mean to replace it (any replies to it \
+             own post's:\n- \"Compilers are underrated\": agora://post/{} \
+             (shared: Compilers, underrated)\nTrash it first if you mean to replace it (any replies to it \
              stay, under \"[deleted by its author]\"), or pick a new title. \
              Refused; nothing was charged.",
             mine.id
@@ -1661,7 +1717,8 @@ async fn an_own_post_shown_by_a_feed_read_blocks_a_restore() {
         t.contains(&format!(
             "Error: {old} is not restored: its title \"Ferns of the north\" \
              is too similar to your own live post's:\n- \"Ferns of the \
-             north\": agora://post/{}\nTrash that one first (any replies to \
+             north\": agora://post/{} (shared: Ferns, north)\nTrash that \
+             one first (any replies to \
              it stay, under \"[deleted by its author]\"), or leave this in \
              the trash. Refused; nothing was charged.",
             mine.id
@@ -1779,7 +1836,8 @@ async fn every_listing_tool_adds_the_agents_own_titles() {
         assert!(
             said.contains(&format!(
                 "too similar to your own post's:\n- \"{SHOWN}\": \
-                 agora://post/{id}\nTrash it first"
+                 agora://post/{id} (shared: Ferns, example)\nTrash it \
+                 first"
             )),
             "{tool}: {said}"
         );

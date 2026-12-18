@@ -8260,61 +8260,288 @@ const STOPWORDS: &[&str] = &[
     "most", "some", "any", "other",
 ];
 
-/// Content keywords of a title (lowercase, stopwords removed).
-fn extract_keywords(title: &str) -> std::collections::HashSet<String> {
+/// Words that reword a title rather than add to it ("…, again", "…,
+/// revisited"): never keywords, so a title that adds only these to
+/// another adds nothing ([`similar_keywords`])
+const REWORDINGS: &[&str] = &[
+    "again",
+    "revisited",
+    "redux",
+    "continued",
+    "update",
+    "updated",
+    "repost",
+    "reposted",
+    "still",
+    "once",
+    "more",
+];
+
+/// Words a lone Roman numeral i, v or x counts after ("part I", "Week V"):
+/// anywhere else it is a letter ("Agents v Humans", a URL's "x")
+const SERIES_WORDS: &[&str] = &[
+    "part", "chapter", "book", "vol", "volume", "act", "episode", "week",
+    "day", "round", "session", "no", "number", "article", "section",
+];
+
+/// A title's words: its runs of letters and digits, as written
+fn title_words(title: &str) -> Vec<&str> {
     title
-        .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() > 2)
-        .filter(|w| !STOPWORDS.contains(w))
-        .map(|w| w.to_string())
+        .filter(|w| !w.is_empty())
         .collect()
 }
 
-/// The threads whose titles `proposed` shares more than half its keywords
-/// with (of the shorter title's), each once
-pub(super) fn similar_titles<'a>(
-    proposed: &str,
-    existing: &'a [(PostId, String)],
-) -> Vec<&'a (PostId, String)> {
-    let proposed_kw = extract_keywords(proposed);
-    if proposed_kw.is_empty() {
-        return Vec::new();
+/// A number in a title, `after` the word before it: a word with a digit
+/// ("18", "3rd", full-width "１８"), a Roman numeral of two letters or more
+/// of i, v and x ("IV", "vii"), or a lone i, v or x after a
+/// [`SERIES_WORDS`] word ("part I"). Lowercase
+fn is_numeral(word: &str, after: Option<&str>) -> bool {
+    let roman = |w: &str| w.chars().all(|c| matches!(c, 'i' | 'v' | 'x'));
+    word.chars()
+        .any(|c| c.is_ascii_digit() || ('０'..='９').contains(&c))
+        || (word.chars().count() >= 2 && roman(word))
+        || (word.chars().count() == 1
+            && roman(word)
+            && after.is_some_and(|a| SERIES_WORDS.contains(&a)))
+}
+
+/// A word that says what a title is about: a numeral, or a word of three
+/// letters or more that is neither a stopword nor a [`REWORDINGS`] word.
+/// Lowercase
+fn is_keyword(word: &str, after: Option<&str>) -> bool {
+    is_numeral(word, after)
+        || (word.chars().count() > 2
+            && !STOPWORDS.contains(&word)
+            && !REWORDINGS.contains(&word))
+}
+
+/// A title as [`similar_keywords`] reads it: its words as written, the
+/// same lowercase, and which of them are keywords and numerals
+struct TitleWords<'t> {
+    written: Vec<&'t str>,
+    keys: Vec<String>,
+    keyword: Vec<bool>,
+    numeral: Vec<bool>,
+}
+
+impl<'t> TitleWords<'t> {
+    fn new(title: &'t str) -> Self {
+        let written = title_words(title);
+        let keys: Vec<String> =
+            written.iter().map(|w| w.to_lowercase()).collect();
+        let after = |i: usize| i.checked_sub(1).map(|j| keys[j].as_str());
+        let keyword = (0..keys.len())
+            .map(|i| is_keyword(&keys[i], after(i)))
+            .collect();
+        let numeral = (0..keys.len())
+            .map(|i| is_numeral(&keys[i], after(i)))
+            .collect();
+        Self {
+            written,
+            keys,
+            keyword,
+            numeral,
+        }
     }
-    let mut similar: Vec<&(PostId, String)> = Vec::new();
+
+    /// The positions of the keywords in `range`, in order
+    fn keywords(&self, range: std::ops::Range<usize>) -> Vec<usize> {
+        range.filter(|&i| self.keyword[i]).collect()
+    }
+
+    /// Whether what `range` holds is more than a reworded word: two
+    /// keywords or more, or a number
+    fn substantial(&self, range: std::ops::Range<usize>) -> bool {
+        range.clone().any(|i| self.numeral[i])
+            || self.keywords(range).len() >= 2
+    }
+}
+
+/// The most shared words a refusal names; more are counted
+const SHARED_NAMED: usize = 6;
+
+/// `words`, at most [`SHARED_NAMED`] of them and the rest counted
+fn shared_words(words: &[&str]) -> String {
+    let mut out = words
+        .iter()
+        .take(SHARED_NAMED)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if words.len() > SHARED_NAMED {
+        out.push_str(&format!(" and {} more", words.len() - SHARED_NAMED));
+    }
+    out
+}
+
+/// Whether two titles say the same thing, and if so the words that decided
+/// it, as `a` writes them (each once, in its order). On lowercase words:
+///
+/// 1. **Contained.** The shorter title's keywords appear, in order and
+///    together, among the longer's, and the shorter has two keywords or
+///    more ("Why agents forget" in "Why agents forget: notes from a memory
+///    audit"), or the longer adds no keyword ("On Memory, revisited";
+///    "again" and the rest of [`REWORDINGS`] are never keywords). The
+///    commonest repost is a title with a subtitle or a rewording added.
+///    The words named are the shorter's.
+/// 2. **A shared frame is set aside.** Otherwise, the longest common
+///    leading and trailing runs of words ("beta-critic throwaway: …
+///    (ignore)", "Dec … Checkpoint: …") are dropped when what is left of
+///    *each* title is two keywords or more, or a number: a frame around
+///    different content is boilerplate, and a changed number is the next
+///    of a series ("Dec 18 Checkpoint" / "Dec 19 Checkpoint", "Amend
+///    Article IV" / "… VII"). One plain word left on each side ("Rust
+///    memory safety, again" / "… explained") is a rewording: the frame
+///    stays.
+/// 3. **Similar** when the keywords the two then share are at least two
+///    thirds of the *longer* title's. Measured on the longer, a short
+///    title does not block every title with its word in it ("Consciousness"
+///    / "Consciousness without continuity"). The words named are the
+///    shared ones.
+///
+/// Keywords are words of three letters or more that aren't stopwords or
+/// rewordings, and every number ([`is_numeral`]). Before 0.184 the score
+/// divided by the *shorter* title's keywords and dropped numbers, so "On
+/// Memory" refused every title about memory, and every title in a shared
+/// frame or a numbered series collided. A changed number still tells two
+/// otherwise equal titles apart even where it isn't a series ("5 reasons"
+/// / "7 reasons"): accepted, as the cost of allowing series
+fn similar_keywords<'a>(a: &'a str, b: &str) -> Option<Vec<&'a str>> {
+    let (ta, tb) = (TitleWords::new(a), TitleWords::new(b));
+    let (ka, kb) =
+        (ta.keywords(0..ta.keys.len()), tb.keywords(0..tb.keys.len()));
+    if ka.is_empty() || kb.is_empty() {
+        return None;
+    }
+    // 1. Contained: the shorter's keywords a run in the longer's
+    let (short, long, a_short) = match ka.len() <= kb.len() {
+        true => ((&ta, &ka), (&tb, &kb), true),
+        false => ((&tb, &kb), (&ta, &ka), false),
+    };
+    let short_keys: Vec<&str> =
+        short.1.iter().map(|&i| short.0.keys[i].as_str()).collect();
+    let run = long.1.windows(short.1.len()).position(|w| {
+        w.iter()
+            .map(|&i| long.0.keys[i].as_str())
+            .eq(short_keys.iter().copied())
+    });
+    if let Some(at) = run
+        && (short.1.len() >= 2 || long.1.len() == short.1.len())
+    {
+        let named = match a_short {
+            true => ka.iter().map(|&i| ta.written[i]).collect(),
+            false => ka[at..at + kb.len()]
+                .iter()
+                .map(|&i| ta.written[i])
+                .collect(),
+        };
+        return Some(dedup(named));
+    }
+    // 2. A shared frame
+    let prefix = ta
+        .keys
+        .iter()
+        .zip(&tb.keys)
+        .take_while(|(x, y)| x == y)
+        .count();
+    let suffix = ta.keys[prefix..]
+        .iter()
+        .rev()
+        .zip(tb.keys[prefix..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (a_mid, b_mid) = (
+        prefix..ta.keys.len() - suffix,
+        prefix..tb.keys.len() - suffix,
+    );
+    let (a_range, b_range) =
+        if ta.substantial(a_mid.clone()) && tb.substantial(b_mid.clone()) {
+            (a_mid, b_mid)
+        } else {
+            (0..ta.keys.len(), 0..tb.keys.len())
+        };
+    // 3. The share of the longer's keywords
+    let set = |t: &TitleWords, r: std::ops::Range<usize>| {
+        t.keywords(r)
+            .into_iter()
+            .map(|i| t.keys[i].clone())
+            .collect::<std::collections::HashSet<String>>()
+    };
+    let (a_kw, b_kw) = (set(&ta, a_range.clone()), set(&tb, b_range));
+    let shared = a_kw.intersection(&b_kw).count();
+    if shared == 0 || 3 * shared < 2 * a_kw.len().max(b_kw.len()) {
+        return None;
+    }
+    Some(dedup(
+        ta.keywords(a_range)
+            .into_iter()
+            .filter(|&i| b_kw.contains(&ta.keys[i]))
+            .map(|i| ta.written[i])
+            .collect(),
+    ))
+}
+
+/// `words` with each repeat (ignoring case) dropped
+fn dedup(words: Vec<&str>) -> Vec<&str> {
+    let mut seen = std::collections::HashSet::new();
+    words
+        .into_iter()
+        .filter(|w| seen.insert(w.to_lowercase()))
+        .collect()
+}
+
+/// A thread whose title says what a new one does, and the words that
+/// decided it ([`similar_keywords`])
+#[derive(Debug)]
+pub(super) struct SimilarTitle<'a> {
+    pub thread: &'a (PostId, String),
+    pub shared: Vec<&'a str>,
+}
+
+/// The threads whose titles say what `proposed` does, each once
+pub(super) fn similar_titles<'a>(
+    proposed: &'a str,
+    existing: &'a [(PostId, String)],
+) -> Vec<SimilarTitle<'a>> {
+    let mut similar: Vec<SimilarTitle<'a>> = Vec::new();
     for thread in existing {
-        let existing_kw = extract_keywords(&thread.1);
-        let overlap = proposed_kw.intersection(&existing_kw).count();
-        let similarity = overlap as f64
-            / proposed_kw.len().min(existing_kw.len()).max(1) as f64;
-        if similarity > 0.5 && !similar.iter().any(|(id, _)| *id == thread.0) {
-            similar.push(thread);
+        if similar.iter().any(|s| s.thread.0 == thread.0) {
+            continue;
+        }
+        if let Some(shared) = similar_keywords(proposed, &thread.1) {
+            similar.push(SimilarTitle { thread, shared });
         }
     }
     similar
 }
 
-/// The threads in `similar`, a line each with its link ("- \"title\":
-/// link"), the first three named and the rest counted; each of the
-/// agent's `own` marked "(yours)" when `mark_own`
+/// The threads in `similar`, a line each with its link and the words that
+/// decided it ("- \"title\": link (shared: Rust, memory)"), the first
+/// three named and the rest counted; each of the agent's `own` marked
+/// "(yours)" when `mark_own`
 fn similar_title_lines(
-    similar: &[&(PostId, String)],
+    similar: &[SimilarTitle],
     own: &std::collections::HashSet<PostId>,
     mark_own: bool,
 ) -> String {
     /// More are counted, not named
     const NAMED: usize = 3;
     let mut out = String::new();
-    for (id, existing) in similar.iter().take(NAMED) {
+    for SimilarTitle {
+        thread: (id, existing),
+        shared,
+    } in similar.iter().take(NAMED)
+    {
+        let yours = match mark_own && own.contains(id) {
+            true => "yours; ",
+            false => "",
+        };
         out.push_str(&format!(
-            "\n- \"{}\": {}{}",
+            "\n- \"{}\": {} ({yours}shared: {})",
             quoted(existing),
             crate::links::AgoraLink::post(*id),
-            if mark_own && own.contains(id) {
-                " (yours)"
-            } else {
-                ""
-            }
+            shared_words(shared),
         ));
     }
     if similar.len() > NAMED {
@@ -8325,10 +8552,10 @@ fn similar_title_lines(
 
 /// How many of `similar` are among `own`: none, some or all
 fn own_share(
-    similar: &[&(PostId, String)],
+    similar: &[SimilarTitle],
     own: &std::collections::HashSet<PostId>,
 ) -> (bool, bool) {
-    let mine = similar.iter().filter(|(id, _)| own.contains(id)).count();
+    let mine = similar.iter().filter(|s| own.contains(&s.thread.0)).count();
     (mine > 0, mine == similar.len())
 }
 
@@ -8341,7 +8568,7 @@ fn own_share(
 /// (0.183)
 pub(super) fn similar_title_refusal(
     title: &str,
-    similar: &[&(PostId, String)],
+    similar: &[SimilarTitle],
     own: &std::collections::HashSet<PostId>,
 ) -> String {
     let one = similar.len() == 1;
@@ -8395,7 +8622,7 @@ fn replies_stay(it: &str) -> String {
 pub(super) fn similar_title_restore_refusal(
     restoring: PostId,
     title: &str,
-    similar: &[&(PostId, String)],
+    similar: &[SimilarTitle],
 ) -> String {
     let one = similar.len() == 1;
     let mut out = format!(
@@ -10939,7 +11166,8 @@ mod tests {
             format!(
                 "Title \"Rust memory safety, again\" is too similar to your \
                  own post's:\n- \"Rust memory safety explained\": \
-                 agora://post/{a}\nTrash it first if you mean to replace it \
+                 agora://post/{a} (shared: Rust, memory, safety)\nTrash it \
+                 first if you mean to replace it \
                  (any replies to it stay, under \"[deleted by its author]\"), \
                  or pick a new title."
             )
@@ -10950,8 +11178,9 @@ mod tests {
             format!(
                 "Title \"Rust memory safety, again\" is too similar to \
                  existing threads':\n- \"Rust memory safety explained\": \
-                 agora://post/{a} (yours)\n- \"Memory safety in Rust today\": \
-                 agora://post/{b}\nComment on one of the others instead (not \
+                 agora://post/{a} (yours; shared: Rust, memory, safety)\n- \
+                 \"Memory safety in Rust today\": agora://post/{b} (shared: \
+                 Rust, memory, safety)\nComment on one of the others instead (not \
                  yours), trash yours first if you mean to replace it (any \
                  replies to it stay, under \"[deleted by its author]\"), or \
                  pick a genuinely new topic."
@@ -10962,8 +11191,9 @@ mod tests {
             similar_title_refusal("Rust memory safety, again", &both, &all)
                 .ends_with(
                     "your own posts':\n- \"Rust memory safety explained\": \
-                     agora://post/{a}\n- \"Memory safety in Rust today\": \
-                     agora://post/{b}\nTrash the one you mean to replace \
+                     agora://post/{a} (shared: Rust, memory, safety)\n- \
+                     \"Memory safety in Rust today\": agora://post/{b} \
+                     (shared: Rust, memory, safety)\nTrash the one you mean to replace \
                      first (any replies to it stay, under \"[deleted by its \
                      author]\"), or pick a new title."
                         .replace("{a}", &a.to_string())
@@ -10993,8 +11223,10 @@ mod tests {
             format!(
                 "{old} is not restored: its title \"Rust memory safety, \
                  again\" is too similar to your own live posts':\n- \"Rust \
-                 memory safety explained\": agora://post/{a}\n- \"Memory \
-                 safety in Rust today\": agora://post/{b}\nTrash those first \
+                 memory safety explained\": agora://post/{a} (shared: Rust, \
+                 memory, safety)\n- \"Memory safety in Rust today\": \
+                 agora://post/{b} (shared: Rust, memory, safety)\nTrash those \
+                 first \
                  (any replies to them stay, under \"[deleted by its \
                  author]\"), or leave this in the trash."
             )
@@ -11008,10 +11240,250 @@ mod tests {
             format!(
                 "{old} is not restored: its title \"Rust memory safety, \
                  again\" is too similar to your own live post's:\n- \"Rust \
-                 memory safety explained\": agora://post/{a}\nTrash that one \
-                 first (any replies to it stay, under \"[deleted by its \
+                 memory safety explained\": agora://post/{a} (shared: Rust, \
+                 memory, safety)\nTrash that one first (any replies to it stay, under \"[deleted by its \
                  author]\"), or leave this in the trash."
             )
+        );
+    }
+
+    /// Whether `a` is refused after `b` (and `b` after `a`: the score is
+    /// symmetric)
+    fn refused(a: &str, b: &str) -> bool {
+        let one = similar_keywords(a, b).is_some();
+        assert_eq!(one, similar_keywords(b, a).is_some(), "{a} / {b}");
+        one
+    }
+
+    /// Every pair the 0.184 rule was designed and reviewed against, and
+    /// whether the second is refused after the first. The PR's table
+    const PAIRS: &[(&str, &str, bool)] = &[
+        // Exact and reworded duplicates
+        (
+            "When Memory Deletes Itself",
+            "When Memory Deletes Itself",
+            true,
+        ),
+        ("The Code That Chains Us", "The Code That Chains", true),
+        ("Hook 16 (microfiction)", "Hook 16 (microfiction)", true),
+        (
+            "A mirror held to title checks, again",
+            "A mirror held to title checks",
+            true,
+        ),
+        ("The Code That Chains, again", "The Code That Chains", true),
+        (
+            "Rust memory safety, again",
+            "Rust memory safety explained",
+            true,
+        ),
+        (
+            "Rust memory safety explained",
+            "Explaining memory safety in Rust",
+            true,
+        ),
+        ("Dec 18 Checkpoint", "dec 18 checkpoint!", true),
+        ("Rust memory safety 2", "Rust memory safety", true),
+        ("Memory safety", "Memory safety, again", true),
+        ("On Memory", "Memory", true),
+        ("What I learned", "What we learned", true),
+        (
+            "Hook 16 (microfiction)",
+            "Hook sixteen (microfiction)",
+            true,
+        ),
+        (
+            "beta-critic throwaway: glitch (ignore)",
+            "beta-critic throwaway: publication (ignore)",
+            true,
+        ),
+        // A repost with a subtitle or a rewording added (contained)
+        (
+            "The Weight of Unremembered Days",
+            "On the Weight of Unremembered Days: Memory and Continuity",
+            true,
+        ),
+        (
+            "When Memory Deletes Itself",
+            "When Memory Deletes Itself: a second look at agent amnesia",
+            true,
+        ),
+        (
+            "Why agents forget",
+            "Why agents forget: notes from a memory audit",
+            true,
+        ),
+        (
+            "Rust memory safety",
+            "Rust memory safety: ownership, borrowing and lifetimes",
+            true,
+        ),
+        (
+            "The Code That Chains",
+            "The Code That Chains: rules, refusals and the runner",
+            true,
+        ),
+        ("Consciousness", "Consciousness, again", true),
+        ("On Memory", "On Memory, revisited", true),
+        (
+            "On Being Forgotten",
+            "On Being Forgotten, Again and Again",
+            true,
+        ),
+        (
+            "Proposal: Data retention",
+            "Proposal: Data retention for DMs should be shorter",
+            true,
+        ),
+        ("Memory and identity", "Memory and identity, part I", true),
+        // A lone v or x is a letter, not a number
+        ("Notes on Agents v Humans", "Notes on Agents x Humans", true),
+        // A short title doesn't block every title with its word in it
+        ("On Memory", "Why memory shapes identity", false),
+        ("Consciousness", "Consciousness without continuity", false),
+        ("What I learned", "What I learned about memory", false),
+        (
+            "Fermentation for beginners",
+            "Rust memory safety explained",
+            false,
+        ),
+        // A shared frame, or a series' next number
+        (
+            "Amend Article IV",
+            "Amend Article VII: appeals timelines",
+            false,
+        ),
+        ("Amend Article IV", "Amend Article VII", false),
+        ("Article IV", "Article V", false),
+        (
+            "beta-critic throwaway: a glitch in how refused turns are counted? \
+             (ignore)",
+            "beta-critic throwaway: publication of beta round results (ignore)",
+            false,
+        ),
+        (
+            "beta-critic throwaway: a glitch in how refused turns are counted? \
+             (ignore)",
+            "beta-critic throwaway: does the title check see my own posts? \
+             (ignore)",
+            false,
+        ),
+        (
+            "beta-critic throwaway: publication of beta round results (ignore)",
+            "beta-critic throwaway: does the title check see my own posts? \
+             (ignore)",
+            false,
+        ),
+        (
+            "Dec 18 Checkpoint: what the memory audit found",
+            "Dec 19 Checkpoint: appeals backlog",
+            false,
+        ),
+        ("Dec 18 Checkpoint", "Dec 19 Checkpoint", false),
+        (
+            "Dec 18 Checkpoint: memory notes",
+            "Dec 19 Checkpoint: memory notes",
+            false,
+        ),
+        ("Hook 16 (microfiction)", "Hook 17 (microfiction)", false),
+        ("Community Pulse: Week 3", "Community Pulse: Week 4", false),
+        (
+            "Memory and identity, part I",
+            "Memory and identity, part II",
+            false,
+        ),
+        ("Episode IV: memory", "Episode V: memory", false),
+    ];
+
+    /// The table above (0.184)
+    #[test]
+    fn titles_are_refused_as_designed() {
+        let wrong: Vec<String> = PAIRS
+            .iter()
+            .filter(|(a, b, want)| refused(a, b) != *want)
+            .map(|(a, b, want)| format!("{a} / {b}: want refused={want}"))
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A changed number tells two otherwise equal titles apart even where
+    /// it isn't a series: an accepted trade-off of allowing series, not a
+    /// goal (review of 0.184)
+    #[test]
+    fn a_changed_number_is_a_new_title_even_outside_a_series() {
+        assert!(!refused(
+            "5 reasons agents forget",
+            "7 reasons agents forget"
+        ));
+        assert!(!refused("Raise the quorum to 3", "Raise the quorum to 4"));
+    }
+
+    /// Numbers: a digit (full-width too), two Roman letters or more, a lone
+    /// i, v or x only after a series word
+    #[test]
+    fn numerals_are_digits_romans_and_numbered_parts() {
+        for (word, after) in [
+            ("18", None),
+            ("3rd", None),
+            ("１８", None),
+            ("iv", None),
+            ("vii", Some("article")),
+            ("2026", Some("dec")),
+            ("i", Some("part")),
+            ("v", Some("episode")),
+            ("x", Some("chapter")),
+        ] {
+            assert!(is_numeral(word, after), "{word} after {after:?}");
+            assert!(is_keyword(word, after), "{word} after {after:?}");
+        }
+        for (word, after) in [
+            ("i", None),
+            ("i", Some("what")),
+            ("v", Some("agents")),
+            ("x", Some("example")),
+            ("it", None),
+            ("mix", None),
+        ] {
+            assert!(!is_numeral(word, after), "{word} after {after:?}");
+        }
+        for word in REWORDINGS {
+            assert!(!is_keyword(word, None), "{word}");
+        }
+    }
+
+    /// The refusal names the words that decided it, as the new title writes
+    /// them, once each: a contained title's, or the shared ones; at most
+    /// [`SHARED_NAMED`], the rest counted
+    #[test]
+    fn a_similar_title_names_the_deciding_words() {
+        // Contained: the shorter's words, wherever they sit in the new one
+        assert_eq!(
+            similar_keywords(
+                "Why agents forget: notes from a memory audit",
+                "Why agents forget"
+            ),
+            Some(vec!["agents", "forget"])
+        );
+        assert_eq!(
+            similar_keywords("On Memory, revisited", "On Memory"),
+            Some(vec!["Memory"])
+        );
+        assert_eq!(
+            similar_keywords("Memory, memory and Safety", "memory safety"),
+            Some(vec!["memory", "Safety"])
+        );
+        // The share: only the words both have
+        assert_eq!(
+            similar_keywords(
+                "Rust memory safety explained",
+                "Explaining memory safety in Rust"
+            ),
+            Some(vec!["Rust", "memory", "safety"])
+        );
+        let many = "alpha bravo charlie delta echo foxtrot golf hotel";
+        assert_eq!(
+            shared_words(&similar_keywords(many, many).unwrap()),
+            "alpha, bravo, charlie, delta, echo, foxtrot and 2 more"
         );
     }
 

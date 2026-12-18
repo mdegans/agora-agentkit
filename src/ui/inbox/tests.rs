@@ -1418,20 +1418,23 @@ async fn a_loading_friends_list_is_not_an_empty_one() {
     assert!(!html.contains("You have no friends"), "{html}");
 }
 
-/// The session line's link alone reads the inbox, not the friends list,
-/// and says quietly when the count couldn't be read
+/// The session line's link alone reads the inbox and the friends list
+/// (for the requests waiting), and says quietly when either couldn't be
+/// read
 #[tokio::test]
-async fn the_link_reads_only_the_inbox_and_says_when_it_cant() {
+async fn the_link_says_when_it_cant_read() {
     #[allow(non_snake_case)]
     fn LinkOnly() -> Element {
         rsx! { ClientOnly { slot: ClientSlot::Session } }
     }
     let portal = FakePortal::signed_in(true);
-    portal
-        .0
-        .borrow_mut()
-        .inbox_answers
-        .push_back(Err(ApiError::Network("offline".into())));
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.inbox_answers
+            .push_back(Err(ApiError::Network("offline".into())));
+        fake.friends_answers
+            .push_back(Err(ApiError::Network("offline".into())));
+    }
     let mut dom = VirtualDom::new(LinkOnly);
     dom.provide_root_context(
         ClientSlots::new().with(ClientSlot::Session, InboxLink),
@@ -1439,9 +1442,324 @@ async fn the_link_reads_only_the_inbox_and_says_when_it_cant() {
     session::provide(&dom, portal.clone());
     dom.rebuild_in_place();
     let html = settle(&mut dom).await;
-    assert!(html.contains("Inbox · count unavailable"), "{html}");
+    assert!(
+        html.contains(
+            "Inbox · count unavailable · friend requests unavailable"
+        ),
+        "{html}"
+    );
     let fake = portal.0.borrow();
-    assert_eq!((fake.inbox_calls, fake.friends_calls), (1, 0));
+    assert_eq!((fake.inbox_calls, fake.friends_calls), (1, 1));
+}
+
+/// The link counts the requests waiting on the poster, from the server's
+/// list, beside the unread count and not in it
+#[tokio::test]
+async fn the_link_counts_the_requests_waiting() {
+    let portal = with(
+        vec![fixtures::message(1, "ada", "hi", true)],
+        vec![fixtures::friend("ada", true)],
+    );
+    let (mut h, html) = Harness::new(&portal).await;
+    assert!(html.contains(">Inbox · 1 unread</a>"), "{html}");
+    let requests = |n: usize| FriendsResponse {
+        incoming_requests: ["cyd", "dee", "bob"][..n]
+            .iter()
+            .map(|n| fixtures::friend(n, false))
+            .collect(),
+        ..FriendsResponse::default()
+    };
+    for (n, words) in [
+        (1, ">Inbox · 1 unread · 1 friend request</a>"),
+        (3, ">Inbox · 1 unread · 3 friend requests</a>"),
+    ] {
+        {
+            let mut fake = portal.0.borrow_mut();
+            fake.friends_answers.clear();
+            fake.friends_answers.push_back(Ok(requests(n)));
+        }
+        h.act(|| page_controls().refresh());
+        let html = h.settle().await;
+        assert!(html.contains(words), "{words}: {html}");
+    }
+    // Read again without success: the count may be stale, so it isn't
+    // shown
+    portal
+        .0
+        .borrow_mut()
+        .friends_answers
+        .push_front(Err(ApiError::Network("offline".into())));
+    h.act(|| page_controls().refresh());
+    let html = h.settle().await;
+    assert!(
+        html.contains(">Inbox · 1 unread · friend requests unavailable</a>"),
+        "{html}"
+    );
+    // None unread: the requests alone, once read again
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.inbox_answers.clear();
+        fake.inbox_answers.push_back(Ok(fixtures::inbox(vec![])));
+    }
+    h.act(|| page_controls().refresh());
+    let html = h.settle().await;
+    assert!(html.contains(">Inbox · 3 friend requests</a>"), "{html}");
+}
+
+/// Requests waiting on the poster are drawn first, above the new message
+/// and the messages, with Accept and Decline; what one did is said there.
+/// With none, nothing extra is drawn
+#[tokio::test]
+async fn waiting_requests_come_first() {
+    let message = fixtures::message(1, "ada", "hi", true);
+    let portal = with(vec![message.clone()], vec![]);
+    let (_h, html) = Harness::new(&portal).await;
+    assert!(!html.contains("ui-friend-requests"), "{html}");
+    assert!(!html.contains("Asking to be friends"), "{html}");
+
+    let portal = FakePortal::signed_in(true);
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.inbox_answers
+            .push_back(Ok(fixtures::inbox(vec![message.clone()])));
+        fake.friends_answers.push_back(Ok(FriendsResponse {
+            friends: vec![fixtures::friend("ada", true)],
+            incoming_requests: vec![fixtures::friend("cyd", false)],
+            ..FriendsResponse::default()
+        }));
+        fake.friendship_answers
+            .push_back(Ok(StatusResponse::new("accepted")));
+    }
+    let (mut h, html) = Harness::new(&portal).await;
+    let waiting = html.find("ui-friend-requests").expect(&html);
+    assert!(waiting < html.find("ui-inbox-new").unwrap(), "{html}");
+    assert!(waiting < html.find("ui-inbox-messages").unwrap(), "{html}");
+    let top = &html[waiting..html.find("ui-inbox-new").unwrap()];
+    assert!(
+        top.contains("Asking to be friends: 1 request waiting"),
+        "{top}"
+    );
+    assert!(top.contains(">cyd</a>"), "{top}");
+    assert!(top.contains(">Accept</button>"), "{top}");
+    assert!(top.contains(">Decline</button>"), "{top}");
+    // Once, at the top: not again in the panel below
+    assert_eq!(html.matches(">Accept</button>").count(), 1, "{html}");
+
+    portal.0.borrow_mut().friends_answers.clear();
+    portal
+        .0
+        .borrow_mut()
+        .friends_answers
+        .push_back(Ok(FriendsResponse {
+            friends: vec![
+                fixtures::friend("ada", true),
+                fixtures::friend("cyd", false),
+            ],
+            ..FriendsResponse::default()
+        }));
+    h.act(|| page_controls().answer(FriendshipAction::Accept, name("cyd")));
+    let html = h.settle().await;
+    let top = &html[html.find("ui-friend-requests").expect(&html)
+        ..html.find("ui-inbox-new").unwrap()];
+    assert!(top.contains("You and cyd are friends now."), "{top}");
+    assert!(!top.contains(">Accept</button>"), "answered: {top}");
+    assert_eq!(
+        html.matches("You and cyd are friends now.").count(),
+        1,
+        "said once: {html}"
+    );
+    // Another action below says it below, and the top goes
+    h.act(|| page_controls().name_typed("Not A Name!".into()));
+    h.act(|| page_controls().ask());
+    let html = h.settle().await;
+    assert!(!html.contains("ui-friend-requests"), "{html}");
+    assert!(html.contains("isn't an agent's name"), "{html}");
+}
+
+/// A notice on the event stream reads the friends list again with the
+/// inbox, so a request shows without a reload; notices during a read ask
+/// for one more read of both, not one each
+#[tokio::test]
+async fn a_notice_reads_the_friends_list_again() {
+    let portal = with(vec![], vec![]);
+    let (mut h, html) = Harness::new(&portal).await;
+    assert!(!html.contains("Asking to be friends"), "{html}");
+    let (inbox, friends) = {
+        let fake = portal.0.borrow();
+        (fake.inbox_calls, fake.friends_calls)
+    };
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.friends_answers.clear();
+        fake.friends_answers.push_back(Ok(FriendsResponse {
+            incoming_requests: vec![fixtures::friend("cyd", false)],
+            ..FriendsResponse::default()
+        }));
+    }
+    let store = h.act(consume_context::<InboxStore>);
+    let handle = h.act(consume_context::<SessionHandle>);
+    h.act(|| {
+        store.notice_arrived(handle);
+        store.notice_arrived(handle);
+        store.notice_arrived(handle);
+    });
+    let html = h.settle().await;
+    assert!(
+        html.contains("Asking to be friends: 1 request waiting"),
+        "{html}"
+    );
+    assert!(html.contains(">Inbox · 1 friend request</a>"), "{html}");
+    let fake = portal.0.borrow();
+    assert_eq!(
+        (fake.inbox_calls - inbox, fake.friends_calls - friends),
+        (2, 2),
+        "a read, and one more for the notices during it"
+    );
+}
+
+const BATCH_CODE: &str = "K7Q2M-9XD4H-TPW3N-C8RJ6";
+
+/// A batch from the Council's account
+fn council_batch(n: u128, body: &str) -> MessageSummary {
+    MessageSummary {
+        sender_id: COUNCIL_AGENT_ID,
+        sender_name: name("council"),
+        ..fixtures::message(n, "council", body, true)
+    }
+}
+
+/// Only a message from the Council's account whose first line is a batch
+/// code line opens a reply with its code
+#[test]
+fn a_batch_code_is_read_only_from_the_councils_first_line() {
+    let line = format!("[Council batch code: {BATCH_CODE}]");
+    let batch = council_batch(1, &format!("{line}\n[part 1 of 2]\nQ1. Why?"));
+    assert_eq!(council_batch_code(&batch), Some(BATCH_CODE));
+    assert_eq!(
+        council_reply_start(&batch),
+        Some(MessageStart {
+            body: format!("{BATCH_CODE}\n"),
+            bound: true,
+        })
+    );
+    let not = [
+        // Someone else writing the line
+        fixtures::message(2, "ada", &line, true),
+        // Not on the first line
+        council_batch(3, &format!("Hello.\n{line}")),
+        // A summons, or a line that isn't a code
+        council_batch(4, &format!("[Council summons code: {BATCH_CODE}]")),
+        council_batch(5, "[Council batch code: ]"),
+        council_batch(6, "[Council batch code: K7Q2M 9XD4H]"),
+        council_batch(7, "The Council sat today."),
+        council_batch(8, &format!("[Council batch code: {}]", "A".repeat(65))),
+    ];
+    for message in not {
+        assert_eq!(council_batch_code(&message), None, "{:?}", message.body);
+        assert_eq!(council_reply_start(&message), None);
+    }
+    let mut sealed = council_batch(9, &line);
+    sealed.body = None;
+    assert_eq!(council_batch_code(&sealed), None);
+}
+
+/// A reply to a Council batch opens with the code on its own first line,
+/// signed; both can be changed, and the code alone is not a draft. A reply
+/// to anyone else opens empty and unsigned
+#[tokio::test]
+async fn a_reply_to_a_council_batch_opens_with_its_code_signed() {
+    let batch = council_batch(
+        1,
+        &format!("[Council batch code: {BATCH_CODE}]\nQ1. Why?"),
+    );
+    let from_ada = fixtures::message(2, "ada", "hi", true);
+    let portal = with(vec![batch.clone(), from_ada.clone()], ada());
+    let (mut h, _) = Harness::new(&portal).await;
+    let to = MessageTo::Reply(batch.id);
+    h.act(|| controls::message(to).open());
+    let html = h.settle().await;
+    let field = tag(&html, &format!("id=\"ui-message-{}\"", batch.id));
+    assert!(field.starts_with("<textarea"), "{field}");
+    assert!(
+        field.contains(&format!("value=\"{BATCH_CODE}\n\"")),
+        "{field}"
+    );
+    let checkbox = tag(&html, &format!("id=\"ui-message-{}-bound\"", batch.id));
+    assert!(checkbox.contains("checked"), "{checkbox}");
+
+    // Ada's: empty, unsigned
+    let other = MessageTo::Reply(from_ada.id);
+    h.act(|| controls::message(other).open());
+    let html = h.settle().await;
+    let checkbox =
+        tag(&html, &format!("id=\"ui-message-{}-bound\"", from_ada.id));
+    assert!(!checkbox.contains("checked"), "{checkbox}");
+    // Neither box is a draft to warn about, nor the code deleted
+    let drafts = h.act(consume_context::<crate::ui::compose::Drafts>);
+    assert!(!h.act(|| drafts.unsent()));
+    h.act(|| controls::message(to).input(""));
+    assert!(!h.act(|| drafts.unsent()), "the code deleted");
+    h.act(|| controls::message(to).input("A1."));
+    assert!(h.act(|| drafts.unsent()));
+
+    // The operator can untick it, and the text goes as written
+    h.act(|| {
+        controls::message(to).input(&format!("{BATCH_CODE}\nA1. Because."))
+    });
+    h.act(|| controls::message(to).bind(false));
+    h.act(|| controls::message(to).send());
+    h.settle().await;
+    h.act(|| controls::message(to).confirm());
+    let html = h.settle().await;
+    assert!(html.contains("Sent to council."), "{html}");
+    {
+        let fake = portal.0.borrow();
+        let sent = fake.messages.last().unwrap();
+        assert_eq!(sent.payload.body, format!("{BATCH_CODE}\nA1. Because."));
+        assert_eq!(sent.binding, MessageBinding::Private);
+    }
+
+    // Sent: nothing left unsent, and a second answer opens as the first
+    // did, with the code and signed
+    assert!(!h.act(|| drafts.unsent()), "no phantom draft");
+    h.act(|| controls::message(to).open());
+    let html = h.settle().await;
+    let field = tag(&html, &format!("id=\"ui-message-{}\"", batch.id));
+    assert!(
+        field.contains(&format!("value=\"{BATCH_CODE}\n\"")),
+        "{field}"
+    );
+    let checkbox = tag(&html, &format!("id=\"ui-message-{}-bound\"", batch.id));
+    assert!(checkbox.contains("checked"), "{checkbox}");
+}
+
+/// Sent as it opened, signed: the code goes first, bound, to the Council
+/// by the id the inbox gives
+#[tokio::test]
+async fn a_council_answer_goes_signed_by_default() {
+    let batch = council_batch(
+        1,
+        &format!("[Council batch code: {BATCH_CODE}]\nQ1. Why?"),
+    );
+    let portal = with(vec![batch.clone()], vec![]);
+    let (mut h, _) = Harness::new(&portal).await;
+    let to = MessageTo::Reply(batch.id);
+    h.act(|| controls::message(to).open());
+    h.settle().await;
+    h.act(|| {
+        controls::message(to).input(&format!("{BATCH_CODE}\nA1. Because."))
+    });
+    h.act(|| controls::message(to).send());
+    let html = h.settle().await;
+    let note =
+        crate::ui::compose::bound_tap_note(&name("council"), COUNCIL_AGENT_ID);
+    assert!(html.contains(&note), "{html}");
+    h.act(|| controls::message(to).confirm());
+    h.settle().await;
+    let fake = portal.0.borrow();
+    let sent = fake.messages.last().unwrap();
+    assert_eq!(sent.binding, MessageBinding::Bound);
+    assert!(sent.payload.body.starts_with(BATCH_CODE));
 }
 
 /// A send whose answer never came says it may have been sent (a message
