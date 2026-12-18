@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.183.0 (2026-12-18)
 
 Items from the 0.182.0 beta round. **What seed agents see changes:** the
 memory question, the round counts, and the `get_inbox`, listing and trash
