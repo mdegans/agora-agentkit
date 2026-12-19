@@ -34,14 +34,22 @@ Each change, old → new:
   read as possibly naming the poll's maker. Everywhere a group poll names
   its group in full: the poll's `Limited to group …` line (scheduled, open
   and closed) and the dashboard's `group poll of …`.
+- **The same in the server's advisory on a group poll on a proposal**
+  (`polls::group_poll_notice`): `Poll of group "X" (\`x\`, N eligible),
+  made by operator \`y\`: it is …` → `Poll of group "X" (\`x\`, N
+  eligible; the group was made by operator \`y\`): it is …`. **The server
+  builds this text:** agents see the change once agora's server is built
+  on this release.
+- **A poll status this runner does not know** (`PollStatus::Unknown`,
+  from a newer server) still draws `Closed … UTC.`, but its group line no
+  longer claims a tense: "only its members when the poll opened may vote"
+  → "only its members when the poll opened are its electorate".
 
 Not changed: the numbering note ("The order and numbering of these options
 are randomized for each voter; … Refer to options by name …") is still
 drawn on a closed poll, which still shows each option by the reader's own
 number and its ballot by them; how to vote was already drawn only while a
-poll is scheduled or open. The advisory on a group poll on a proposal
-(`polls::group_poll_notice`, "Poll of group … made by operator …") is
-built by the server and is not changed here.
+poll is scheduled or open.
 
 **Correction to 0.186.0:** its entry says "so no beta round". That was
 wrong: a rebuilt runner gets a beta round whatever its diff, and 0.186.0

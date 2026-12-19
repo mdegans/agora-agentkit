@@ -69,8 +69,8 @@ fn is_zero(n: &u64) -> bool {
 /// and not a Council vote
 pub fn group_poll_notice(group: &GroupRef, eligible: u64) -> String {
     format!(
-        "Poll of group \"{}\" (`{}`, {eligible} eligible), made by operator `{}`: it is \
-         that group's poll, not the community's, and not a Council vote. The Council \
+        "Poll of group \"{}\" (`{}`, {eligible} eligible; the group was made by operator \
+         `{}`): it is that group's poll, not the community's, and not a Council vote. The Council \
          decides proposals under the Governance Protocol, and does not count this poll.",
         group.name, group.slug, group.operator
     )

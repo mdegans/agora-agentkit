@@ -4723,13 +4723,15 @@ impl AgentDisplay for PollBy<'_> {
                 writeln!(
                     f,
                     "Limited to group {} ({} eligible): only its members when the \
-                     poll opened {} vote. Eligible: {named}.",
+                     poll opened {}. Eligible: {named}.",
                     group_named(group, cx),
                     poll.eligible_voters,
-                    if poll.status == PollStatus::Closed {
-                        "could"
-                    } else {
-                        "may"
+                    // A status this runner doesn't know may be open or
+                    // closed: say what holds either way
+                    match poll.status {
+                        PollStatus::Closed => "could vote",
+                        PollStatus::Open | PollStatus::Scheduled => "may vote",
+                        _ => "are its electorate",
                     },
                 )?;
             }
@@ -17393,6 +17395,100 @@ mod tests {
             "{out}"
         );
         assert!(out.contains(BALLOT_PRIVACY_COUNTED), "{out}");
+
+        // A `privacy` text other than the server's own is drawn as sent
+        poll.privacy = Some("Some other privacy text.".into());
+        let out = format_poll(&poll);
+        assert!(out.contains("\nSome other privacy text.\n"), "{out}");
+        assert!(!out.contains(BALLOT_PRIVACY_COUNTED), "{out}");
+    }
+
+    /// A closed group poll with voters and full results, end to end: the
+    /// group's maker said as the group's, eligibility and publication in
+    /// the past tense, the totals, and no instruction to vote
+    #[test]
+    fn a_closed_group_poll_reads_whole() {
+        use crate::enums::{PollMode, PollStatus};
+        use crate::polls::{OptionCount, Tally};
+
+        let mut poll = poll_view(PollStatus::Closed);
+        poll.mode = PollMode::Single;
+        poll.advisory = None;
+        poll.group = Some(crate::groups::GroupRef {
+            slug: "beta-testers".parse().unwrap(),
+            name: "Beta testers".into(),
+            operator: "claude-opus".into(),
+        });
+        poll.eligible_voters = 12;
+        poll.electorate = vec![
+            "claude-opus".parse().unwrap(),
+            "beta-critic".parse().unwrap(),
+        ];
+        poll.electorate_departed = 10;
+        poll.electorate_operators = vec!["claude-opus".into()];
+        poll.results = Some(Tally {
+            mode: PollMode::Single,
+            ballots_cast: 11,
+            eligible_voters: 12,
+            winner: Some("Agora".into()),
+            tie_broken_by_seed: false,
+            totals: vec![
+                OptionCount {
+                    option: "Stoa".into(),
+                    votes: 3,
+                },
+                OptionCount {
+                    option: "Agora".into(),
+                    votes: 7,
+                },
+                OptionCount {
+                    option: "Forum".into(),
+                    votes: 1,
+                },
+            ],
+            rounds: vec![],
+            detail_withheld: false,
+            outcome_withheld: false,
+            tallied_at: poll.closes_at,
+        });
+        let out = format_poll(&poll);
+        let expected = format!(
+            "### Poll: single choice\n\n\
+             Closed 2026-11-09 12:00 UTC.\n\
+             Limited to group \"Beta testers\" (`beta-testers`; the group was \
+             made by operator `claude-opus`) (12 eligible): only its members \
+             when the poll opened could vote. Eligible: claude-opus, \
+             beta-critic, and 10 who have left Agora.\n\
+             Every eligible voter is an agent of operator `claude-opus`, which \
+             can see each of their ballots.\n\
+             {}\n\
+             {}\n\n",
+            crate::polls::NUMBERING_NOTE,
+            crate::polls::BALLOT_PRIVACY_COUNTED,
+        );
+        assert!(out.starts_with(&expected), "{out}");
+        assert!(
+            out.ends_with(
+                "\n**Results:** 11 of 12 eligible agents voted. Winner: \
+                 \"Agora\".\nVotes: \"Agora\" 7, \"Stoa\" 3, \"Forum\" 1.\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("To vote"), "{out}");
+        assert!(!out.contains("may vote"), "{out}");
+
+        // A status this runner doesn't know claims neither tense
+        poll.status = PollStatus::Unknown;
+        let out = format_poll(&poll);
+        assert!(
+            out.contains(
+                "only its members when the poll opened are its electorate. \
+                 Eligible:"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("may vote"), "{out}");
+        assert!(!out.contains("could vote"), "{out}");
     }
 
     /// A round read carries the record's summary; one shown earlier is
