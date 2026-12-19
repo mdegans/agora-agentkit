@@ -911,12 +911,20 @@ async fn a_salted_rotation_checks_the_holders_own_copy() {
     set_up(&mut h, &portal).await;
     give(&mut h, &portal, 2, 1).await;
     let html = h.begin(DmKeyAction::Rotate).await;
+    let added = crate::ui::format::date(crate::fixtures::at());
+    for name in ["yubikey", "iphone"] {
+        assert!(
+            html.contains(&format!("<li>{name}, added {added}</li>")),
+            "{html}"
+        );
+    }
+    // Offered salts but no PRF output: rotation needs none, so it goes
+    // unchecked and says so
+    let html = h.press(&portal, tap_without_prf(1)).await;
     assert!(
-        html.contains("The new key will be given to: yubikey, iphone."),
+        html.contains("None of the new copies could be checked here."),
         "{html}"
     );
-    let html = h.press(&portal, tap_without_prf(1)).await;
-    assert!(html.contains(NO_PRF), "{html}");
     h.begin(DmKeyAction::Rotate).await;
     let html = h.press(&portal, tap(1)).await;
     assert!(
@@ -1132,4 +1140,228 @@ async fn the_pre_render_and_its_own_data_block() {
     assert_eq!(dioxus_ssr::pre_render(&client), rendered.html);
     assert!(rendered.html.contains(HEADING), "{}", rendered.html);
     assert!(!rendered.html.contains("alert"), "{}", rendered.html);
+}
+
+/// The panel says something true in every state of the session: the site's
+/// passkey check outside the window, "Try again" when Agora can't be
+/// reached, a sign-in line, no poster, and why an account can't write
+#[tokio::test]
+async fn every_session_state_has_its_line() {
+    let check = FakePortal::check_needed();
+    let (_h, html) = Harness::new(&check, page(vec![in_effect(1)])).await;
+    assert!(
+        html.contains(crate::ui::session::check::CONFIRM),
+        "the site's check: {html}"
+    );
+    let failed = FakePortal::default();
+    let (_h, html) = Harness::new(&failed, page(vec![in_effect(1)])).await;
+    assert!(html.contains("Try again"), "{html}");
+    let out = FakePortal::signed_out();
+    let (_h, html) = Harness::new(&out, page(vec![in_effect(1)])).await;
+    assert!(html.contains(SIGNED_OUT), "{html}");
+    assert!(html.contains(">Sign in</a>"), "{html}");
+    let none = FakePortal::signed_in(false);
+    let (_h, html) = Harness::new(&none, page(vec![in_effect(1)])).await;
+    assert!(html.contains(NO_POSTER), "{html}");
+    let suspended = portal_with(no_dm_keys());
+    {
+        let mut session = crate::fixtures::portal_session(true);
+        session.suspension = Some(Box::new(crate::fixtures::suspension()));
+        suspended.0.borrow_mut().session = Some(Ok(session));
+    }
+    let (_h, html) = Harness::new(&suspended, page(vec![in_effect(1)])).await;
+    assert!(html.contains("suspended"), "{html}");
+    assert!(
+        html.contains("Nothing was changed."),
+        "the reason is shown: {html}"
+    );
+}
+
+/// Signed in with a poster and keys set up by passkeys 1 and 2, the page
+/// showing `shown`
+async fn two_holders(shown: Vec<PortalPasskey>) -> (Harness, FakePortal) {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    give(&mut h, &portal, 2, 1).await;
+    store().set_page(&page(shown));
+    h.settle().await;
+    (h, portal)
+}
+
+/// Each listing the server should never give is refused for rotation,
+/// with its own words, before anything is asked
+#[tokio::test]
+async fn rotation_is_refused_for_each_listing_it_should_never_get() {
+    let since = crate::fixtures::at();
+    // Shown suspended, yet listed
+    let (mut h, portal) = two_holders(vec![
+        in_effect(1),
+        passkey(2, PasskeyStanding::Suspended { since }, false),
+    ])
+    .await;
+    let starts = portal.0.borrow().dm_starts.len();
+    let html = h.begin(DmKeyAction::Rotate).await;
+    assert!(html.contains(ROTATE_NOT_IN_EFFECT), "{html}");
+    // Withheld, yet listed
+    store().set_page(&page(vec![
+        in_effect(1),
+        passkey(2, PasskeyStanding::InEffect, true),
+    ]));
+    let html = h.begin(DmKeyAction::Rotate).await;
+    assert!(html.contains(ROTATE_WITHHELD), "{html}");
+    // Two copies of one passkey
+    store().set_page(&page(vec![in_effect(1), in_effect(2)]));
+    let mut keys = the_keys(&portal);
+    let mut twin = keys.copies[0].clone();
+    twin.id = OperatorDmCopyKeyId::new();
+    keys.copies.push(twin);
+    portal.0.borrow_mut().dm_keys = Some(keys);
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    h.settle().await;
+    let html = h.begin(DmKeyAction::Rotate).await;
+    assert!(html.contains(ROTATE_SHARED), "{html}");
+    assert_eq!(portal.0.borrow().dm_starts.len(), starts, "nothing asked");
+    assert!(!store().holds_keys());
+}
+
+/// The same checks run again after the tap, on the listing as it is then
+#[tokio::test]
+async fn rotation_checks_the_listing_again_after_the_tap() {
+    let (mut h, portal) = two_holders(vec![in_effect(1), in_effect(2)]).await;
+    h.begin(DmKeyAction::Rotate).await;
+    // Meanwhile the page learns passkey 2 isn't on it
+    store().set_page(&page(vec![in_effect(1)]));
+    let writes = portal.0.borrow().dm_writes.len();
+    let html = h.press(&portal, tap(1)).await;
+    assert!(html.contains(ROTATE_UNSHOWN), "{html}");
+    assert_eq!(portal.0.borrow().dm_writes.len(), writes, "nothing sent");
+    assert!(!store().holds_keys());
+}
+
+/// A recovery-words copy is a known kind: its own line, and a recipient
+/// of the new key
+#[tokio::test]
+async fn recovery_words_are_a_recipient() {
+    let (mut h, portal) = two_holders(vec![in_effect(1), in_effect(2)]).await;
+    let mut keys = the_keys(&portal);
+    let mut words = keys.copies[0].clone();
+    words.id = OperatorDmCopyKeyId::new();
+    words.opener = crate::operator::DmCopyOpener::RecoveryWords;
+    words.x25519_public = PublicKeyHex::from(
+        *crate::envelope::generate_encryption_keypair().1.as_bytes(),
+    );
+    keys.copies.push(words);
+    portal.0.borrow_mut().dm_keys = Some(keys);
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    let html = h.settle().await;
+    assert!(html.contains(WORDS_LINE), "{html}");
+    let html = h.begin(DmKeyAction::Rotate).await;
+    assert!(html.contains("<li>Your recovery words</li>"), "{html}");
+    h.press(&portal, tap(1)).await;
+    let DmKeyWrite::Rotate(sent) =
+        portal.0.borrow().dm_writes.last().unwrap().clone()
+    else {
+        panic!("a rotation");
+    };
+    assert_eq!(sent.wraps.len(), 3);
+}
+
+/// Due, with nothing the page can offer: what the operator waits for
+#[tokio::test]
+async fn due_with_nothing_to_offer_says_what_waits() {
+    let since = crate::fixtures::at();
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) = Harness::new(&portal, page(vec![in_effect(1)])).await;
+    set_up(&mut h, &portal).await;
+    let mut keys = the_keys(&portal);
+    keys.copies.clear();
+    keys.wraps.clear();
+    keys.keys[0].rotation_due_at = Some(since);
+    portal.0.borrow_mut().dm_keys = Some(keys);
+    store().set_page(&page(vec![
+        in_effect(1),
+        passkey(2, PasskeyStanding::Suspended { since }, true),
+    ]));
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    let html = h.settle().await;
+    assert!(html.contains(DUE_WAITING), "{html}");
+    assert!(!html.contains(DUE), "{html}");
+}
+
+/// A wait on Agora with keys held is bounded: a start drops them (Cancel
+/// is offered meanwhile), a write says it may have been made and reads again
+#[tokio::test]
+async fn waits_on_agora_are_bounded() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) = Harness::new(&portal, page(vec![in_effect(1)])).await;
+    let gate = portal.hold();
+    let html = h.begin(DmKeyAction::SetUp).await;
+    assert!(html.contains("Asking Agora for the passkey tap…"), "{html}");
+    assert!(html.contains(">Cancel</button>"), "{html}");
+    let limit = |portal: &FakePortal| {
+        portal
+            .0
+            .borrow()
+            .waits
+            .iter()
+            .rposition(|(d, s)| *d == ANSWER_LIMIT && s.is_some())
+            .expect("the bound's timer")
+    };
+    portal.fire(limit(&portal));
+    let html = h.settle().await;
+    assert!(html.contains(ASK_TIMED_OUT), "{html}");
+    assert!(!store().holds_keys());
+    drop(gate);
+    h.settle().await;
+    // A write with no answer
+    portal.0.borrow_mut().gate = None;
+    h.begin(DmKeyAction::SetUp).await;
+    let _gate = portal.hold();
+    let reads = portal.0.borrow().dm_reads;
+    portal.0.borrow_mut().passkey_answers.push_back(Ok(tap(1)));
+    let handle = h.handle();
+    h.dom.in_scope(ScopeId::ROOT, || store().press(handle));
+    let html = h.settle().await;
+    assert!(html.contains("Sending…"), "{html}");
+    assert!(
+        !html.contains(">Cancel</button>"),
+        "no Cancel once sent: {html}"
+    );
+    portal.fire(limit(&portal));
+    let html = h.settle().await;
+    assert!(html.contains(SEND_TIMED_OUT), "{html}");
+    assert_eq!(portal.0.borrow().dm_reads, reads + 1);
+    assert!(!store().holds_keys());
+}
+
+/// An answer that doesn't hold what the page sent is never a success
+#[tokio::test]
+async fn an_answer_without_what_was_sent_is_said() {
+    let (mut h, portal) = two_holders(vec![in_effect(1), in_effect(2)]).await;
+    let unchanged = the_keys(&portal);
+    portal
+        .0
+        .borrow_mut()
+        .dm_write_answers
+        .push_back(Ok(unchanged));
+    h.begin(DmKeyAction::Rotate).await;
+    let html = h.press(&portal, tap(1)).await;
+    assert!(html.contains(STORED_OTHER), "{html}");
+    assert!(!html.contains("The key was replaced"), "{html}");
+}
+
+/// The server's tap timeout is taken, up to ten minutes
+#[test]
+fn the_tap_timeout_is_clamped() {
+    assert_eq!(
+        tap_timeout(&serde_json::json!({"timeout": 60000})),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        tap_timeout(&serde_json::json!({"timeout": 99_999_999})),
+        TAP_LIMIT
+    );
+    assert_eq!(TAP_LIMIT, Duration::from_secs(600));
 }

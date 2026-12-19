@@ -42,6 +42,18 @@ Releases before 0.72.0 are described in their commit messages and PRs.
   and read back by the same `from_script_text`. `ui::dm_key::ROOT_ID`,
   `DATA_ID` and `render(DmKeysPage)` (feature `dioxus-ssr`): the Security
   page's island named once, and its pre-render with its data block.
+- The DM-key island after the B3 security review: a line for every state
+  of the session (the site's passkey check, "Try again", a sign-in line,
+  no poster, and why an account can't write); rotation refused, at the
+  start and again after the tap, for a listed copy of a passkey not on the
+  page, not in effect or withheld, or two of one passkey or credential
+  (`keys::rotation_refusal`), with recovery words a known recipient; each
+  recipient on its own line; a rotate tap without PRF output goes
+  unchecked and says so; waits on Agora with keys held are bounded
+  (`ANSWER_LIMIT`, Cancel before anything is sent), and a tap's timeout is
+  at most `TAP_LIMIT`; a write's answer must hold every wrap sent and the
+  new generation, or the page says not to rely on it. **Breaking:**
+  `ui::dm_key::Step`'s `Busy` and `Tap` gain fields.
 - **Breaking: `ui::dm_key::DmKeysIsland` is a root function taking
   `DmKeysPage`** (as the other islands' roots), not a component with
   `DmKeysIslandProps`.

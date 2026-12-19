@@ -2309,7 +2309,7 @@ pub struct PortalDmKeys {
 
 /// One of the operator's passkeys as the Security page lists it, for the
 /// DM-key island ([`crate::ui::dm_key`]) to say what each holds. agora
-/// serves it in the page's data block (not yet: B3's server step)
+/// serves it in the page's data block ([`crate::ui::dm_key::DATA_ID`])
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]

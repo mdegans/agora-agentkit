@@ -293,9 +293,8 @@ impl CopyState {
     }
 }
 
-/// The listed copy keys that no passkey the page shows holds: recovery
-/// words, or a passkey not among `passkeys`. A rotation would wrap the new
-/// key to them unseen
+/// The listed passkey copy keys whose passkey the page doesn't show. A
+/// rotation would wrap the new key to them unseen
 pub fn unshown<'a>(
     listing: &'a PortalDmKeys,
     passkeys: &[PortalPasskey],
@@ -307,9 +306,73 @@ pub fn unshown<'a>(
             DmCopyOpener::Passkey { passkey, .. } => {
                 !passkeys.iter().any(|p| p.id == *passkey)
             }
-            DmCopyOpener::RecoveryWords => true,
+            DmCopyOpener::RecoveryWords => false,
         })
         .collect()
+}
+
+/// Why the page won't rotate to the copies listed, if it won't: what it
+/// found that the server should never list. Recovery words are a known
+/// kind, given the new key like a passkey's copy
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RotateRefusal {
+    /// A copy of a passkey the page shows as suspended or revoked
+    NotInEffect,
+    /// Two copies of one passkey, or of one credential
+    Shared,
+    /// A copy of a passkey whose copy the server says it withholds
+    Withheld,
+    /// A copy of a passkey the page doesn't show
+    Unshown,
+}
+
+/// The first [`RotateRefusal`] the listing gives, checked in this order
+pub fn rotation_refusal(
+    listing: &PortalDmKeys,
+    passkeys: &[PortalPasskey],
+) -> Option<RotateRefusal> {
+    let mut seen_passkeys = BTreeSet::new();
+    let mut seen_credentials = Vec::new();
+    let mut found: Option<RotateRefusal> = None;
+    let mut note = |r: RotateRefusal| {
+        let rank = |r: RotateRefusal| match r {
+            RotateRefusal::NotInEffect => 0,
+            RotateRefusal::Shared => 1,
+            RotateRefusal::Withheld => 2,
+            RotateRefusal::Unshown => 3,
+        };
+        if found.is_none_or(|f| rank(r) < rank(f)) {
+            found = Some(r);
+        }
+    };
+    for copy in &listing.copies {
+        let DmCopyOpener::Passkey {
+            passkey,
+            credential,
+            ..
+        } = &copy.opener
+        else {
+            continue;
+        };
+        if !seen_passkeys.insert(*passkey)
+            || seen_credentials.contains(&credential)
+        {
+            note(RotateRefusal::Shared);
+        }
+        seen_credentials.push(credential);
+        match passkeys.iter().find(|p| p.id == *passkey) {
+            None => note(RotateRefusal::Unshown),
+            Some(p) => {
+                if !matches!(p.standing, PasskeyStanding::InEffect) {
+                    note(RotateRefusal::NotInEffect);
+                }
+                if p.dm_copy_withheld {
+                    note(RotateRefusal::Withheld);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// What the key as a whole allows: rotation while a passkey holds a
