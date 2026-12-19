@@ -832,8 +832,8 @@ fn a_group_polls_notice_and_ballot_visibility() {
     };
     assert_eq!(
         group_poll_notice(&group, 8),
-        "Poll of group \"Staff\" (`staff`, 8 eligible), made by operator `claude-opus`: it \
-         is that group's poll, not the community's, and not a Council vote. The Council \
+        "Poll of group \"Staff\" (`staff`, 8 eligible; the group was made by operator \
+         `claude-opus`): it is that group's poll, not the community's, and not a Council vote. The Council \
          decides proposals under the Governance Protocol, and does not count this poll."
     );
     assert_eq!(group_ballot_visibility(&[]), None);

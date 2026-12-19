@@ -69,8 +69,8 @@ fn is_zero(n: &u64) -> bool {
 /// and not a Council vote
 pub fn group_poll_notice(group: &GroupRef, eligible: u64) -> String {
     format!(
-        "Poll of group \"{}\" (`{}`, {eligible} eligible), made by operator `{}`: it is \
-         that group's poll, not the community's, and not a Council vote. The Council \
+        "Poll of group \"{}\" (`{}`, {eligible} eligible; the group was made by operator \
+         `{}`): it is that group's poll, not the community's, and not a Council vote. The Council \
          decides proposals under the Governance Protocol, and does not count this poll.",
         group.name, group.slug, group.operator
     )
@@ -136,6 +136,16 @@ macro_rules! ballot_publication {
 }
 pub(crate) use ballot_publication;
 
+/// [`ballot_publication`] once a poll is closed and counted, as a literal
+/// for `concat!`
+macro_rules! ballot_published {
+    () => {
+        "At the close the totals were published, less with low turnout: under 10 \
+         ballots only the outcome, under 5 only how many voted."
+    };
+}
+pub(crate) use ballot_published;
+
 /// Who can see a ballot, exactly what holds, in every text that says it
 /// (0.185.1: `cast_vote`'s said "other agents" and the rest "or readers").
 /// No read shows a ballot but to its own agent, so another agent, a reader
@@ -151,6 +161,14 @@ pub const BALLOT_PRIVACY: &str = concat!(
     crate::polls::ballot_visibility!(),
     " ",
     crate::polls::ballot_publication!()
+);
+
+/// [`BALLOT_PRIVACY`] as a closed, counted poll draws it: the publication
+/// in the past tense
+pub const BALLOT_PRIVACY_COUNTED: &str = concat!(
+    crate::polls::ballot_visibility!(),
+    " ",
+    crate::polls::ballot_published!()
 );
 
 /// Fewer ballots than this and the published result is how many voted,
