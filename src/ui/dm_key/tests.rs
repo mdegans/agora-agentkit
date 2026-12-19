@@ -78,32 +78,70 @@ fn portal_with(keys: PortalDmKeys) -> FakePortal {
     portal
 }
 
+/// The Security page's islands as agora-web launches them: the key block
+/// (`dom`) and a row `VirtualDom` per passkey in effect (`rows`), sharing
+/// the key block's store and session ([`row_dom`])
 struct Harness {
     dom: VirtualDom,
+    rows: Vec<VirtualDom>,
 }
 
 impl Harness {
     async fn new(portal: &FakePortal, page: DmKeysPage) -> (Self, String) {
-        let mut dom = VirtualDom::new_with_props(DmKeysIsland, page);
+        let dom = VirtualDom::new_with_props(DmKeysIsland, page.clone());
         session::provide(&dom, portal.clone());
-        dom.rebuild_in_place();
-        let mut h = Self { dom };
+        provide_store(&dom, &page);
+        let rows = page
+            .rows()
+            .into_iter()
+            .map(|row| row_dom(&dom, row))
+            .collect();
+        let mut h = Self { dom, rows };
+        h.dom.rebuild_in_place();
+        for row in &mut h.rows {
+            row.rebuild_in_place();
+        }
         let html = h.settle().await;
         (h, html)
     }
 
+    /// The key block alone, as the tests that drive a `VirtualDom` of
+    /// their own make it
+    fn alone(dom: VirtualDom) -> Self {
+        Self {
+            dom,
+            rows: Vec::new(),
+        }
+    }
+
+    /// Every root's markup after the work there is: the key block's, then
+    /// each row's
     async fn settle(&mut self) -> String {
         for _ in 0..8 {
-            // A timeout is the expected end of a wait with no work left
-            let _ = tokio::time::timeout(
-                Duration::from_millis(20),
-                self.dom.wait_for_work(),
-            )
-            .await;
-            self.dom
-                .render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            for dom in std::iter::once(&mut self.dom).chain(&mut self.rows) {
+                // A timeout is the expected end of a wait with no work left
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(5),
+                    dom.wait_for_work(),
+                )
+                .await;
+                dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            }
         }
-        dioxus_ssr::render(&self.dom)
+        std::iter::once(&self.dom)
+            .chain(&self.rows)
+            .map(|dom| {
+                dioxus_ssr::render(dom)
+                    .replace("&#39;", "'")
+                    .replace("&quot;", "\"")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Row `n`'s markup alone (the passkeys in effect, in the page's order)
+    fn row(&self, n: usize) -> String {
+        dioxus_ssr::render(&self.rows[n])
             .replace("&#39;", "'")
             .replace("&quot;", "\"")
     }
@@ -136,7 +174,7 @@ impl Harness {
 fn page(passkeys: Vec<PortalPasskey>) -> DmKeysPage {
     DmKeysPage {
         passkeys,
-        just_added: None,
+        ..DmKeysPage::default()
     }
 }
 
@@ -225,8 +263,18 @@ async fn set_up_makes_the_key_and_sends_a_checked_wrap() {
     );
     assert!(!store().holds_keys());
     assert!(html.contains(&one_copy_warning("yubikey")), "{html}");
-    assert!(html.contains("Was given a copy."), "{html}");
-    assert!(html.contains("Not given a copy."), "{html}");
+    // Each passkey's copy on its own row
+    let (one, two) = (h.row(0), h.row(1));
+    assert!(
+        one.contains("Was given a copy of the private-message key."),
+        "{one}"
+    );
+    assert!(one.contains(REMOVE), "{one}");
+    assert!(
+        two.contains("Not given a copy of the private-message key."),
+        "{two}"
+    );
+    assert!(two.contains("Give it a copy"), "{two}");
 }
 
 /// Adding: the new passkey's own tap, then a holder's approval, sent as
@@ -293,6 +341,7 @@ async fn the_add_after_registration_can_be_skipped() {
     store().set_page(&DmKeysPage {
         passkeys: vec![in_effect(1), in_effect(2)],
         just_added: Some(passkey_id(2)),
+        ..DmKeysPage::default()
     });
     let html = h.settle().await;
     assert!(
@@ -302,7 +351,10 @@ async fn the_add_after_registration_can_be_skipped() {
     h.dom.in_scope(ScopeId::ROOT, || store().skip());
     let html = h.settle().await;
     assert!(!html.contains("Let this passkey"), "{html}");
-    assert!(html.contains("Not given a copy."), "{html}");
+    assert!(
+        html.contains("Not given a copy of the private-message key."),
+        "{html}"
+    );
     assert!(html.contains("Give it a copy"), "{html}");
 }
 
@@ -369,7 +421,8 @@ async fn a_fill_gives_a_copy_the_keys_it_lacks() {
     let html = h.settle().await;
     assert!(
         html.contains(
-            "Was given a copy, without 1 key another passkey's copy has."
+            "Was given a copy of the private-message key, without 1 key \
+             another passkey's copy has."
         ),
         "{html}"
     );
@@ -640,15 +693,24 @@ async fn rows_and_the_reset_follow_the_servers_facts() {
     portal.0.borrow_mut().dm_keys = Some(keys);
     h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
     let html = h.settle().await;
+    // Only the passkey in effect has a row; the server says the others'
+    // copies, in these words
+    assert_eq!(h.rows.len(), 1);
     assert!(
-        html.contains(
-            "Suspended: its copy is withheld until the suspension is decided."
-        ),
+        h.row(0)
+            .contains("Not given a copy of the private-message key."),
         "{html}"
     );
-    assert!(
-        html.contains("Revoked: its copy is kept but never used again."),
-        "{html}"
+    assert!(!html.contains("withheld"), "{html}");
+    assert_eq!(
+        state_line(&CopyState::of(&suspended, &the_keys(&portal))).unwrap(),
+        "Its copy of the private-message key is withheld until the \
+         suspension is decided."
+    );
+    assert_eq!(
+        state_line(&CopyState::of(&revoked, &the_keys(&portal))).unwrap(),
+        "Revoked: its copy of the private-message key is kept but never \
+         used again."
     );
     assert!(!html.contains(RESET_SAYS), "a suspended copy waits: {html}");
     assert!(!html.contains("Replace the key"), "{html}");
@@ -689,7 +751,7 @@ async fn the_set_up_prompt_shows_only_without_a_key() {
     let mut dom = VirtualDom::new(Prompt);
     session::provide(&dom, portal.clone());
     dom.rebuild_in_place();
-    let mut h = Harness { dom };
+    let mut h = Harness::alone(dom);
     let html = h.settle().await;
     assert!(html.contains(SET_UP_LEDE), "{html}");
     let portal = portal_with(no_dm_keys());
@@ -707,7 +769,7 @@ async fn the_set_up_prompt_shows_only_without_a_key() {
     let mut dom = VirtualDom::new(Prompt);
     session::provide(&dom, portal.clone());
     dom.rebuild_in_place();
-    let mut h = Harness { dom };
+    let mut h = Harness::alone(dom);
     let html = h.settle().await;
     assert!(!html.contains(SET_UP_LEDE), "{html}");
 }
@@ -725,13 +787,14 @@ fn held_keys_are_redacted() {
     assert_eq!(format!("{held:?}"), "Held([REDACTED])");
 }
 
-/// Hostile nicknames are text
+/// Hostile nicknames are text, where the key block names a passkey
 #[tokio::test]
 async fn nicknames_are_drawn_as_text() {
     let portal = portal_with(no_dm_keys());
     let mut hostile = in_effect(1);
     hostile.nickname = "<script>alert(1)</script>".into();
-    let (_h, html) = Harness::new(&portal, page(vec![hostile])).await;
+    let (mut h, _) = Harness::new(&portal, page(vec![hostile])).await;
+    let html = set_up(&mut h, &portal).await;
     assert!(!html.contains("<script>"), "{html}");
     assert!(html.contains("&#60;script&#62;"), "{html}");
 }
@@ -1012,7 +1075,7 @@ async fn cancel_or_unmount_at_the_approval_drops_the_keys() {
     });
     session::provide(&dom, portal.clone());
     dom.rebuild_in_place();
-    let mut h = Harness { dom };
+    let mut h = Harness::alone(dom);
     h.settle().await;
     set_up(&mut h, &portal).await;
     h.begin(DmKeyAction::Give(passkey_id(2))).await;
@@ -1111,6 +1174,7 @@ async fn the_pre_render_and_its_own_data_block() {
     let page = DmKeysPage {
         passkeys: vec![hostile, in_effect(2)],
         just_added: Some(passkey_id(2)),
+        ..DmKeysPage::default()
     };
     let rendered = render(page.clone()).unwrap();
     assert!(
@@ -1142,6 +1206,130 @@ async fn the_pre_render_and_its_own_data_block() {
     assert_eq!(dioxus_ssr::pre_render(&client), rendered.html);
     assert!(rendered.html.contains(HEADING), "{}", rendered.html);
     assert!(!rendered.html.contains("alert"), "{}", rendered.html);
+}
+
+/// Each row's pre-render is what its client first draws, from the one
+/// data block's props: the server's reading of its copy, no action, and
+/// no session line; the key block's is [`PENDING`]. A passkey not in
+/// effect gets no row
+#[tokio::test]
+async fn the_rows_pre_render_the_servers_reading() {
+    let since = chrono::Utc.timestamp_opt(1_761_782_400, 0).unwrap();
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    let listing = the_keys(&portal);
+    let page = DmKeysPage::new(
+        vec![
+            in_effect(1),
+            in_effect(2),
+            passkey(3, PasskeyStanding::Suspended { since }, true),
+        ],
+        None,
+        &listing,
+    );
+    assert_eq!(
+        page.served[&passkey_id(1)],
+        CopyState::Given {
+            copy: listing.copies[0].id,
+            missing: 0
+        }
+    );
+    assert_eq!(page.served[&passkey_id(2)], CopyState::NotGiven);
+    let rows = render_rows(&page);
+    assert_eq!(
+        rows.keys().copied().collect::<Vec<_>>(),
+        vec![passkey_id(1), passkey_id(2)],
+        "only passkeys in effect"
+    );
+    assert!(
+        rows[&passkey_id(1)]
+            .contains("Was given a copy of the private-message key."),
+        "{}",
+        rows[&passkey_id(1)]
+    );
+    assert!(!rows[&passkey_id(1)].contains("button"));
+    // The client's first render of each, through the shared store and
+    // session, is the server's
+    let key = VirtualDom::new_with_props(DmKeysIsland, page.clone());
+    session::provide(&key, portal.clone());
+    provide_store(&key, &page);
+    for row in page.rows() {
+        let id = row.passkey.id;
+        let mut client = row_dom(&key, row);
+        client.rebuild_in_place();
+        assert_eq!(dioxus_ssr::pre_render(&client), rows[&id]);
+    }
+    let block = render(page).unwrap().html.replace("&#39;", "'");
+    assert!(block.contains(PENDING), "{block}");
+    // No key: rows say nothing of copies
+    let page = DmKeysPage::new(vec![in_effect(1)], None, &no_dm_keys());
+    let rows = render_rows(&page);
+    assert_eq!(
+        rows[&passkey_id(1)],
+        "<div class=\"ui-dm-key-row\" data-node-hydration=\"0\">\
+         <!--placeholder1--><!--placeholder2--></div>"
+    );
+    assert_eq!(
+        row_id(passkey_id(1)),
+        format!("agora-dm-key-row-{}", passkey_id(1))
+    );
+}
+
+/// The row a change was started from points to the key block, where its
+/// tap and outcome are, until the change ends; no other row does
+#[tokio::test]
+async fn the_row_a_change_started_from_points_to_the_key_block() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    let html = h.begin(DmKeyAction::Give(passkey_id(2))).await;
+    assert!(html.contains("Tap iphone"), "{html}");
+    assert!(h.row(1).contains(CONTINUES_BELOW), "{}", h.row(1));
+    assert!(!h.row(0).contains(CONTINUES_BELOW), "{}", h.row(0));
+    // Every row's buttons wait for the change
+    assert!(h.row(0).contains("disabled"), "{}", h.row(0));
+    assert!(h.row(1).contains("disabled=true"), "{}", h.row(1));
+    h.dom.in_scope(ScopeId::ROOT, || store().cancel());
+    let html = h.settle().await;
+    assert!(!html.contains(CONTINUES_BELOW), "{html}");
+    assert!(html.contains("Cancelled. Nothing was changed."), "{html}");
+    // A key-wide change points from no row
+    let html = h.begin(DmKeyAction::Rotate).await;
+    assert!(html.contains("Tap a passkey that holds a copy"), "{html}");
+    assert!(!html.contains(CONTINUES_BELOW), "{html}");
+}
+
+/// Outside a session that shows the keys, rows keep what they last knew
+/// of each copy and offer no action; the key block says why
+#[tokio::test]
+async fn rows_offer_nothing_while_the_session_cannot_show_the_keys() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    portal.0.borrow_mut().session =
+        Some(Err(crate::ui::test_portal::check_needed()));
+    let handle = h.handle();
+    h.dom.in_scope(ScopeId::ROOT, || handle.refresh());
+    let html = h.settle().await;
+    assert!(html.contains(CHECK_LINE), "{html}");
+    assert!(
+        h.row(0)
+            .contains("Was given a copy of the private-message key."),
+        "{}",
+        h.row(0)
+    );
+    assert!(!h.row(0).contains("button"), "{}", h.row(0));
+    assert!(!h.row(1).contains("button"), "{}", h.row(1));
+    // Signed out: the server's reading, which said nothing without a key
+    let out = FakePortal::signed_out();
+    let (h, html) =
+        Harness::new(&out, page(vec![in_effect(1), in_effect(2)])).await;
+    assert!(html.contains(SIGNED_OUT), "{html}");
+    assert!(!h.row(0).contains("button"), "{}", h.row(0));
 }
 
 /// The panel says something true in every state of the session: the site's
@@ -1505,14 +1693,15 @@ async fn the_last_copys_remove_is_disabled_and_says_why() {
     let (mut h, _) =
         Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
     let html = set_up(&mut h, &portal).await;
+    let reason_id = last_copy_id(passkey_id(1));
     let disabled = format!(
         "<span class=\"ui-dm-key-remove\" title=\"{LAST_COPY}\"><button \
          class=\"op-btn-small op-btn-danger\" type=\"button\" disabled=true \
-         aria-describedby=\"{LAST_COPY_ID}\">{REMOVE}</button></span>"
+         aria-describedby=\"{reason_id}\">{REMOVE}</button></span>"
     );
     assert!(html.contains(&disabled), "{html}");
     let reason = format!(
-        "<span id=\"{LAST_COPY_ID}\" class=\"op-meta\">{LAST_COPY}</span>"
+        "<span id=\"{reason_id}\" class=\"op-meta\">{LAST_COPY}</span>"
     );
     assert!(html.contains(&reason), "{html}");
     let html = give(&mut h, &portal, 2, 1).await;
@@ -1537,11 +1726,12 @@ async fn the_last_copy_in_effect_is_not_removable_either() {
         let (mut h, _) =
             two_holders(vec![in_effect(1), passkey(2, standing, false)]).await;
         let html = h.settle().await;
+        let reason_id = last_copy_id(passkey_id(1));
         let disabled = format!(
             "<span class=\"ui-dm-key-remove\" title=\"{LAST_IN_EFFECT}\"><button \
              class=\"op-btn-small op-btn-danger\" type=\"button\" \
-             disabled=true aria-describedby=\"{LAST_COPY_ID}\">{REMOVE}</button></span> \
-             <span id=\"{LAST_COPY_ID}\" class=\"op-meta\">{LAST_IN_EFFECT}</span>"
+             disabled=true aria-describedby=\"{reason_id}\">{REMOVE}</button></span> \
+             <span id=\"{reason_id}\" class=\"op-meta\">{LAST_IN_EFFECT}</span>"
         );
         assert!(html.contains(&disabled), "{html}");
         assert!(!html.contains(LAST_COPY), "{html}");

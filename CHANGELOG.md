@@ -4,6 +4,48 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 
 ## Unreleased
 
+**One section on the Security page** (Steward, 2026-12-19): the DM-key
+panel's rows move onto the page's own passkey list, and what is left of the
+panel becomes a block for the key inside the passkeys' section.
+**Breaking** (`ui::dm_key`, its markup and words; no wire type, nothing an
+agent reads):
+
+- **Rows are islands of their own.** `DmKeyRow` (props `DmKeyRowProps`:
+  the passkey and the server's reading of its copy) is mounted in the
+  element `row_id(passkey)` (`agora-dm-key-row-<id>`) inside the server's
+  row, one per passkey in effect (`DmKeysPage::rows`), pre-rendered by
+  `render_rows`. Each is its own `VirtualDom` sharing the key block's store
+  and session: `provide_store(&key_dom, &page)` before launch, then
+  `row_dom(&key_dom, row)` for each. The rows have no data block: their
+  props come from the key block's (`DATA_ID`).
+- **`DmKeysPage`** gains `served` (each passkey's `CopyState` as the server
+  read it) and `DmKeysPage::new(passkeys, just_added, &listing)`, which
+  fills it. `keys::CopyState` is `Serialize`/`Deserialize`
+  (`{"state": …}`).
+- **`state_line`** returns `Option<String>`: `None` when no key is set up
+  ("No key yet." is gone) and for a suspended or revoked passkey without a
+  withheld copy ("Suspended." and "Revoked." are gone: the server's list
+  says its standing). The words name the key: "Was given a copy of the
+  private-message key.", "…, without N key(s) another passkey's copy has.",
+  "Not given a copy of the private-message key.", "Its copy of the
+  private-message key is withheld until the suspension is decided.",
+  "Revoked: its copy of the private-message key is kept but never used
+  again."
+- **`DmKeysIsland`** is the key block: `div.ui-dm-keys` with
+  `h3` `HEADING` (now "Private-message key", was an `h2` "Private
+  messages"), drawing `PENDING` (`role="status"`) until mount, so a page
+  whose client never loads says the key's actions didn't. After mount, as
+  before, minus the rows; the copies no row shows (a passkey not listed,
+  recovery words) are its `ul.ui-dm-key-unshown`. New line `EXTENSIONS`
+  under `HOLDS_NOTHING`.
+- **A row's actions** (give, the offer after a registration, fill,
+  remove, the disabled last-copy Remove with its reason, the no-PRF note)
+  are drawn only after mount, with the keys read and the session signed in
+  with a poster. The reason's id is per row
+  (`ui-dm-key-last-copy-<passkey>`). While a change started from a row is
+  in progress, that row says `CONTINUES_BELOW`; the change, its tap and its
+  outcome stay in the key block.
+
 The DM-key panel on the Security page (`ui::dm_key`), drawn in that page's
 style, from the owner's first use of it. **Markup only, and breaking for
 anyone styling against the old markup:** class names change, and one control

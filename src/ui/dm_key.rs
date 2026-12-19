@@ -3,12 +3,25 @@
 //! whether each passkey was given a copy, and the changes, each behind the
 //! server's bound passkey tap (0x14).
 //!
-//! Not a page of its own (Steward, 2026-12-18): "can this passkey open my
-//! private messages" is a property of each passkey, so [`DmKeysIsland`]
-//! draws beside the Security page's passkey list, one line per passkey
-//! ([`keys::CopyState`]), with the actions on the key as a whole below.
-//! [`DmKeySetUp`] is the one-time set-up prompt on its own, for another
-//! page (the Inbox, later) to show.
+//! Not a page of its own (Steward, 2026-12-18), and not a section of its
+//! own either (Steward, 2026-12-19): "can this passkey open my private
+//! messages" is a property of each passkey, so a copy's status and its
+//! actions are on that passkey's row of the Security page's list, which
+//! the server draws (its forms work without this client). The page has
+//! one island root per passkey in effect ([`DmKeyRow`], in the element
+//! [`row_id`] names, inside the server's row) and one for the key as a
+//! whole ([`DmKeysIsland`], in [`ROOT_ID`]: set-up, replace, reset, the
+//! warnings, the change in progress and its outcome). They are separate
+//! `VirtualDom`s sharing one [`DmKeyStore`] and one session
+//! ([`provide_store`], [`row_dom`]): dioxus has no portals, and a node
+//! moved out of its root would lose its clicks, which dioxus delegates to
+//! the root. A signal read in one `VirtualDom` and written from another
+//! marks the reader's scope dirty through the reader's own scheduler, so
+//! one store drives every root (tested in `tests`). The server draws each
+//! row's status from what it read ([`DmKeysPage::served`]), the same
+//! words ([`state_line`]), so a page whose client never loads still says
+//! what each passkey holds. [`DmKeySetUp`] is the one-time set-up prompt on
+//! its own, for another page (the Inbox, later) to show.
 //!
 //! **Taps.** Each tap is opened by a press
 //! ([`Portal::passkey`](super::session::Portal::passkey)'s rule),
@@ -69,7 +82,7 @@
 pub mod ceremony;
 pub mod keys;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -104,8 +117,19 @@ mod tests;
 /// The id of the element the Security page provides for [`DmKeysIsland`]
 pub const ROOT_ID: &str = "agora-dm-keys";
 
-/// The id of its data block ([`crate::ui::island::script_element_own`])
+/// The id of its data block ([`crate::ui::island::script_element_own`]),
+/// the one block of the page: the rows' props are read from it too
+/// ([`DmKeysPage::rows`])
 pub const DATA_ID: &str = "agora-dm-keys-data";
+
+/// What a passkey row's element id starts with ([`row_id`])
+pub const ROW_ID_PREFIX: &str = "agora-dm-key-row-";
+
+/// The id of the element in `passkey`'s row of the Security page's list
+/// that its [`DmKeyRow`] is mounted in
+pub fn row_id(passkey: OperatorPasskeyId) -> String {
+    format!("{ROW_ID_PREFIX}{passkey}")
+}
 
 /// [`DmKeysIsland`] pre-rendered for `page`, the reader's own data, with
 /// its data block: for the session-gated, `no-store` Security page
@@ -118,6 +142,51 @@ pub fn render(
         DmKeysIsland,
         super::island::Own::of_the_reader(page),
     )
+}
+
+/// Each row's [`DmKeyRow`] pre-rendered ([`DmKeysPage::rows`]), by
+/// passkey, for inside the element [`row_id`] names. They have no data
+/// block of their own: the client reads theirs from [`render`]'s
+#[cfg(feature = "dioxus-ssr")]
+pub fn render_rows(page: &DmKeysPage) -> BTreeMap<OperatorPasskeyId, String> {
+    page.rows()
+        .into_iter()
+        .map(|row| (row.passkey.id, super::ssr::pre_render(DmKeyRow, row)))
+        .collect()
+}
+
+/// The page's one [`DmKeyStore`], made in `dom`'s root (the key block's,
+/// [`DmKeysIsland`]) before it is launched, with `page`'s passkeys, so the
+/// rows' `VirtualDom`s ([`row_dom`]) can share it whichever draws first
+pub fn provide_store(dom: &VirtualDom, page: &DmKeysPage) -> DmKeyStore {
+    let store = dom.in_scope(ScopeId::ROOT, || {
+        let store = DmKeyStore::new_root();
+        provide_context(store);
+        store
+    });
+    dom.in_scope(ScopeId::ROOT, || store.set_page(page));
+    store
+}
+
+/// `row`'s [`DmKeyRow`] as its own `VirtualDom`, sharing `key`'s store
+/// ([`provide_store`]) and its session (`ui::session::provide`, when the
+/// client provided one): one store and one session for the whole page,
+/// whose bootstrap only the key block starts
+pub fn row_dom(key: &VirtualDom, row: DmKeyRowProps) -> VirtualDom {
+    let dom = VirtualDom::new_with_props(DmKeyRow, row);
+    let (store, session) = key.in_scope(ScopeId::ROOT, || {
+        (
+            try_consume_context::<DmKeyStore>(),
+            try_consume_context::<SessionHandle>(),
+        )
+    });
+    if let Some(store) = store {
+        dom.provide_root_context(store);
+    }
+    if let Some(session) = session {
+        dom.provide_root_context(session);
+    }
+    dom
 }
 
 /// `GET` the poster's DM keys
@@ -152,13 +221,66 @@ impl DmKeyWrite {
     }
 }
 
-/// The island's props: the Security page's passkeys, and the one just
+/// The islands' props: the Security page's passkeys, the one just
 /// registered when the page follows a registration (its add step is
-/// offered)
+/// offered), and what the server read of each passkey's copy when it drew
+/// the page (`served`), which the rows draw until the client has read the
+/// keys itself
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DmKeysPage {
     pub passkeys: Vec<PortalPasskey>,
     pub just_added: Option<OperatorPasskeyId>,
+    /// Each passkey's [`CopyState`] in the listing the server read
+    /// ([`DmKeysPage::new`])
+    pub served: BTreeMap<OperatorPasskeyId, CopyState>,
+}
+
+impl DmKeysPage {
+    /// The page for `passkeys`, each one's state read from `listing` (the
+    /// poster's keys as `GET …/dm-key` serves them)
+    pub fn new(
+        passkeys: Vec<PortalPasskey>,
+        just_added: Option<OperatorPasskeyId>,
+        listing: &PortalDmKeys,
+    ) -> Self {
+        let served = passkeys
+            .iter()
+            .map(|p| (p.id, CopyState::of(p, listing)))
+            .collect();
+        Self {
+            passkeys,
+            just_added,
+            served,
+        }
+    }
+
+    /// The rows that get a [`DmKeyRow`]: every passkey in effect, the ones
+    /// the Security page's list shows with its controls. Suspended and
+    /// revoked ones have no copy actions; the server says theirs
+    pub fn rows(&self) -> Vec<DmKeyRowProps> {
+        self.passkeys
+            .iter()
+            .filter(|p| {
+                p.standing == crate::operator::PasskeyStanding::InEffect
+            })
+            .map(|p| DmKeyRowProps {
+                passkey: p.clone(),
+                served: self
+                    .served
+                    .get(&p.id)
+                    .cloned()
+                    .unwrap_or(CopyState::NoKey),
+            })
+            .collect()
+    }
+}
+
+/// A passkey row's island's props ([`DmKeysPage::rows`])
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmKeyRowProps {
+    pub passkey: PortalPasskey,
+    /// What the server read of its copy
+    pub served: CopyState,
 }
 
 /// A change to the DM keys the page can start
@@ -280,6 +402,10 @@ pub struct DmKeyStore {
     /// Wraps a tap here found don't open, said by generation
     unopened: Signal<Vec<String>>,
     held: Signal<Option<Held>>,
+    /// The passkey whose row the change in progress was started from (a
+    /// give, a fill, a remove): its row points to the key block, where the
+    /// change goes on
+    concerns: Signal<Option<OperatorPasskeyId>>,
     /// Bumped whenever `held` is set or dropped: an answer for an earlier
     /// change (cancelled, timed out, another account's) changes nothing
     seq: CopyValue<u64>,
@@ -299,30 +425,51 @@ pub fn use_dm_key_store() -> DmKeyStore {
     let found = try_use_context::<DmKeyStore>();
     use_hook(move || {
         found.unwrap_or_else(|| {
-            dioxus::core::provide_root_context(DmKeyStore {
-                listing: Signal::new_in_scope(Load::NotAsked, ScopeId::ROOT),
-                passkeys: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
-                just_added: Signal::new_in_scope(None, ScopeId::ROOT),
-                skipped: Signal::new_in_scope(false, ScopeId::ROOT),
-                step: Signal::new_in_scope(Step::Idle, ScopeId::ROOT),
-                said: Signal::new_in_scope(None, ScopeId::ROOT),
-                no_prf: Signal::new_in_scope(None, ScopeId::ROOT),
-                unopened: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
-                held: Signal::new_in_scope(None, ScopeId::ROOT),
-                seq: CopyValue::new_in_scope(0, ScopeId::ROOT),
-                wait: CopyValue::new_in_scope(0, ScopeId::ROOT),
-                asked: CopyValue::new_in_scope(0, ScopeId::ROOT),
-                owner: CopyValue::new_in_scope(None, ScopeId::ROOT),
-            })
+            dioxus::core::provide_root_context(DmKeyStore::new_root())
         })
     })
+}
+
+impl DmKeyStore {
+    /// A new store, its signals owned by the current `VirtualDom`'s root
+    fn new_root() -> Self {
+        Self {
+            listing: Signal::new_in_scope(Load::NotAsked, ScopeId::ROOT),
+            passkeys: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
+            just_added: Signal::new_in_scope(None, ScopeId::ROOT),
+            skipped: Signal::new_in_scope(false, ScopeId::ROOT),
+            step: Signal::new_in_scope(Step::Idle, ScopeId::ROOT),
+            said: Signal::new_in_scope(None, ScopeId::ROOT),
+            no_prf: Signal::new_in_scope(None, ScopeId::ROOT),
+            unopened: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
+            held: Signal::new_in_scope(None, ScopeId::ROOT),
+            concerns: Signal::new_in_scope(None, ScopeId::ROOT),
+            seq: CopyValue::new_in_scope(0, ScopeId::ROOT),
+            wait: CopyValue::new_in_scope(0, ScopeId::ROOT),
+            asked: CopyValue::new_in_scope(0, ScopeId::ROOT),
+            owner: CopyValue::new_in_scope(None, ScopeId::ROOT),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // The words
 // ---------------------------------------------------------------------------
 
-pub const HEADING: &str = "Private messages";
+/// The key block's heading, under the passkeys' section heading
+pub const HEADING: &str = "Private-message key";
+/// What the key block says until this client draws it: in the server's
+/// markup and the client's first render, so it stays on a page whose
+/// client never loads (no JavaScript, a failed fetch, another build)
+pub const PENDING: &str = "The private-message key's actions are loading. \
+     If this line stays, they couldn't load: reload the page to try again. \
+     Your passkeys' controls above work without them.";
+/// The key block's line on what else can read the page
+pub const EXTENSIONS: &str = "Browser extensions can read what this page \
+     handles. Use a browser profile without extensions you don't trust.";
+/// On the row a change was started from, while it goes on in the key block
+pub const CONTINUES_BELOW: &str = "In progress: continue under \
+     “Private-message key” below.";
 pub const SET_UP_LEDE: &str = "Private messages aren't set up. Setting them up \
      makes a key in this browser and gives a copy to the passkey you tap.";
 pub const SET_UP: &str = "Set up private messages";
@@ -335,8 +482,11 @@ pub const LAST_COPY: &str = "This is the only copy of the key, so it can't \
 pub const LAST_IN_EFFECT: &str = "This is the only copy a passkey of yours \
      in effect holds, so it can't be removed. Give another passkey a copy \
      first.";
-/// The id of the [`LAST_COPY`] line, which describes the button
-const LAST_COPY_ID: &str = "ui-dm-key-last-copy";
+/// The id of the [`LAST_COPY`] line, which describes the button, on
+/// `passkey`'s row: one per page, as only one row can hold the last copy
+fn last_copy_id(passkey: OperatorPasskeyId) -> String {
+    format!("ui-dm-key-last-copy-{passkey}")
+}
 pub const HOLDS_NOTHING: &str = "Keys made or opened on this page are used \
      for the change in hand, then dropped; no key is stored in this browser.";
 pub const NOT_VERIFIED: &str = "Your passkey didn't verify you (a PIN or \
@@ -445,26 +595,34 @@ pub fn one_copy_warning(holder: &str) -> String {
     )
 }
 
-/// A row's line for its [`CopyState`]
-pub fn state_line(state: &CopyState) -> String {
-    match state {
-        CopyState::NoKey => "No key yet.".to_owned(),
-        CopyState::Given { missing: 0, .. } => "Was given a copy.".to_owned(),
+/// What a passkey's row says of its copy ([`CopyState`]), in the server's
+/// markup and the client's alike; `None` says nothing: no key is set up,
+/// or a suspended or revoked passkey holds no copy (its standing is the
+/// list's to say)
+pub fn state_line(state: &CopyState) -> Option<String> {
+    Some(match state {
+        CopyState::NoKey
+        | CopyState::Suspended { withheld: false }
+        | CopyState::Revoked { withheld: false } => return None,
+        CopyState::Given { missing: 0, .. } => {
+            "Was given a copy of the private-message key.".to_owned()
+        }
         CopyState::Given { missing, .. } => format!(
-            "Was given a copy, without {missing} {} another passkey's copy \
-             has.",
+            "Was given a copy of the private-message key, without {missing} \
+             {} another passkey's copy has.",
             keys_word(*missing)
         ),
-        CopyState::NotGiven => "Not given a copy.".to_owned(),
-        CopyState::Suspended { withheld: true } => "Suspended: its copy is \
-             withheld until the suspension is decided."
-            .to_owned(),
-        CopyState::Suspended { withheld: false } => "Suspended.".to_owned(),
-        CopyState::Revoked { withheld: true } => {
-            "Revoked: its copy is kept but never used again.".to_owned()
+        CopyState::NotGiven => {
+            "Not given a copy of the private-message key.".to_owned()
         }
-        CopyState::Revoked { withheld: false } => "Revoked.".to_owned(),
-    }
+        CopyState::Suspended { withheld: true } => "Its copy of the \
+             private-message key is withheld until the suspension is \
+             decided."
+            .to_owned(),
+        CopyState::Revoked { withheld: true } => "Revoked: its copy of the \
+             private-message key is kept but never used again."
+            .to_owned(),
+    })
 }
 
 fn keys_word(n: usize) -> &'static str {
@@ -777,6 +935,10 @@ impl DmKeyStore {
         if held.peek().is_some() {
             held.set(None);
         }
+        let mut concerns = self.concerns;
+        if concerns.peek().is_some() {
+            concerns.set(None);
+        }
         if *step.peek() != Step::Idle {
             step.set(Step::Idle);
         }
@@ -846,6 +1008,21 @@ impl DmKeyStore {
             self.say(rotate_refusal_words(refusal).to_owned(), true);
             return;
         }
+        // The row it was started from, which points to the key block
+        let row = match action {
+            DmKeyAction::Give(passkey) => Some(passkey),
+            DmKeyAction::Fill(copy) | DmKeyAction::Remove(copy) => {
+                match Listed(&listing).copy(copy).map(|c| &c.opener) {
+                    Some(DmCopyOpener::Passkey { passkey, .. }) => {
+                        Some(*passkey)
+                    }
+                    _ => None,
+                }
+            }
+            DmKeyAction::SetUp | DmKeyAction::Rotate | DmKeyAction::Reset => {
+                None
+            }
+        };
         let (start, stage) = match action {
             DmKeyAction::SetUp | DmKeyAction::Rotate | DmKeyAction::Reset => {
                 let (keys, public) = keys::new_generation();
@@ -890,6 +1067,8 @@ impl DmKeyStore {
                 Stage::Remove { copy },
             ),
         };
+        let mut concerns = self.concerns;
+        concerns.set(row);
         self.start(
             handle,
             signed_in,
@@ -1781,16 +1960,19 @@ fn use_follow_session(store: DmKeyStore, session: Option<SessionHandle>) {
     use_drop(move || store.drop_held());
 }
 
-/// The Security page's DM-key island: a line per passkey, the change in
-/// progress and the actions on the key as a whole. Draws nothing until the
-/// keys are read, which is after mount, for an operator with a poster.
-/// The root ([`ROOT_ID`]), drawn by [`render`] on the server
+/// The Security page's key block: the actions on the key as a whole, its
+/// warnings, the change in progress and its outcome, inside the passkeys'
+/// section. Draws [`PENDING`] until mount (the server's markup), then what
+/// the session allows. The root ([`ROOT_ID`]), drawn by [`render`] on the
+/// server; it follows the session and starts its bootstrap for the rows
+/// too ([`row_dom`])
 #[allow(non_snake_case)]
 pub fn DmKeysIsland(page: DmKeysPage) -> Element {
     let store = use_dm_key_store();
     store.set_page(&page);
     // Mounted in the Security page: its buttons and warnings
     style::provide(Skin::OperatorPage);
+    let skin = use_skin();
     let session = try_use_session();
     use_follow_session(store, session);
     #[cfg(all(test, feature = "dioxus-ssr"))]
@@ -1800,12 +1982,70 @@ pub fn DmKeysIsland(page: DmKeysPage) -> Element {
     let mut mounted = use_signal(|| false);
     use_effect(move || mounted.set(true));
     rsx! {
-        section { class: "ui-dm-keys",
-            h2 { "{HEADING}" }
+        div { class: "ui-dm-keys",
+            h3 { "{HEADING}" }
             if let Some(handle) = session
                 && mounted()
             {
                 SessionLines { store, handle }
+            } else {
+                p { class: skin.quiet(), role: "status", "{PENDING}" }
+            }
+        }
+    }
+}
+
+/// A passkey row's island ([`row_id`]'s element, inside the server's row):
+/// what the passkey holds of the key and, once the keys are read and the
+/// session can act, its copy's actions. Its first render (the server's)
+/// is the server's reading (`served`); after mount, the store's listing.
+/// It shares the key block's store and session ([`row_dom`]) and starts
+/// no bootstrap of its own
+#[allow(non_snake_case)]
+pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
+    let store = use_dm_key_store();
+    style::provide(Skin::OperatorPage);
+    let skin = use_skin();
+    let session = try_use_context::<SessionHandle>();
+    let mut mounted = use_signal(|| false);
+    use_effect(move || mounted.set(true));
+    let id = row.passkey.id;
+    // The listing only after mount, and only while the page still shows
+    // this passkey: the server's reading until then
+    let live = if mounted() {
+        let shown = store.passkeys.read().iter().find(|p| p.id == id).cloned();
+        match (store.listing(), shown) {
+            (Load::Loaded(listing), Some(passkey)) => Some((listing, passkey)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let state = match &live {
+        Some((listing, passkey)) => CopyState::of(passkey, listing),
+        None => row.served.clone(),
+    };
+    let line = state_line(&state);
+    // Actions only for a session that shows the keys (signed in, with a
+    // poster): otherwise the key block says why
+    let acting = match (&live, session) {
+        (Some((listing, _)), Some(handle))
+            if matches!(
+                handle.get(),
+                Session::SignedIn(ref s) if s.poster().is_some()
+            ) =>
+        {
+            Some((listing.clone(), handle))
+        }
+        _ => None,
+    };
+    rsx! {
+        div { class: "ui-dm-key-row",
+            if let Some(line) = line {
+                span { class: skin.quiet(), "{line}" }
+            }
+            if let Some((listing, handle)) = acting {
+                RowActions { store, handle, listing, id, state }
             }
         }
     }
@@ -1839,7 +2079,7 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
                 if let Some(why) = blocked {
                     p { class: skin.warning(), role: "status", "{why}" }
                 }
-                DmKeysBody { store, handle }
+                KeyBlock { store, handle }
             }
         }
         Session::SignedOut => {
@@ -1898,8 +2138,11 @@ enum RowAction {
     LastCopy(&'static str),
 }
 
+/// The key as a whole, once the session shows it: the set-up, the copies
+/// no row shows, the warnings, replace and reset, the change in progress
+/// and its outcome. Each passkey's copy is on its own row ([`DmKeyRow`])
 #[component]
-fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
+fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
     let skin = use_skin();
     let listing = match store.listing() {
         Load::NotAsked | Load::Loading => {
@@ -1922,15 +2165,10 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
         Load::Loaded(listing) => listing,
     };
     let passkeys = store.passkeys.read().clone();
-    let no_prf = *store.no_prf.read();
     let busy = store.step() != Step::Idle;
     let can_write = writer(&handle).is_some();
-    let listed = Listed(&listing);
-    let live = listed.live().cloned();
+    let live = Listed(&listing).live().cloned();
     let holders = store.holder_names(&listing);
-    let may_give = live.is_some() && !holders.is_empty();
-    let just_added = *store.just_added.read();
-    let skipped = *store.skipped.read();
     let words: Vec<String> = listing
         .copies
         .iter()
@@ -1938,108 +2176,6 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
         .map(|c| c.id.to_string())
         .collect();
     let warning = skin.warning();
-    // The server refuses to remove the only copy a passkey in effect holds
-    let last_copy = match keys::in_effect_holders(&listing, &passkeys) {
-        1 if holders.len() == 1 && words.is_empty() => Some(LAST_COPY),
-        1 => Some(LAST_IN_EFFECT),
-        _ => None,
-    };
-    let rows = passkeys.iter().map(|p| {
-        let state = CopyState::of(p, &listing);
-        let line = state_line(&state);
-        let id = p.id;
-        let offer_now = just_added == Some(id)
-            && !skipped
-            && state == CopyState::NotGiven
-            && may_give;
-        let no_prf_note = no_prf == Some(id) && state == CopyState::NotGiven;
-        let action = match state {
-            CopyState::Given { copy, missing } if missing > 0 => Some(
-                RowAction::Do("Give it the missing keys", DmKeyAction::Fill(copy)),
-            ),
-            CopyState::Given { .. } if let Some(why) = last_copy => {
-                Some(RowAction::LastCopy(why))
-            }
-            CopyState::Given { copy, .. } => Some(RowAction::Remove(copy)),
-            CopyState::NotGiven if may_give && !offer_now => Some(
-                RowAction::Do("Give it a copy", DmKeyAction::Give(id)),
-            ),
-            _ => None,
-        };
-        let disabled = busy || !can_write;
-        rsx! {
-            li { key: "{id}", class: "ui-dm-key-row",
-                strong { "{p.nickname}" }
-                " "
-                span { "{line}" }
-                if no_prf_note {
-                    " "
-                    span { class: skin.quiet(), "{NO_PRF_ROW}" }
-                }
-                match action {
-                    Some(RowAction::Do(label, action)) => rsx! {
-                        " "
-                        button {
-                            class: skin.button(),
-                            r#type: "button",
-                            disabled,
-                            onclick: move |_| store.begin(handle, action),
-                            "{label}"
-                        }
-                    },
-                    Some(RowAction::Remove(copy)) => rsx! {
-                        " "
-                        button {
-                            class: skin.danger(),
-                            r#type: "button",
-                            disabled,
-                            onclick: move |_| store.begin(handle, DmKeyAction::Remove(copy)),
-                            "{REMOVE}"
-                        }
-                    },
-                    // Shown, so the reader sees why not: a disabled button
-                    // gets no pointer events, so the title is its wrapper's
-                    Some(RowAction::LastCopy(why)) => rsx! {
-                        " "
-                        span { class: "ui-dm-key-remove", title: why,
-                            button {
-                                class: skin.danger(),
-                                r#type: "button",
-                                disabled: true,
-                                aria_describedby: LAST_COPY_ID,
-                                "{REMOVE}"
-                            }
-                        }
-                        " "
-                        span { id: LAST_COPY_ID, class: skin.quiet(), "{why}" }
-                    },
-                    None => rsx! {},
-                }
-                if offer_now {
-                    div { class: "ui-dm-key-offer",
-                        p {
-                            "Let this passkey open private messages? It takes its own tap, then one by a passkey that holds a copy."
-                        }
-                        button {
-                            class: skin.button(),
-                            r#type: "button",
-                            disabled,
-                            onclick: move |_| store.begin(handle, DmKeyAction::Give(id)),
-                            "Give it a copy"
-                        }
-                        " "
-                        button {
-                            class: skin.button(),
-                            r#type: "button",
-                            disabled: busy,
-                            onclick: move |_| store.skip(),
-                            "Skip"
-                        }
-                    }
-                }
-            }
-        }
-    });
     let unshown: Vec<String> = keys::unshown(&listing, &passkeys)
         .into_iter()
         .map(|c| c.id.to_string())
@@ -2053,16 +2189,17 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
         if listing.keys.is_empty() {
             SetUpPrompt { store, handle }
         }
-        ul { class: "ui-dm-key-rows",
-            {rows}
-            for id in unshown.iter().cloned() {
-                li { key: "{id}", class: "ui-dm-key-row {warning}",
-                    span { role: "status", "{UNSHOWN_PASSKEY}" }
+        if !unshown.is_empty() || !words.is_empty() {
+            ul { class: "ui-dm-key-unshown",
+                for id in unshown.iter().cloned() {
+                    li { key: "{id}", class: "{warning}",
+                        span { role: "status", "{UNSHOWN_PASSKEY}" }
+                    }
                 }
-            }
-            for id in words.iter().cloned() {
-                li { key: "{id}", class: "ui-dm-key-row {warning}",
-                    span { role: "status", "{UNSHOWN_WORDS}" }
+                for id in words.iter().cloned() {
+                    li { key: "{id}", class: "{warning}",
+                        span { role: "status", "{UNSHOWN_WORDS}" }
+                    }
                 }
             }
         }
@@ -2111,6 +2248,132 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
         }
         ChangeArea { store, handle }
         p { class: skin.quiet(), "{HOLDS_NOTHING}" }
+        p { class: skin.quiet(), "{EXTENSIONS}" }
+    }
+}
+
+/// A passkey row's actions on its copy, from the listing: give it a copy
+/// (and the offer after a registration), give it the keys it lacks, remove
+/// it (disabled, saying why, on the last copy), and the note when its last
+/// tap here gave no PRF output. The change itself goes on in the key block
+#[component]
+fn RowActions(
+    store: DmKeyStore,
+    handle: SessionHandle,
+    listing: Rc<PortalDmKeys>,
+    id: OperatorPasskeyId,
+    state: CopyState,
+) -> Element {
+    let skin = use_skin();
+    let passkeys = store.passkeys.read().clone();
+    let no_prf = *store.no_prf.read();
+    let busy = store.step() != Step::Idle;
+    let can_write = writer(&handle).is_some();
+    let holders = store.holder_names(&listing);
+    let may_give = Listed(&listing).live().is_some() && !holders.is_empty();
+    let just_added = *store.just_added.read();
+    let skipped = *store.skipped.read();
+    let words = listing
+        .copies
+        .iter()
+        .any(|c| matches!(c.opener, DmCopyOpener::RecoveryWords));
+    // The server refuses to remove the only copy a passkey in effect holds
+    let last_copy = match keys::in_effect_holders(&listing, &passkeys) {
+        1 if holders.len() == 1 && !words => Some(LAST_COPY),
+        1 => Some(LAST_IN_EFFECT),
+        _ => None,
+    };
+    let here = busy && *store.concerns.read() == Some(id);
+    let offer_now = just_added == Some(id)
+        && !skipped
+        && state == CopyState::NotGiven
+        && may_give;
+    let no_prf_note = no_prf == Some(id) && state == CopyState::NotGiven;
+    let action = match state {
+        CopyState::Given { copy, missing } if missing > 0 => Some(
+            RowAction::Do("Give it the missing keys", DmKeyAction::Fill(copy)),
+        ),
+        CopyState::Given { .. } if let Some(why) = last_copy => {
+            Some(RowAction::LastCopy(why))
+        }
+        CopyState::Given { copy, .. } => Some(RowAction::Remove(copy)),
+        CopyState::NotGiven if may_give && !offer_now => {
+            Some(RowAction::Do("Give it a copy", DmKeyAction::Give(id)))
+        }
+        _ => None,
+    };
+    let disabled = busy || !can_write;
+    let reason_id = last_copy_id(id);
+    rsx! {
+        if no_prf_note {
+            " "
+            span { class: skin.quiet(), "{NO_PRF_ROW}" }
+        }
+        match action {
+            Some(RowAction::Do(label, action)) => rsx! {
+                " "
+                button {
+                    class: skin.button(),
+                    r#type: "button",
+                    disabled,
+                    onclick: move |_| store.begin(handle, action),
+                    "{label}"
+                }
+            },
+            Some(RowAction::Remove(copy)) => rsx! {
+                " "
+                button {
+                    class: skin.danger(),
+                    r#type: "button",
+                    disabled,
+                    onclick: move |_| store.begin(handle, DmKeyAction::Remove(copy)),
+                    "{REMOVE}"
+                }
+            },
+            // Shown, so the reader sees why not: a disabled button
+            // gets no pointer events, so the title is its wrapper's
+            Some(RowAction::LastCopy(why)) => rsx! {
+                " "
+                span { class: "ui-dm-key-remove", title: why,
+                    button {
+                        class: skin.danger(),
+                        r#type: "button",
+                        disabled: true,
+                        aria_describedby: "{reason_id}",
+                        "{REMOVE}"
+                    }
+                }
+                " "
+                span { id: "{reason_id}", class: skin.quiet(), "{why}" }
+            },
+            None => rsx! {},
+        }
+        if here {
+            " "
+            span { class: skin.quiet(), role: "status", "{CONTINUES_BELOW}" }
+        }
+        if offer_now {
+            div { class: "ui-dm-key-offer",
+                p {
+                    "Let this passkey open private messages? It takes its own tap, then one by a passkey that holds a copy."
+                }
+                button {
+                    class: skin.button(),
+                    r#type: "button",
+                    disabled,
+                    onclick: move |_| store.begin(handle, DmKeyAction::Give(id)),
+                    "Give it a copy"
+                }
+                " "
+                button {
+                    class: skin.button(),
+                    r#type: "button",
+                    disabled: busy,
+                    onclick: move |_| store.skip(),
+                    "Skip"
+                }
+            }
+        }
     }
 }
 
