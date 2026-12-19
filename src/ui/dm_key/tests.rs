@@ -157,6 +157,21 @@ impl Harness {
             .in_scope(ScopeId::ROOT, consume_context::<SessionHandle>)
     }
 
+    /// `f` in row `n`'s own runtime, with the store and session that row
+    /// has (as its buttons call them), not the key block's
+    fn in_row<R>(
+        &self,
+        n: usize,
+        f: impl FnOnce(DmKeyStore, SessionHandle) -> R,
+    ) -> R {
+        self.rows[n].in_scope(ScopeId::ROOT, || {
+            f(
+                consume_context::<DmKeyStore>(),
+                consume_context::<SessionHandle>(),
+            )
+        })
+    }
+
     async fn begin(&mut self, action: DmKeyAction) -> String {
         let handle = self.handle();
         self.dom
@@ -1277,7 +1292,7 @@ async fn the_rows_pre_render_the_servers_reading() {
     assert_eq!(
         rows[&passkey_id(1)],
         "<div class=\"ui-dm-key-row\" data-node-hydration=\"0\">\
-         <!--placeholder1--><!--placeholder2--></div>"
+         <!--placeholder1--><!--placeholder2--><!--placeholder3--></div>"
     );
     assert_eq!(
         row_id(passkey_id(1)),
@@ -1902,4 +1917,123 @@ async fn the_panel_draws_the_security_pages_classes() {
         )),
         "{html}"
     );
+}
+
+/// After a failed re-read every row keeps the status last read, offers no
+/// action, and says why, linked to the key block's "Try again"; a change
+/// asked from a row's own runtime then starts nothing and says so truly.
+/// A good read brings the actions back
+#[tokio::test]
+async fn a_failed_reread_leaves_no_row_action_and_says_why() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) = Harness::new(
+        &portal,
+        page(vec![in_effect(1), in_effect(2), in_effect(3)]),
+    )
+    .await;
+    set_up(&mut h, &portal).await;
+    give(&mut h, &portal, 2, 1).await;
+    assert!(h.row(2).contains("Give it a copy"), "{}", h.row(2));
+    assert!(h.row(1).contains(REMOVE), "{}", h.row(1));
+    portal
+        .0
+        .borrow_mut()
+        .dm_read_answers
+        .push_back(Err(ApiError::Network("offline".into())));
+    h.in_row(2, |store, handle| store.read(handle));
+    let html = h.settle().await;
+    assert!(html.contains("Try again"), "{html}");
+    for n in 0..3 {
+        let row = h.row(n);
+        assert!(!row.contains("<button"), "{row}");
+        assert!(row.contains(ROW_UNREAD), "{row}");
+        assert!(row.contains(&format!("href=\"#{ROOT_ID}\"")), "{row}");
+    }
+    assert!(
+        h.row(1)
+            .contains("Was given a copy of the private-message key."),
+        "{}",
+        h.row(1)
+    );
+    let starts = portal.0.borrow().dm_starts.len();
+    h.in_row(2, |store, handle| {
+        store.begin(handle, DmKeyAction::Give(passkey_id(3)))
+    });
+    let html = h.settle().await;
+    assert!(html.contains(KEYS_UNREAD_BEGIN), "{html}");
+    assert!(!html.contains("haven't been read yet"), "{html}");
+    assert_eq!(portal.0.borrow().dm_starts.len(), starts, "nothing started");
+    assert!(!store().holds_keys());
+    h.in_row(0, |store, handle| store.read(handle));
+    h.settle().await;
+    assert!(h.row(2).contains("Give it a copy"), "{}", h.row(2));
+    assert!(!h.row(2).contains(ROW_UNREAD), "{}", h.row(2));
+}
+
+/// The ANSWER_LIMIT timers made so far
+fn answer_limits(portal: &FakePortal) -> usize {
+    portal
+        .0
+        .borrow()
+        .waits
+        .iter()
+        .filter(|(d, _)| *d == ANSWER_LIMIT)
+        .count()
+}
+
+/// A change started from a row's own runtime (its "Give it a copy"), its
+/// taps in the key block: the row says it is in progress, the others
+/// wait, and every row's buttons return after it completes, and after an
+/// ask that times out
+#[tokio::test]
+async fn a_change_started_from_a_row_runs_and_every_row_returns() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) = Harness::new(
+        &portal,
+        page(vec![in_effect(1), in_effect(2), in_effect(3)]),
+    )
+    .await;
+    set_up(&mut h, &portal).await;
+    let idle = |h: &Harness| {
+        for n in 0..3 {
+            let row = h.row(n);
+            assert!(row.contains("<button"), "{row}");
+            assert!(!row.contains("disabled=true"), "{row}");
+            assert!(!row.contains(CONTINUES_BELOW), "{row}");
+            assert!(!row.contains(OTHER_CHANGE), "{row}");
+        }
+    };
+    // Completed: pressed on iphone's row, tapped in the key block
+    h.in_row(1, |store, handle| {
+        store.begin(handle, DmKeyAction::Give(passkey_id(2)))
+    });
+    let html = h.settle().await;
+    assert!(html.contains("Tap iphone"), "{html}");
+    assert!(h.row(1).contains(CONTINUES_BELOW), "{}", h.row(1));
+    assert!(h.row(2).contains(OTHER_CHANGE), "{}", h.row(2));
+    assert!(h.row(1).contains("disabled=true"), "{}", h.row(1));
+    assert!(h.row(2).contains("disabled=true"), "{}", h.row(2));
+    h.press(&portal, tap(2)).await;
+    let html = h.press(&portal, tap(1)).await;
+    assert!(html.contains("iphone was given a copy of 1 key."), "{html}");
+    idle(&h);
+    // Timed out: pressed on laptop's row, Agora never answers the ask
+    let before = answer_limits(&portal);
+    let gate = portal.hold();
+    h.in_row(2, |store, handle| {
+        store.begin(handle, DmKeyAction::Give(passkey_id(3)))
+    });
+    let html = h.settle().await;
+    assert!(html.contains("Asking Agora for the passkey tap…"), "{html}");
+    assert!(h.row(2).contains(CONTINUES_BELOW), "{}", h.row(2));
+    assert!(h.row(0).contains(OTHER_CHANGE), "{}", h.row(0));
+    assert!(h.row(1).contains(OTHER_CHANGE), "{}", h.row(1));
+    portal.fire(answer_limit(&portal, before));
+    let html = h.settle().await;
+    assert!(html.contains(ASK_TIMED_OUT), "{html}");
+    assert!(!store().holds_keys());
+    drop(gate);
+    h.settle().await;
+    portal.0.borrow_mut().gate = None;
+    idle(&h);
 }

@@ -353,15 +353,17 @@ fn signing_key_of(
     // Sealed sends wrap the sender's own copy to the live X25519 key: only
     // when this unlock opened it (so it is the key listed) is the copy
     // readable, and only when the listed halves bind is it this key's
+    // A copy with no wrap of the live key first: its own, precise line
+    // (give this passkey the key), before "didn't open", which it implies
+    let Some(wrap) = listed.wrap(live.id, copy) else {
+        return Err(SEND_COPY_LACKS_LIVE.to_owned());
+    };
     if !live_opened {
         return Err(SEND_OWN_COPY.to_owned());
     }
     if !live.public.binding_verifies() {
         return Err(SEND_BINDING_BAD.to_owned());
     }
-    let Some(wrap) = listed.wrap(live.id, copy) else {
-        return Err(SEND_COPY_LACKS_LIVE.to_owned());
-    };
     let key = keys::open_ed25519(wrap, secret, &live.public).map_err(|e| {
         format!(
             "Your copy of your current private-message key doesn't open for \

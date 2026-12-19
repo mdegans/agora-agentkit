@@ -498,6 +498,14 @@ pub const OTHER_CHANGE: &str = "Waiting: a change is in progress under \
 /// On a row whose buttons the account can't use now
 pub const ROW_BLOCKED: &str = "Can't be changed now: see \
      “Private-message key” below.";
+/// A row after a read of the keys failed: its status is the last read,
+/// and its actions wait for the key block's "Try again"
+/// A change asked for while the last read of the keys failed
+pub const KEYS_UNREAD_BEGIN: &str = "Your keys couldn't be read, so nothing \
+     was started: press “Try again” to read them, then start the change \
+     again.";
+pub const ROW_UNREAD: &str = "Its actions are unavailable until your keys \
+     are read again: see “Private-message key” below.";
 /// The key block, when the session is another account than the page's
 pub const OTHER_ACCOUNT: &str = "This page was drawn for another account \
      than the one signed in now, so it shows no private-message key \
@@ -1056,13 +1064,20 @@ impl DmKeyStore {
             self.say(cannot_write(&handle), true);
             return;
         };
-        let Load::Loaded(listing) = self.listing() else {
-            self.say(
-                "Your keys haven't been read yet: try again in a moment."
-                    .to_owned(),
-                true,
-            );
-            return;
+        let listing = match self.listing() {
+            Load::Loaded(listing) => listing,
+            Load::Failed(_) => {
+                self.say(KEYS_UNREAD_BEGIN.to_owned(), true);
+                return;
+            }
+            Load::NotAsked | Load::Loading => {
+                self.say(
+                    "Your keys haven't been read yet: try again in a moment."
+                        .to_owned(),
+                    true,
+                );
+                return;
+            }
         };
         if action == DmKeyAction::Rotate
             && let Some(refusal) =
@@ -2090,15 +2105,21 @@ pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
     };
     let line = state_line(&state);
     // Actions only for a session that shows the keys (signed in, with a
-    // poster): otherwise the key block says why
-    let acting = match (&live, session) {
-        (Some((listing, _)), Some(handle))
-            if matches!(
-                handle.get(),
-                Session::SignedIn(ref s)
-                    if s.poster().is_some() && !store.other_account(s)
-            ) =>
-        {
+    // poster), and only on a listing read now: after a failed re-read the
+    // row keeps the last status read, offers nothing, and says why
+    let showing = session.filter(|handle| {
+        matches!(
+            handle.get(),
+            Session::SignedIn(ref s)
+                if s.poster().is_some() && !store.other_account(s)
+        )
+    });
+    let read_now = matches!(*store.listing.read(), Load::Loaded(_));
+    let unread = live.is_some()
+        && showing.is_some()
+        && matches!(*store.listing.read(), Load::Failed(_));
+    let acting = match (&live, showing) {
+        (Some((listing, _)), Some(handle)) if read_now => {
             Some((listing.clone(), handle))
         }
         _ => None,
@@ -2110,6 +2131,12 @@ pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
             }
             if let Some((listing, handle)) = acting {
                 RowActions { store, handle, listing, id, state }
+            }
+            if unread {
+                " "
+                span { class: skin.quiet(), role: "status",
+                    a { href: "#{ROOT_ID}", "{ROW_UNREAD}" }
+                }
             }
         }
     }

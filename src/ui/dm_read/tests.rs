@@ -2373,7 +2373,16 @@ mod send {
             html.contains(crate::ui::compose::SIGNED_UNTICKED_SEALED),
             "{html}"
         );
-        press(&mut h, |m| m.seal(true)).await;
+        // Ticked again: the note about signing is gone, as is its claim
+        let html = press(&mut h, |m| m.seal(true)).await;
+        assert!(
+            !html.contains(crate::ui::compose::SIGNED_UNTICKED_SEALED),
+            "{html}"
+        );
+        assert!(
+            !html.contains("it goes so Agora's server can read it"),
+            "{html}"
+        );
         let html = h.unlock(&portal, tap(1)).await;
         assert!(
             html.contains(
@@ -2390,6 +2399,57 @@ mod send {
                 "checked against the signing key Agora gives for ada"
             ),
             "{html}"
+        );
+    }
+
+    /// The tapped copy has no wrap of the live key (it holds only an older
+    /// one): the precise line, to give it the key, not "didn't open"
+    #[tokio::test]
+    async fn a_copy_without_the_live_key_says_so() {
+        let mut old = generation(fixtures::at() - day() * 3);
+        old.listed.retired_at = Some(fixtures::at() - day() * 2);
+        let live = generation(fixtures::at() - day() * 2);
+        let ada = ada();
+        let mut listing = listing_with(1, &[&old, &live]);
+        listing.wraps.retain(|w| w.key != live.listed.id);
+        let portal = sending(listing, &ada);
+        let (mut h, _) = Harness::new(&portal).await;
+        compose(&mut h, "hello").await;
+        let html = h.unlock(&portal, tap(1)).await;
+        assert!(html.contains(SEND_COPY_LACKS_LIVE), "{html}");
+        assert!(!html.contains(SEND_OWN_COPY), "{html}");
+        assert!(portal.0.borrow().signers.is_empty(), "no seed opened");
+        press(&mut h, |m| m.send()).await;
+        nothing_sent(&portal);
+    }
+
+    /// The keys' read failed: a locked sealed box says so and what to do,
+    /// never "wait for them to load"
+    #[tokio::test]
+    async fn a_failed_key_read_is_its_own_locked_line() {
+        let g = generation(fixtures::at() - day());
+        let ada = ada();
+        let portal = sending(listing_with(1, &[&g]), &ada);
+        portal
+            .0
+            .borrow_mut()
+            .dm_read_answers
+            .push_back(Err(session::ApiError::Network("offline".into())));
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = compose(&mut h, "hello").await;
+        assert!(
+            html.contains(crate::ui::compose::KEYS_UNREAD_LOCKED),
+            "{html}"
+        );
+        assert!(!html.contains("wait for them to load"), "{html}");
+        assert!(!html.contains(UNLOCK_TO_SEND), "{html}");
+        assert_eq!(
+            crate::ui::compose::locked_reason(
+                &crate::ui::inbox::Load::Loading,
+                true
+            )
+            .as_deref(),
+            Some(crate::ui::compose::KEYS_NOT_READ_LOCKED)
         );
     }
 }

@@ -2713,8 +2713,12 @@ pub fn locked_reason(
     if !listed {
         return Some(SEND_NEEDS_LIST.to_owned());
     }
-    let Load::Loaded(listing) = listing else {
-        return Some(KEYS_NOT_READ_LOCKED.to_owned());
+    let listing = match listing {
+        Load::Loaded(listing) => listing,
+        Load::Failed(_) => return Some(KEYS_UNREAD_LOCKED.to_owned()),
+        Load::NotAsked | Load::Loading => {
+            return Some(KEYS_NOT_READ_LOCKED.to_owned());
+        }
     };
     if super::dm_read::shares_a_credential(listing) {
         return Some(super::dm_read::COPY_SHARED_LISTED.to_owned());
@@ -2734,7 +2738,11 @@ pub fn locked_reason(
     }
 }
 
-/// A sealed box locked while the keys' listing isn't read
+/// A sealed box locked after the keys' listing failed to read
+pub const KEYS_UNREAD_LOCKED: &str = "Your private-message keys couldn't be \
+     read, so this page can't unlock them to seal: press “Try again” where \
+     the Inbox says they couldn't be read, or reload the page.";
+/// A sealed box locked while the keys' listing is being read
 pub const KEYS_NOT_READ_LOCKED: &str = "Your private-message keys aren't read \
      yet, so this page can't unlock them to seal: wait for them to load.";
 
@@ -3075,6 +3083,11 @@ impl MessageControls {
             d.text.sealed = sealed;
             if sealed {
                 d.text.bound = false;
+                // Ticked again: what signing said of it is no longer true
+                if matches!(&d.said, Some(Said::Note(n)) if n == SIGNED_UNTICKED_SEALED)
+                {
+                    d.said = None;
+                }
             }
             d.tap = None;
         });

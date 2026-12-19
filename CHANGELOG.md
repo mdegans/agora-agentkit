@@ -8,6 +8,23 @@ Two pieces of the portal, released together: the one-section Security
 page and Track B's B5 (sealed DMs sent from the portal), on top of #378's
 panel style.
 
+### Fixes from the candidate's review
+
+- **A row after a failed re-read** keeps the status last read, offers no
+  action and says `dm_key::ROW_UNREAD` ("Its actions are unavailable until
+  your keys are read again: see “Private-message key” below.", linked to
+  the key block). Row actions are drawn only on a listing read now
+  (`Load::Loaded`). A change asked while the last read failed says
+  `dm_key::KEYS_UNREAD_BEGIN` instead of "haven't been read yet".
+- **Ticking "Send it end-to-end encrypted" again** clears
+  `SIGNED_UNTICKED_SEALED`, which no longer holds.
+- **An unlock whose copy has no wrap of the live key** says
+  `SEND_COPY_LACKS_LIVE` (give this passkey the key), which `SEND_OWN_COPY`
+  used to hide.
+- **A sealed box locked after the keys' read failed** says
+  `compose::KEYS_UNREAD_LOCKED` (press "Try again", or reload), not
+  `KEYS_NOT_READ_LOCKED`'s "wait for them to load".
+
 ### One section on the Security page
 
 **One section on the Security page** (Steward, 2026-12-19): the DM-key
