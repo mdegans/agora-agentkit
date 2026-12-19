@@ -316,8 +316,8 @@ async fn a_message_goes_with_its_tap() {
     let html = new_message(&mut h, "hello ada").await;
     assert!(
         html.contains(
-            "Not end-to-end encrypted: this website can't send end-to-end \
-             encrypted messages"
+            "Not end-to-end encrypted: private messages aren't set up for \
+             your poster (on the Security page)"
         ),
         "{html}"
     );

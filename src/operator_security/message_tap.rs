@@ -62,6 +62,12 @@ pub enum ExpectedMessage<'a> {
         /// calls: the commitments are rebuilt under them here
         salts: BoundSalts,
     },
+    /// A sealed message (Track B, B5): its tap is 0x13, over the action id
+    /// and the message id the page drew and sealed under, which the server
+    /// must name exactly (it never draws one for a sealed message)
+    Sealed {
+        message: MessageId,
+    },
 }
 
 /// Never prints the body: a short body's digest, or the body itself, is
@@ -76,6 +82,9 @@ impl std::fmt::Debug for ExpectedMessage<'_> {
                 .field("body", &"[REDACTED]")
                 .field("salts", &"[REDACTED]")
                 .finish(),
+            Self::Sealed { message } => {
+                f.debug_struct("Sealed").field("message", message).finish()
+            }
         }
     }
 }
@@ -84,7 +93,7 @@ impl ExpectedMessage<'_> {
     /// The binding a request for this message carries
     pub fn binding(&self) -> MessageBinding {
         match self {
-            Self::Private => MessageBinding::Private,
+            Self::Private | Self::Sealed { .. } => MessageBinding::Private,
             Self::Bound { .. } => MessageBinding::Bound,
         }
     }
@@ -102,6 +111,13 @@ pub enum TapMismatch {
     /// send already made (no `sent`): a bound message is always tapped
     #[error("a bound message's answer asked for no tap and is no replay")]
     BoundUntapped,
+    /// A sealed message's answer with no tap that is not the replay of this
+    /// very message (`sent` naming its id): a sealed message is always
+    /// tapped
+    #[error(
+        "a sealed message's answer asked for no tap and is no replay of it"
+    )]
+    SealedUntapped,
     /// The canonical bytes are not the kind the binding asks for (a bound
     /// message's tap for a private one, or the other way), or not its
     /// length
@@ -116,6 +132,10 @@ pub enum TapMismatch {
     /// Another body than the one written (bound only)
     #[error("the tap approves another body")]
     Body,
+    /// Another message id than the one the page drew and sealed under
+    /// (sealed only)
+    #[error("the tap approves another message id")]
+    MessageId,
     /// The options carry no challenge the client can read (16 bytes,
     /// base64url, at `challenge` or `publicKey.challenge`)
     #[error("the tap's options carry no 16-byte base64url challenge")]
@@ -139,6 +159,9 @@ impl TapMismatch {
             Self::BoundUntapped => {
                 "didn't ask for your passkey to sign a message you chose to sign"
             }
+            Self::SealedUntapped => {
+                "didn't ask for your passkey for an end-to-end encrypted message"
+            }
             Self::Canonical(CanonicalBytesError::OtherKind { .. }) => {
                 match expected {
                     MessageBinding::Private => {
@@ -155,6 +178,9 @@ impl TapMismatch {
             Self::Action => "named another send than this one",
             Self::Recipient => "named another recipient",
             Self::Body => "named other text than yours",
+            Self::MessageId => {
+                "named another message than the one this page sealed"
+            }
             Self::NoChallenge => "sent a passkey request this page can't read",
             Self::Challenge => {
                 "sent a passkey request that doesn't match what it named"
@@ -227,6 +253,12 @@ impl TapApproval {
                 .expect("16 bytes"),
         )
         .into();
+        // A sealed message's id is the page's: the server names it back
+        if let ExpectedMessage::Sealed { message: own } = expected.message
+            && own != message
+        {
+            return Err(TapMismatch::MessageId);
+        }
         let ours = own_approval(expected, message).canonical_bytes();
         if ours == theirs {
             return Ok(message);
@@ -254,6 +286,10 @@ fn own_approval(expected: &ExpectedTap<'_>, message: MessageId) -> Approval {
         ExpectedMessage::Private => Approval::PortalMessage {
             action: expected.action,
             message,
+        },
+        ExpectedMessage::Sealed { message: own } => Approval::PortalMessage {
+            action: expected.action,
+            message: own,
         },
         ExpectedMessage::Bound {
             recipient,
@@ -298,6 +334,13 @@ impl PortalMessageTap {
                 && self.sent.is_none()
             {
                 return Err(TapMismatch::BoundUntapped);
+            }
+            // A sealed message is always tapped: no tap is only the replay
+            // of this one, under the id the page drew
+            if let ExpectedMessage::Sealed { message } = expected.message
+                && self.sent != Some(message)
+            {
+                return Err(TapMismatch::SealedUntapped);
             }
             return Ok(None);
         };
@@ -560,5 +603,62 @@ mod tests {
         let printed = format!("{:?}", bound(BODY));
         assert!(!printed.contains("record"), "{printed}");
         assert!(printed.contains("[REDACTED]"), "{printed}");
+    }
+
+    /// A sealed message's tap names the page's own message id; another id
+    /// is refused, and an answer with no tap is only its replay
+    #[test]
+    fn a_sealed_tap_must_name_the_pages_own_message_id() {
+        use crate::operator::{PortalMessageTap, TapApproval};
+        let action = OperatorActionId::new();
+        let own = MessageId::new();
+        let expected = ExpectedTap {
+            action,
+            message: ExpectedMessage::Sealed { message: own },
+        };
+        let tap_for = |message: MessageId| {
+            let canonical =
+                Approval::PortalMessage { action, message }.canonical_bytes();
+            let nonce = [3u8; 16];
+            PortalMessageTap {
+                tap: Some(serde_json::json!({
+                    "challenge": crate::base64url::encode(
+                        &derived_challenge(&nonce, &canonical)
+                    ),
+                })),
+                approves: Some(TapApproval {
+                    nonce: nonce.into(),
+                    canonical: canonical.try_into().unwrap(),
+                }),
+                sent: None,
+            }
+        };
+        assert_eq!(
+            tap_for(own).check(&expected).unwrap().map(|a| a.message),
+            Some(own)
+        );
+        assert_eq!(
+            tap_for(MessageId::new()).check(&expected),
+            Err(TapMismatch::MessageId)
+        );
+        let untapped = PortalMessageTap {
+            tap: None,
+            approves: None,
+            sent: None,
+        };
+        assert_eq!(untapped.check(&expected), Err(TapMismatch::SealedUntapped));
+        let replay_of_another = PortalMessageTap {
+            sent: Some(MessageId::new()),
+            ..untapped.clone()
+        };
+        assert_eq!(
+            replay_of_another.check(&expected),
+            Err(TapMismatch::SealedUntapped)
+        );
+        let replay = PortalMessageTap {
+            sent: Some(own),
+            ..untapped
+        };
+        assert_eq!(replay.check(&expected), Ok(None));
     }
 }

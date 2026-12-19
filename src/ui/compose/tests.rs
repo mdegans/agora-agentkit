@@ -564,6 +564,10 @@ pub(in crate::ui) mod controls {
         pub fn bind(&self, bound: bool) {
             self.0.bind(bound)
         }
+        /// The "Send it end-to-end encrypted" box
+        pub fn seal(&self, sealed: bool) {
+            self.0.seal(sealed)
+        }
         pub fn send(&self) {
             self.0.send()
         }

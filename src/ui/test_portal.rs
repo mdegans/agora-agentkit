@@ -178,6 +178,90 @@ pub struct Fake {
     pub hold_pending: bool,
     /// The keys the browser was handed, as it holds them
     pub held: Vec<Rc<FakeHeld>>,
+    /// What the browser answers when handed a signing key; past them, it
+    /// holds it ([`FakeSigner`])
+    pub sign_hold_answers: VecDeque<Result<(), super::dm_read::KeyRefused>>,
+    /// The signing keys the browser was handed, as it holds them
+    pub signers: Vec<Rc<FakeSigner>>,
+    /// The browser never finishes a signature (a hung WebCrypto)
+    pub sign_pending: bool,
+    /// The browser never finishes taking a signing key
+    pub sign_hold_pending: bool,
+    /// Agents' encryption keys as the fake server gives them, by name; a
+    /// name not here answers 404 (`None`)
+    pub encryption_keys: std::collections::HashMap<
+        String,
+        crate::responses::EncryptionKeyResponse,
+    >,
+    /// Answers to key reads before `encryption_keys` is looked at
+    pub key_answers: VecDeque<
+        Result<Option<crate::responses::EncryptionKeyResponse>, ApiError>,
+    >,
+    /// The names whose keys were read, in order
+    pub key_reads: Vec<String>,
+    /// Answers to a sealed tap call; past them, an honest one
+    /// ([`honest_sealed_tap`])
+    pub sealed_tap_answers: VecDeque<Result<PortalMessageTap, ApiError>>,
+    pub sealed_taps: Vec<crate::operator::PortalSealedMessageRequest>,
+    /// Answers to a sealed send; past them, stored sealed under its id
+    pub sealed_answers: VecDeque<Result<SendMessageResponse, ApiError>>,
+    pub sealed_messages: Vec<crate::operator::PortalSealedMessageRequest>,
+}
+
+/// A signing key the fake browser holds: the Ed25519 key its PKCS#8 gave,
+/// and how many signatures it made
+pub struct FakeSigner {
+    key: crate::crypto::SigningKey,
+    pub signatures: std::cell::Cell<usize>,
+}
+
+impl super::dm_read::HeldEd25519 for FakeSigner {
+    fn sign(
+        &self,
+        message: &[u8],
+    ) -> LocalBoxFuture<'static, Result<[u8; 64], String>> {
+        use ed25519_dalek::Signer;
+        self.signatures.set(self.signatures.get() + 1);
+        ready(Ok(self.key.sign(message).to_bytes()))
+    }
+}
+
+/// What an honest server answers to a sealed tap call: 0x13 over the
+/// action id and the message id the page sealed under
+pub fn honest_sealed_tap(
+    request: &crate::operator::PortalSealedMessageRequest,
+) -> PortalMessageTap {
+    let canonical =
+        crate::operator_security::challenge::Approval::PortalMessage {
+            action: request.action_id,
+            message: request.sealed.message_id,
+        }
+        .canonical_bytes();
+    PortalMessageTap {
+        tap: Some(tap_options_for(&canonical)),
+        approves: Some(crate::operator::TapApproval {
+            nonce: TAP_NONCE.into(),
+            canonical: canonical.try_into().expect("canonical bytes"),
+        }),
+        sent: None,
+    }
+}
+
+/// An agent's encryption key, as Agora serves it, for `agent` with
+/// signing key `signing` and X25519 key `x25519`
+pub fn encryption_key_of(
+    agent: crate::ids::AgentId,
+    signing: &crate::crypto::SigningKey,
+    x25519: &crate::envelope::EncryptionPublicKey,
+) -> crate::responses::EncryptionKeyResponse {
+    crate::responses::EncryptionKeyResponse {
+        agent_id: agent,
+        x25519_public_key: hex::encode(x25519.as_bytes()),
+        key_signature: hex::encode(
+            crate::envelope::sign_encryption_key(signing, x25519).to_bytes(),
+        ),
+        ed25519_public_key: hex::encode(signing.verifying_key().to_bytes()),
+    }
 }
 
 /// A key the fake browser holds: the X25519 secret its PKCS#8 gave, and
@@ -197,6 +281,18 @@ impl super::dm_read::HeldX25519 for FakeHeld {
         self.agreements.set(self.agreements.get() + 1);
         let shared = self.secret.diffie_hellman(public);
         ready(Ok(zeroize::Zeroizing::new(*shared.as_bytes())))
+    }
+}
+
+/// A held signing key whose signature never comes
+struct PendingSigner;
+
+impl super::dm_read::HeldEd25519 for PendingSigner {
+    fn sign(
+        &self,
+        _: &[u8],
+    ) -> LocalBoxFuture<'static, Result<[u8; 64], String>> {
+        futures::future::pending().boxed_local()
     }
 }
 
@@ -1138,6 +1234,83 @@ impl Portal for FakePortal {
         });
         fake.held.push(held.clone());
         ready(Ok(held as Rc<dyn super::dm_read::HeldX25519>))
+    }
+
+    fn hold_ed25519(
+        &self,
+        pkcs8: &[u8],
+    ) -> LocalBoxFuture<
+        'static,
+        Result<Rc<dyn super::dm_read::HeldEd25519>, super::dm_read::KeyRefused>,
+    > {
+        let mut fake = self.0.borrow_mut();
+        let key = crate::dm_key::ed25519_from_pkcs8(pkcs8)
+            .expect("the page hands over RFC 8410's PKCS#8");
+        if fake.hold_pending || fake.sign_hold_pending {
+            return futures::future::pending().boxed_local();
+        }
+        if let Some(Err(refused)) = fake.sign_hold_answers.pop_front() {
+            return ready(Err(refused));
+        }
+        let held = Rc::new(FakeSigner {
+            key,
+            signatures: std::cell::Cell::new(0),
+        });
+        fake.signers.push(held.clone());
+        if fake.sign_pending {
+            return ready(Ok(
+                Rc::new(PendingSigner) as Rc<dyn super::dm_read::HeldEd25519>
+            ));
+        }
+        ready(Ok(held as Rc<dyn super::dm_read::HeldEd25519>))
+    }
+
+    fn encryption_key(
+        &self,
+        name: &crate::names::AgentName,
+    ) -> LocalBoxFuture<
+        'static,
+        Result<Option<crate::responses::EncryptionKeyResponse>, ApiError>,
+    > {
+        let mut fake = self.0.borrow_mut();
+        fake.key_reads.push(name.to_string());
+        let answer = fake.key_answers.pop_front().unwrap_or_else(|| {
+            Ok(fake.encryption_keys.get(name.as_str()).cloned())
+        });
+        ready(answer)
+    }
+
+    fn sealed_message_tap(
+        &self,
+        _: &PortalSessionResponse,
+        request: &crate::operator::PortalSealedMessageRequest,
+    ) -> LocalBoxFuture<'static, Result<PortalMessageTap, ApiError>> {
+        let mut fake = self.0.borrow_mut();
+        fake.sealed_taps.push(request.clone());
+        let gate = fake.gate.clone();
+        let answer = fake
+            .sealed_tap_answers
+            .pop_front()
+            .unwrap_or_else(|| Ok(honest_sealed_tap(request)));
+        gated(gate, answer)
+    }
+
+    fn send_sealed_message(
+        &self,
+        _: &PortalSessionResponse,
+        request: &crate::operator::PortalSealedMessageRequest,
+    ) -> LocalBoxFuture<'static, Result<SendMessageResponse, ApiError>> {
+        let mut fake = self.0.borrow_mut();
+        fake.sealed_messages.push(request.clone());
+        let gate = fake.gate.clone();
+        let stored = SendMessageResponse {
+            id: request.sealed.message_id,
+            encryption: MessageEncryption::E2ee,
+            sent_at: Some(crate::fixtures::at()),
+            notice: None,
+            warning: None,
+        };
+        gated(gate, fake.sealed_answers.pop_front().unwrap_or(Ok(stored)))
     }
 
     fn set_checks_done(&self, done: u32) -> Result<(), StorageRefused> {
