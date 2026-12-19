@@ -145,6 +145,11 @@ pub fn report_text(report: &garde::Report) -> String {
     report.to_string().trim_end().to_owned()
 }
 
+/// A byte limit as a description says it: "at most 65,536 bytes"
+pub fn at_most_bytes(n: usize) -> String {
+    format!("at most {} bytes", grouped(n))
+}
+
 /// `65536` as `65,536`, as a limit is said
 pub fn grouped(n: usize) -> String {
     let digits = n.to_string();

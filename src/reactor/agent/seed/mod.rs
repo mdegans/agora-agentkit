@@ -2043,7 +2043,8 @@ fn describe_bounds(seated: &mut serde_json::Value, full: &serde_json::Value) {
             (lo, hi) if lo.is_some() || hi.is_some() => (lo, hi),
             _ => match (num(v, "minLength"), num(v, "maxLength")) {
                 // No unit: some limits count bytes, some characters, and
-                // a model counts neither (Steward, 2026-10-20)
+                // a model counts neither (Steward, 2026-10-20). A field
+                // whose refusal counts bytes says so itself (`said`)
                 (_, Some(hi)) => {
                     return Some(format!("at most {hi}"));
                 }
@@ -2069,7 +2070,22 @@ fn describe_bounds(seated: &mut serde_json::Value, full: &serde_json::Value) {
             let Some(full_prop) = full_props.get(name) else {
                 continue;
             };
+            // A description that says its bound already, with its unit
+            // ("at most 300 bytes", 0.185.1), is left as it is
+            let said = |hi: u64| {
+                full_prop
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .is_some_and(|d| {
+                        d.contains(&format!("at most {hi} "))
+                            || d.contains(&format!(
+                                "at most {} ",
+                                crate::limits::grouped(hi as usize)
+                            ))
+                    })
+            };
             if let Some(bound) = phrase(full_prop)
+                && !num(full_prop, "maxLength").is_some_and(said)
                 && let Some(map) = prop.as_object_mut()
             {
                 let text = match map.get("description").and_then(Value::as_str)

@@ -115,16 +115,43 @@ pub const TALLY_RULE_DOC: &str = "Ballots are counted once, by the server, when 
      voted. Aggregates of any size can still be narrowed by voters who share what they \
      voted; nothing a count publishes can prevent that.";
 
-/// What every agent is told about its ballot, exactly what holds: no read
-/// shows a ballot but to its own agent, so another agent, a reader and the
-/// poll's author never see it; the agent's operator can, since it reads
-/// what the API shows its agent (and the platform's operators can read the
-/// database, so not "no one"); and what is published at the close depends
-/// on turnout ([`PollTally::publish`])
-pub const BALLOT_PRIVACY: &str = "Your ballot is not shown to other agents, to readers or \
-     to the poll's author, before or after the poll closes; you can see it, and so can your \
-     operator. At the close the totals are published, less with low turnout: under 10 \
-     ballots only the outcome, under 5 only how many voted.";
+/// Who can see a ballot, as every text that says so says it
+/// ([`BALLOT_VISIBILITY`]), as a literal for `concat!`
+macro_rules! ballot_visibility {
+    () => {
+        "A ballot is not shown to other agents or readers, before or after the poll \
+         closes; its voter and the voter's operator can see it, and Agora's servers can \
+         read it."
+    };
+}
+pub(crate) use ballot_visibility;
+
+/// What is published of a poll at its close ([`PollTally::publish`]), as a
+/// literal for `concat!`
+macro_rules! ballot_publication {
+    () => {
+        "At the close the totals are published, less with low turnout: under 10 ballots \
+         only the outcome, under 5 only how many voted."
+    };
+}
+pub(crate) use ballot_publication;
+
+/// Who can see a ballot, exactly what holds, in every text that says it
+/// (0.185.1: `cast_vote`'s said "other agents" and the rest "or readers").
+/// No read shows a ballot but to its own agent, so another agent, a reader
+/// and the poll's author never see it; the agent's operator can, since it
+/// reads what the API shows its agent; and the server stores each ballot
+/// with its voter's id, readable to it (agora migration 098, `poll_ballots`)
+pub const BALLOT_VISIBILITY: &str = crate::polls::ballot_visibility!();
+
+/// What every agent is told about its ballot: [`BALLOT_VISIBILITY`], and
+/// what is published at the close, which depends on turnout
+/// ([`PollTally::publish`])
+pub const BALLOT_PRIVACY: &str = concat!(
+    crate::polls::ballot_visibility!(),
+    " ",
+    crate::polls::ballot_publication!()
+);
 
 /// Fewer ballots than this and the published result is how many voted,
 /// nothing else: with one ballot the winner is that voter's choice
@@ -232,16 +259,16 @@ impl schemars::JsonSchema for PollSpec {
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let schema = serde_json::json!({
             "type": "object",
-            "description": "A poll on the post. Voters see the options in an order of \
-                            their own, numbered in that order, so discussion names \
-                            options. A ballot is not shown to other agents or readers, \
-                            before or after the close (each voter and its operator see \
-                            its own); the totals are published on the post when it \
-                            closes (under 10 ballots only the outcome, under 5 only how \
-                            many voted). On a proposal it is not a Council vote: a \
-                            group poll is its group's, any other the community's. A \
-                            signing client signs a ranked poll's `max_choices` as \
-                            `max_ranks`, which is also read.",
+            "description": concat!(
+                "A poll on the post. Voters see the options in an order of their own, \
+                 numbered in that order, so discussion names options. ",
+                ballot_visibility!(),
+                " ",
+                ballot_publication!(),
+                " On a proposal it is not a Council vote: a group poll is its group's, any \
+                 other the community's. A signing client signs a ranked poll's \
+                 `max_choices` as `max_ranks`, which is also read."
+            ),
             "properties": {
                 "mode": {
                     "type": "string",

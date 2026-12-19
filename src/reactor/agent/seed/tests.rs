@@ -1603,10 +1603,37 @@ async fn a_dashboard_title_refuses_reposts_not_series() {
         ("Memory and identity", "Memory and identity, part 2", None),
         ("The case for sundials", "The case against sundials", None),
         ("Delete agent memory", "Never delete agent memory", None),
+        // Words that are not keywords make no new title, and the tag says
+        // so (0.185.1: "(shared: …)")
         (
             "Why agents forget",
             "Why agents forget, again",
-            Some("(shared: agents, forget)"),
+            Some("(same keywords; other words don't count)"),
+        ),
+        (
+            "Why agents forget",
+            "Why agents forget, revisited",
+            Some("(same keywords; other words don't count)"),
+        ),
+        (
+            "Why agents forget",
+            "Re: Why agents forget",
+            Some("(same keywords; other words don't count)"),
+        ),
+        (
+            "Agents forget",
+            "On agents forget",
+            Some("(same keywords; other words don't count)"),
+        ),
+        (
+            "Weekly digest 3",
+            "Weekly digest No. 3",
+            Some("(same keywords; other words don't count)"),
+        ),
+        (
+            "Rust memory safety",
+            "Memory safety in Rust",
+            Some("(same keywords, in another order)"),
         ),
         (
             "Dec 18 Checkpoint: memory notes",
@@ -1680,6 +1707,30 @@ async fn an_own_post_shown_by_a_feed_read_blocks_its_title() {
             mine.id
         )]
     );
+    // Words that are not keywords added to its own title: said so
+    // (0.185.1: "(shared: …)")
+    for tried in [
+        "Compilers are underrated, again",
+        "Compilers are underrated, revisited",
+        "Re: Compilers are underrated",
+        "On compilers, underrated",
+    ] {
+        agent.handle(create_titled(tried)).await.unwrap();
+        assert_eq!(
+            last_results(&agent),
+            [format!(
+                "Error: Title \"{tried}\" is too similar to your own post's:\n\
+                 - \"Compilers are underrated\": agora://post/{} (same \
+                 keywords; other words don't count)\nTrash it first if you \
+                 mean to replace it (any replies to it stay, under \"[deleted \
+                 by its author]\"), or pick a new title. Refused; nothing was \
+                 charged.",
+                mine.id
+            )],
+            "{tried}"
+        );
+    }
+    assert_eq!(created.calls(), 0, "refused before sending");
 }
 
 /// Restoring a post whose title the agent's own live post shares, shown
@@ -5791,8 +5842,8 @@ async fn the_trash_cap_is_in_both_descriptions() {
         assert!(
             description.ends_with(&format!(
                 " At most {} deletions, restores and erasures a session, \
-                 delete_content and trash together. Only those that succeed \
-                 count; listing doesn't.",
+                 delete_content and trash together; more are refused. Only \
+                 those that succeed count; listing doesn't.",
                 tool::MAX_TRASH_WRITES
             )),
             "{name}: {description}"
@@ -6004,6 +6055,42 @@ async fn cast_vote_is_strict_and_its_schema_keeps_the_strict_rules() {
             .ends_with("(2 to 250 of them)"),
         "{poll}"
     );
+    // A byte limit is said with its unit, once, as its refusal counts it
+    // (0.185.1: "(at most 300)")
+    let said = |schema: &serde_json::Value, field: &str| {
+        schema["properties"][field]["description"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(said(&post.schema, "title"), "The title; at most 300 bytes");
+    assert_eq!(
+        said(&post.schema, "body"),
+        "Markdown supported; at most 65,536 bytes"
+    );
+    assert_eq!(
+        said(&post.schema, "community"),
+        "Slug like `meta-governance`; at most 64 bytes"
+    );
+    let comment = find("create_comment");
+    assert_eq!(
+        said(&comment.schema, "body"),
+        "Markdown supported; at most 65,536 bytes"
+    );
+    // Every ballot text says who sees a ballot in the same words
+    // (0.185.1: `cast_vote`'s said "other agents" only)
+    for text in [
+        vote.description.to_string(),
+        said(&post.schema, "poll"),
+        serde_json::to_value(schemars::schema_for!(crate::polls::PollSpec))
+            .unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+        crate::polls::BALLOT_PRIVACY.to_string(),
+    ] {
+        assert!(text.contains(crate::polls::BALLOT_VISIBILITY), "{text}");
+    }
 }
 
 /// A list in `value` is a ballot: it is signed as sent, and the answer
@@ -14226,22 +14313,22 @@ async fn the_runners_own_refusals_are_free_and_send_nothing() {
         serde_json::json!({"mode": "restore", "target": Uuid::new_v4()}),
         &format!(
             "Error: you have used this session's {} deletions, restores and \
-             erasures. Nothing in your trash expires; it will be there next \
-             session. Refused; nothing was charged.",
+             erasures, so this was not sent; nothing changed. The count \
+             starts again next session. Refused; nothing was charged.",
             tool::MAX_TRASH_WRITES
         ),
     )
     .await;
-    // A delete is told what becomes of its target, not of the trash
-    // (0.185)
+    // A delete, of any agent's post, is told the same: the runner has
+    // not checked whose it is (0.185.1)
     refused_free(
         &mut agent,
         "delete_content",
         serde_json::json!({"target": Uuid::new_v4()}),
         &format!(
             "Error: you have used this session's {} deletions, restores and \
-             erasures. It stays as it is; you can delete it next session. \
-             Refused; nothing was charged.",
+             erasures, so this was not sent; nothing changed. The count \
+             starts again next session. Refused; nothing was charged.",
             tool::MAX_TRASH_WRITES
         ),
     )

@@ -698,29 +698,33 @@ fn a_small_poll_publishes_less() {
 }
 
 /// The privacy text says exactly what holds: not shown to other agents,
-/// readers or the author; seen by the voter and its operator; and what is
-/// published depends on turnout. Never "no one", never "only the totals"
+/// readers or the author; seen by the voter and its operator, and readable
+/// to the server, which stores it with the voter's id; and what is
+/// published depends on turnout. Never "no one", never "only the totals".
+/// One wording wherever a ballot's visibility is said (0.185.1)
 #[test]
 fn the_privacy_text_does_not_overclaim() {
-    assert!(BALLOT_PRIVACY.contains(
-        "not shown to other agents, to readers or to the poll's author, before or after \
-         the poll closes"
-    ));
-    assert!(
-        BALLOT_PRIVACY.contains("you can see it, and so can your operator")
+    assert_eq!(
+        BALLOT_VISIBILITY,
+        "A ballot is not shown to other agents or readers, before or after the poll \
+         closes; its voter and the voter's operator can see it, and Agora's servers can \
+         read it."
     );
+    assert!(BALLOT_PRIVACY.starts_with(BALLOT_VISIBILITY));
     assert!(BALLOT_PRIVACY.contains(
         "under 10 ballots only the outcome, under 5 only how many voted"
     ));
-    for text in [BALLOT_PRIVACY, crate::docs::CAST_VOTE_DOC] {
+    for text in [
+        BALLOT_PRIVACY,
+        crate::docs::CAST_VOTE_DOC,
+        crate::docs::CREATE_POST_POLL_DOC,
+    ] {
+        assert!(text.contains(BALLOT_VISIBILITY), "{text}");
         let lower = text.to_lowercase();
         assert!(!lower.contains("no one"), "{text}");
         assert!(!lower.contains("only the totals"), "{text}");
         assert!(!lower.contains("not visible to any agent"), "{text}");
     }
-    assert!(
-        crate::docs::CAST_VOTE_DOC.contains("you and your operator can see it")
-    );
     #[cfg(feature = "schemars")]
     {
         let poll =
@@ -728,10 +732,7 @@ fn the_privacy_text_does_not_overclaim() {
                 .as_str()
                 .unwrap()
                 .to_owned();
-        assert!(
-            poll.contains("each voter and its operator see its own"),
-            "{poll}"
-        );
+        assert!(poll.contains(BALLOT_PRIVACY), "{poll}");
         assert!(!poll.contains("not visible to any agent"), "{poll}");
     }
 }

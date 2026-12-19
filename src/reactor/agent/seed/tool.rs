@@ -417,8 +417,8 @@ pub const MAX_TRASH_WRITES: usize = 10;
 pub(super) fn trash_writes_said() -> String {
     format!(
         "At most {MAX_TRASH_WRITES} deletions, restores and erasures a \
-         session, delete_content and trash together. Only those that succeed \
-         count; listing doesn't."
+         session, delete_content and trash together; more are refused. Only \
+         those that succeed count; listing doesn't."
     )
 }
 
@@ -1204,24 +1204,18 @@ impl Agora {
         )))
     }
 
-    /// Refuse when this session's trash writes are spent, saying what
-    /// becomes of the item a `delete` (else a restore or erasure) was
-    /// for. Only a write the server accepted spends one
-    /// ([`Self::spent_trash_write`])
-    fn check_trash_writes(&self, delete: bool) -> Result<(), Content> {
+    /// Refuse when this session's trash writes are spent. Said without
+    /// knowing whose the target is or whether it is in the trash (0.185.1:
+    /// it said "It stays as it is" of another agent's post). Only a write
+    /// the server accepted spends one ([`Self::spent_trash_write`])
+    fn check_trash_writes(&self) -> Result<(), Content> {
         if let Some(max) = self.limits.trash_writes
             && self.trash_writes >= max
         {
-            let then = match delete {
-                true => "It stays as it is; you can delete it next session.",
-                false => {
-                    "Nothing in your trash expires; it will be there next \
-                     session."
-                }
-            };
             return Err(refused(format!(
                 "you have used this session's {max} deletions, restores and \
-                 erasures. {then}"
+                 erasures, so this was not sent; nothing changed. The count \
+                 starts again next session"
             )));
         }
         Ok(())
@@ -3938,7 +3932,7 @@ impl Agora {
         &mut self,
         args: DeleteContentInput,
     ) -> Result<Content, Content> {
-        self.check_trash_writes(true)?;
+        self.check_trash_writes()?;
         let target = self.resolve(args.target).await?;
         let payload = DeleteContentPayload { target };
         let deleted = self
@@ -3997,7 +3991,7 @@ impl Agora {
                 args.mode()
             )));
         };
-        self.check_trash_writes(false)?;
+        self.check_trash_writes()?;
         let target = self.resolve_trashed(target).await?;
         if restore && self.limits.title_dedup {
             self.check_restored_title(target).await?;
