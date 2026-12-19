@@ -881,6 +881,8 @@ async fn recovery_words_alone_offer_no_unlock() {
     let portal = portal(vec![fixtures::e2ee_message(1, "ada")], listing);
     let (_h, html) = Harness::new(&portal).await;
     assert!(html.contains(NO_COPY), "{html}");
+    assert!(html.contains(ROW_NO_COPY), "{html}");
+    assert!(!html.contains(ROW_NOT_WRAPPED), "{html}");
     assert!(!html.contains(UNLOCK), "{html}");
 }
 
@@ -1262,6 +1264,7 @@ async fn two_copies_for_one_credential_are_refused() {
     assert!(html.contains(COPY_SHARED_LISTED), "{html}");
     assert!(!html.contains(&format!(">{UNLOCK}<")), "{html}");
     assert!(html.contains(ROW_NO_COPY), "{html}");
+    assert!(!html.contains(ROW_NOT_WRAPPED), "{html}");
     // A press anyway is refused before any prompt
     let html = h.unlock(&portal, tap(1)).await;
     assert!(html.contains(COPY_SHARED_LISTED), "{html}");
@@ -1393,4 +1396,50 @@ async fn an_older_held_key_still_offers_the_try() {
     assert!(html.contains(ROW_NOT_WRAPPED), "{html}");
     assert!(html.contains(NONE_OPENABLE), "{html}");
     assert!(!html.contains(&format!(">{UNLOCK}<")), "{html}");
+}
+
+/// Lock pressed, the drop fails, then the account changes: the failure
+/// line stays up throughout, and once cleared the page says the account
+/// changed (a weightier reason than "Locked")
+#[tokio::test]
+async fn an_account_change_while_dropping_takes_precedence() {
+    let g = generation(fixtures::at() - day());
+    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
+    let (mut h, _) = Harness::new(&portal).await;
+    assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
+    fail_drops(3);
+    h.dom.in_scope(ScopeId::ROOT, || store().lock_now());
+    assert!(h.settle().await.contains(DROP_FAILED));
+    portal.0.borrow_mut().session =
+        Some(Ok(crate::operator::PortalSessionResponse {
+            operator: crate::operator::OperatorRef {
+                id: crate::ids::OperatorId::from(uuid::Uuid::from_u128(7)),
+                display_name: "other".into(),
+            },
+            poster: Some(crate::operator::AgentRef {
+                id: AgentId::from(uuid::Uuid::from_u128(8)),
+                name: "other-human".parse().unwrap(),
+            }),
+            ..fixtures::portal_session(true)
+        }));
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.inbox_answers.clear();
+        fake.inbox_answers
+            .push_back(Ok(fixtures::inbox(vec![message])));
+    }
+    let html = h.session_changes().await;
+    assert_eq!(store().lock(), Lock::Dropping);
+    assert!(html.contains(DROP_FAILED), "{html}");
+    assert_eq!(store().said().map(|s| s.0).as_deref(), Some(DROP_FAILED));
+    while store().lock() == Lock::Dropping {
+        fire_retry(&portal);
+        h.settle().await;
+    }
+    assert_eq!(
+        store().said().map(|s| s.0).as_deref(),
+        Some(ACCOUNT_CHANGED)
+    );
+    assert_eq!(handles_kept(&portal), 0);
 }

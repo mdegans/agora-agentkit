@@ -156,6 +156,10 @@ pub const READ_TIMED_OUT: &str = "Agora didn't answer in time, so nothing \
 pub const DROP_FAILED: &str = "This page couldn't clear your \
      private-message keys or the messages they opened just now. It is trying \
      again; close this tab to be sure they are gone.";
+/// [`DROP_FAILED`] where the page has no timer to retry with
+pub const DROP_FAILED_PRESS: &str = "This page couldn't clear your \
+     private-message keys or the messages they opened just now. Press Try \
+     again; close this tab to be sure they are gone.";
 pub const TRY_AGAIN: &str = "Try again";
 /// Two passkey copies listed for one credential, said before any press
 pub const COPY_SHARED_LISTED: &str = "Agora lists two copies of your key for \
@@ -323,6 +327,10 @@ pub fn locked_line(
     if clearly_before(listing, sent) {
         return Some(ROW_BEFORE_KEYS.to_owned());
     }
+    // No passkey copy this page can unlock with: the panel's note says why
+    if !has_passkey_copy(listing) || shares_a_credential(listing) {
+        return Some(ROW_NO_COPY.to_owned());
+    }
     (!may_open(listing, sent)).then(|| ROW_NOT_WRAPPED.to_owned())
 }
 
@@ -427,6 +435,18 @@ thread_local! {
     /// (the fake can't make a signal's write fail)
     pub(crate) static FAIL_DROPS: std::cell::Cell<u32> =
         const { std::cell::Cell::new(0) };
+}
+
+/// How weighty a drop's line is, when a second reason arrives during a
+/// failed drop: security reasons replace the rest
+fn weight(line: &str) -> i8 {
+    match line {
+        ACCOUNT_CHANGED => 4,
+        WINDOW_ENDED => 3,
+        CHECK_LAPSED => 2,
+        UNREACHABLE | SHOWN_UNREACHABLE => 1,
+        _ => 0,
+    }
 }
 
 /// Whether this attempt to clear must fail: only ever in a test
@@ -649,10 +669,12 @@ impl DmReadStore {
         // it answers opens or holds anything
         self.bump(self.seq);
         if matches!(*self.lock.peek(), Lock::Dropping) {
-            // Already dropping: the first caller's words stand, unless it
-            // had none
+            // Already dropping: a weightier reason replaces the kept words
+            // (account changed > window ended > check lapsed > unreachable
+            // > the rest); among equals the first stands
             let mut then = self.then;
-            if then.peek().is_none() {
+            let kept = then.peek().as_ref().map_or(-1, |(l, _)| weight(l));
+            if said.as_ref().is_some_and(|(l, _)| weight(l) > kept) {
                 then.set(said);
             }
             return self.attempt();
@@ -668,8 +690,14 @@ impl DmReadStore {
         let mut then = self.then;
         then.set(said);
         put(self.lock, Lock::Dropping);
-        put(self.said, Some((DROP_FAILED.to_owned(), true)));
-        self.keep_trying(handle.or(*self.handle.peek()));
+        let handle = handle.or(*self.handle.peek());
+        let line = if handle.is_some() {
+            DROP_FAILED
+        } else {
+            DROP_FAILED_PRESS
+        };
+        put(self.said, Some((line.to_owned(), true)));
+        self.keep_trying(handle);
         false
     }
 
@@ -696,11 +724,14 @@ impl DmReadStore {
         if !self.clear() {
             return false;
         }
+        // Not locked yet if that write fails: the loop goes on
+        if !put(self.lock, Lock::Locked) {
+            return false;
+        }
         self.bump(self.retry);
         let mut then = self.then;
         let said = then.peek().clone();
         then.set(None);
-        put(self.lock, Lock::Locked);
         // The failure line goes, whatever replaces it
         put(self.said, said);
         true
@@ -794,7 +825,10 @@ impl DmReadStore {
         let had = owner.peek().is_some();
         owner.set(now);
         put(self.unopened, Vec::new());
-        put(self.said, None);
+        // While a drop is retried its failure line stays up
+        if !matches!(*self.lock.peek(), Lock::Dropping) {
+            put(self.said, None);
+        }
         // Another account's keys: said where it can be read. No one's: the
         // page says to sign in
         self.drop_all((had && now.is_some()).then_some(ACCOUNT_CHANGED));

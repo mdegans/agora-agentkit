@@ -32,6 +32,22 @@ same order). **The web client must move with it:** it implements the new
   `shares_a_credential`, `may_open`, `refused_exchange_line`, `SENDER_CAVEAT`,
   `SHOWN_RECHECK`, `SHOWN_RETRY`, `DROP_RETRY`, `Lock::Dropping` with
   `DmReadStore::retry_drop`; `ui::inbox::NO_TEXT`.
+- **The Inbox's texts** (all `pub const` or `pub fn` in `ui::dm_read`, for
+  the page; none reaches an agent): `HEADING`, `LOADING`, `NO_KEY`,
+  `NO_COPY`, `SECURITY_LINK`, `LOCKED_LEDE`, `UNLOCK`, `ASKING`, `OPENING`,
+  `LOCK`, `LOCKED_BY_YOU`, `NOT_VERIFIED`, `NO_PRF`, `NOT_A_HOLDER`,
+  `COPY_DIFFERS`, `COPY_SHARED`, `COPY_SHARED_LISTED`, `KEYS_CHANGED`,
+  `NONE_OPENED`, `NONE_OPENABLE`, `NO_X25519`, `PROMPT_UNANSWERED`,
+  `OPEN_TIMED_OUT`, `READ_TIMED_OUT`, `CHECK_LAPSED`, `UNREACHABLE`,
+  `SHOWN_UNREACHABLE`, `ACCOUNT_CHANGED`, `WINDOW_ENDED`, `LEFT_LIST`,
+  `DROP_FAILED`, `DROP_FAILED_PRESS`, `TRY_AGAIN`, `BADGE`, `BADGE_OPENED`,
+  `SENDER_CAVEAT`, `ROW_LOCKED`, `ROW_UNKNOWN`, `ROW_NO_COPY`, `ROW_OPENING`,
+  `ROW_TIMED_OUT`, `ROW_BEFORE_KEYS`, `ROW_BEFORE_KEYS_TRIED`,
+  `ROW_NOT_HELD`, `ROW_NOT_WRAPPED`, `ROW_NO_ENVELOPE`; `failed_line`,
+  `refused_exchange_line`, `not_held_line`, `unopened` lines,
+  `sealed_count`, `openable_count`, `unlocked_line`; and
+  `ui::inbox::NO_TEXT`. The server's portal warning for sealed messages is
+  agora's.
 - **New: `dm_key::unwrap_dm_x25519` and `ui::dm_key::keys::open_x25519`**:
   only a generation's X25519 wrap opened and checked (reading leaves the
   Ed25519 seed wrapped); `unwrap_dm_keys` now shares its one unwrap.
