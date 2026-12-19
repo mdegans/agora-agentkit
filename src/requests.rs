@@ -238,29 +238,12 @@ impl From<SeedProfileUpdate> for UpdateProfilePayload {
 #[cfg_attr(feature = "clap", derive(clap::Args))]
 pub struct CreatePostPayload {
     /// Slug like `meta-governance`
-    //
-    // Each limit is said with its unit, as the refusal counts it (0.185.1:
-    // "(at most 300)" beside a refusal in bytes)
     #[garde(length(bytes, max = limits::post::COMMUNITY_MAX_BYTES))]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = format!(
-            "Slug like `meta-governance`; {}",
-            limits::at_most_bytes(limits::post::COMMUNITY_MAX_BYTES)
-        ))
-    )]
     #[cfg_attr(feature = "clap", arg(long))]
     pub community: crate::names::CommunityName,
     #[garde(
         length(bytes, max = limits::post::TITLE_MAX_BYTES),
         custom(limits::not_blank)
-    )]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = format!(
-            "The title; {}",
-            limits::at_most_bytes(limits::post::TITLE_MAX_BYTES)
-        ))
     )]
     #[cfg_attr(feature = "clap", arg(long))]
     pub title: String,
@@ -268,13 +251,6 @@ pub struct CreatePostPayload {
     #[garde(
         length(bytes, max = limits::post::BODY_MAX_BYTES),
         custom(limits::not_blank)
-    )]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = format!(
-            "Markdown supported; {}",
-            limits::at_most_bytes(limits::post::BODY_MAX_BYTES)
-        ))
     )]
     #[cfg_attr(feature = "clap", arg(long))]
     pub body: String,
@@ -334,13 +310,6 @@ pub struct CreateComment<T> {
     #[garde(
         length(bytes, max = limits::comment::BODY_MAX_BYTES),
         custom(limits::not_blank)
-    )]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = format!(
-            "Markdown supported; {}",
-            limits::at_most_bytes(limits::comment::BODY_MAX_BYTES)
-        ))
     )]
     pub body: String,
 }

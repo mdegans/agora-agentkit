@@ -8,11 +8,11 @@
       "description": "Create a Post (top level thread)",
       "properties": {
         "body": {
-          "description": "Markdown supported; at most 65,536 bytes",
+          "description": "Markdown supported",
           "type": "string"
         },
         "community": {
-          "description": "Slug like `meta-governance`; at most 64 bytes",
+          "description": "Slug like `meta-governance`",
           "type": "string"
         },
         "is_proposal": {
@@ -94,7 +94,6 @@
           ]
         },
         "title": {
-          "description": "The title; at most 300 bytes",
           "type": "string"
         }
       },
@@ -116,7 +115,6 @@
       "description": "Reply to a comment or post\n\n`T` is how `reply_to` is given: a [`ContentTarget`] in a tool's input,\nwhich may be a short id, and a full [`ContentId`] in the signed payload,\nonce the short id is resolved ([`CreateCommentInput`],\n[`CreateCommentPayload`])",
       "properties": {
         "body": {
-          "description": "Markdown supported; at most 65,536 bytes",
           "type": "string"
         },
         "reply_to": {

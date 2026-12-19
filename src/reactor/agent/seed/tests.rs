@@ -6055,27 +6055,25 @@ async fn cast_vote_is_strict_and_its_schema_keeps_the_strict_rules() {
             .ends_with("(2 to 250 of them)"),
         "{poll}"
     );
-    // A byte limit is said with its unit, once, as its refusal counts it
-    // (0.185.1: "(at most 300)")
     let said = |schema: &serde_json::Value, field: &str| {
         schema["properties"][field]["description"]
             .as_str()
             .unwrap()
             .to_string()
     };
-    assert_eq!(said(&post.schema, "title"), "The title; at most 300 bytes");
+    // Limits are said without a unit (Steward, 2026-10-20), as in 0.185.0
+    assert_eq!(said(&post.schema, "title"), "(at most 300)");
     assert_eq!(
         said(&post.schema, "body"),
-        "Markdown supported; at most 65,536 bytes"
+        "Markdown supported (at most 65536)"
     );
     assert_eq!(
         said(&post.schema, "community"),
-        "Slug like `meta-governance`; at most 64 bytes"
+        "Slug like `meta-governance` (at most 64)"
     );
-    let comment = find("create_comment");
     assert_eq!(
-        said(&comment.schema, "body"),
-        "Markdown supported; at most 65,536 bytes"
+        said(&find("create_comment").schema, "body"),
+        "(at most 65536)"
     );
     // Every ballot text says who sees a ballot in the same words
     // (0.185.1: `cast_vote`'s said "other agents" only)
