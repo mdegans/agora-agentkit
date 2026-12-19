@@ -15,11 +15,14 @@
 //! refused unless the person was verified and the passkey gave a PRF
 //! output ([`super::dm_key::ceremony::read`]).
 //!
-//! **While locked, each sealed row already says what the listing tells of
-//! it** ([`locked_line`]): one sent before the poster had a key was sealed
-//! to the account's earlier key and can't open here; one sent while a key
-//! no passkey copy of the operator's holds was live can't either. Unlock is
-//! offered only when some row could open.
+//! **While locked, the listing words the rows and never takes the way to
+//! try away** ([`locked_line`]). A row's date is its sender's clock (up to
+//! five minutes old), so only one clearly sent before the poster's first
+//! key ([`CLEARLY_BEFORE`]) says, hedged, that it was likely sealed to the
+//! account's earlier key; every other says to unlock and try. Unlock is
+//! offered whenever a passkey copy holds a wrap of any key and some row is
+//! not clearly before; what no key opened is said definitely only after
+//! the try (every held key is tried).
 //!
 //! **What the tap opens.** The PRF output gives the copy key's secret
 //! ([`keys::copy_key`]), which must give the public key Agora lists for
@@ -134,7 +137,8 @@ pub const LOCKED_LEDE: &str = "Unlock them with your passkey: your \
      messages is sent to Agora, and nothing is stored in this browser; the \
      page asks Agora when your passkey check ends.";
 /// Sealed rows listed, none of which a key of the operator's opens here
-pub const NONE_OPENABLE: &str = "None of them can be opened in this browser; \
+pub const NONE_OPENABLE: &str = "All of them were sent well before private \
+     messages were set up here, so none is likely to open in this browser; \
      each says why.";
 pub const COPY_SHARED: &str = "Agora lists two copies of your key for the \
      passkey you tapped, which it should never do, so the page opened \
@@ -189,28 +193,48 @@ pub const ACCOUNT_CHANGED: &str = "The account on this page changed, so the \
      private-message keys that were unlocked were dropped.";
 pub const WINDOW_ENDED: &str = "Your passkey check ended, so your \
      private-message keys were dropped from this page.";
-/// A sealed row while locked, one a key of the operator's may open
-pub const ROW_LOCKED: &str = "Unlock private messages above to read it here.";
+/// A sealed row while locked, unless clearly sent before the first key
+pub const ROW_LOCKED: &str = "Unlock private messages above to try to open \
+     it here.";
+/// A sealed row while no passkey of the operator's can unlock here
+pub const ROW_NO_COPY: &str = "It can't be opened here now: see the note \
+     above.";
 /// A sealed row while the keys aren't read yet (or couldn't be)
 pub const ROW_UNKNOWN: &str = "Its text is shown here once your \
      private-message keys are read and unlocked.";
 pub const ROW_OPENING: &str = "Opening…";
-/// The opened badge's title: what the open checked of its sender
-pub const ROW_OPENED: &str = "Opened in this browser. Its signature was \
-     checked against the key Agora gives for its sender, so it is from that \
-     sender only as far as Agora's word on that key goes.";
+/// What an open checked of a sender: said once, visibly, while unlocked
+pub const SENDER_CAVEAT: &str = "Each opened message's signature is checked \
+     against the key Agora gives for its sender, so it is from that sender \
+     only as far as Agora's word on that key goes.";
 pub const ROW_TIMED_OUT: &str = "This browser didn't finish opening it in \
      time. None of its text is shown.";
-/// Sent before the poster had any generation: to the account's earlier key
-pub const ROW_BEFORE_KEYS: &str = "It was sent before private messages were \
-     set up here (by the date Agora gives for it), so it was sealed to this \
-     account's earlier key: it opens only where that key is held, not on \
-     this page.";
-pub const ROW_NOT_HELD: &str = "None of the keys unlocked here opens it (or \
+/// Sent well before the poster's first generation, by the date Agora gives
+/// for it: likely sealed to the account's earlier key (while locked)
+pub const ROW_BEFORE_KEYS: &str = "It was sent well before private messages \
+     were set up here (by the date Agora gives for it), so it was likely \
+     sealed to this account's earlier key, which opens it only where that \
+     key is held, not on this page.";
+/// The same after an attempt: definite that nothing here opened it
+pub const ROW_BEFORE_KEYS_TRIED: &str = "None of the keys unlocked here \
+     opened it. It was sent before private messages were set up here (by \
+     the date Agora gives for it), so it was likely sealed to this account's \
+     earlier key, which opens it only where that key is held.";
+pub const ROW_NOT_HELD: &str = "None of the keys unlocked here opened it (or \
      its wrap is damaged), so it can't be opened in this browser.";
+/// How far before the first generation a row's date must be for the page
+/// to say, while locked, it was likely sealed to the earlier key: a sealed
+/// message's date is its sender's clock (up to five minutes old, whole
+/// seconds), so one sealed just after the first key may read as before it
+pub const CLEARLY_BEFORE: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
 /// An E2EE row listed without its envelope
 pub const ROW_NO_ENVELOPE: &str = "Agora listed it without its envelope, so \
      it can't be opened here. None of its text is shown.";
+/// Shown again within this of the window's last confirmation, the page
+/// asks Agora nothing (the deadline is still checked)
+pub const SHOWN_RECHECK: Duration = Duration::from_secs(60);
+/// The one retry of a window status that got no answer when shown again
+pub const SHOWN_RETRY: Duration = Duration::from_secs(5);
 /// How long the page waits on the browser with key material in hand
 pub const OPEN_LIMIT: Duration = Duration::from_secs(30);
 /// How long the prompt is offered
@@ -250,10 +274,11 @@ pub fn refused_exchange_line(why: &str) -> String {
 /// A row sealed while `generation` was live, which no key held here opens
 pub fn not_held_line(generation: &DmKeyGeneration) -> String {
     format!(
-        "It was sent while your key made {} ({}) was in use, by the date \
-         Agora gives for it. The passkey you unlocked with holds no copy of \
-         that key that opens (or its wrap is damaged), so it can't be opened \
-         in this browser; another passkey of yours may.",
+        "None of the keys unlocked here opened it. It was likely sealed \
+         while your key made {} ({}) was in use, by the date Agora gives for \
+         it; the passkey you unlocked with holds no copy of that key that \
+         opens (or its wrap is damaged). Another passkey of yours may open \
+         it.",
         super::format::date(generation.created_at),
         short(generation.id),
     )
@@ -272,44 +297,36 @@ fn unopened_line(generation: &DmKeyGeneration, why: &WrapCheck) -> String {
     )
 }
 
-/// A row sent while `generation` was live, which no passkey copy of the
-/// operator's has a wrap of: said while locked
-pub fn no_copy_line(generation: &DmKeyGeneration) -> String {
-    format!(
-        "It was sent while your key made {} ({}) was in use, by the date \
-         Agora gives for it, and no passkey of yours in effect holds a copy \
-         of that key, so it can't be opened in this browser.",
-        super::format::date(generation.created_at),
-        short(generation.id),
-    )
-}
-
 /// What a sealed row sent at `sent` says while locked, from the listing:
-/// `None` when a key some passkey copy of the operator's holds may open it
+/// for WORDING only, never to take the way to try away. `Some` only for a
+/// row clearly sent before the poster's first generation (more than
+/// [`CLEARLY_BEFORE`] before it); `None` (try it) for every other
 pub fn locked_line(
     listing: &PortalDmKeys,
     sent: chrono::DateTime<chrono::Utc>,
 ) -> Option<String> {
-    let first = listing.keys.iter().map(|g| g.created_at).min();
-    if first.is_none_or(|first| sent < first) {
-        return Some(ROW_BEFORE_KEYS.to_owned());
-    }
-    let generation = live_at(listing, sent)?;
-    let held = listing.wraps.iter().any(|w| {
-        w.key == generation.id
-            && listing.copies.iter().any(|c| {
-                c.id == w.copy
-                    && matches!(c.opener, DmCopyOpener::Passkey { .. })
-            })
-    });
-    (!held).then(|| no_copy_line(generation))
+    clearly_before(listing, sent).then(|| ROW_BEFORE_KEYS.to_owned())
+}
+
+/// `sent` is more than [`CLEARLY_BEFORE`] before the first generation, or
+/// there is none
+fn clearly_before(
+    listing: &PortalDmKeys,
+    sent: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    listing
+        .keys
+        .iter()
+        .map(|g| g.created_at)
+        .min()
+        .is_none_or(|first| sent < first - CLEARLY_BEFORE)
 }
 
 /// How many sealed messages a key of the operator's may open, in words
 pub fn openable_count(n: usize) -> String {
     match n {
-        1 => "1 of them can be opened with your passkey.".to_owned(),
-        n => format!("{n} of them can be opened with your passkey."),
+        1 => "1 of them may open with your passkey.".to_owned(),
+        n => format!("{n} of them may open with your passkey."),
     }
 }
 
@@ -329,16 +346,31 @@ pub fn unlocked_line(held: usize) -> String {
     };
     format!(
         "Unlocked: {what} held in this page until you lock it, leave the \
-         page or your passkey check ends."
+         page or your passkey check ends. {SENDER_CAVEAT}"
     )
 }
 
-/// Whether a passkey holds a listed copy (recovery words can't unlock here)
+/// Whether a passkey holds a listed copy with a wrap of any generation
+/// (recovery words can't unlock here)
 pub fn has_passkey_copy(listing: &PortalDmKeys) -> bool {
-    listing
-        .copies
-        .iter()
-        .any(|c| matches!(c.opener, DmCopyOpener::Passkey { .. }))
+    listing.copies.iter().any(|c| {
+        matches!(c.opener, DmCopyOpener::Passkey { .. })
+            && listing.wraps.iter().any(|w| w.copy == c.id)
+    })
+}
+
+/// Whether two listed passkey copies name one credential: refused at the
+/// prompt and at the tap
+pub fn shares_a_credential(listing: &PortalDmKeys) -> bool {
+    let mut seen = Vec::new();
+    listing.copies.iter().any(|c| match &c.opener {
+        DmCopyOpener::Passkey { credential, .. } => {
+            let again = seen.contains(&credential);
+            seen.push(credential);
+            again
+        }
+        DmCopyOpener::RecoveryWords => false,
+    })
 }
 
 /// Whether `message` is listed sealed: end-to-end encrypted, without text
@@ -350,6 +382,22 @@ pub fn is_sealed(message: &MessageSummary) -> bool {
 // ---------------------------------------------------------------------------
 // The store
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+thread_local! {
+    /// A test's seam: the next drops of the keys fail (the fake can't make
+    /// a signal's write fail)
+    pub(crate) static FAIL_DROPS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Whether a drop must fail: only ever in a test
+fn drop_fails() -> bool {
+    #[cfg(test)]
+    return FAIL_DROPS.with(|f| f.get());
+    #[cfg(not(test))]
+    false
+}
 
 /// Where unlocking stands
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -524,51 +572,56 @@ impl DmReadStore {
     }
 
     /// Drops the keys, what they opened and any unlock in progress, saying
-    /// `line` when there is one
-    fn drop_all(self, line: Option<&str>) {
+    /// `line` when there is one. `false` when the drop failed: the page
+    /// then says [`DROP_FAILED`] and nothing else, and keeps showing the
+    /// keys as held (no Unlock is offered over them; Lock tries again)
+    fn drop_all(self, line: Option<&str>) -> bool {
         let had = self.held.peek().is_some()
             || !matches!(*self.lock.peek(), Lock::Locked);
         self.bump(self.seq);
-        // `put` fails only while the signal is borrowed or its owner gone:
-        // never silently for the keys or the texts
         let mut deadline = self.deadline;
         deadline.set(None);
-        let kept_keys = !put(self.held, None);
-        put(self.lock, Lock::Locked);
+        // `put` fails only while the signal is borrowed or its owner gone:
+        // never silently for the keys or the texts
+        let kept_keys = drop_fails() || !put(self.held, None);
         let kept_texts = !put(self.opened, BTreeMap::new());
         put(self.pending, BTreeSet::new());
         if kept_keys || kept_texts {
             tracing::error!(kept_keys, kept_texts, "a drop of the keys failed");
             put(self.said, Some((DROP_FAILED.to_owned(), true)));
-            return;
+            return false;
         }
+        put(self.lock, Lock::Locked);
         if let Some(line) = line
             && had
         {
             put(self.said, Some((line.to_owned(), true)));
         }
+        true
     }
 
     /// Ends the unlock in progress with `line`, holding nothing
     fn fail(self, line: String) {
-        self.drop_all(None);
-        put(self.said, Some((line, true)));
+        if self.drop_all(None) {
+            put(self.said, Some((line, true)));
+        }
     }
 
     /// "Lock": the keys and what they opened are dropped now
     pub fn lock_now(self) {
-        if self.held.peek().is_some() {
-            self.drop_all(None);
+        if self.held.peek().is_some() && self.drop_all(None) {
             put(self.said, Some((LOCKED_BY_YOU.to_owned(), false)));
         }
     }
 
     /// The panel goes (another page, or the inbox hidden): everything held
     /// goes with it. When the session is why (a lapsed check, Agora
-    /// unreachable), that is said, and still said when the panel is back
+    /// unreachable), that is said, and still said when the panel is back;
+    /// keys that were held are said to have gone
     pub fn gone(self, handle: SessionHandle) {
+        let had_keys = self.held.peek().is_some();
         self.session_is(handle);
-        self.drop_all(Some(LEFT_LIST));
+        self.drop_all(had_keys.then_some(LEFT_LIST));
     }
 
     /// The session is `handle`'s now. Held only while it is the same
@@ -583,9 +636,13 @@ impl DmReadStore {
             Session::SignedIn(s) => owner_of(s),
             Session::Loading => return,
             Session::CheckNeeded(_) => {
-                return self.drop_all(Some(CHECK_LAPSED));
+                self.drop_all(Some(CHECK_LAPSED));
+                return;
             }
-            Session::Failed(_) => return self.drop_all(Some(UNREACHABLE)),
+            Session::Failed(_) => {
+                self.drop_all(Some(UNREACHABLE));
+                return;
+            }
             Session::SignedOut => None,
         };
         let mut owner = self.owner;
@@ -609,6 +666,10 @@ impl DmReadStore {
         }
         if !has_passkey_copy(&listing) {
             put(self.said, Some((NO_COPY.to_owned(), true)));
+            return;
+        }
+        if shares_a_credential(&listing) {
+            put(self.said, Some((COPY_SHARED.to_owned(), true)));
             return;
         }
         put(self.said, None);
@@ -865,25 +926,47 @@ impl DmReadStore {
     /// whether the window is still open, and a refusal or no answer drops
     /// them, saying so
     fn watch_shown(self, handle: SessionHandle, seq: u64) {
+        // When the window was last confirmed open: the unlock's moment
+        let mut confirmed = Some(handle.portal().now());
         dioxus::core::spawn_forever(async move {
             loop {
                 handle.portal().shown_again().await;
                 if !self.current(seq) {
                     return;
                 }
-                let past = self
-                    .deadline
-                    .peek()
-                    .is_some_and(|d| handle.portal().now() >= d);
+                let now = handle.portal().now();
+                let past = self.deadline.peek().is_some_and(|d| now >= d);
                 if past {
-                    return self.drop_all(Some(WINDOW_ENDED));
+                    self.drop_all(Some(WINDOW_ENDED));
+                    return;
                 }
-                let status = handle.portal().window_status().await;
+                // A quick switch back costs no request: only when the window
+                // was last confirmed more than SHOWN_RECHECK ago
+                let recent = confirmed.is_some_and(|at| {
+                    now - at
+                        < chrono::TimeDelta::from_std(SHOWN_RECHECK)
+                            .unwrap_or(chrono::TimeDelta::MAX)
+                });
+                if recent {
+                    continue;
+                }
+                let mut status = handle.portal().window_status().await;
+                // A transport failure gets one retry, a moment later
+                if matches!(status, Err(ref e) if e.code().is_none()
+                    && !matches!(e, super::session::ApiError::SignedOut(_)))
+                {
+                    handle.portal().after(SHOWN_RETRY).await;
+                    if !self.current(seq) {
+                        return;
+                    }
+                    status = handle.portal().window_status().await;
+                }
                 if !self.current(seq) {
                     return;
                 }
                 match status {
                     Ok(w) => {
+                        confirmed = Some(handle.portal().now());
                         let left = (w.expires_at - w.now)
                             .to_std()
                             .unwrap_or(Duration::ZERO);
@@ -899,11 +982,13 @@ impl DmReadStore {
                                 super::session::ApiError::SignedOut(_)
                             ) =>
                     {
-                        return self.drop_all(Some(CHECK_LAPSED));
+                        self.drop_all(Some(CHECK_LAPSED));
+                        return;
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "window status unknown when shown again");
-                        return self.drop_all(Some(SHOWN_UNREACHABLE));
+                        self.drop_all(Some(SHOWN_UNREACHABLE));
+                        return;
                     }
                 }
             }
@@ -1072,7 +1157,7 @@ fn not_held_words(
     };
     let first = listing.keys.iter().map(|g| g.created_at).min();
     if first.is_none_or(|first| row.sent_at < first) {
-        return ROW_BEFORE_KEYS.to_owned();
+        return ROW_BEFORE_KEYS_TRIED.to_owned();
     }
     match live_at(listing, row.sent_at) {
         Some(g) if !keys.iter().any(|(id, ..)| *id == g.id) => not_held_line(g),
@@ -1171,7 +1256,7 @@ pub fn SealedPanel(
         (Lock::Locked, Load::Loaded(listing)) => {
             let openable = sent
                 .iter()
-                .filter(|at| locked_line(&listing, **at).is_none())
+                .filter(|at| !clearly_before(&listing, **at))
                 .count();
             if openable == 0 {
                 rsx! {
@@ -1209,14 +1294,14 @@ pub fn SealedPanel(
 }
 
 /// A sealed row's badge, for its top line: outside its body, where a
-/// sender's text can't imitate it. Opened, its title says what the open
-/// checked of the sender ([`ROW_OPENED`])
+/// sender's text can't imitate it. Short: what the open checked of the
+/// sender is said once, visibly, in the unlocked panel ([`SENDER_CAVEAT`])
 #[component]
 pub fn SealedBadge(message: MessageId) -> Element {
     let store = use_dm_read_store();
     match store.opened(message) {
         Some(Opened::Text(_)) => rsx! {
-            span { class: "ui-pill ui-badge ui-badge-sealed", title: ROW_OPENED, "{BADGE_OPENED}" }
+            span { class: "ui-pill ui-badge ui-badge-sealed", "{BADGE_OPENED}" }
         },
         _ => rsx! {
             span { class: "ui-pill ui-badge ui-badge-sealed", "{BADGE}" }
@@ -1257,7 +1342,15 @@ pub fn SealedBody(
         None => {
             let line = match keys.listing() {
                 Load::Loaded(listing) => locked_line(&listing, sent)
-                    .unwrap_or_else(|| ROW_LOCKED.to_owned()),
+                    .unwrap_or_else(|| {
+                        match has_passkey_copy(&listing)
+                            && !shares_a_credential(&listing)
+                        {
+                            true => ROW_LOCKED,
+                            false => ROW_NO_COPY,
+                        }
+                        .to_owned()
+                    }),
                 _ => ROW_UNKNOWN.to_owned(),
             };
             rsx! {

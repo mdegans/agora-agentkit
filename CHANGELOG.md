@@ -24,10 +24,13 @@ same order). **The web client must move with it:** it implements the new
   of `zeroize::Zeroizing` for the browser's agreement result.
 - **`SealedPanel` takes the sealed rows' `sent` times and `SealedBody` its
   row's `sent`**: while locked each row says what the listing tells of it
-  (`locked_line`: sent before any key, or while a key no passkey copy holds
-  was live), and Unlock is offered only when some row could open. New:
-  `SealedBadge` (the row's top-line badge), `locked_line`, `no_copy_line`,
-  `openable_count`, `has_passkey_copy`, `refused_exchange_line`; `ui::inbox::NO_TEXT`.
+  (`locked_line`: only a row sent more than `CLEARLY_BEFORE` before the first
+  key is worded as likely sealed to the earlier key; the classification never
+  removes Unlock, offered whenever a passkey copy holds a wrap and some row is
+  not clearly before). New: `SealedBadge` (the row's top-line badge),
+  `locked_line`, `CLEARLY_BEFORE`, `openable_count`, `has_passkey_copy`,
+  `shares_a_credential`, `refused_exchange_line`, `SENDER_CAVEAT`,
+  `SHOWN_RECHECK`, `SHOWN_RETRY`; `ui::inbox::NO_TEXT`.
 - **New: `dm_key::unwrap_dm_x25519` and `ui::dm_key::keys::open_x25519`**:
   only a generation's X25519 wrap opened and checked (reading leaves the
   Ed25519 seed wrapped); `unwrap_dm_keys` now shares its one unwrap.
