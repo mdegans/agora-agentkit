@@ -231,3 +231,29 @@ fn test_element<P: Serialize>(
     }
     script_element(id, &Any(props).public())
 }
+
+/// A reader's own data goes through the same escaping, and reads back
+/// with the same reader
+#[test]
+fn own_data_is_escaped_as_public_data() {
+    let props = hostile().concat();
+    let element = script_element_own(
+        "agora-own-data",
+        &Own::of_the_reader(props.clone()),
+    )
+    .unwrap();
+    let open = r#"<script type="application/json" id="agora-own-data">"#;
+    let inner = element
+        .strip_prefix(open)
+        .and_then(|rest| rest.strip_suffix("</script>"))
+        .unwrap();
+    assert_inert(inner);
+    assert_eq!(inner, encode(&props).unwrap());
+    assert_eq!(from_script_text::<String>(inner).unwrap(), props);
+}
+
+#[test]
+#[should_panic(expected = "lowercase letters, digits and hyphens")]
+fn an_own_block_checks_its_id_too() {
+    let _ = script_element_own("Bad Id", &Own::of_the_reader(1u8));
+}

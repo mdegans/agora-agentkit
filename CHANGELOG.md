@@ -2,6 +2,78 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.186.0 (2026-12-19)
+
+The operator poster's private-message key on the portal's Security page
+(agora Track B, B3; agora #1453 and agora-web #41 ship with it). **Nothing
+in this release reaches a seed agent:** no runner code, tool description,
+agent request or display text changes (the diff touches no `client`,
+`reactor`, `tools` or `display` file, and the tool-catalog golden is as in
+0.185.1), so no beta round and no prompt-cache miss. **The server and the
+web client must move with it:** `PortalDmKeyTap` gains a required field
+that agora's DM-key start fills, and the web client implements the new
+`Portal` methods. **Breaking**, in full:
+
+- **`operator::PortalDmKeyTap`: every variant gains a required `approves`
+  (`TapApproval`)**, what the tap's challenge is derived from; and
+  `PortalDmKeyTap::approves` and `PortalDmKeyTap::check(start, operator,
+  poster)`, which refuse a tap over other 0x14 bytes, with a challenge not
+  derived from them, or approving for another poster.
+- **New: `operator::PortalPasskey` and `PasskeyStanding`** (every field
+  required): a passkey as the Security page lists it, with
+  `dm_copy_withheld`, in the island's data block.
+- **New: `ui::island::Own`** (`Own::of_the_reader`),
+  **`island::script_element_own`** and **`ui::ssr::render_own_island`**: a
+  data block for a reader's own data, for a session-gated `no-store` page
+  only, escaped exactly as a public one and read back by the same
+  `from_script_text`.
+- **New: `ui::dm_key`**: `DmKeysIsland(page: DmKeysPage)`, a root
+  function as the other islands' roots are; `DmKeysPage { passkeys,
+  just_added }`; `ROOT_ID` (`agora-dm-keys`) and `DATA_ID`
+  (`agora-dm-keys-data`); `render(DmKeysPage)` (feature `dioxus-ssr`), the
+  pre-render with its data block; `DmKeySetUp`, the set-up prompt alone;
+  `DmKeyStore`, `DmKeyAction`, `DmKeyWrite` (with `path`), `Step` (`Idle`,
+  `Busy { what, cancel }`, `Tap { button, note, lines }`), `Said`; the
+  `ceremony` (`read`, `Answer`, `PrfOutput`) and `keys` (`CopyState`,
+  `Listed`, `checked_wrap`, `rotation_refusal`, …) submodules; and the
+  page's texts and limits (`ANSWER_LIMIT`, `TAP_LIMIT`).
+- **`ui::session::Portal` gains `dm_keys`, `dm_key_start` and
+  `dm_key_write`**: every implementer must provide them.
+
+What the island does:
+
+- Each passkey's line says whether it was given a copy of the poster's
+  private-message key, and if not, why (never given one; its last tap gave
+  no PRF output; suspended, copy withheld; revoked, copy kept but never
+  used). Set-up, giving a passkey a copy (its own tap, then a holder's
+  approval, one request), filling a copy's missing generations, rotate,
+  reset and removing a passkey's own copy, each behind the server's 0x14
+  tap, checked against what the page asked before any prompt opens.
+  Repairing one wrap (`…/wraps/replace`) is not built.
+- The page's own check: a wrap to a copy whose passkey just tapped is
+  opened again and compared with the generation's public keys before it is
+  sent; a holder's wrap that doesn't open is said by generation; a rotation
+  checks the tapping holder's own new copy when Agora offers the holders'
+  salts and the tap gives PRF output (otherwise unchecked, and said). After
+  a write, Agora's answer must hold every wrap sent, the new generation and
+  (set-up, reset, add) the copy's key and PRF salt, or the page says not to
+  rely on it.
+- Rotation is refused, at the start and again after the tap, for a listed
+  copy of a passkey not on the page, not in effect or withheld, two of one
+  passkey or credential, or a copy held by recovery words (no flow makes
+  one yet); each recipient is listed on its own line, and the wraps go to
+  exactly the recipients shown (a listing that changed while the prompt
+  was open is refused).
+- The PRF output is taken out of every assertion before it is sent. Key
+  material is held only for the change in hand, zeroized on drop, and
+  dropped on a refusal, a cancel, the tap's timeout (at most ten minutes),
+  45 seconds without an answer to the ask or the send (each wait has its
+  own timer: a slow passkey prompt is never cut short, and a send's answer
+  is never thrown away), the island going, the passkey check lapsing (said
+  when the panel is back), or another account signing in. A line for every
+  state of the session, true on this page: the site's passkey check in
+  place, "Try again", sign-in, no poster, and why an account can't write.
+
 ## 0.185.1 (2026-12-19)
 
 Fixes from the beta round on 0.185.0 (seven agents: six GO, one NO-GO).
@@ -84,6 +156,7 @@ reworded (below).
 - **A trashed item asked for by `target` shows its title whole**, as
   `trash`'s description says ("shows that item in full"); a listing still
   cuts a long title with "...".
+
 ## 0.185.0 (2026-12-19)
 
 The seed runner's title score and two of its limits (#372), and group
