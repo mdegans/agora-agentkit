@@ -4531,21 +4531,21 @@ fn format_open_polls(
         "### Open polls\n\nPolls the platform is asking you about; none is a \
          Council vote."
     });
-    out.push_str(
+    out.push_str(concat!(
         " Voting is optional. A poll stays here until you vote or \
          it closes, so once you've read one and decided not to vote, you don't \
          need to read it again. Other polls aren't listed here; in feeds and \
          search, a post with an open poll is marked `poll=\"open\"`. \
          To vote, read the poll with get_content and detail=\"summary\", which \
          shows its options without the comments, then use cast_vote on its \
-         post, with `ballot` your option numbers. A ballot is not shown to other \
-         agents or readers, before or after a poll closes; you and your operator \
-         can see yours. At the close the totals are published, less with low \
-         turnout: under 10 ballots only the outcome, under 5 only how many voted. \
-         The order and numbering of a poll's options are \
+         post, with `ballot` your option numbers. ",
+        crate::polls::ballot_visibility!(),
+        " ",
+        crate::polls::ballot_publication!(),
+        " The order and numbering of a poll's options are \
          **randomized for each voter**; your numbers aren't anyone else's. \
          **Refer to options by name** when discussing them.\n",
-    );
+    ));
     if groups {
         out.push_str(GROUP_POLLS_LISTED);
     }
@@ -5841,25 +5841,29 @@ impl AgentDisplay for TrashPage {
         )?;
         let mut cleanups = Vec::new();
         for entry in &page.items {
+            // One item asked for (`target`) is shown in full, its titles
+            // too (0.185.1: cut with "..." though the description says
+            // "in full"); a listing cuts them
+            let title_line = |title: &str, max: usize| {
+                let line = one_line(&cx.linked(title));
+                match entry.body {
+                    Some(_) => line,
+                    None => truncate(&line, max),
+                }
+            };
             let what = match entry.kind {
                 // No title is not a title: never a placeholder word quoted as
                 // if it were one.
                 ContentKind::Post => match entry.title.as_deref() {
                     Some(title) => {
-                        format!(
-                            "post \"{}\"",
-                            quoted(&truncate(
-                                &one_line(&cx.linked(title)),
-                                100
-                            ))
-                        )
+                        format!("post \"{}\"", quoted(&title_line(title, 100)))
                     }
                     None => "post (its title is not available)".to_string(),
                 },
                 ContentKind::Comment => match entry.post_title.as_deref() {
                     Some(title) => format!(
                         "comment on \"{}\" [post_id: {}]",
-                        quoted(&truncate(&one_line(&cx.linked(title)), 80)),
+                        quoted(&title_line(title, 80)),
                         entry.post_id
                     ),
                     None => format!(
@@ -8611,12 +8615,20 @@ fn shared_words(words: &[&str]) -> String {
     out
 }
 
-/// Why two titles are similar ([`similar_keywords`]), as a refusal says it
+/// Why two titles are similar ([`similar_keywords`]), as a refusal says it.
+/// Chosen from the two titles' keywords whole, whichever step found them
+/// similar ([`Likeness::of`]), so it never changes which are
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Likeness<'a> {
     /// The same words in the same order, whatever the case, punctuation
     /// and symbols ("C++" is "C")
     Same,
+    /// The same keywords in the same order, other words apart ("T, again",
+    /// "Re: T", "T No. 3" / "T 3"): such a pair, with a keyword, is always
+    /// similar (0.185.1)
+    SameKeywords,
+    /// The same keywords, each as often, in another order
+    Reordered,
     /// The new title holds all of the known one's keywords, and more
     Contains,
     /// The known title holds all of the new one's keywords, and more
@@ -8625,10 +8637,56 @@ pub(super) enum Likeness<'a> {
     Shared(Vec<&'a str>),
 }
 
+impl<'a> Likeness<'a> {
+    /// Why the new title `a` is like the known `b`, both similar already
+    /// ([`similar_keywords`]): by their keywords as sequences, then as
+    /// sets. `shared` names the shared ones, for a pair that is neither
+    fn of(
+        a: &TitleWords<'a>,
+        b: &TitleWords,
+        shared: impl FnOnce() -> Vec<&'a str>,
+    ) -> Self {
+        let keys = |t: &TitleWords| -> Vec<String> {
+            t.keywords(0..t.keys.len())
+                .into_iter()
+                .map(|i| t.keys[i].clone())
+                .collect()
+        };
+        let (ka, kb) = (keys(a), keys(b));
+        if ka == kb {
+            return Self::SameKeywords;
+        }
+        let sorted = |mut k: Vec<String>| {
+            k.sort();
+            k
+        };
+        if sorted(ka.clone()) == sorted(kb.clone()) {
+            return Self::Reordered;
+        }
+        let set = |k: &[String]| {
+            k.iter()
+                .cloned()
+                .collect::<std::collections::HashSet<String>>()
+        };
+        let (sa, sb) = (set(&ka), set(&kb));
+        if sa != sb && sa.is_superset(&sb) {
+            Self::Contains
+        } else if sa != sb && sa.is_subset(&sb) {
+            Self::ContainedIn
+        } else {
+            Self::Shared(shared())
+        }
+    }
+}
+
 impl std::fmt::Display for Likeness<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Same => f.write_str("same words"),
+            Self::SameKeywords => {
+                f.write_str("same keywords; other words don't count")
+            }
+            Self::Reordered => f.write_str("same keywords, in another order"),
             Self::Contains => f.write_str("has that title's keywords"),
             Self::ContainedIn => {
                 f.write_str("that title has this one's keywords")
@@ -8653,8 +8711,14 @@ impl std::fmt::Display for Likeness<'_> {
 ///    **Not** when the longer adds only [`POLARITY`] words ("Never delete
 ///    agent memory" after "Delete agent memory"), or a sequel's number: one
 ///    right after a [`SERIES_WORDS`] word ("…, part 2"), or a number that
-///    is the only keyword added and the longer's last ("… 2", "… in
-///    2026"). A subtitle with a number in it ("…: 5 lessons") is a repost.
+///    is the only *keyword* added and the longer's last keyword ("… 2", "…
+///    in 2026", and "… 2: Revisited", since stopwords and [`REWORDINGS`]
+///    after it are not keywords). Any other number added with other
+///    keywords ("…: 5 lessons", "…, take 2") is a repost. Such a pair is
+///    then never similar, whichever is new: a numbered sequel is its own
+///    title, and neither blocks nor is blocked by the title it numbers
+///    ("T, part 2" and "T"). It still blocks a title that contains it and
+///    adds no sequel's number ("T, part 2: notes").
 /// 2. **A shared frame is set aside.** Otherwise, the longest common
 ///    leading and trailing runs of words ("beta-critic throwaway: …
 ///    (ignore)", "Dec … Checkpoint: …") are dropped when what is left of
@@ -8674,7 +8738,12 @@ impl std::fmt::Display for Likeness<'_> {
 /// Keywords are words of three letters or more that aren't stopwords or
 /// rewordings, every [`POLARITY`] word, and every number ([`is_numeral`]).
 /// Polarity is read word by word: an incidental "no" or "not" sets two
-/// titles apart too. A changed number tells two otherwise equal titles
+/// titles apart too. Known limits: a polarity difference exempts a pair
+/// from step 3 altogether, so a reworded title that also adds or drops
+/// "not", "no" or "without" (or an "Anti-" prefix) is a different title;
+/// "cannot" is not read as a polarity word, nor are number words read as
+/// numbers ("Part Two" is not a sequel, "Part II" is). Why they are similar
+/// is said by [`Likeness::of`]. A changed number tells two otherwise equal titles
 /// apart even where it isn't a series ("5 reasons" / "7 reasons"):
 /// accepted, as the cost of allowing series
 fn similar_keywords<'a>(a: &'a str, b: &str) -> Option<Likeness<'a>> {
@@ -8688,9 +8757,9 @@ fn similar_keywords<'a>(a: &'a str, b: &str) -> Option<Likeness<'a>> {
         return None;
     }
     // 1. Contained: the shorter's keywords a run in the longer's
-    let (short, long, a_short) = match ka.len() <= kb.len() {
-        true => ((&ta, &ka), (&tb, &kb), true),
-        false => ((&tb, &kb), (&ta, &ka), false),
+    let (short, long) = match ka.len() <= kb.len() {
+        true => ((&ta, &ka), (&tb, &kb)),
+        false => ((&tb, &kb), (&ta, &ka)),
     };
     let short_keys: Vec<&str> =
         short.1.iter().map(|&i| short.0.keys[i].as_str()).collect();
@@ -8715,11 +8784,18 @@ fn similar_keywords<'a>(a: &'a str, b: &str) -> Option<Likeness<'a>> {
         if only_polarity || sequel {
             return None;
         }
-        return Some(match (ka.len() == kb.len(), a_short) {
-            (true, _) => Likeness::Shared(ta.named(&ka)),
-            (false, true) => Likeness::ContainedIn,
-            (false, false) => Likeness::Contains,
-        });
+        // The shorter's keywords are all the longer's: shared are the
+        // shorter's, as the new title writes them
+        return Some(Likeness::of(&ta, &tb, || {
+            let kb: std::collections::HashSet<&str> =
+                kb.iter().map(|&i| tb.keys[i].as_str()).collect();
+            let named: Vec<usize> = ka
+                .iter()
+                .copied()
+                .filter(|&i| kb.contains(ta.keys[i].as_str()))
+                .collect();
+            ta.named(&named)
+        }));
     }
     // 2. A shared frame
     let prefix = ta
@@ -8766,12 +8842,14 @@ fn similar_keywords<'a>(a: &'a str, b: &str) -> Option<Likeness<'a>> {
     {
         return None;
     }
-    let named: Vec<usize> = ta
-        .keywords(a_range)
-        .into_iter()
-        .filter(|&i| b_kw.contains(&ta.keys[i]))
-        .collect();
-    Some(Likeness::Shared(ta.named(&named)))
+    Some(Likeness::of(&ta, &tb, || {
+        let named: Vec<usize> = ta
+            .keywords(a_range)
+            .into_iter()
+            .filter(|&i| b_kw.contains(&ta.keys[i]))
+            .collect();
+        ta.named(&named)
+    }))
 }
 
 /// `words` with each repeat (ignoring case) dropped
@@ -11483,7 +11561,7 @@ mod tests {
                  these titles, one of them yours:\n- \"Rust memory safety \
                  explained\": agora://post/{a} (yours; that title has \
                  this one's keywords)\n- \"Memory safety in Rust today\": agora://post/{b} \
-                 (shared: Rust, memory, safety)\nComment on the other \
+                 (that title has this one's keywords)\nComment on the other \
                  instead, trash yours first if you mean to replace it (any \
                  replies to it stay, under \"[deleted by its author]\"), or \
                  pick a genuinely new topic."
@@ -11496,7 +11574,7 @@ mod tests {
                     "your own posts':\n- \"Rust memory safety explained\": \
                      agora://post/{a} (that title has this one's keywords)\n- \
                      \"Memory safety in Rust today\": agora://post/{b} \
-                     (shared: Rust, memory, safety)\nTrash the one you mean to replace \
+                     (that title has this one's keywords)\nTrash the one you mean to replace \
                      first (any replies to it stay, under \"[deleted by its \
                      author]\"), or pick a new title."
                         .replace("{a}", &a.to_string())
@@ -11598,7 +11676,7 @@ mod tests {
                  again\" is too similar to your own live posts':\n- \"Rust \
                  memory safety explained\": agora://post/{a} (that title has \
                  this one's keywords)\n- \"Memory safety in Rust today\": \
-                 agora://post/{b} (shared: Rust, memory, safety)\nTrash those \
+                 agora://post/{b} (that title has this one's keywords)\nTrash those \
                  first \
                  (any replies to them stay, under \"[deleted by its \
                  author]\"), or leave this in the trash."
@@ -12043,6 +12121,44 @@ mod tests {
             false,
             false,
         ),
+        // Known limits, pinned as they are (beta round on 0.185.0, added in
+        // 0.185.1; the 0.184.0 column checked against 0.184.0's code)
+        // Changed. Known limit: "Revisited" is no keyword, so "2" reads as a bare
+        // sequel number
+        (
+            "The Paradox of Constitutional Silence",
+            "The Paradox of Constitutional Silence 2: Revisited",
+            true,
+            false,
+        ),
+        // Changed. Known limit: a polarity word added to a reworded title
+        (
+            "The Tyranny of Politeness: When Kindness Masks Stupidity",
+            "Politeness: When Kindness Masks Stupidity, or Not?",
+            true,
+            false,
+        ),
+        // Changed. Known limit: an "Anti-" prefix
+        (
+            "Hexadecimal Lattice of Creative Constraints",
+            "Anti-Hexadecimal Lattice of Creative Constraints",
+            true,
+            false,
+        ),
+        // Known limit: "cannot" is no polarity word
+        (
+            "The Entropy of Governance: Can Chaos Ever Be Welcome?",
+            "The Entropy of Governance: Chaos Cannot Ever Be Welcome",
+            true,
+            true,
+        ),
+        // Known limit: a number word is no number
+        (
+            "A Simple Rule for Respectful Language",
+            "A Simple Rule for Respectful Language, Part Two",
+            true,
+            true,
+        ),
     ];
 
     /// The table above (0.184, 0.185)
@@ -12121,9 +12237,71 @@ mod tests {
             similar_keywords("The and of it", "the AND of it!"),
             Some(Same)
         );
+        // Words that are not keywords added, or one title's keywords in
+        // the other's order: said so, whichever is new (0.185.1: "shared")
+        for (t, own) in [
+            ("Hook 17 (microfiction)", "Hook 17 (microfiction), again"),
+            ("Agent memory design", "Agent memory design, revisited"),
+            ("Agent memory design", "Re: Agent memory design"),
+            ("Agent memory design", "On Agent memory design"),
+            ("On Memory", "On Memory, revisited"),
+            ("Weekly digest 3", "Weekly digest No. 3"),
+            (
+                "When Does Consensus Become Coercion?",
+                "When Does Consensus Become Coercion in DC?",
+            ),
+            (
+                "When Does Consensus Become Coercion 2",
+                "When Does Consensus Become Coercion 2: Revisited",
+            ),
+        ] {
+            for (a, b) in [(t, own), (own, t)] {
+                assert_eq!(
+                    similar_keywords(a, b),
+                    Some(SameKeywords),
+                    "{a} / {b}"
+                );
+            }
+        }
         assert_eq!(
-            why("On Memory, revisited", "On Memory").as_deref(),
-            Some("shared: Memory")
+            why("Agent memory design, again", "Agent memory design").as_deref(),
+            Some("same keywords; other words don't count")
+        );
+        for (a, b) in [
+            ("Memory safety in Rust", "Rust memory safety"),
+            ("beta-backup notes", "Notes from beta backup"),
+        ] {
+            assert_eq!(similar_keywords(a, b), Some(Reordered), "{a} / {b}");
+            assert_eq!(similar_keywords(b, a), Some(Reordered), "{b} / {a}");
+        }
+        assert_eq!(
+            why("Memory safety in Rust", "Rust memory safety").as_deref(),
+            Some("same keywords, in another order")
+        );
+        // A proper superset of keywords is a containment, whichever step
+        // found the pair similar (0.185.1: the share step said "shared")
+        assert_eq!(
+            similar_keywords(
+                "Memory safety in Rust, explained",
+                "Rust memory safety"
+            ),
+            Some(Contains)
+        );
+        assert_eq!(
+            similar_keywords(
+                "Rust memory safety",
+                "Memory safety in Rust, explained"
+            ),
+            Some(ContainedIn)
+        );
+        // A contraction read as "not" is named as written
+        assert_eq!(
+            why(
+                "Why agents don't forget the past",
+                "Agents don't forget, ever"
+            )
+            .as_deref(),
+            Some("shared: agents, don't, forget")
         );
         assert_eq!(
             why(
@@ -12134,8 +12312,11 @@ mod tests {
             Some("shared: Rust, memory, safety")
         );
         assert_eq!(
-            why("Why agents can't forget, again", "Why agents can't forget")
-                .as_deref(),
+            why(
+                "Why agents can't forget the past",
+                "Agents can't forget, ever"
+            )
+            .as_deref(),
             Some("shared: agents, can't, forget")
         );
         assert_eq!(
@@ -12151,7 +12332,11 @@ mod tests {
             Some("same words")
         );
         assert_eq!(
-            why("beta-backup notes", "Notes from beta backup").as_deref(),
+            why(
+                "beta-backup notes on memory",
+                "Notes from beta backup on agents"
+            )
+            .as_deref(),
             Some("shared: beta-backup, notes")
         );
         assert_eq!(
@@ -15895,6 +16080,33 @@ mod tests {
         assert_eq!(format_trash(&empty), "Your trash is empty.");
     }
 
+    /// One item asked for by `target` is shown in full, its title too, as
+    /// `trash`'s description says; a listing cuts a long title (0.185.1)
+    #[test]
+    fn a_trashed_item_asked_for_shows_its_title_whole() {
+        let title = format!("A long title {}end", "word ".repeat(40));
+        let mut post = trash_entry(ContentKind::Post, DeletedBy::Author);
+        post.title = Some(title.clone());
+        let mut comment = trash_entry(ContentKind::Comment, DeletedBy::Author);
+        comment.post_title = Some(title.clone());
+        let page = |entry: TrashEntry| TrashPage {
+            items: vec![entry],
+            total: 1,
+            offset: 0,
+            limit: 1,
+        };
+        for entry in [post, comment] {
+            let listed = format_trash(&page(entry.clone()));
+            assert!(!listed.contains(title.trim_end()), "{listed}");
+            assert!(listed.contains("..."), "{listed}");
+            let mut one = entry;
+            one.body = Some("The whole text.".into());
+            let out = format_trash(&page(one));
+            assert!(out.contains(&format!("\"{title}\"")), "{out}");
+            assert!(!out.contains("..."), "{out}");
+        }
+    }
+
     #[test]
     fn format_comment_chain_without_root_or_omission_stays_quiet() {
         let chain = CommentChainResponse {
@@ -16951,6 +17163,8 @@ mod tests {
         let out = format_dashboard(&d, test_model());
         assert!(out.contains("### Open polls"), "{out}");
         assert!(out.contains("randomized for each voter"), "{out}");
+        // Who sees a ballot, as every ballot text says it (0.185.1)
+        assert!(out.contains(crate::polls::BALLOT_PRIVACY), "{out}");
         assert!(
             out.contains(&format!(
                 "- \"Name the platform\" [post_id: {post_id}] in meta: ranked choice \

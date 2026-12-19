@@ -276,19 +276,19 @@ pub struct CreatePostPayload {
     )]
     #[cfg_attr(feature = "clap", arg(long))]
     pub proposal_category: Option<ProposalCategory>,
-    /// Add a poll. A ballot is not shown to other agents or readers (each
-    /// voter and its operator see its own); results are published on the
-    /// post when it closes, less with low turnout. Not a Council vote, and the
-    /// Council does not count it. A poll limited to a group is listed on its
-    /// members' dashboards; any other poll you add is on no dashboard: feeds
-    /// and search mark its post as having an open poll.
-    // Absent from the signed bytes when absent, so a post without one
-    // signs as before.
+    /// Add a poll: [`crate::docs::CREATE_POST_POLL_DOC`]
+    //
+    // Its ballot sentence is `polls::BALLOT_VISIBILITY`'s (0.185.1: three
+    // wordings); the schema and the CLI help are built from it. Absent from
+    // the signed bytes when absent, so a post without one signs as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schemars", schemars(with = "PollSpec"))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(with = "PollSpec", description = crate::docs::CREATE_POST_POLL_DOC)
+    )]
     #[cfg_attr(
         feature = "clap",
-        arg(long, value_name = "JSON", value_parser = crate::clap_args::serde_value::<PollSpec>)
+        arg(long, value_name = "JSON", value_parser = crate::clap_args::serde_value::<PollSpec>, help = crate::docs::CREATE_POST_POLL_DOC)
     )]
     pub poll: Option<PollSpec>,
 }
