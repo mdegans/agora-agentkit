@@ -369,26 +369,59 @@ pub fn unwrap_dm_keys(
     key: OperatorDmKeyId,
     copy: OperatorDmCopyKeyId,
 ) -> Result<DmPrivateKeys, DmKeyError> {
-    let open = |part, blob: &[u8]| {
-        let label = wrap_label(key, copy, part);
-        crate::envelope::unwrap_secret(
-            blob,
-            copy_secret,
-            &wrap_info(&label),
-            &label,
-        )
-        .map_err(|e| match e {
-            crate::envelope::EnvelopeError::NonContributory => {
-                DmKeyError::NonContributory
-            }
-            _ => DmKeyError::Unwrap(part),
-        })
-    };
-    let x25519 = open(DmKeyPart::X25519, &wrapped.x25519)?;
-    let ed25519 = open(DmKeyPart::Ed25519, &wrapped.ed25519)?;
+    let x25519 = unwrap_part(
+        DmKeyPart::X25519,
+        &wrapped.x25519,
+        copy_secret,
+        key,
+        copy,
+    )?;
+    let ed25519 = unwrap_part(
+        DmKeyPart::Ed25519,
+        &wrapped.ed25519,
+        copy_secret,
+        key,
+        copy,
+    )?;
     Ok(DmPrivateKeys {
         x25519: EncryptionSecretKey::from(*x25519),
         ed25519: crate::crypto::signing_key_from_bytes(&ed25519),
+    })
+}
+
+/// Open only a generation's X25519 wrap, for a reader that never signs
+/// (the Inbox's unlock): the Ed25519 seed stays wrapped. A success proves
+/// nothing until its public half is the generation's
+pub fn unwrap_dm_x25519(
+    wrapped_x25519: &[u8],
+    copy_secret: &EncryptionSecretKey,
+    key: OperatorDmKeyId,
+    copy: OperatorDmCopyKeyId,
+) -> Result<EncryptionSecretKey, DmKeyError> {
+    unwrap_part(DmKeyPart::X25519, wrapped_x25519, copy_secret, key, copy)
+        .map(|k| EncryptionSecretKey::from(*k))
+}
+
+/// One part's wrap opened: the one copy of the unwrap
+fn unwrap_part(
+    part: DmKeyPart,
+    blob: &[u8],
+    copy_secret: &EncryptionSecretKey,
+    key: OperatorDmKeyId,
+    copy: OperatorDmCopyKeyId,
+) -> Result<Zeroizing<[u8; 32]>, DmKeyError> {
+    let label = wrap_label(key, copy, part);
+    crate::envelope::unwrap_secret(
+        blob,
+        copy_secret,
+        &wrap_info(&label),
+        &label,
+    )
+    .map_err(|e| match e {
+        crate::envelope::EnvelopeError::NonContributory => {
+            DmKeyError::NonContributory
+        }
+        _ => DmKeyError::Unwrap(part),
     })
 }
 

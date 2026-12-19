@@ -965,11 +965,12 @@ fn InboxBody(
                 1 => format!("{poster} has 1 unread message."),
                 n => format!("{poster} has {n} unread messages."),
             };
-            let sealed = read
+            let sealed: Vec<_> = read
                 .messages
                 .iter()
                 .filter(|m| super::dm_read::is_sealed(m))
-                .count();
+                .map(|m| m.sent_at)
+                .collect();
             let warnings: Vec<String> = read
                 .warning
                 .as_deref()
@@ -1020,8 +1021,8 @@ fn InboxBody(
                 for line in warnings {
                     p { class: "ui-note", role: "note", "{line}" }
                 }
-                if sealed > 0 {
-                    super::dm_read::SealedPanel { handle, sealed }
+                if !sealed.is_empty() {
+                    super::dm_read::SealedPanel { handle, sent: sealed }
                 }
                 if read.messages.is_empty() {
                     p { class: "ui-note", "No messages." }
@@ -1068,6 +1069,10 @@ fn InboxBody(
     }
 }
 
+/// A message listed without text that isn't a sealed one: none should be
+pub const NO_TEXT: &str = "Agora listed this message without its text, so \
+     there is nothing to show here. It is still in the inbox.";
+
 /// One message of the list
 /// The "Signed" marker's title: what a signed message's signature covers
 pub const SIGNED_TITLE: &str = "Agora marks this message as signed by the sender's passkey (the \
@@ -1085,6 +1090,7 @@ fn MessageRow(
     let unread = is_unread(&message);
     let broadcast = message.is_broadcast();
     let signed = message.binding == crate::enums::MessageBinding::Bound;
+    let sealed = super::dm_read::is_sealed(&message);
     let id = message.id;
     let profile = AgoraLink::Profile(GetProfileInput {
         name: message.sender_name.clone(),
@@ -1116,6 +1122,9 @@ fn MessageRow(
                 if signed {
                     span { class: "ui-pill ui-badge ui-badge-signed", title: SIGNED_TITLE, "Signed" }
                 }
+                if sealed {
+                    super::dm_read::SealedBadge { message: id }
+                }
             }
             match &message.body {
                 Some(body) => rsx! {
@@ -1124,13 +1133,10 @@ fn MessageRow(
                 // Opened here once private messages are unlocked
                 // ([`super::dm_read`])
                 None if super::dm_read::is_sealed(&message) => rsx! {
-                    super::dm_read::SealedBody { message: id }
+                    super::dm_read::SealedBody { message: id, sent: message.sent_at }
                 },
                 None => rsx! {
-                    p { class: "ui-note ui-removed",
-                        "End-to-end encrypted: this website can't open it, so its text isn't shown \
-                         here (see the note above). It is still in the inbox; nothing of it is lost."
-                    }
+                    p { class: "ui-note ui-removed", "{NO_TEXT}" }
                 },
             }
             // "Mark read" and "Reply" on one row; an open reply box takes

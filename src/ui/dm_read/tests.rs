@@ -734,9 +734,16 @@ async fn a_hung_browser_is_given_up_on() {
     let (mut h, _) = Harness::new(&portal).await;
     let html = h.unlock(&portal, tap(1)).await;
     assert!(html.contains(OPENING), "{html}");
+    // The listing's read again, then the hand-over: the hand-over's wait
+    // is the last
     let open = waits_of(&portal, OPEN_LIMIT);
-    assert_eq!(open.len(), 1);
+    assert_eq!(open.len(), 2);
     portal.fire(open[0]);
+    assert!(
+        h.settle().await.contains(OPENING),
+        "the read's timer ends nothing now"
+    );
+    portal.fire(open[1]);
     let html = h.settle().await;
     assert!(html.contains(OPEN_TIMED_OUT), "{html}");
     assert!(!store().holds_keys());
@@ -889,4 +896,186 @@ async fn a_row_without_its_envelope_says_so() {
     let html = h.unlock(&portal, tap(1)).await;
     assert!(html.contains("the good one"), "{html}");
     assert!(html.contains(ROW_NO_ENVELOPE), "{html}");
+}
+
+/// While locked, a row sent before the poster had a key says so at once,
+/// as does one sent while a key no passkey copy holds was live; Unlock is
+/// offered only when some row could open, and the panel counts those
+#[tokio::test]
+async fn locked_rows_say_what_the_listing_tells_and_unlock_only_when_useful() {
+    let elsewhere = generate_encryption_keypair().1;
+    let ada = sender();
+    let mut early = sealed_to(1, &ada, &elsewhere, "words one");
+    early.sent_at = fixtures::at() - day() * 4;
+    let early = resealed(early, &ada, &elsewhere, "words one");
+    let g = generation(fixtures::at() - day());
+
+    // Only rows from before any key: no Unlock
+    let portal = portal(vec![early.clone()], listing_with(1, &[&g]));
+    let (_h, html) = Harness::new(&portal).await;
+    assert!(html.contains(ROW_BEFORE_KEYS), "{html}");
+    assert!(html.contains(NONE_OPENABLE), "{html}");
+    assert!(!html.contains(UNLOCK), "{html}");
+    assert!(!html.contains(ROW_LOCKED), "{html}");
+
+    // One that may open, too: Unlock, counting it
+    let now = sealed_to(2, &ada, &public_of(&g), "words two");
+    let portal = self::portal(vec![early.clone(), now], listing_with(1, &[&g]));
+    let (_h, html) = Harness::new(&portal).await;
+    assert!(html.contains(&sealed_count(2)), "{html}");
+    assert!(html.contains(&openable_count(1)), "{html}");
+    assert!(html.contains(UNLOCK), "{html}");
+    assert!(html.contains(ROW_LOCKED), "{html}");
+    assert!(html.contains(ROW_BEFORE_KEYS), "{html}");
+
+    // Sent while a key no passkey copy has a wrap of was live
+    let older = generation(fixtures::at() - day() * 3);
+    let mut listing = listing_with(1, &[&g]);
+    listing.keys.push(DmKeyGeneration {
+        retired_at: Some(g.listed.created_at),
+        ..older.listed.clone()
+    });
+    let mut during = sealed_to(3, &ada, &public_of(&older), "words three");
+    during.sent_at = fixtures::at() - day() * 2;
+    let during = resealed(during, &ada, &public_of(&older), "words three");
+    let portal = self::portal(vec![during], listing);
+    let (_h, html) = Harness::new(&portal).await;
+    assert!(html.contains(&no_copy_line(&older.listed)), "{html}");
+    assert!(!html.contains(UNLOCK), "{html}");
+}
+
+/// The page shown again past the deadline (a sleep its timers didn't see)
+/// drops the keys; shown again with Agora unreachable drops them too
+#[tokio::test]
+async fn shown_again_past_the_window_or_unconfirmed_drops_the_keys() {
+    let g = generation(fixtures::at() - day());
+    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
+    let (mut h, _) = Harness::new(&portal).await;
+    assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
+    let window = fixtures::portal_session(true).window;
+    portal.0.borrow_mut().now =
+        Some(window.expires_at + chrono::TimeDelta::seconds(1));
+    portal.show_again();
+    let html = h.settle().await;
+    assert!(html.contains(WINDOW_ENDED), "{html}");
+    assert!(!html.contains("secret words"), "{html}");
+    assert_eq!(handles_kept(&portal), 0);
+
+    let portal = self::portal(vec![message], listing_with(1, &[&g]));
+    let (mut h, _) = Harness::new(&portal).await;
+    assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
+    portal
+        .0
+        .borrow_mut()
+        .status_answers
+        .push_back(Err(ApiError::Network("offline".into())));
+    portal.show_again();
+    let html = h.settle().await;
+    assert!(html.contains(SHOWN_UNREACHABLE), "{html}");
+    assert!(!html.contains("secret words"), "{html}");
+    assert_eq!(handles_kept(&portal), 0);
+}
+
+/// Two copies listed for the tapped credential: refused plainly
+#[tokio::test]
+async fn two_copies_for_one_credential_are_refused() {
+    let g = generation(fixtures::at() - day());
+    let mut listing = listing_with(1, &[&g]);
+    let mut twin = listing.copies[0].clone();
+    twin.id = OperatorDmCopyKeyId::new();
+    listing.copies.push(twin);
+    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let portal = portal(vec![message], listing);
+    let (mut h, _) = Harness::new(&portal).await;
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains(COPY_SHARED), "{html}");
+    assert!(!store().holds_keys());
+}
+
+/// The listing is read again after the tap: a copy changed meanwhile
+/// opens nothing
+#[tokio::test]
+async fn keys_changed_while_the_prompt_was_open_unlock_nothing() {
+    let g = generation(fixtures::at() - day());
+    let listing = listing_with(1, &[&g]);
+    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let portal = portal(vec![message], listing.clone());
+    let (mut h, _) = Harness::new(&portal).await;
+    let mut changed = listing;
+    if let DmCopyOpener::Passkey { prf_salt, .. } =
+        &mut changed.copies[0].opener
+    {
+        *prf_salt = PrfSalt::from([6; 32]);
+    }
+    portal.0.borrow_mut().dm_keys = Some(changed);
+    let reads = portal.0.borrow().dm_reads;
+    let html = h.unlock(&portal, tap(1)).await;
+    assert_eq!(
+        portal.0.borrow().dm_reads,
+        reads + 1,
+        "read again after the tap"
+    );
+    assert!(html.contains(KEYS_CHANGED), "{html}");
+    assert!(!store().holds_keys());
+}
+
+/// The badge is on the row's top line, outside its body: opened, it says
+/// so with what the open checked
+#[tokio::test]
+async fn the_badge_is_on_the_top_line() {
+    let g = generation(fixtures::at() - day());
+    let message = sealed_to(1, &sender(), &public_of(&g), "the text");
+    let portal = portal(vec![message], listing_with(1, &[&g]));
+    let (mut h, html) = Harness::new(&portal).await;
+    let meta = &html[html.find("ui-meta").unwrap()..];
+    let meta = &meta[..meta.find("</div>").unwrap()];
+    assert!(meta.contains(BADGE), "{meta}");
+    let html = h.unlock(&portal, tap(1)).await;
+    let meta = &html[html.find("ui-meta").unwrap()..];
+    let meta = &meta[..meta.find("</div>").unwrap()];
+    assert!(meta.contains(BADGE_OPENED), "{meta}");
+    assert!(meta.contains(ROW_OPENED), "{meta}");
+    let body = &html[html.find("markdown-body").unwrap()..];
+    assert!(
+        !body[..body.find("</div>").unwrap()].contains(BADGE),
+        "{html}"
+    );
+}
+
+/// The list's sealed rows going away (a refresh with none) drops the keys
+/// and says so when they're back
+#[tokio::test]
+async fn the_list_going_away_drops_the_keys_and_says_so() {
+    let g = generation(fixtures::at() - day());
+    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
+    let (mut h, _) = Harness::new(&portal).await;
+    assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
+    {
+        let mut fake = portal.0.borrow_mut();
+        fake.inbox_answers.clear();
+        fake.inbox_answers.push_back(Ok(fixtures::inbox(vec![
+            fixtures::message(9, "ada", "plain", true),
+        ])));
+        fake.inbox_answers
+            .push_back(Ok(fixtures::inbox(vec![message])));
+    }
+    let inbox = h.dom.in_scope(ScopeId::ROOT, consume_context::<InboxStore>);
+    let handle = h.handle();
+    h.dom.in_scope(ScopeId::ROOT, || inbox.read_inbox(handle));
+    h.settle().await;
+    assert_eq!(handles_kept(&portal), 0);
+    h.dom.in_scope(ScopeId::ROOT, || inbox.read_inbox(handle));
+    let html = h.settle().await;
+    assert!(html.contains(LEFT_LIST), "{html}");
+    assert!(!html.contains("secret words"), "{html}");
+}
+
+/// The signature-mismatch line names both readings
+#[test]
+fn a_signature_mismatch_says_both_possibilities() {
+    let line = failed_line(&EnvelopeError::BadSignature);
+    assert!(line.contains("may have replaced its key since"), "{line}");
+    assert!(line.contains("may not be from it"), "{line}");
 }

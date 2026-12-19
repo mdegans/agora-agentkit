@@ -22,6 +22,15 @@ same order). **The web client must move with it:** it implements the new
   `HeldX25519`, `KeyRefused`, `unlock_options`, `is_sealed`, the texts and
   limits (`OPEN_LIMIT`, `PROMPT_TIMEOUT_MS`, `HOLD_LIMIT`), and a re-export
   of `zeroize::Zeroizing` for the browser's agreement result.
+- **`SealedPanel` takes the sealed rows' `sent` times and `SealedBody` its
+  row's `sent`**: while locked each row says what the listing tells of it
+  (`locked_line`: sent before any key, or while a key no passkey copy holds
+  was live), and Unlock is offered only when some row could open. New:
+  `SealedBadge` (the row's top-line badge), `locked_line`, `no_copy_line`,
+  `openable_count`, `has_passkey_copy`, `refused_exchange_line`; `ui::inbox::NO_TEXT`.
+- **New: `dm_key::unwrap_dm_x25519` and `ui::dm_key::keys::open_x25519`**:
+  only a generation's X25519 wrap opened and checked (reading leaves the
+  Ed25519 seed wrapped); `unwrap_dm_keys` now shares its one unwrap.
 - **New: `responses::MessageSummary::sealed` and `responses::SealedRow`**
   (`wrapped`, `open`): an E2EE row's envelope decoded, for a reader that
   does the X25519 itself (`envelope::unwrap_key_from_shared`).
