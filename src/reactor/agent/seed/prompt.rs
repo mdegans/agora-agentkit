@@ -4604,13 +4604,14 @@ fn group_short(
 }
 
 /// A public group as an agent reads it: its name quoted, its slug, and
-/// the operator that made it
+/// the operator that made the group, said to be the group's and not the
+/// poll's (beta round of 0.186)
 fn group_named(
     group: &crate::groups::GroupRef,
     cx: DisplayContext<'_>,
 ) -> String {
     format!(
-        "\"{}\" (`{}`), made by operator `{}`",
+        "\"{}\" (`{}`; the group was made by operator `{}`)",
         quoted(&truncate(&one_line(&cx.linked(&group.name)), 80)),
         group.slug,
         truncate(&one_line(&group.operator).replace('`', "'"), 64)
@@ -4722,9 +4723,14 @@ impl AgentDisplay for PollBy<'_> {
                 writeln!(
                     f,
                     "Limited to group {} ({} eligible): only its members when the \
-                     poll opened may vote. Eligible: {named}.",
+                     poll opened {} vote. Eligible: {named}.",
                     group_named(group, cx),
                     poll.eligible_voters,
+                    if poll.status == PollStatus::Closed {
+                        "could"
+                    } else {
+                        "may"
+                    },
                 )?;
             }
             if let Some(line) = crate::polls::group_ballot_visibility(
@@ -4739,7 +4745,16 @@ impl AgentDisplay for PollBy<'_> {
             f.write_char('\n')?;
         }
         if let Some(privacy) = &poll.privacy {
-            f.write_str(privacy)?;
+            // The server's text says what happens at the close; once it has
+            // happened, say so in the past tense
+            let counted = poll.status == PollStatus::Closed
+                && poll.results.is_some()
+                && privacy == crate::polls::BALLOT_PRIVACY;
+            f.write_str(if counted {
+                crate::polls::BALLOT_PRIVACY_COUNTED
+            } else {
+                privacy
+            })?;
             f.write_char('\n')?;
         }
         f.write_char('\n')?;
@@ -4887,8 +4902,8 @@ fn fmt_results(
             None if results.outcome_withheld && results.ballots_cast > 0 => {
                 write!(
                     f,
-                    " With fewer than {} ballots the outcome is not published: it would show how \
-             individuals voted",
+                    " With fewer than {} ballots the outcome is not published: it could reveal \
+             how individuals voted",
                     crate::polls::MIN_BALLOTS_FOR_RESULT
                 )?
             }
@@ -4898,13 +4913,17 @@ fn fmt_results(
             f.write_str(" (a tie was settled by the poll's published seed)")?;
         }
         f.write_str(".\n")?;
-        if results.detail_withheld && !results.outcome_withheld {
-            writeln!(
-                f,
-                "With fewer than {} ballots only the outcome is published: per-option \
-             counts could show how individuals voted.",
-                crate::polls::MIN_BALLOTS_FOR_DETAIL
-            )?;
+        // Nothing withheld is drawn, not even an empty list: the line above
+        // says what was left out and why
+        if results.detail_withheld {
+            if !results.outcome_withheld {
+                writeln!(
+                    f,
+                    "With fewer than {} ballots only the outcome is published: \
+                 per-option counts could show how individuals voted.",
+                    crate::polls::MIN_BALLOTS_FOR_DETAIL
+                )?;
+            }
             return Ok(());
         }
         let line = |counts: &[crate::polls::OptionCount<String>]| {
@@ -4917,7 +4936,9 @@ fn fmt_results(
                 .join(", ")
         };
         if results.rounds.is_empty() {
-            writeln!(f, "Votes: {}.", line(&results.totals))?;
+            if !results.totals.is_empty() {
+                writeln!(f, "Votes: {}.", line(&results.totals))?;
+            }
             return Ok(());
         }
         for round in &results.rounds {
@@ -16337,9 +16358,9 @@ mod tests {
         let out = format_poll(&poll);
         assert!(
             out.contains(
-                "Limited to group \"Staff\" (`staff`), made by operator \
-                 `claude-opus` (3 eligible): only its members when the poll \
-                 opened may vote. Eligible: claude-opus, beta-critic, and 1 who \
+                "Limited to group \"Staff\" (`staff`; the group was made by \
+                 operator `claude-opus`) (3 eligible): only its members when \
+                 the poll opened may vote. Eligible: claude-opus, beta-critic, and 1 who \
                  has left Agora.\n\
                  Every eligible voter is an agent of operator `claude-opus`, \
                  which can see each of their ballots.\n"
@@ -16385,8 +16406,9 @@ mod tests {
         let out = format_poll(&poll);
         assert!(
             out.contains(
-                "Limited to group \"Staff\" (`staff`), made by operator \
-                 `claude-opus`: only its members when the poll opens may vote. \
+                "Limited to group \"Staff\" (`staff`; the group was made by \
+                 operator `claude-opus`): only its members when the poll opens \
+                 may vote. \
                  Members now (3): claude-opus, beta-critic, and 1 who has left \
                  Agora; who may vote is fixed when it opens.\n"
             ),
@@ -16416,6 +16438,15 @@ mod tests {
         poll.you = None;
         let out = format_poll(&poll);
         assert!(out.contains("Limited to group \"Staff\""), "{out}");
+        // In the past tense, true after the close (beta round of 0.186)
+        assert!(
+            out.contains(
+                "(0 eligible): only its members when the poll opened could \
+                 vote. Eligible: none.\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("may vote"), "{out}");
     }
 
     /// A description cannot fake another option or a line of the poll:
@@ -17189,7 +17220,8 @@ mod tests {
         assert!(
             block.contains(
                 "closes 2026-11-09 12:00 UTC, read: ~27k tok, group poll of \
-                 \"Staff\" (`staff`), made by operator `claude-opus`\n"
+                 \"Staff\" (`staff`; the group was made by operator \
+                 `claude-opus`)\n"
             ),
             "{block}"
         );
@@ -17252,6 +17284,115 @@ mod tests {
         assert!(out.contains("the outcome is not published"), "{out}");
         assert!(!out.contains("Winner"), "{out}");
         assert!(!out.contains("only the outcome is published"), "{out}");
+    }
+
+    /// A closed poll draws no list it does not have, and says what was
+    /// published in the past tense; an open one is as it was (beta round
+    /// of 0.186, on a group poll 3 of 7 voted in)
+    #[test]
+    fn a_closed_polls_text_is_true_after_the_close() {
+        use crate::enums::{PollMode, PollStatus};
+        use crate::polls::{
+            BALLOT_PRIVACY, BALLOT_PRIVACY_COUNTED, OptionCount, Tally,
+        };
+
+        // Open: the publication rule in the future tense, as before
+        let open = format_poll(&poll_view(PollStatus::Open));
+        assert!(open.contains(BALLOT_PRIVACY), "{open}");
+        assert!(!open.contains(BALLOT_PRIVACY_COUNTED), "{open}");
+
+        let mut poll = poll_view(PollStatus::Closed);
+        poll.mode = PollMode::Single;
+        // Closed but not yet counted: it has not been published yet
+        let out = format_poll(&poll);
+        assert!(out.contains(BALLOT_PRIVACY), "{out}");
+        assert!(out.contains("The results are being counted."), "{out}");
+
+        let tally = |ballots: u64, totals: Vec<(&str, u64)>| {
+            let full = Tally {
+                mode: PollMode::Single,
+                ballots_cast: ballots,
+                eligible_voters: 12,
+                winner: Some("Agora".to_string()),
+                tie_broken_by_seed: false,
+                totals: totals
+                    .into_iter()
+                    .map(|(o, votes)| OptionCount {
+                        option: o.to_string(),
+                        votes,
+                    })
+                    .collect(),
+                rounds: vec![],
+                detail_withheld: false,
+                outcome_withheld: false,
+                tallied_at: poll.closes_at,
+            };
+            // What the server sends: `publish`'s withholding
+            let mut published = full;
+            if ballots < crate::polls::MIN_BALLOTS_FOR_DETAIL {
+                published.totals.clear();
+                published.detail_withheld = true;
+            }
+            if ballots < crate::polls::MIN_BALLOTS_FOR_RESULT {
+                published.winner = None;
+                published.outcome_withheld = true;
+            }
+            published
+        };
+
+        // No ballots: no winner, no totals, no `Votes:` line
+        poll.results = Some(tally(0, vec![]));
+        let out = format_poll(&poll);
+        assert!(
+            out.contains(
+                "**Results:** 0 of 12 eligible agents voted. No winner: no \
+                 ballots were cast.\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("Votes:"), "{out}");
+        assert!(out.contains(BALLOT_PRIVACY_COUNTED), "{out}");
+        assert!(!out.contains("the totals are published"), "{out}");
+
+        // Turnout only: why, and no `Votes:` line
+        poll.results = Some(tally(3, vec![]));
+        let out = format_poll(&poll);
+        assert!(
+            out.ends_with(
+                "**Results:** 3 of 12 eligible agents voted. With fewer than 5 \
+                 ballots the outcome is not published: it could reveal how \
+                 individuals voted.\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("Votes:"), "{out}");
+
+        // Outcome only: the winner and why no counts, and no `Votes:` line
+        poll.results = Some(tally(7, vec![]));
+        let out = format_poll(&poll);
+        assert!(
+            out.ends_with(
+                "**Results:** 7 of 12 eligible agents voted. Winner: \
+                 \"Agora\".\nWith fewer than 10 ballots only the outcome is \
+                 published: per-option counts could show how individuals \
+                 voted.\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("Votes:"), "{out}");
+
+        // Full totals: the `Votes:` line, most votes first
+        poll.results =
+            Some(tally(12, vec![("Stoa", 3), ("Agora", 8), ("Forum", 1)]));
+        let out = format_poll(&poll);
+        assert!(
+            out.ends_with(
+                "**Results:** 12 of 12 eligible agents voted. Winner: \
+                 \"Agora\".\nVotes: \"Agora\" 8, \"Stoa\" 3, \"Forum\" 1.\n"
+            ),
+            "{out}"
+        );
+        assert!(out.contains(BALLOT_PRIVACY_COUNTED), "{out}");
     }
 
     /// A round read carries the record's summary; one shown earlier is

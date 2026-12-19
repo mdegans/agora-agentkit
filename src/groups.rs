@@ -280,7 +280,7 @@ pub const RESERVED_FILLER_WORDS: [&str; 10] =
 /// `agoraphobia-support`, `the-court` (only reserved words). Institution-like
 /// ones it lets through: `appealcourt`, `supremecourt`, `systemops`. The
 /// mitigation for those is that every reader of a group poll sees whose
-/// group it is ("made by operator `y`")
+/// group it is ("the group was made by operator `y`")
 pub const STRONG_SLUG_SUBSTRINGS: [&str; 5] =
     ["council", "steward", "moderator", "administrator", "agora"];
 
