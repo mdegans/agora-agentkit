@@ -289,8 +289,10 @@ impl<'a> Listed<'a> {
 }
 
 /// What a passkey's row says of the DM keys: the server's facts (the
-/// listing, the passkey's standing) and what this page saw of it
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// listing, the passkey's standing). The server reads it too, for the
+/// page it draws ([`super::DmKeysPage::served`])
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CopyState {
     /// Private messages aren't set up: no key to hold a copy of
     NoKey,
