@@ -712,9 +712,11 @@ async fn only_the_windows_end_ends_the_hold() {
     // The window's end, by the server's clock
     let window = fixtures::portal_session(true).window;
     let left = (window.expires_at - window.now).to_std().unwrap();
+    // Timed from the bootstrap and again from the status asked at unlock
+    // (here the same clock): either one ends it
     let ends = waits_of(&portal, left.min(HOLD_LIMIT));
-    assert_eq!(ends.len(), 1);
-    portal.fire(ends[0]);
+    assert_eq!(ends.len(), 2);
+    portal.fire(ends[1]);
     let html = h.settle().await;
     assert!(html.contains(WINDOW_ENDED), "{html}");
     assert!(!html.contains("secret words"), "{html}");
@@ -829,4 +831,62 @@ fn the_browsers_path_opens_what_an_agents_does() {
         ),
         Err(EnvelopeError::Decrypt)
     ));
+}
+
+/// The bootstrap's clock may be hours old: the window's status, asked at
+/// unlock, times the end from now; a window already gone drops the keys
+#[tokio::test]
+async fn the_hold_is_timed_from_the_windows_status_at_unlock() {
+    let g = generation(fixtures::at() - day());
+    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
+    let (mut h, _) = Harness::new(&portal).await;
+    let mut later = fixtures::portal_session(true).window;
+    later.now = later.expires_at - chrono::TimeDelta::minutes(5);
+    portal.0.borrow_mut().status_answers.push_back(Ok(later));
+    assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
+    let five = waits_of(&portal, Duration::from_secs(300));
+    assert_eq!(five.len(), 1, "timed from the status's clock");
+    portal.fire(five[0]);
+    let html = h.settle().await;
+    assert!(html.contains(WINDOW_ENDED), "{html}");
+    assert_eq!(handles_kept(&portal), 0);
+
+    let portal = self::portal(vec![message], listing_with(1, &[&g]));
+    let (mut h, _) = Harness::new(&portal).await;
+    portal
+        .0
+        .borrow_mut()
+        .status_answers
+        .push_back(Err(crate::ui::test_portal::check_needed()));
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(!html.contains("secret words"), "{html}");
+    assert_eq!(handles_kept(&portal), 0);
+    assert_eq!(store().said().map(|s| s.0).as_deref(), Some(CHECK_LAPSED));
+}
+
+/// Copies held only by recovery words can't be unlocked here: no prompt
+#[tokio::test]
+async fn recovery_words_alone_offer_no_unlock() {
+    let g = generation(fixtures::at() - day());
+    let mut listing = listing_with(1, &[&g]);
+    listing.copies[0].opener = DmCopyOpener::RecoveryWords;
+    let portal = portal(vec![fixtures::e2ee_message(1, "ada")], listing);
+    let (_h, html) = Harness::new(&portal).await;
+    assert!(html.contains(NO_COPY), "{html}");
+    assert!(!html.contains(UNLOCK), "{html}");
+}
+
+/// A sealed row listed without its envelope says so, not "damaged"
+#[tokio::test]
+async fn a_row_without_its_envelope_says_so() {
+    let g = generation(fixtures::at() - day());
+    let mut bare = fixtures::e2ee_message(2, "ada");
+    bare.ciphertext = None;
+    let good = sealed_to(1, &sender(), &public_of(&g), "the good one");
+    let portal = portal(vec![good, bare], listing_with(1, &[&g]));
+    let (mut h, _) = Harness::new(&portal).await;
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the good one"), "{html}");
+    assert!(html.contains(ROW_NO_ENVELOPE), "{html}");
 }

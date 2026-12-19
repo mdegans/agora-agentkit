@@ -598,7 +598,8 @@ pub trait Portal {
     ///
     /// **The implementation copies `pkcs8` before it returns** (the caller
     /// zeroizes its own buffer at once) and clears its copy once the
-    /// browser has taken it, whatever the outcome. A browser without X25519
+    /// browser has taken it, whatever the outcome, in the returned future
+    /// (which [`super::dm_read`] always awaits). A browser without X25519
     /// in WebCrypto answers [`KeyRefused::Unsupported`]: no fallback to a
     /// key the page could read back (the design's decision, 2026-11-23). A
     /// host with no WebCrypto answers the same

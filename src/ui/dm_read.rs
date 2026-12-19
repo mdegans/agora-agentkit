@@ -156,7 +156,9 @@ pub const WINDOW_ENDED: &str = "Your passkey check ended, so your \
 pub const ROW_LOCKED: &str = "End-to-end encrypted: unlock private messages \
      above to read it here.";
 pub const ROW_OPENING: &str = "End-to-end encrypted: opening…";
-pub const ROW_OPENED: &str = "End-to-end encrypted; opened in this browser.";
+pub const ROW_OPENED: &str = "End-to-end encrypted; opened in this browser. \
+     Its signature was checked against the key Agora gives for its sender, so \
+     it is from that sender only as far as Agora's word on that key goes.";
 pub const ROW_TIMED_OUT: &str = "End-to-end encrypted, and this browser \
      didn't finish opening it in time. None of its text is shown.";
 /// Sent before the poster had any generation: to the account's earlier key
@@ -164,7 +166,12 @@ pub const ROW_BEFORE_KEYS: &str = "End-to-end encrypted before private \
      messages were set up here, to this account's earlier key: it opens only \
      where that key is held (the command-line client), not on this page.";
 pub const ROW_NOT_HELD: &str = "End-to-end encrypted to a key none of the \
-     keys unlocked here opens, so it can't be opened in this browser.";
+     keys unlocked here opens (or its wrap is damaged), so it can't be opened \
+     in this browser.";
+/// An E2EE row listed without its envelope
+pub const ROW_NO_ENVELOPE: &str = "End-to-end encrypted, but Agora listed it \
+     without its envelope, so it can't be opened here. None of its text is \
+     shown.";
 /// How long the page waits on the browser with key material in hand
 pub const OPEN_LIMIT: Duration = Duration::from_secs(30);
 /// How long the prompt is offered
@@ -198,8 +205,9 @@ pub fn failed_line(e: &EnvelopeError) -> String {
 pub fn not_held_line(generation: &DmKeyGeneration) -> String {
     format!(
         "End-to-end encrypted while your key made {} ({}) was in use. The \
-         passkey you unlocked with holds no copy of that key that opens, so \
-         it can't be opened in this browser; another passkey of yours may.",
+         passkey you unlocked with holds no copy of that key that opens (or \
+         its wrap is damaged), so it can't be opened in this browser; another \
+         passkey of yours may.",
         super::format::date(generation.created_at),
         short(generation.id),
     )
@@ -236,6 +244,14 @@ pub fn unlocked_line(held: usize) -> String {
         "Unlocked: {what} held in this page until you lock it, leave the \
          page or your passkey check ends."
     )
+}
+
+/// Whether a passkey holds a listed copy (recovery words can't unlock here)
+pub fn has_passkey_copy(listing: &PortalDmKeys) -> bool {
+    listing
+        .copies
+        .iter()
+        .any(|c| matches!(c.opener, DmCopyOpener::Passkey { .. }))
 }
 
 /// Whether `message` is listed sealed: end-to-end encrypted, without text
@@ -421,9 +437,15 @@ impl DmReadStore {
         let had = self.held.peek().is_some()
             || !matches!(*self.lock.peek(), Lock::Locked);
         self.bump(self.seq);
-        put(self.held, None);
+        // `put` fails only while the signal is borrowed or its owner gone:
+        // never silently for the keys or the texts
+        if !put(self.held, None) {
+            tracing::error!(what = "keys", "couldn't drop the unlocked keys");
+        }
         put(self.lock, Lock::Locked);
-        put(self.opened, BTreeMap::new());
+        if !put(self.opened, BTreeMap::new()) {
+            tracing::error!(what = "texts", "couldn't drop the opened texts");
+        }
         put(self.pending, BTreeSet::new());
         if let Some(line) = line
             && had
@@ -490,6 +512,10 @@ impl DmReadStore {
         if !matches!(*self.lock.peek(), Lock::Locked) {
             return;
         }
+        if !has_passkey_copy(&listing) {
+            put(self.said, Some((NO_COPY.to_owned(), true)));
+            return;
+        }
         put(self.said, None);
         put(self.unopened, Vec::new());
         let options = unlock_options(&listing);
@@ -512,6 +538,9 @@ impl DmReadStore {
             let answer = answer.await;
             if self.current(seq) {
                 self.tapped(handle, &listing, seq, answer);
+            } else if let Ok(answer) = answer {
+                // Too late: its PRF output is still taken out and zeroized
+                drop(ceremony::read(answer));
             }
         });
     }
@@ -633,6 +662,44 @@ impl DmReadStore {
             }
             _ => Duration::ZERO,
         };
+        self.end_after(handle, seq, left);
+        // The bootstrap's `now` may be hours old: ask the window's status
+        // now (never counted as a use of it) and time the end from its
+        // clock too. Whichever end comes first drops the keys; a window
+        // already gone drops them at once
+        let status = handle.portal().window_status();
+        dioxus::core::spawn_forever(async move {
+            let status = status.await;
+            if !self.current(seq) {
+                return;
+            }
+            match status {
+                Ok(w) => {
+                    let left = (w.expires_at - w.now)
+                        .to_std()
+                        .unwrap_or(Duration::ZERO);
+                    self.end_after(handle, seq, left);
+                }
+                Err(e)
+                    if e.code()
+                        == Some(crate::errors::RefusalCode::CheckNeeded)
+                        || matches!(
+                            e,
+                            super::session::ApiError::SignedOut(_)
+                        ) =>
+                {
+                    self.drop_all(Some(CHECK_LAPSED));
+                }
+                // Unreachable: the bootstrap's end stands
+                Err(e) => {
+                    tracing::warn!(error = %e, "window status unknown at unlock");
+                }
+            }
+        });
+    }
+
+    /// Drops hold `seq` `left` from now, at most [`HOLD_LIMIT`]
+    fn end_after(self, handle: SessionHandle, seq: u64, left: Duration) {
         let ends = handle.portal().after(left.min(HOLD_LIMIT));
         dioxus::core::spawn_forever(async move {
             ends.await;
@@ -650,15 +717,12 @@ impl DmReadStore {
         inbox: &InboxResponse,
         listing: Option<Rc<PortalDmKeys>>,
     ) {
-        let keys: Vec<(
-            OperatorDmKeyId,
-            EncryptionPublicKey,
-            Rc<dyn HeldX25519>,
-        )> = match &*self.held.peek() {
+        // Weak: a row still opening holds no key once the hold is dropped
+        let keys: Vec<Key> = match &*self.held.peek() {
             Some(held) => held
                 .generations
                 .iter()
-                .map(|g| (g.id, g.public, g.key.clone()))
+                .map(|g| (g.id, g.public, Rc::downgrade(&g.key)))
                 .collect(),
             None => return,
         };
@@ -705,7 +769,9 @@ impl DmReadStore {
             let keys = keys.clone();
             let listing = listing.clone();
             dioxus::core::spawn_forever(async move {
-                let result = open_row(&row, &keys, listing.as_deref()).await;
+                let live = move || self.current(seq);
+                let result =
+                    open_row(&row, &keys, listing.as_deref(), live).await;
                 if !self.current(seq) {
                     return;
                 }
@@ -721,28 +787,44 @@ impl DmReadStore {
     }
 }
 
-/// Opens `row` with whichever of `keys` its wrap opens with
+/// A held key as a row's task sees it: weakly
+type Key = (
+    OperatorDmKeyId,
+    EncryptionPublicKey,
+    std::rc::Weak<dyn HeldX25519>,
+);
+
+/// Opens `row` with whichever of `keys` its wrap opens with, while `live`
+/// (the hold it was started under) says so: a dropped hold stops it
+/// before its next agreement, and it holds no key between them
 async fn open_row(
     row: &MessageSummary,
-    keys: &[(OperatorDmKeyId, EncryptionPublicKey, Rc<dyn HeldX25519>)],
+    keys: &[Key],
     listing: Option<&PortalDmKeys>,
+    live: impl Fn() -> bool,
 ) -> Opened {
     use crate::envelope::{unwrap_key_from_shared, wrapped_key_ephemeral};
     let sealed = match row.sealed() {
         Some(Ok(sealed)) => sealed,
         Some(Err(e)) => return Opened::Failed(failed_line(&e)),
-        None => return Opened::Failed(failed_line(&EnvelopeError::Decrypt)),
+        None => return Opened::Failed(ROW_NO_ENVELOPE.to_owned()),
     };
     let ephemeral = match wrapped_key_ephemeral(sealed.wrapped()) {
         Ok(ephemeral) => ephemeral,
         Err(e) => return Opened::Failed(failed_line(&e)),
     };
     // The key live when it was sent first: usually the one it opens with
-    let live = listing.and_then(|l| live_at(l, row.sent_at)).map(|g| g.id);
+    let first = listing.and_then(|l| live_at(l, row.sent_at)).map(|g| g.id);
     let mut order: Vec<_> = keys.iter().collect();
-    order.sort_by_key(|(id, ..)| Some(*id) != live);
+    order.sort_by_key(|(id, ..)| Some(*id) != first);
     for (_, public, key) in order {
-        let shared = match key.agree(&ephemeral).await {
+        let Some(key) = key.upgrade().filter(|_| live()) else {
+            // The hold is gone: what this says is never shown
+            return Opened::NotHeld(ROW_NOT_HELD.to_owned());
+        };
+        let agreed = key.agree(&ephemeral);
+        drop(key);
+        let shared = match agreed.await {
             Ok(shared) => shared,
             Err(why) => {
                 tracing::warn!(error = %why, "the browser's key agreement failed");
@@ -784,7 +866,7 @@ fn live_at(
 /// while a generation not held here was live, or neither
 fn not_held_words(
     row: &MessageSummary,
-    keys: &[(OperatorDmKeyId, EncryptionPublicKey, Rc<dyn HeldX25519>)],
+    keys: &[Key],
     listing: Option<&PortalDmKeys>,
 ) -> String {
     let Some(listing) = listing else {
@@ -874,7 +956,9 @@ pub fn SealedPanel(handle: SessionHandle, sealed: usize) -> Element {
                 }
             }
         }
-        (Lock::Locked, Load::Loaded(listing)) if listing.copies.is_empty() => {
+        (Lock::Locked, Load::Loaded(listing))
+            if !has_passkey_copy(&listing) =>
+        {
             rsx! {
                 p { class: "ui-note", "{NO_COPY} "
                     a { href: SECURITY_PATH, "{SECURITY_LINK}" }
