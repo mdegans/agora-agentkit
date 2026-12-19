@@ -107,6 +107,38 @@ impl<P> std::ops::Deref for Public<P> {
     }
 }
 
+/// A page's data that is its reader's own (their passkeys, say), for a
+/// page served only to that reader's session, never cached
+/// (`Cache-Control: no-store`), and never [`Public`]: what
+/// [`script_element_own`] and [`render_own_island`] take. The block is
+/// escaped exactly as a public one, and read back by the same
+/// [`from_script_text`]. Made by [`Own::of_the_reader`], whose caller
+/// vouches for both
+///
+/// [`render_own_island`]: super::ssr::render_own_island
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Own<P>(P);
+
+impl<P> Own<P> {
+    /// `props`, the reader's own, for a session-gated `no-store` page
+    pub fn of_the_reader(props: P) -> Self {
+        Self(props)
+    }
+
+    pub fn into_inner(self) -> P {
+        self.0
+    }
+}
+
+impl<P> std::ops::Deref for Own<P> {
+    type Target = P;
+
+    fn deref(&self) -> &P {
+        &self.0
+    }
+}
+
 /// `props` as the text of the data block: JSON with no `<`, `>`, `&`,
 /// U+2028 or U+2029 left in it
 pub fn to_script_text<P: Serialize>(
@@ -134,6 +166,20 @@ pub fn script_element<P: Serialize>(
     id: &'static str,
     props: &Public<P>,
 ) -> Result<String, serde_json::Error> {
+    element(id, &to_script_text(props)?)
+}
+
+/// [`script_element`] for a reader's own data ([`Own`]): the same block,
+/// escaped the same way, for a session-gated `no-store` page only
+pub fn script_element_own<P: Serialize>(
+    id: &'static str,
+    props: &Own<P>,
+) -> Result<String, serde_json::Error> {
+    element(id, &encode(&props.0)?)
+}
+
+/// The block around `text`, whose `id` is checked
+fn element(id: &'static str, text: &str) -> Result<String, serde_json::Error> {
     assert!(
         !id.is_empty()
             && id.bytes().all(|b| b.is_ascii_lowercase()
@@ -141,14 +187,14 @@ pub fn script_element<P: Serialize>(
                 || b == b'-'),
         "a data block's id is lowercase letters, digits and hyphens: {id:?}"
     );
-    let text = to_script_text(props)?;
     Ok(format!(
         r#"<script type="application/json" id="{id}">{text}</script>"#
     ))
 }
 
 /// The props back from the data block's text (its `textContent`), if this
-/// agentkit drew them. The version is read first, the props after
+/// agentkit drew them, from [`script_element`] or [`script_element_own`]
+/// alike. The version is read first, the props after
 pub fn from_script_text<P: DeserializeOwned>(
     text: &str,
 ) -> Result<P, IslandError> {

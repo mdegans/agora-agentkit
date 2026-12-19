@@ -84,10 +84,7 @@ struct Harness {
 
 impl Harness {
     async fn new(portal: &FakePortal, page: DmKeysPage) -> (Self, String) {
-        let mut dom = VirtualDom::new_with_props(
-            DmKeysIsland,
-            DmKeysIslandProps { page },
-        );
+        let mut dom = VirtualDom::new_with_props(DmKeysIsland, page);
         session::provide(&dom, portal.clone());
         dom.rebuild_in_place();
         let mut h = Self { dom };
@@ -985,12 +982,16 @@ async fn cancel_or_unmount_at_the_approval_drops_the_keys() {
     assert!(html.contains("Cancelled. Nothing was changed."), "{html}");
     assert!(!store().holds_keys());
 
+    #[component]
+    fn Island(page: DmKeysPage) -> Element {
+        DmKeysIsland(page)
+    }
     #[allow(non_snake_case)]
     fn Toggled() -> Element {
         let show = use_context::<Signal<bool>>();
         rsx! {
             if show() {
-                DmKeysIsland { page: page(vec![in_effect(1), in_effect(2)]) }
+                Island { page: page(vec![in_effect(1), in_effect(2)]) }
             }
         }
     }
@@ -1088,4 +1089,47 @@ fn the_tap_check_refuses_each_mismatch() {
         tap.check(&approve, operator, AgentId::from(uuid::Uuid::from_u128(1))),
         Err("the approval is for another poster".to_owned())
     );
+}
+
+/// The server's pre-render is the shell the client first draws, and its
+/// data block (the reader's own, `Own`) reads back as the page; a hostile
+/// nickname stays inert text through it
+#[tokio::test]
+async fn the_pre_render_and_its_own_data_block() {
+    let mut hostile = in_effect(1);
+    hostile.nickname = "</script><script>alert(1)</script><!--".into();
+    let page = DmKeysPage {
+        passkeys: vec![hostile, in_effect(2)],
+        just_added: Some(passkey_id(2)),
+    };
+    let rendered = render(page.clone()).unwrap();
+    assert!(
+        rendered.script.starts_with(&format!(
+            r#"<script type="application/json" id="{DATA_ID}">"#
+        )),
+        "{}",
+        rendered.script
+    );
+    let text = rendered
+        .script
+        .strip_prefix(&format!(
+            r#"<script type="application/json" id="{DATA_ID}">"#
+        ))
+        .and_then(|t| t.strip_suffix("</script>"))
+        .unwrap();
+    for markup in ["<", ">", "&"] {
+        assert!(!text.contains(markup), "{text}");
+    }
+    assert_eq!(
+        crate::ui::island::from_script_text::<DmKeysPage>(text).unwrap(),
+        page
+    );
+    // The client's first render, with its session, is the server's shell
+    let portal = portal_with(no_dm_keys());
+    let mut client = VirtualDom::new_with_props(DmKeysIsland, page);
+    session::provide(&client, portal);
+    client.rebuild_in_place();
+    assert_eq!(dioxus_ssr::pre_render(&client), rendered.html);
+    assert!(rendered.html.contains(HEADING), "{}", rendered.html);
+    assert!(!rendered.html.contains("alert"), "{}", rendered.html);
 }

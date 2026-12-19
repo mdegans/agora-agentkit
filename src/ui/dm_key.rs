@@ -93,6 +93,25 @@ use crate::operator::{
 #[cfg(all(test, feature = "dioxus-ssr"))]
 mod tests;
 
+/// The id of the element the Security page provides for [`DmKeysIsland`]
+pub const ROOT_ID: &str = "agora-dm-keys";
+
+/// The id of its data block ([`crate::ui::island::script_element_own`])
+pub const DATA_ID: &str = "agora-dm-keys-data";
+
+/// [`DmKeysIsland`] pre-rendered for `page`, the reader's own data, with
+/// its data block: for the session-gated, `no-store` Security page
+#[cfg(feature = "dioxus-ssr")]
+pub fn render(
+    page: DmKeysPage,
+) -> Result<super::ssr::Rendered, serde_json::Error> {
+    super::ssr::render_own_island(
+        DATA_ID,
+        DmKeysIsland,
+        super::island::Own::of_the_reader(page),
+    )
+}
+
 /// `GET` the poster's DM keys
 pub const DM_KEY_PATH: &str = "/agora/api/portal/poster/dm-key";
 /// `POST` a 0x14 tap's start
@@ -1501,8 +1520,9 @@ fn use_follow_session(store: DmKeyStore, session: Option<SessionHandle>) {
 
 /// The Security page's DM-key island: a line per passkey, the change in
 /// progress and the actions on the key as a whole. Draws nothing until the
-/// keys are read, which is after mount, for an operator with a poster
-#[component]
+/// keys are read, which is after mount, for an operator with a poster.
+/// The root ([`ROOT_ID`]), drawn by [`render`] on the server
+#[allow(non_snake_case)]
 pub fn DmKeysIsland(page: DmKeysPage) -> Element {
     let store = use_dm_key_store();
     store.set_page(&page);

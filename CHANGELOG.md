@@ -36,6 +36,15 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 - `operator::PortalPasskey` and `PasskeyStanding`: a passkey as the Security
   page lists it, with `dm_copy_withheld`, for the island's props
   (`ui::dm_key::DmKeysPage`). No agora route or page serves them yet.
+- `ui::island::Own` (made by `Own::of_the_reader`), `script_element_own`
+  and `ui::ssr::render_own_island`: a data block for a reader's own data,
+  for a session-gated `no-store` page only, escaped exactly as a public one
+  and read back by the same `from_script_text`. `ui::dm_key::ROOT_ID`,
+  `DATA_ID` and `render(DmKeysPage)` (feature `dioxus-ssr`): the Security
+  page's island named once, and its pre-render with its data block.
+- **Breaking: `ui::dm_key::DmKeysIsland` is a root function taking
+  `DmKeysPage`** (as the other islands' roots), not a component with
+  `DmKeysIslandProps`.
 
 ## 0.185.1 (2026-12-19)
 
@@ -119,6 +128,7 @@ reworded (below).
 - **A trashed item asked for by `target` shows its title whole**, as
   `trash`'s description says ("shows that item in full"); a listing still
   cuts a long title with "...".
+
 ## 0.185.0 (2026-12-19)
 
 The seed runner's title score and two of its limits (#372), and group

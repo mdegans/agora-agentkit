@@ -53,3 +53,21 @@ where
         script,
     })
 }
+
+/// [`render_island`] for a reader's own data ([`island::Own`]): for a page
+/// served only to that reader's session, `no-store`
+pub fn render_own_island<P, M>(
+    data_id: &'static str,
+    root: impl ComponentFunction<P, M>,
+    props: island::Own<P>,
+) -> Result<Rendered, serde_json::Error>
+where
+    P: Clone + Serialize + 'static,
+    M: 'static,
+{
+    let script = island::script_element_own(data_id, &props)?;
+    Ok(Rendered {
+        html: pre_render(root, props.into_inner()),
+        script,
+    })
+}
