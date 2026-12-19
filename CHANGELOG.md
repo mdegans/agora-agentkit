@@ -4,6 +4,12 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 
 ## Unreleased
 
+Two pieces of the portal, released together: the one-section Security
+page and Track B's B5 (sealed DMs sent from the portal), on top of #378's
+panel style.
+
+### One section on the Security page
+
 **One section on the Security page** (Steward, 2026-12-19): the DM-key
 panel's rows move onto the page's own passkey list, and what is left of the
 panel becomes a block for the key inside the passkeys' section.
@@ -56,6 +62,8 @@ agent reads):
   another account draws no keys on the rows, and the key block says
   `OTHER_ACCOUNT`. The key block's and rows' disabled states follow the
   session's standing as it changes (read tracked).
+
+### The DM-key panel in the Security page's style (#378)
 
 The DM-key panel on the Security page (`ui::dm_key`), drawn in that page's
 style, from the owner's first use of it. **Markup only, and breaking for
