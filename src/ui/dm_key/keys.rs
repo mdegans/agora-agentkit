@@ -121,6 +121,29 @@ pub fn open_x25519(
     }
 }
 
+/// Opens only `wrap`'s Ed25519 part with `secret`, checked against
+/// `generation`'s Ed25519 public key: what a sealed send signs with (the
+/// live generation's alone)
+pub fn open_ed25519(
+    wrap: &DmKeyWrap,
+    secret: &EncryptionSecretKey,
+    generation: &DmKeyPublic,
+) -> Result<crate::crypto::SigningKey, WrapCheck> {
+    let opened = crate::dm_key::unwrap_dm_ed25519(
+        wrap.wrapped_ed25519.as_bytes(),
+        secret,
+        wrap.key,
+        wrap.copy,
+    )
+    .map_err(WrapCheck::DoesNotOpen)?;
+    if opened.verifying_key().as_bytes() == generation.ed25519_public.as_bytes()
+    {
+        Ok(opened)
+    } else {
+        Err(WrapCheck::OtherKeys)
+    }
+}
+
 /// `keys` (generation `key`, public half `generation`) wrapped to copy key
 /// `copy` at `copy_public`, **checked before it is sent**: opened again
 /// with `copy_secret` (from the copy's own passkey's PRF output, in hand

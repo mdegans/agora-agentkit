@@ -1021,9 +1021,11 @@ fn InboxBody(
                 for line in warnings {
                     p { class: "ui-note", role: "note", "{line}" }
                 }
-                if !sealed.is_empty() {
-                    super::dm_read::SealedPanel { handle, sent: sealed }
-                }
+                // Always drawn with the list: it holds the keys a sealed
+                // row opens with and a sealed send signs with, and drops
+                // them when the list goes (it draws nothing while locked
+                // with no sealed row)
+                super::dm_read::SealedPanel { handle, sent: sealed }
                 if read.messages.is_empty() {
                     p { class: "ui-note", "No messages." }
                 }

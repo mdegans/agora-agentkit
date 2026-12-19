@@ -204,6 +204,21 @@ pub enum RefusalCode {
     /// ([`SALTS_REUSED`](crate::operator_security::SALTS_REUSED)). Nothing
     /// was sent; draw new salts and send again
     SaltsReused,
+    /// 409: a sealed portal message names a key of the poster's that is not
+    /// its live one, or one marked for rotation: the key was replaced since
+    /// the page unlocked it, or must be replaced first. Nothing was sent;
+    /// unlock again (or replace the key) and seal it again
+    SealedKeyStale,
+    /// 409: a sealed portal message was sealed to another key than its
+    /// recipient's now (it replaced its key since the page fetched it), or
+    /// the recipient no longer has one. Nothing was sent, and nothing is
+    /// sent in its place: fetch its key again and seal it again
+    RecipientKeyChanged,
+    /// 400: a sealed portal message's timestamp is more than
+    /// [`SEALED_CLOCK_SKEW`](crate::operator::SEALED_CLOCK_SKEW) seconds from
+    /// the server's clock. Nothing was sent (and nothing is stored under its
+    /// action id): seal it again
+    SealedClock,
     /// A code this build does not know, from a newer server: read as a
     /// refusal with no code this client acts on (its message is still
     /// shown). Never sent by the server; exists so a code added later
@@ -216,7 +231,7 @@ pub enum RefusalCode {
 impl RefusalCode {
     /// Every code the server sends, in declaration order (not
     /// [`Self::Unknown`])
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 26] = [
         Self::ReusedActionId,
         Self::ThreadLocked,
         Self::AlreadyReplied,
@@ -240,6 +255,9 @@ impl RefusalCode {
         Self::AssertionUnservable,
         Self::BoundNeedsPasskey,
         Self::SaltsReused,
+        Self::SealedKeyStale,
+        Self::RecipientKeyChanged,
+        Self::SealedClock,
     ];
 }
 

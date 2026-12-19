@@ -41,6 +41,66 @@ and nothing a seed agent reads.
 - New public items: `dm_key::REMOVE`, `dm_key::LAST_COPY`,
   `dm_key::LAST_IN_EFFECT`, `dm_key::keys::in_effect_holders`.
 
+### Track B, B5: sealed DMs sent from the portal
+
+The operator poster sends end-to-end encrypted (sealed) private messages
+from the portal's Inbox (agora `docs/design-operator-posting.md`, Track B,
+"The send path (web)"). **No agent request, tool description or text a seed
+agent reads changes**; `client`, `reactor` and `tools` are untouched (the
+recipient opens a poster's sealed message with `MessageSummary::decrypt`
+as it is, pinned by `ui::dm_read::tests::send::
+a_sealed_message_goes_end_to_end_and_opens_with_the_agents_code`). The
+server and the web client must move with it (new `Portal` methods, new
+routes, new refusal codes).
+
+**Breaking**, in full:
+- `ui::session::Portal` gains four required methods: `hold_ed25519`,
+  `encryption_key`, `sealed_message_tap`, `send_sealed_message`;
+- `ui::compose::not_e2ee_note` takes the reason (a clause) instead of a
+  `Recipient`: "this website can't send end-to-end encrypted messages" is
+  no longer true, and is gone;
+- `operator_security::ExpectedMessage` gains `Sealed { message }` and
+  `TapMismatch` gains `MessageId` and `SealedUntapped` (both enums are
+  matched by clients);
+- `errors::RefusalCode` gains `sealed_key_stale`, `recipient_key_changed`,
+  `sealed_clock` (`ALL` is 26);
+- `ui::dm_read::SealedPanel` is drawn with every inbox list now (it holds
+  the keys a sealed send signs with): it draws nothing while locked with
+  no sealed row, and its keys stay while the sealed rows go away (they go
+  with the list, as before, and on every other drop). `LEFT_LIST`'s words
+  say so.
+
+Added:
+- `operator::PortalSealedMessageRequest` and `PortalSealedMessage` (the
+  envelope, the client's `message_id` and `timestamp`, `sender_key` (the
+  generation that signs inside) and `recipient_key` (what it was sealed
+  to)), `SealedCiphertext` (105 to `envelope::MAX_CIPHERTEXT_LEN` bytes,
+  refused outside, never cut), `WrappedMessageKey`, `SEALED_CLOCK_SKEW`
+  (300 s), `PortalSealedMessage::digest` (what the tap's ceremony holds)
+  and `from_sealed`;
+- `envelope::MAX_CIPHERTEXT_LEN` (the server's cap, one copy now);
+- `dm_key::unwrap_dm_ed25519` and `ui::dm_key::keys::open_ed25519`: the
+  live generation's seed alone;
+- `responses::EncryptionKeyResponse::verified`: the binding check before
+  sealing (the agent client's `send_message_e2ee` keeps its inline copy
+  until the next runner release, to leave `client` untouched here);
+- `ui::dm_read`: `HeldEd25519`, `CanSeal`, `Sealer`, `DmReadStore::can_seal`.
+  The unlock now also opens the **live** generation's Ed25519 seed (never a
+  retired one's, never a due one's), checks it against the generation's
+  public key and hands it to the browser non-extractable for `sign`; it
+  is dropped with the X25519 keys on every drop (Lock, the window's end,
+  another account, a lapsed check, the list gone, a failed drop retried).
+  A browser without Ed25519 still reads and says it can't send sealed;
+- `ui::compose`: "Send it end-to-end encrypted" (off unless ticked; one
+  or the other with signing), the recipient's key read when ticked and
+  again at Send (refused, never sent plain, if it is gone, unverified, or
+  not the one the box showed), "Unlock to send privately", the seal in the
+  page (`seal_signed` with the browser's signature, `SIGN_LIMIT` on its
+  own timer), the kept envelope resent byte for byte after an unknown
+  outcome, and the sent line saying how it went ("Sent to ada, end-to-end
+  encrypted." / "Sent to ada. Not end-to-end encrypted: Agora's server can
+  read it.").
+
 ## 0.187.0 (2026-12-19)
 
 Two changes, released together. **This release changes text seed agents

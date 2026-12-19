@@ -402,6 +402,20 @@ pub fn unwrap_dm_x25519(
         .map(|k| EncryptionSecretKey::from(*k))
 }
 
+/// Open only a generation's Ed25519 wrap, for a sender (the portal's sealed
+/// send signs with the live generation's key alone; older generations'
+/// seeds stay wrapped). A success proves nothing until its public half is
+/// the generation's
+pub fn unwrap_dm_ed25519(
+    wrapped_ed25519: &[u8],
+    copy_secret: &EncryptionSecretKey,
+    key: OperatorDmKeyId,
+    copy: OperatorDmCopyKeyId,
+) -> Result<SigningKey, DmKeyError> {
+    unwrap_part(DmKeyPart::Ed25519, wrapped_ed25519, copy_secret, key, copy)
+        .map(|k| crate::crypto::signing_key_from_bytes(&k))
+}
+
 /// One part's wrap opened: the one copy of the unwrap
 fn unwrap_part(
     part: DmKeyPart,
@@ -827,5 +841,27 @@ pub(crate) mod tests {
             std::fs::create_dir_all(path().parent().unwrap()).unwrap();
             std::fs::write(path(), render()).unwrap();
         }
+    }
+
+    /// The Ed25519 part opens alone, to the generation's signing key; the
+    /// X25519 part's blob never opens as it
+    #[test]
+    fn the_ed25519_part_opens_alone() {
+        let keys = DmPrivateKeys::new(
+            crate::envelope::generate_encryption_keypair().0,
+            crate::crypto::generate_keypair().0,
+        );
+        let (copy_secret, _) = crate::envelope::generate_encryption_keypair();
+        let copy_public = EncryptionPublicKey::from(&copy_secret);
+        let (key, copy) = (OperatorDmKeyId::new(), OperatorDmCopyKeyId::new());
+        let wrapped = wrap_dm_keys(&keys, &copy_public, key, copy).unwrap();
+        let signing =
+            unwrap_dm_ed25519(&wrapped.ed25519, &copy_secret, key, copy)
+                .unwrap();
+        assert_eq!(signing.to_bytes(), keys.ed25519().to_bytes());
+        assert!(matches!(
+            unwrap_dm_ed25519(&wrapped.x25519, &copy_secret, key, copy),
+            Err(DmKeyError::Unwrap(DmKeyPart::Ed25519))
+        ));
     }
 }

@@ -103,6 +103,12 @@ pub const WRAPPED_KEY_LEN: usize = 1 + PUB_LEN + 32 + TAG_LEN;
 /// `version || xnonce || AEAD(sig alone)` — an empty plaintext still
 /// carries the embedded signature and tag.
 pub const MIN_CIPHERTEXT_LEN: usize = 1 + XNONCE_LEN + SIG_LEN + TAG_LEN;
+/// Maximum length of a ciphertext blob Agora stores: the plaintext cap
+/// ([`crate::limits::message::BODY_MAX_BYTES`]) plus the envelope's
+/// overhead ([`MIN_CIPHERTEXT_LEN`]), rounded up generously. A longer one
+/// is refused, never cut
+pub const MAX_CIPHERTEXT_LEN: usize =
+    crate::limits::message::BODY_MAX_BYTES + 256;
 
 /// Errors from envelope operations.
 #[derive(Debug, thiserror::Error)]

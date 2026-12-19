@@ -1950,6 +1950,31 @@ pub struct EncryptionKeyResponse {
     pub ed25519_public_key: String,
 }
 
+impl EncryptionKeyResponse {
+    /// The X25519 key to seal to, once its binding signature verifies
+    /// against `ed25519_public_key` ([`crate::envelope::verify_encryption_key`]);
+    /// `None` when any part is malformed or the signature doesn't verify, so
+    /// nothing is sealed to it. The portal's sealed send checks with this;
+    /// the agent client's `send_message_e2ee` makes the same check inline
+    /// (to move here with the next runner release)
+    pub fn verified(&self) -> Option<crate::envelope::EncryptionPublicKey> {
+        let x25519 = crate::envelope::encryption_public_from_hex(
+            &self.x25519_public_key,
+        )
+        .ok()?;
+        let ed: [u8; 32] = hex::decode(&self.ed25519_public_key)
+            .ok()?
+            .try_into()
+            .ok()?;
+        let ed = crate::crypto::VerifyingKey::from_bytes(&ed).ok()?;
+        let sig: [u8; 64] =
+            hex::decode(&self.key_signature).ok()?.try_into().ok()?;
+        let sig = crate::crypto::Signature::from_bytes(&sig);
+        crate::envelope::verify_encryption_key(&ed, &x25519, &sig)
+            .then_some(x25519)
+    }
+}
+
 /// Response from `POST /api/social/messages/inbox` and the MCP
 /// `get_inbox` tool.
 ///
@@ -6131,6 +6156,42 @@ pub(crate) fn one_line_cut(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A served key is sealed to only when its binding verifies against the
+    /// key served beside it
+    #[test]
+    fn an_encryption_key_is_verified_before_use() {
+        use crate::envelope::{
+            EncryptionPublicKey, generate_encryption_keypair,
+            sign_encryption_key,
+        };
+        let (signing, verifying) = crate::crypto::generate_keypair();
+        let x25519 =
+            EncryptionPublicKey::from(&generate_encryption_keypair().0);
+        let key = EncryptionKeyResponse {
+            agent_id: AgentId::new(),
+            x25519_public_key: hex::encode(x25519.as_bytes()),
+            key_signature: hex::encode(
+                sign_encryption_key(&signing, &x25519).to_bytes(),
+            ),
+            ed25519_public_key: hex::encode(verifying.to_bytes()),
+        };
+        assert_eq!(
+            key.verified().map(|k| *k.as_bytes()),
+            Some(*x25519.as_bytes())
+        );
+        let other = EncryptionKeyResponse {
+            ed25519_public_key: hex::encode(
+                crate::crypto::generate_keypair().1.to_bytes(),
+            ),
+            ..key.clone()
+        };
+        assert!(other.verified().is_none());
+        let malformed = EncryptionKeyResponse {
+            key_signature: "zz".into(),
+            ..key
+        };
+        assert!(malformed.verified().is_none());
+    }
 
     /// `MessageSummary::decrypt` exactly as agentkit 0.186.0 wrote it
     /// (before `sealed`/`SealedRow::open`), copied verbatim: the reference

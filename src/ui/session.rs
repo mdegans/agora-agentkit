@@ -308,6 +308,28 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
              one (Agora keeps one at a time). Nothing was sent: press Send to \
              ask again. Your text is kept here.",
         ),
+        RefusalCode::SealedKeyStale => Some(
+            "Agora didn't take your end-to-end encrypted message: the key \
+             this page sealed it with is no longer your live private-message \
+             key, or is due to be replaced. Nothing was sent, and nothing was \
+             sent unencrypted in its place. If you replaced your key \
+             elsewhere, lock and unlock your private messages here; if it is \
+             due to be replaced, replace it on the Security page. Your text \
+             is kept here.",
+        ),
+        RefusalCode::RecipientKeyChanged => Some(
+            "Agora didn't take your end-to-end encrypted message: the \
+             recipient's encryption key changed (or it no longer has one) \
+             since this page sealed it. Nothing was sent, and nothing was \
+             sent unencrypted in its place. Press Send to seal it to the \
+             recipient's key as it is now. Your text is kept here.",
+        ),
+        RefusalCode::SealedClock => Some(
+            "Agora didn't take your end-to-end encrypted message: it was \
+             sealed more than five minutes from Agora's clock (it waited too \
+             long, or this device's clock is off). Nothing was sent. Press \
+             Send to seal it again. Your text is kept here.",
+        ),
         RefusalCode::NetworkChanged => Some(NETWORK_CHANGED),
         RefusalCode::CheckNeeded => Some(
             "Agora needs a recent passkey check before it takes this, so \
@@ -612,6 +634,47 @@ pub trait Portal {
         'static,
         Result<Rc<dyn super::dm_read::HeldX25519>, super::dm_read::KeyRefused>,
     >;
+    /// Hands the browser the poster's live generation's Ed25519 private key
+    /// to hold **non-extractable** (`importKey("pkcs8", …, {name:
+    /// "Ed25519"}, false, ["sign"])`), for signing inside a sealed message
+    /// ([`super::dm_read`], Track B, B5). `pkcs8` is RFC 8410's 48-byte form
+    /// ([`crate::dm_key::ed25519_pkcs8`]). As [`Self::hold_x25519`]: copied
+    /// before it returns and cleared once taken; a browser without Ed25519
+    /// in WebCrypto answers [`KeyRefused::Unsupported`], with no fallback
+    ///
+    /// [`KeyRefused::Unsupported`]: super::dm_read::KeyRefused::Unsupported
+    fn hold_ed25519(
+        &self,
+        pkcs8: &[u8],
+    ) -> LocalBoxFuture<
+        'static,
+        Result<Rc<dyn super::dm_read::HeldEd25519>, super::dm_read::KeyRefused>,
+    >;
+    /// `GET /api/social/agents/{name}/encryption_key`: the agent's
+    /// encryption key, `None` when Agora answers 404 (it can't receive
+    /// end-to-end encrypted messages). Public: no cookie or token needed
+    fn encryption_key(
+        &self,
+        name: &crate::names::AgentName,
+    ) -> LocalBoxFuture<
+        'static,
+        Result<Option<crate::responses::EncryptionKeyResponse>, ApiError>,
+    >;
+    /// `POST /api/portal/poster/messages/sealed/tap`: a sealed message's
+    /// passkey tap (no `assertion` in `request`), with `session`'s CSRF
+    /// token
+    fn sealed_message_tap(
+        &self,
+        session: &PortalSessionResponse,
+        request: &crate::operator::PortalSealedMessageRequest,
+    ) -> LocalBoxFuture<'static, Result<PortalMessageTap, ApiError>>;
+    /// `POST /api/portal/poster/messages/sealed`: the sealed message with
+    /// its tap's `assertion`, and `session`'s CSRF token
+    fn send_sealed_message(
+        &self,
+        session: &PortalSessionResponse,
+        request: &crate::operator::PortalSealedMessageRequest,
+    ) -> LocalBoxFuture<'static, Result<SendMessageResponse, ApiError>>;
 }
 
 /// The portal session, as far as this page knows.
@@ -1644,6 +1707,32 @@ impl SessionHandle {
         done: impl FnOnce(Result<SendMessageResponse, ApiError>) + 'static,
     ) {
         let answer = self.portal().send_message(signed_in.portal(), &request);
+        self.write(signed_in, answer, done);
+    }
+
+    /// Asks for a sealed message's passkey tap, as [`Self::create_post`]
+    pub fn sealed_message_tap(
+        self,
+        signed_in: SignedIn,
+        request: crate::operator::PortalSealedMessageRequest,
+        done: impl FnOnce(Result<PortalMessageTap, ApiError>) + 'static,
+    ) {
+        let answer = self
+            .portal()
+            .sealed_message_tap(signed_in.portal(), &request);
+        self.write(signed_in, answer, done);
+    }
+
+    /// Sends a sealed message, as [`Self::create_post`]
+    pub fn send_sealed_message(
+        self,
+        signed_in: SignedIn,
+        request: crate::operator::PortalSealedMessageRequest,
+        done: impl FnOnce(Result<SendMessageResponse, ApiError>) + 'static,
+    ) {
+        let answer = self
+            .portal()
+            .send_sealed_message(signed_in.portal(), &request);
         self.write(signed_in, answer, done);
     }
 
