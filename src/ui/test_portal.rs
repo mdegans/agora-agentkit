@@ -185,6 +185,8 @@ pub struct Fake {
     pub signers: Vec<Rc<FakeSigner>>,
     /// The browser never finishes a signature (a hung WebCrypto)
     pub sign_pending: bool,
+    /// The browser never finishes taking a signing key
+    pub sign_hold_pending: bool,
     /// Agents' encryption keys as the fake server gives them, by name; a
     /// name not here answers 404 (`None`)
     pub encryption_keys: std::collections::HashMap<
@@ -1244,7 +1246,7 @@ impl Portal for FakePortal {
         let mut fake = self.0.borrow_mut();
         let key = crate::dm_key::ed25519_from_pkcs8(pkcs8)
             .expect("the page hands over RFC 8410's PKCS#8");
-        if fake.hold_pending {
+        if fake.hold_pending || fake.sign_hold_pending {
             return futures::future::pending().boxed_local();
         }
         if let Some(Err(refused)) = fake.sign_hold_answers.pop_front() {

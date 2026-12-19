@@ -2112,4 +2112,56 @@ mod send {
             "{html}"
         );
     }
+
+    /// A signing key the browser never takes ends by its own, shorter
+    /// timer: reading unlocks, and the box says it can't send sealed
+    #[tokio::test]
+    async fn a_slow_signing_key_never_fails_the_reading_unlock() {
+        let g = generation(fixtures::at() - day());
+        let ada = ada();
+        let row = sealed_to(1, &sender(), &public_of(&g), "secret words");
+        let portal = sending(listing_with(1, &[&g]), &ada);
+        {
+            let mut fake = portal.0.borrow_mut();
+            fake.inbox_answers.clear();
+            fake.inbox_answers.push_back(Ok(fixtures::inbox(vec![row])));
+            fake.sign_hold_pending = true;
+        }
+        let (mut h, _) = Harness::new(&portal).await;
+        compose(&mut h, "hello").await;
+        h.unlock(&portal, tap(1)).await;
+        let timer = *waits_of(&portal, SIGNER_LIMIT)
+            .last()
+            .expect("the signing key's own timer");
+        portal.fire(timer);
+        let html = h.settle().await;
+        assert!(html.contains("secret words"), "reads: {html}");
+        assert!(html.contains(SEND_SIGNER_TIMED_OUT), "{html}");
+        assert!(!html.contains(OPEN_TIMED_OUT), "{html}");
+    }
+
+    /// With the inbox's list not shown (it couldn't be read), the box
+    /// offers no unlock: nothing would drop the keys
+    #[tokio::test]
+    async fn no_unlock_is_offered_without_the_list() {
+        let g = generation(fixtures::at() - day());
+        let ada = ada();
+        let portal = sending(listing_with(1, &[&g]), &ada);
+        {
+            let mut fake = portal.0.borrow_mut();
+            fake.inbox_answers.clear();
+            fake.inbox_answers
+                .push_back(Err(session::ApiError::Network("offline".into())));
+        }
+        let (mut h, _) = Harness::new(&portal).await;
+        // The keys' listing read elsewhere (the Security page, say)
+        let handle = h.handle();
+        h.dom.in_scope(ScopeId::ROOT, || {
+            consume_context::<DmKeyStore>().read(handle)
+        });
+        let html = compose(&mut h, "hello").await;
+        assert!(html.contains("The inbox couldn't be loaded"), "{html}");
+        assert!(!html.contains(UNLOCK_TO_SEND), "{html}");
+        assert!(html.contains(crate::ui::compose::SEND_NEEDS_LIST), "{html}");
+    }
 }

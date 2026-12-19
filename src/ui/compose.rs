@@ -2692,6 +2692,12 @@ pub const SEND_NO_COPY: &str = "No passkey of yours in effect holds a copy of \
      your private-message key that this page can unlock, so it can't seal \
      messages: see your private-message key on the Security page.";
 
+/// A sealed box locked while the inbox's list isn't shown (loading, or it
+/// couldn't be read): the keys are held only while the list is
+pub const SEND_NEEDS_LIST: &str = "Your private-message keys can be unlocked \
+     here once the inbox's list is shown (they are held only while it is), so \
+     nothing can be sealed yet.";
+
 /// What a sealed message's box says while its tap is asked for
 pub fn sealed_tap_note(to: &AgentName, sealed: &PortalSealedMessage) -> String {
     format!(
@@ -3304,7 +3310,13 @@ impl MessageControls {
             {
                 futures::future::Either::Left((Ok(signature), _)) => signature,
                 futures::future::Either::Left((Err(why), _)) => {
-                    return fail(why);
+                    return fail(match why.as_str() {
+                        super::dm_read::SEND_KEYS_GONE => why,
+                        _ => format!(
+                            "This browser couldn't sign the message ({why}), \
+                             so nothing was sent."
+                        ),
+                    });
                 }
                 futures::future::Either::Right(_) => {
                     return fail(SIGN_TIMED_OUT.to_owned());
@@ -3852,6 +3864,10 @@ pub fn MessageBox(
     let key = use_signal(|| RecipientKey::NotAsked);
     let dm = super::dm_read::use_dm_read_store();
     let dm_keys = super::dm_key::use_dm_key_store();
+    // Keys are unlocked here only while the inbox's list is shown: its key
+    // panel is what drops them (the list gone, another account, a lapsed
+    // check)
+    let inbox_store = try_use_context::<super::inbox::InboxStore>();
     let mut slot = use_hook(|| CopyValue::new(None::<MessageControls>));
     // A sealed draft's recipient's key is read when the box shows it, and
     // again whenever the draft's text changes (another recipient chosen)
@@ -3982,7 +3998,13 @@ pub fn MessageBox(
         let key_now = key.read().clone();
         // Locked with no passkey copy this page can unlock with: said, as
         // "unlock first" would be false
+        let listed = inbox_store.is_some_and(|i| {
+            matches!(i.inbox(), super::inbox::Load::Loaded(_))
+        });
         let can_seal = match can_seal {
+            super::dm_read::CanSeal::Locked if !listed => {
+                super::dm_read::CanSeal::Cannot(SEND_NEEDS_LIST.to_owned())
+            }
             super::dm_read::CanSeal::Locked if !unlockable => {
                 super::dm_read::CanSeal::Cannot(SEND_NO_COPY.to_owned())
             }

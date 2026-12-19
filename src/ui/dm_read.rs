@@ -282,7 +282,8 @@ pub const SEND_NO_ED25519: &str = "This browser can't sign with your \
      Chrome, Edge, Firefox or Safari can.";
 /// The live generation is marked for rotation: no sealed send with it
 pub const SEND_KEY_DUE: &str = "Your private-message key is due to be \
-     replaced (a passkey that held a copy of it was removed), so this page \
+     replaced (a passkey that held a copy of it was removed, suspended or \
+     revoked), so this page \
      won't send end-to-end encrypted messages with it. Replace it on the \
      Security page, then unlock again.";
 /// The tapped copy has no wrap of the live generation
@@ -294,6 +295,15 @@ pub const SEND_COPY_LACKS_LIVE: &str = "The passkey you unlocked with holds no \
 pub const SEND_NO_LIVE: &str = "You have no current private-message key, so \
      this page can't send end-to-end encrypted messages. Set one up on the \
      Security page.";
+/// How long the unlock waits for the browser to take the signing key,
+/// short of [`OPEN_LIMIT`] so reading never waits on it
+pub const SIGNER_LIMIT: Duration = Duration::from_secs(20);
+/// The browser didn't take the signing key in time: reading goes on
+pub const SEND_SIGNER_TIMED_OUT: &str = "This browser didn't take your \
+     private-message signing key in time, so this page can't send end-to-end \
+     encrypted messages; it can still open them. Lock and unlock again to \
+     try.";
+
 /// The signing key went between the press and the signature
 pub const SEND_KEYS_GONE: &str = "Your private-message keys were dropped from \
      this page before it could seal the message, so nothing was sent. Unlock \
@@ -1189,8 +1199,22 @@ impl DmReadStore {
                 Ok((id, x25519_public, ed25519_public, pkcs8)) => {
                     let held = portal.hold_ed25519(pkcs8.as_slice());
                     drop(pkcs8);
+                    // Its own, shorter wait: a slow signing key never fails
+                    // the reading unlock (OPEN_LIMIT's)
+                    let limit = portal.after(SIGNER_LIMIT);
                     Box::pin(async move {
-                        match held.await {
+                        let held = match futures::future::select(held, limit)
+                            .await
+                        {
+                            futures::future::Either::Left((held, _)) => held,
+                            futures::future::Either::Right(_) => {
+                                tracing::warn!(
+                                    "the browser didn't take the signing key in time"
+                                );
+                                return Err(SEND_SIGNER_TIMED_OUT.to_owned());
+                            }
+                        };
+                        match held {
                             Ok(key) => Ok(HeldSigner {
                                 id,
                                 x25519_public,
