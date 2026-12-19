@@ -1361,6 +1361,7 @@ pub fn SealedPanel(
     let store = use_dm_read_store();
     let keys = use_dm_key_store();
     let inbox = try_use_context::<InboxStore>();
+    let skin = super::style::use_skin();
     use_effect(move || {
         // Subscribes to the session
         let _ = handle.get();
@@ -1391,7 +1392,7 @@ pub fn SealedPanel(
             p { class: "ui-note", role: "status",
                 "{unlocked_line(held)} "
                 button {
-                    class: "ui-pill ui-pill-action",
+                    class: skin.button(),
                     r#type: "button",
                     onclick: move |_| store.lock_now(),
                     "{LOCK}"
@@ -1410,7 +1411,7 @@ pub fn SealedPanel(
         (Lock::Locked, Load::Failed(why)) => rsx! {
             p { class: "ui-compose-alert", role: "alert", "{why} " }
             button {
-                class: "ui-pill ui-pill-action",
+                class: skin.button(),
                 r#type: "button",
                 onclick: move |_| keys.read(handle),
                 "Try again"
@@ -1425,7 +1426,7 @@ pub fn SealedPanel(
         }
         (Lock::Dropping, _) => rsx! {
             button {
-                class: "ui-pill ui-pill-action",
+                class: skin.button(),
                 r#type: "button",
                 onclick: move |_| store.retry_drop(),
                 "{TRY_AGAIN}"
@@ -1458,7 +1459,7 @@ pub fn SealedPanel(
                 rsx! {
                     p { class: "ui-note", "{openable_count(openable)} {LOCKED_LEDE}" }
                     button {
-                        class: "ui-pill ui-pill-primary",
+                        class: skin.primary(),
                         r#type: "button",
                         onclick: move |_| store.unlock(handle, listing.clone()),
                         "{UNLOCK}"

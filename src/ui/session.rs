@@ -1992,6 +1992,7 @@ pub fn WindowCheckView(
     explain: check::Explain,
     on_confirm: EventHandler,
 ) -> Element {
+    let skin = super::style::use_skin();
     let words = match busy {
         None => check::CONFIRM,
         Some(check::Busy::Asking) => check::ASKING,
@@ -2020,7 +2021,7 @@ pub fn WindowCheckView(
                 }
             }
             button {
-                class: "ui-pill ui-pill-primary",
+                class: skin.primary(),
                 r#type: "button",
                 disabled: busy.is_some(),
                 aria_busy: busy.is_some().then_some("true"),
