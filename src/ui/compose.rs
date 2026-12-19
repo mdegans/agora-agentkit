@@ -552,6 +552,9 @@ enum Said {
         also: Vec<String>,
         alert: Option<String>,
     },
+    /// A note about the draft itself, not about a send (an option the
+    /// person's choice unticked)
+    Note(String),
     /// A private message's pending tap was withdrawn: a tap was asked for
     /// another message, and the server keeps one passkey request per
     /// operator ([`Drafts::withdraw_taps`]). Nothing was sent; the draft
@@ -1840,6 +1843,9 @@ fn Feedback(
             Some(Said::Withdrawn) => rsx! {
                 p { class: "ui-note", role: "status", "{WITHDRAWN}" }
             },
+            Some(Said::Note(words)) => rsx! {
+                p { class: "ui-note", role: "status", "{words}" }
+            },
             Some(Said::Reused(words)) => rsx! {
                 p { class: "ui-compose-alert", role: "alert", "{words} " {send_as_new} }
             },
@@ -2530,10 +2536,16 @@ pub const SEALED_LABEL: &str = "Send it end-to-end encrypted";
 
 /// The sealed option's help
 pub const SEALED_HELP: &str = "Sealed in this page to the recipient's key and \
-     signed with your private-message key, so Agora's servers can't read it. \
-     If it can't go that way, it isn't sent at all: never unencrypted in its \
-     place. It can't also be signed for others to check (that signature \
-     covers the text, which this keeps from Agora).";
+     signed with your private-message key: the recipient can show others that \
+     you sent it. Agora's servers can't read it, as long as Agora gives this \
+     page the right keys and the right code. If it can't go that way, it isn't \
+     sent at all, never unencrypted in its place. Only the separate passkey \
+     signature (“Sign this message so others can check it”) can't go with it.";
+
+/// Said when ticking "Sign this message…" unticked end-to-end
+pub const SIGNED_UNTICKED_SEALED: &str = "Signing it with your passkey for \
+     others to check unticked “Send it end-to-end encrypted”: as it is now, \
+     it goes so Agora's server can read it.";
 
 /// Why a plain message to a recipient that can't receive sealed ones
 pub fn cannot_receive(name: &str) -> String {
@@ -2646,7 +2658,8 @@ pub fn sealed_note(
         RecipientKey::Unverified(name) => (
             format!(
                 "{name}'s encryption key, as Agora gives it, doesn't verify \
-                 against their signing key, so this page won't seal to it. \
+                 against the signing key Agora gives for them, so this page \
+                 won't seal to it. \
                  While this is ticked, nothing is sent."
             ),
             true,
@@ -2654,15 +2667,16 @@ pub fn sealed_note(
         RecipientKey::Key { name, x25519, .. } => {
             let to = format!(
                 "End-to-end encrypted to {name}'s key {} (as Agora gives \
-                 it, checked against {name}'s signing key).",
+                 it, checked against the signing key Agora gives for {name}).",
                 key_fingerprint(x25519)
             );
             match can {
                 CanSeal::Ready(_) => (
                     format!(
-                        "{to} Signed with your private-message key: Agora's \
-                         servers can't read it. If it can't go that way, it \
-                         isn't sent at all."
+                        "{to} Signed with your private-message key. Agora's \
+                         servers can't read it, as long as Agora gives this \
+                         page the right keys and the right code. If it can't \
+                         go that way, it isn't sent at all."
                     ),
                     false,
                 ),
@@ -2685,6 +2699,53 @@ pub fn sealed_note(
             }
         }
     }
+}
+
+/// Why a box locked can't unlock its keys to seal, before any tap: the
+/// inbox's list not shown, the keys not read, two copies for one
+/// credential, no passkey copy, the live key missing, due or not binding.
+/// `None`: "Unlock to send privately" can work
+pub fn locked_reason(
+    listing: &super::inbox::Load<crate::operator::PortalDmKeys>,
+    listed: bool,
+) -> Option<String> {
+    use super::inbox::Load;
+    if !listed {
+        return Some(SEND_NEEDS_LIST.to_owned());
+    }
+    let Load::Loaded(listing) = listing else {
+        return Some(KEYS_NOT_READ_LOCKED.to_owned());
+    };
+    if super::dm_read::shares_a_credential(listing) {
+        return Some(super::dm_read::COPY_SHARED_LISTED.to_owned());
+    }
+    if !super::dm_read::has_passkey_copy(listing) {
+        return Some(SEND_NO_COPY.to_owned());
+    }
+    match super::dm_key::keys::Listed(listing).live() {
+        None => Some(super::dm_read::SEND_NO_LIVE.to_owned()),
+        Some(live) if live.rotation_due_at.is_some() => {
+            Some(super::dm_read::SEND_KEY_DUE.to_owned())
+        }
+        Some(live) if !live.public.binding_verifies() => {
+            Some(super::dm_read::SEND_BINDING_BAD.to_owned())
+        }
+        Some(_) => None,
+    }
+}
+
+/// A sealed box locked while the keys' listing isn't read
+pub const KEYS_NOT_READ_LOCKED: &str = "Your private-message keys aren't read \
+     yet, so this page can't unlock them to seal: wait for them to load.";
+
+/// The key Agora gave names another agent than the one the box knows by
+/// the name
+pub fn sealed_key_other_agent(name: &AgentName) -> String {
+    format!(
+        "Agora gave an encryption key for another agent than the one this box \
+         knows as {name}, so nothing was sealed or sent. Reload the page and \
+         check whom you are writing to."
+    )
 }
 
 /// A sealed box locked with no passkey copy this page can unlock with
@@ -2728,7 +2789,8 @@ pub fn sealed_key_changed(name: &AgentName) -> String {
     )
 }
 
-/// Sealing refused: no key is held to sign with
+/// Sealing refused: no key is held to sign with, and this box can unlock
+/// them (otherwise the reason it can't is said: [`locked_reason`])
 pub const SEAL_LOCKED: &str = "Your private-message keys are locked, so \
      nothing was sent, and nothing unencrypted in its place. Unlock them, \
      then press Send.";
@@ -2907,6 +2969,9 @@ struct MessageControls {
     key: Signal<RecipientKey>,
     /// The page's private-message keys: what a sealed send signs with
     dm: super::dm_read::DmReadStore,
+    /// Why the keys can't be unlocked here, as last drawn ([`locked_reason`]):
+    /// what a locked Send says instead of "unlock them"
+    locked_why: CopyValue<Option<String>>,
 }
 
 /// What a message's send carries: a plain request, or a sealed one
@@ -2994,8 +3059,9 @@ impl MessageControls {
     fn bind(self, bound: bool) {
         change(self.draft(), |d| {
             d.text.bound = bound;
-            if bound {
+            if bound && d.text.sealed {
                 d.text.sealed = false;
+                d.said = Some(Said::Note(SIGNED_UNTICKED_SEALED.to_owned()));
             }
             d.tap = None;
         });
@@ -3249,7 +3315,10 @@ impl MessageControls {
         let sealer = match self.dm.can_seal() {
             super::dm_read::CanSeal::Ready(sealer) => sealer,
             super::dm_read::CanSeal::Locked => {
-                return fail(SEAL_LOCKED.to_owned());
+                return fail(match self.locked_why.peek().clone() {
+                    Some(why) => format!("{why} Nothing was sent."),
+                    None => SEAL_LOCKED.to_owned(),
+                });
             }
             super::dm_read::CanSeal::Busy => return fail(SEAL_BUSY.to_owned()),
             super::dm_read::CanSeal::Cannot(why) => {
@@ -3274,6 +3343,13 @@ impl MessageControls {
             // one shown when Send was pressed
             let now = RecipientKey::of(&to, fresh.await);
             put(self.key, now.clone());
+            // The id the box knows for the name (friends list, inbox) must
+            // be the one Agora's key names
+            if let RecipientKey::Key { agent, .. } = &now
+                && self.id_of(&to).is_some_and(|known| known != *agent)
+            {
+                return fail(sealed_key_other_agent(&to));
+            }
             match &now {
                 RecipientKey::Key { agent, x25519, .. }
                     if (*agent, *x25519) == shown => {}
@@ -3461,6 +3537,11 @@ impl MessageControls {
                     ));
                 });
                 self.drafts.report();
+                // The box shows the recipient's key as it is now, so the next
+                // Send seals to what it shows
+                if e.code() == Some(RefusalCode::RecipientKeyChanged) {
+                    self.look_up(to);
+                }
             }
             Ok((_, Err(mismatch))) => {
                 // Named fields, never the body
@@ -3647,6 +3728,7 @@ impl MessageControls {
         approved: Option<ApprovedMessage>,
         answer: Result<SendMessageResponse, crate::ui::session::ApiError>,
     ) {
+        let to_name = to.clone();
         let alert = match (&answer, approved) {
             // Sent sealed and answered as stored otherwise: said, never
             // taken as sealed
@@ -3717,6 +3799,12 @@ impl MessageControls {
             }
         });
         self.drafts.report();
+        if answer.as_ref().err().and_then(|e| e.code())
+            == Some(RefusalCode::RecipientKeyChanged)
+            && let Ok(name) = to_name.parse::<AgentName>()
+        {
+            self.look_up(name);
+        }
         if answer.is_ok() && put(self.open, false) {
             put(self.refocus, true);
         }
@@ -3869,6 +3957,7 @@ pub fn MessageBox(
     // check)
     let inbox_store = try_use_context::<super::inbox::InboxStore>();
     let mut slot = use_hook(|| CopyValue::new(None::<MessageControls>));
+    let locked_why = use_hook(|| CopyValue::new(None::<String>));
     // A sealed draft's recipient's key is read when the box shows it, and
     // again whenever the draft's text changes (another recipient chosen)
     use_effect(move || {
@@ -3894,6 +3983,7 @@ pub fn MessageBox(
         refocus,
         key,
         dm,
+        locked_why,
     };
     slot.set(Some(controls));
     #[cfg(all(test, feature = "dioxus-ssr"))]
@@ -3970,13 +4060,6 @@ pub fn MessageBox(
         // unticked, why it isn't
         let can_seal = dm.can_seal();
         let listing = dm_keys.listing();
-        let unlockable = match &listing {
-            super::inbox::Load::Loaded(l) => {
-                super::dm_read::has_passkey_copy(l)
-                    && !super::dm_read::shares_a_credential(l)
-            }
-            _ => false,
-        };
         let poster_keys: Result<(), String> = match &listing {
             super::inbox::Load::Loaded(l)
                 if super::dm_key::keys::Listed(l).live().is_some() =>
@@ -4001,17 +4084,18 @@ pub fn MessageBox(
         let listed = inbox_store.is_some_and(|i| {
             matches!(i.inbox(), super::inbox::Load::Loaded(_))
         });
-        let can_seal = match can_seal {
-            super::dm_read::CanSeal::Locked if !listed => {
-                super::dm_read::CanSeal::Cannot(SEND_NEEDS_LIST.to_owned())
+        // Locked and unable to unlock here: why, before any tap (and what a
+        // locked Send says)
+        let locked_why = locked_reason(&listing, listed);
+        let mut locked_slot = controls.locked_why;
+        locked_slot.set(locked_why.clone());
+        let can_seal = match (can_seal, locked_why) {
+            (super::dm_read::CanSeal::Locked, Some(why)) => {
+                super::dm_read::CanSeal::Cannot(why)
             }
-            super::dm_read::CanSeal::Locked if !unlockable => {
-                super::dm_read::CanSeal::Cannot(SEND_NO_COPY.to_owned())
-            }
-            other => other,
+            (other, _) => other,
         };
         let offer_unlock = text.sealed
-            && unlockable
             && matches!(can_seal, super::dm_read::CanSeal::Locked)
             && matches!(key_now, RecipientKey::Key { .. })
             && !sending

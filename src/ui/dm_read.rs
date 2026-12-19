@@ -304,6 +304,18 @@ pub const SEND_SIGNER_TIMED_OUT: &str = "This browser didn't take your \
      encrypted messages; it can still open them. Lock and unlock again to \
      try.";
 
+/// The live generation's X25519 copy didn't open in this unlock: a sealed
+/// send's own copy would be wrapped to a key this page never proved it holds
+pub const SEND_OWN_COPY: &str = "Your current key's copy didn't open here, so \
+     this page can't keep your own copy of what you send readable: nothing is \
+     sent end-to-end. Unlock with another passkey, or check your key on the \
+     Security page.";
+/// The live generation's two public halves don't bind
+pub const SEND_BINDING_BAD: &str = "Your current private-message key, as Agora \
+     lists it, doesn't hold together (its two halves don't verify against each \
+     other), so this page won't send end-to-end encrypted messages with it. \
+     Replace it on the Security page.";
+
 /// The signing key went between the press and the signature
 pub const SEND_KEYS_GONE: &str = "Your private-message keys were dropped from \
      this page before it could seal the message, so nothing was sent. Unlock \
@@ -330,12 +342,22 @@ fn signing_key_of(
     listed: &Listed<'_>,
     copy: crate::ids::OperatorDmCopyKeyId,
     secret: &crate::envelope::EncryptionSecretKey,
+    live_opened: bool,
 ) -> Result<Signing, String> {
     let Some(live) = listed.live() else {
         return Err(SEND_NO_LIVE.to_owned());
     };
     if live.rotation_due_at.is_some() {
         return Err(SEND_KEY_DUE.to_owned());
+    }
+    // Sealed sends wrap the sender's own copy to the live X25519 key: only
+    // when this unlock opened it (so it is the key listed) is the copy
+    // readable, and only when the listed halves bind is it this key's
+    if !live_opened {
+        return Err(SEND_OWN_COPY.to_owned());
+    }
+    if !live.public.binding_verifies() {
+        return Err(SEND_BINDING_BAD.to_owned());
     }
     let Some(wrap) = listed.wrap(live.id, copy) else {
         return Err(SEND_COPY_LACKS_LIVE.to_owned());
@@ -551,15 +573,22 @@ pub fn sealed_count(n: usize) -> String {
     }
 }
 
-/// While unlocked
-pub fn unlocked_line(held: usize) -> String {
+/// While unlocked; `signs`: the live generation's signing key is held too
+pub fn unlocked_line(held: usize, signs: bool) -> String {
     let what = match held {
         1 => "your private-message key is".to_owned(),
         n => format!("your {n} private-message keys are"),
     };
+    let signing = match signs {
+        true => {
+            " While unlocked, this page can also sign private messages as \
+                 your poster."
+        }
+        false => "",
+    };
     format!(
         "Unlocked: {what} held in this page until you lock it, leave the \
-         page or your passkey check ends. {SENDER_CAVEAT}"
+         page or your passkey check ends.{signing} {SENDER_CAVEAT}"
     )
 }
 
@@ -829,6 +858,14 @@ impl DmReadStore {
         match held.as_ref().map(|h| &h.signer) {
             None => CanSeal::Locked,
             Some(Err(why)) => CanSeal::Cannot(why.clone()),
+            // Belt and braces: the signer's generation is one held here
+            Some(Ok(signer))
+                if !held.as_ref().is_some_and(|h| {
+                    h.generations.iter().any(|g| g.id == signer.id)
+                }) =>
+            {
+                CanSeal::Cannot(SEND_OWN_COPY.to_owned())
+            }
             Some(Ok(signer)) => CanSeal::Ready(Box::new(Sealer {
                 key: signer.id,
                 x25519_public: signer.x25519_public,
@@ -1177,7 +1214,10 @@ impl DmReadStore {
         }
         // The live generation's Ed25519 seed, for a sealed send: only it,
         // only when it can sign (not due), checked against its public key
-        let signing = signing_key_of(&listed, copy.id, &secret);
+        let live_opened = listed
+            .live()
+            .is_some_and(|live| opened.iter().any(|(id, ..)| *id == live.id));
+        let signing = signing_key_of(&listed, copy.id, &secret, live_opened);
         drop(secret);
         put(self.unopened, bad);
         if opened.is_empty() {
@@ -1659,13 +1699,15 @@ pub fn SealedPanel(
         (Lock::Locked, _) if sealed == 0 => rsx! {},
         (Lock::Unlocked { held }, _) => {
             // What this unlock can't do, said here too: send sealed
-            let cannot = match store.can_seal() {
+            let can = store.can_seal();
+            let signs = matches!(can, CanSeal::Ready(_));
+            let cannot = match can {
                 CanSeal::Cannot(why) => Some(why),
                 _ => None,
             };
             rsx! {
                 p { class: "ui-note", role: "status",
-                    "{unlocked_line(held)} "
+                    "{unlocked_line(held, signs)} "
                     button {
                         class: skin.button(),
                         r#type: "button",

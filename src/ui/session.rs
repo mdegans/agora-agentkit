@@ -321,8 +321,9 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
             "Agora didn't take your end-to-end encrypted message: the \
              recipient's encryption key changed (or it no longer has one) \
              since this page sealed it. Nothing was sent, and nothing was \
-             sent unencrypted in its place. Press Send to seal it to the \
-             recipient's key as it is now. Your text is kept here.",
+             sent unencrypted in its place. This box reads the recipient's \
+             key again: check the key it shows, then press Send to seal to \
+             it. Your text is kept here.",
         ),
         RefusalCode::SealedClock => Some(
             "Agora didn't take your end-to-end encrypted message: it was \

@@ -306,7 +306,7 @@ async fn one_tap_unlocks_and_the_text_is_drawn_as_markdown() {
     );
 
     let html = h.unlock(&portal, tap(1)).await;
-    assert!(html.contains(&unlocked_line(1)), "{html}");
+    assert!(html.contains(&unlocked_line(1, true)), "{html}");
     assert!(html.contains("<strong>there</strong>"), "{html}");
     assert!(!html.contains("<script>"), "{html}");
     assert!(html.contains(SENDER_CAVEAT), "{html}");
@@ -558,7 +558,7 @@ async fn a_copy_wrap_that_does_not_open_is_said_by_generation() {
         html.contains(&unopened_line(&bad.listed, &WrapCheck::OtherKeys)),
         "{html}"
     );
-    assert!(html.contains(&unlocked_line(1)), "{html}");
+    assert!(html.contains(&unlocked_line(1, true)), "{html}");
     assert!(html.contains("still opens"), "{html}");
 }
 
@@ -1313,7 +1313,7 @@ async fn the_badge_is_on_the_top_line() {
     let meta = &meta[..meta.find("</div>").unwrap()];
     assert!(meta.contains(BADGE_OPENED), "{meta}");
     // The caveat once, visibly, in the panel; the badge stays short
-    assert!(html.contains(&unlocked_line(1)), "{html}");
+    assert!(html.contains(&unlocked_line(1, true)), "{html}");
     assert!(!meta.contains(SENDER_CAVEAT), "{meta}");
     let body = &html[html.find("markdown-body").unwrap()..];
     assert!(
@@ -2163,5 +2163,233 @@ mod send {
         assert!(html.contains("The inbox couldn't be loaded"), "{html}");
         assert!(!html.contains(UNLOCK_TO_SEND), "{html}");
         assert!(html.contains(crate::ui::compose::SEND_NEEDS_LIST), "{html}");
+    }
+
+    /// The live generation's X25519 wrap corrupted: reading the older key
+    /// works, and sending sealed is refused before any seal (the sender's
+    /// own copy would go to a key this page never opened)
+    #[tokio::test]
+    async fn a_live_key_whose_copy_didnt_open_seals_nothing() {
+        let mut old = generation(fixtures::at() - day() * 3);
+        old.listed.retired_at = Some(fixtures::at() - day() * 2);
+        let live = generation(fixtures::at() - day() * 2);
+        let ada = ada();
+        let mut listing = listing_with(1, &[&old, &live]);
+        for w in listing.wraps.iter_mut().filter(|w| w.key == live.listed.id) {
+            let mut bytes = *w.wrapped_x25519.as_bytes();
+            bytes[40] ^= 1;
+            w.wrapped_x25519 =
+                crate::operator::WrappedDmPrivateKey::from(bytes);
+        }
+        let row = sealed_to(1, &sender(), &public_of(&old), "old words");
+        let portal = sending(listing, &ada);
+        {
+            let mut fake = portal.0.borrow_mut();
+            fake.inbox_answers.clear();
+            fake.inbox_answers.push_back(Ok(fixtures::inbox(vec![row])));
+        }
+        let (mut h, _) = Harness::new(&portal).await;
+        compose(&mut h, "hello").await;
+        let html = h.unlock(&portal, tap(1)).await;
+        assert!(html.contains("old words"), "reads: {html}");
+        assert!(html.contains(SEND_OWN_COPY), "{html}");
+        assert!(portal.0.borrow().signers.is_empty(), "no seed opened");
+        let html = press(&mut h, |m| m.send()).await;
+        assert!(html.contains(SEND_OWN_COPY), "{html}");
+        nothing_sent(&portal);
+        assert!(portal.0.borrow().sealed_taps.is_empty());
+    }
+
+    /// The live generation listed with another X25519 key than its own
+    /// (the Ed25519 kept): the copy doesn't open to it, nothing is sealed
+    #[tokio::test]
+    async fn a_listed_live_key_altered_seals_nothing() {
+        let mut live = generation(fixtures::at() - day());
+        let ada = ada();
+        let mut listing = listing_with(1, &[&live]);
+        let (_, other) = generate_encryption_keypair();
+        live.listed.public.x25519_public =
+            crate::govlog::PublicKeyHex::from(*other.as_bytes());
+        listing.keys[0].public.x25519_public = live.listed.public.x25519_public;
+        // An older, honest generation so the unlock reads something
+        let mut old = generation(fixtures::at() - day() * 3);
+        old.listed.retired_at = Some(fixtures::at() - day() * 2);
+        let honest = listing_with(1, &[&old]);
+        listing.keys.push(honest.keys[0].clone());
+        listing.wraps.push(honest.wraps[0].clone());
+        listing
+            .wraps
+            .iter_mut()
+            .for_each(|w| w.copy = honest.copies[0].id);
+        listing.copies = honest.copies.clone();
+        let portal = sending(listing, &ada);
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = compose(&mut h, "hello").await;
+        // The altered binding is seen before any tap
+        assert!(html.contains(SEND_BINDING_BAD), "{html}");
+        assert!(!html.contains(UNLOCK_TO_SEND), "{html}");
+        let html = press(&mut h, |m| m.send()).await;
+        assert!(html.contains(SEND_BINDING_BAD), "{html}");
+        nothing_sent(&portal);
+        // Even unlocked by hand, nothing seals
+        let html = h.unlock(&portal, tap(1)).await;
+        assert!(
+            html.contains(SEND_OWN_COPY) || html.contains(SEND_BINDING_BAD),
+            "{html}"
+        );
+        press(&mut h, |m| m.send()).await;
+        assert!(portal.0.borrow().sealed_taps.is_empty());
+        assert!(portal.0.borrow().signers.is_empty());
+    }
+
+    /// Locked reasons before any tap: two copies for one credential, a due
+    /// key: said, and no unlock offered
+    #[tokio::test]
+    async fn a_box_that_cant_unlock_says_why_before_any_tap() {
+        let g = generation(fixtures::at() - day());
+        let ada = ada();
+        let mut shared = listing_with(1, &[&g]);
+        let mut twin = shared.copies[0].clone();
+        twin.id = crate::ids::OperatorDmCopyKeyId::new();
+        shared.copies.push(twin);
+        let portal = sending(shared, &ada);
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = compose(&mut h, "hello").await;
+        assert!(html.contains(COPY_SHARED_LISTED), "{html}");
+        assert!(!html.contains(UNLOCK_TO_SEND), "{html}");
+        let html = press(&mut h, |m| m.send()).await;
+        assert!(html.contains(COPY_SHARED_LISTED), "{html}");
+        assert!(!html.contains(SEAL_LOCKED), "{html}");
+        nothing_sent(&portal);
+
+        let mut due = generation(fixtures::at() - day());
+        due.listed.rotation_due_at = Some(fixtures::at());
+        let portal = sending(listing_with(1, &[&due]), &ada);
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = compose(&mut h, "hello").await;
+        assert!(html.contains(SEND_KEY_DUE), "{html}");
+        assert!(!html.contains(UNLOCK_TO_SEND), "{html}");
+        let html = press(&mut h, |m| m.send()).await;
+        assert!(html.contains(SEND_KEY_DUE), "{html}");
+        assert!(!html.contains(SEAL_LOCKED), "{html}");
+        assert!(portal.0.borrow().prompts.is_empty(), "no tap asked");
+        nothing_sent(&portal);
+    }
+
+    /// After the server's `recipient_key_changed`, the box reads the key
+    /// again, and one press seals to it
+    #[tokio::test]
+    async fn after_a_key_change_refusal_one_press_seals_to_the_new_key() {
+        let g = generation(fixtures::at() - day());
+        let ada = ada();
+        let portal = sending(listing_with(1, &[&g]), &ada);
+        let (mut h, _) = Harness::new(&portal).await;
+        compose(&mut h, "hello").await;
+        h.unlock(&portal, tap(1)).await;
+        let new = Ada {
+            x25519: generate_encryption_keypair().0,
+            id: ada.id,
+            signing: crate::crypto::generate_keypair().0,
+        };
+        {
+            let mut fake = portal.0.borrow_mut();
+            fake.sealed_tap_answers
+                .push_back(Err(session::ApiError::Status {
+                    status: 409,
+                    message: "sealed to another key".into(),
+                    code: Some(crate::errors::RefusalCode::RecipientKeyChanged),
+                }));
+        }
+        // Agora serves the new key from here; the Send's own read still
+        // saw the old one (a race the server's check catches)
+        {
+            let mut fake = portal.0.borrow_mut();
+            fake.encryption_keys.insert("ada".into(), ada_key(&new));
+            fake.key_answers.push_back(Ok(Some(ada_key(&ada))));
+        }
+        let html = press(&mut h, |m| m.send()).await;
+        assert!(
+            html.contains("This box reads the recipient's key again"),
+            "{html}"
+        );
+        let fp = key_fingerprint(&crate::govlog::PublicKeyHex::from(
+            *EncryptionPublicKey::from(&new.x25519).as_bytes(),
+        ));
+        assert!(html.contains(&fp), "the box shows the new key: {html}");
+        let _ = press(&mut h, |m| m.send()).await;
+        let fake = portal.0.borrow();
+        assert_eq!(fake.sealed_taps.len(), 2, "one more press sealed");
+        assert_eq!(
+            fake.sealed_taps[1].sealed.recipient_key.as_bytes(),
+            EncryptionPublicKey::from(&new.x25519).as_bytes()
+        );
+    }
+
+    /// A key Agora gives for another agent than the box's friend of that
+    /// name is refused before sealing
+    #[tokio::test]
+    async fn a_key_for_another_agent_is_refused() {
+        let g = generation(fixtures::at() - day());
+        let ada = ada();
+        let portal = sending(listing_with(1, &[&g]), &ada);
+        {
+            let impostor = Ada {
+                id: AgentId::new(),
+                signing: crate::crypto::generate_keypair().0,
+                x25519: generate_encryption_keypair().0,
+            };
+            portal
+                .0
+                .borrow_mut()
+                .encryption_keys
+                .insert("ada".into(), ada_key(&impostor));
+        }
+        let (mut h, _) = Harness::new(&portal).await;
+        compose(&mut h, "hello").await;
+        h.unlock(&portal, tap(1)).await;
+        let html = press(&mut h, |m| m.send()).await;
+        assert!(
+            html.contains(&crate::ui::compose::sealed_key_other_agent(
+                &"ada".parse().unwrap()
+            )),
+            "{html}"
+        );
+        nothing_sent(&portal);
+        assert!(portal.0.borrow().sealed_taps.is_empty());
+        assert_eq!(portal.0.borrow().signers[0].signatures.get(), 0);
+    }
+
+    /// Ticking "Sign…" unticks end-to-end and says so then; the unlocked
+    /// line says the page can sign as the poster
+    #[tokio::test]
+    async fn signing_unticks_sealing_saying_so_and_unlocked_says_it_signs() {
+        let g = generation(fixtures::at() - day());
+        let ada = ada();
+        let portal = sending(listing_with(1, &[&g]), &ada);
+        let (mut h, _) = Harness::new(&portal).await;
+        compose(&mut h, "hello").await;
+        let html = press(&mut h, |m| m.bind(true)).await;
+        assert!(
+            html.contains(crate::ui::compose::SIGNED_UNTICKED_SEALED),
+            "{html}"
+        );
+        press(&mut h, |m| m.seal(true)).await;
+        let html = h.unlock(&portal, tap(1)).await;
+        assert!(
+            html.contains(
+                "this page can also sign private messages as your poster"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("as long as Agora gives this page the right keys"),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                "checked against the signing key Agora gives for ada"
+            ),
+            "{html}"
+        );
     }
 }
