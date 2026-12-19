@@ -55,6 +55,12 @@ fn in_effect(n: u8) -> PortalPasskey {
     passkey(n, PasskeyStanding::InEffect, false)
 }
 
+/// The fixture session's operator and poster
+fn owner() -> (OperatorId, AgentId) {
+    let session = crate::fixtures::portal_session(true);
+    (session.operator.id, session.poster.unwrap().id)
+}
+
 /// Passkey `n`'s answer to a prompt, verified, with its PRF output
 fn tap(n: u8) -> serde_json::Value {
     ceremony::answer(&credential(n), Some(prf(n)), true)
@@ -1221,6 +1227,7 @@ async fn the_rows_pre_render_the_servers_reading() {
     set_up(&mut h, &portal).await;
     let listing = the_keys(&portal);
     let page = DmKeysPage::new(
+        owner(),
         vec![
             in_effect(1),
             in_effect(2),
@@ -1264,7 +1271,8 @@ async fn the_rows_pre_render_the_servers_reading() {
     let block = render(page).unwrap().html.replace("&#39;", "'");
     assert!(block.contains(PENDING), "{block}");
     // No key: rows say nothing of copies
-    let page = DmKeysPage::new(vec![in_effect(1)], None, &no_dm_keys());
+    let page =
+        DmKeysPage::new(owner(), vec![in_effect(1)], None, &no_dm_keys());
     let rows = render_rows(&page);
     assert_eq!(
         rows[&passkey_id(1)],
@@ -1330,6 +1338,88 @@ async fn rows_offer_nothing_while_the_session_cannot_show_the_keys() {
         Harness::new(&out, page(vec![in_effect(1), in_effect(2)])).await;
     assert!(html.contains(SIGNED_OUT), "{html}");
     assert!(!h.row(0).contains("button"), "{}", h.row(0));
+}
+
+/// A re-read that fails after a change keeps the rows at what was last
+/// read (never the page-load reading), and the change's outcome stays
+/// said under the error
+#[tokio::test]
+async fn a_failed_reread_keeps_the_rows_and_the_outcome() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    give(&mut h, &portal, 2, 1).await;
+    portal
+        .0
+        .borrow_mut()
+        .dm_read_answers
+        .push_back(Err(ApiError::Network("offline".into())));
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    let html = h.settle().await;
+    assert!(html.contains("couldn't be read"), "{html}");
+    assert!(html.contains("iphone was given a copy of 1 key."), "{html}");
+    assert!(
+        h.row(1)
+            .contains("Was given a copy of the private-message key."),
+        "{}",
+        h.row(1)
+    );
+}
+
+/// A page drawn for another account than the session's draws none of the
+/// session's keys on its rows, and the key block says to reload
+#[tokio::test]
+async fn a_page_of_another_account_shows_no_keys() {
+    let portal = portal_with(no_dm_keys());
+    let mut page = page(vec![in_effect(1)]);
+    page.operator = Some(OperatorId::from(uuid::Uuid::from_u128(0x99)));
+    page.poster = Some(AgentId::from(uuid::Uuid::from_u128(0x98)));
+    let (h, html) = Harness::new(&portal, page).await;
+    assert!(html.contains(OTHER_ACCOUNT), "{html}");
+    assert!(!html.contains(SET_UP), "{html}");
+    assert!(!h.row(0).contains("button"), "{}", h.row(0));
+    // The page's own account draws as usual
+    let session = crate::fixtures::portal_session(true);
+    let mut page = self::page(vec![in_effect(1)]);
+    page.operator = Some(session.operator.id);
+    page.poster = session.poster.as_ref().map(|p| p.id);
+    let (_h, html) = Harness::new(&portal, page).await;
+    assert!(html.contains(SET_UP), "{html}");
+}
+
+/// Rows whose buttons wait say why, linked to the key block: another
+/// row's change, or an account that can't change the key
+#[tokio::test]
+async fn waiting_rows_say_why() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) = Harness::new(
+        &portal,
+        page(vec![in_effect(1), in_effect(2), in_effect(3)]),
+    )
+    .await;
+    set_up(&mut h, &portal).await;
+    h.begin(DmKeyAction::Give(passkey_id(2))).await;
+    assert!(h.row(1).contains(CONTINUES_BELOW), "{}", h.row(1));
+    assert!(h.row(2).contains(OTHER_CHANGE), "{}", h.row(2));
+    assert!(
+        h.row(2).contains(&format!("href=\"#{ROOT_ID}\"")),
+        "{}",
+        h.row(2)
+    );
+    let suspended = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&suspended, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &suspended).await;
+    {
+        let mut session = crate::fixtures::portal_session(true);
+        session.suspension = Some(Box::new(crate::fixtures::suspension()));
+        suspended.0.borrow_mut().session = Some(Ok(session));
+    }
+    let handle = h.handle();
+    h.dom.in_scope(ScopeId::ROOT, || handle.refresh());
+    h.settle().await;
+    assert!(h.row(1).contains(ROW_BLOCKED), "{}", h.row(1));
 }
 
 /// The panel says something true in every state of the session: the site's

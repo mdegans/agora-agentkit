@@ -45,6 +45,17 @@ agent reads):
   (`ui-dm-key-last-copy-<passkey>`). While a change started from a row is
   in progress, that row says `CONTINUES_BELOW`; the change, its tap and its
   outcome stay in the key block.
+- **Review fixes.** A row whose buttons wait says why, linked to the key
+  block (`#agora-dm-keys`): `CONTINUES_BELOW` on the row the change started
+  from, `OTHER_CHANGE` on the others, `ROW_BLOCKED` when the account can't
+  change the key. Rows draw the last listing read (kept through a failed
+  re-read), never falling back to the page-load reading after a change. A
+  failed read keeps the change's outcome line (`ChangeArea` under the
+  error; before, an unknown outcome disappeared with the read). `DmKeysPage`
+  gains `operator` and `poster` (`new` takes them first): a session of
+  another account draws no keys on the rows, and the key block says
+  `OTHER_ACCOUNT`. The key block's and rows' disabled states follow the
+  session's standing as it changes (read tracked).
 
 The DM-key panel on the Security page (`ui::dm_key`), drawn in that page's
 style, from the owner's first use of it. **Markup only, and breaking for

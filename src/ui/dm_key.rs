@@ -233,12 +233,17 @@ pub struct DmKeysPage {
     /// Each passkey's [`CopyState`] in the listing the server read
     /// ([`DmKeysPage::new`])
     pub served: BTreeMap<OperatorPasskeyId, CopyState>,
+    /// The operator and poster the server drew the page for: a session
+    /// that is another's never draws its keys on this page's rows
+    pub operator: Option<OperatorId>,
+    pub poster: Option<AgentId>,
 }
 
 impl DmKeysPage {
     /// The page for `passkeys`, each one's state read from `listing` (the
     /// poster's keys as `GET …/dm-key` serves them)
     pub fn new(
+        (operator, poster): (OperatorId, AgentId),
         passkeys: Vec<PortalPasskey>,
         just_added: Option<OperatorPasskeyId>,
         listing: &PortalDmKeys,
@@ -251,6 +256,8 @@ impl DmKeysPage {
             passkeys,
             just_added,
             served,
+            operator: Some(operator),
+            poster: Some(poster),
         }
     }
 
@@ -272,6 +279,13 @@ impl DmKeysPage {
                     .unwrap_or(CopyState::NoKey),
             })
             .collect()
+    }
+}
+
+impl DmKeysPage {
+    /// Whose page it is, when the server said
+    fn owner(&self) -> Option<Owner> {
+        self.operator.zip(self.poster)
     }
 }
 
@@ -391,8 +405,14 @@ type Owner = (OperatorId, AgentId);
 #[derive(Clone, Copy, PartialEq)]
 pub struct DmKeyStore {
     listing: Signal<Load<PortalDmKeys>>,
+    /// The last listing read for the page's owner, kept through a failed
+    /// re-read: what the rows draw, so a row never falls back to the
+    /// page-load reading after a change was seen here
+    kept: Signal<Option<Rc<PortalDmKeys>>>,
     passkeys: Signal<Vec<PortalPasskey>>,
     just_added: Signal<Option<OperatorPasskeyId>>,
+    /// Whose page it is ([`DmKeysPage::operator`])
+    page_owner: Signal<Option<Owner>>,
     /// The add offered after a registration was skipped
     skipped: Signal<bool>,
     step: Signal<Step>,
@@ -435,8 +455,10 @@ impl DmKeyStore {
     fn new_root() -> Self {
         Self {
             listing: Signal::new_in_scope(Load::NotAsked, ScopeId::ROOT),
+            kept: Signal::new_in_scope(None, ScopeId::ROOT),
             passkeys: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
             just_added: Signal::new_in_scope(None, ScopeId::ROOT),
+            page_owner: Signal::new_in_scope(None, ScopeId::ROOT),
             skipped: Signal::new_in_scope(false, ScopeId::ROOT),
             step: Signal::new_in_scope(Step::Idle, ScopeId::ROOT),
             said: Signal::new_in_scope(None, ScopeId::ROOT),
@@ -470,6 +492,16 @@ pub const EXTENSIONS: &str = "Browser extensions can read what this page \
 /// On the row a change was started from, while it goes on in the key block
 pub const CONTINUES_BELOW: &str = "In progress: continue under \
      “Private-message key” below.";
+/// On a row whose buttons wait for a change started elsewhere
+pub const OTHER_CHANGE: &str = "Waiting: a change is in progress under \
+     “Private-message key” below.";
+/// On a row whose buttons the account can't use now
+pub const ROW_BLOCKED: &str = "Can't be changed now: see \
+     “Private-message key” below.";
+/// The key block, when the session is another account than the page's
+pub const OTHER_ACCOUNT: &str = "This page was drawn for another account \
+     than the one signed in now, so it shows no private-message key \
+     actions. Reload the page.";
 pub const SET_UP_LEDE: &str = "Private messages aren't set up. Setting them up \
      makes a key in this browser and gives a copy to the passkey you tap.";
 pub const SET_UP: &str = "Set up private messages";
@@ -724,6 +756,23 @@ impl DmKeyStore {
         self.unopened.read().clone()
     }
 
+    /// The keys the rows draw: the last listing read, when it is the
+    /// page's owner's (a page drawn for another account draws none).
+    /// Subscribes
+    fn kept_for_page(&self) -> Option<Rc<PortalDmKeys>> {
+        let kept = self.kept.read().clone()?;
+        match *self.page_owner.read() {
+            Some(page) if *self.owner.peek() != Some(page) => None,
+            _ => Some(kept),
+        }
+    }
+
+    /// The session is another account than the page was drawn for
+    fn other_account(&self, signed_in: &SignedIn) -> bool {
+        let now = signed_in.poster().map(|p| (signed_in.operator().id, p.id));
+        matches!(*self.page_owner.read(), Some(page) if now != Some(page))
+    }
+
     /// Whether a change holds key material now
     pub fn holds_keys(&self) -> bool {
         self.held.peek().is_some()
@@ -737,6 +786,10 @@ impl DmKeyStore {
         }
         if *added.peek() != page.just_added {
             added.set(page.just_added);
+        }
+        let mut page_owner = self.page_owner;
+        if *page_owner.peek() != page.owner() {
+            page_owner.set(page.owner());
         }
     }
 
@@ -778,6 +831,8 @@ impl DmKeyStore {
             let (mut listing, mut unopened, mut no_prf, mut skipped) =
                 (self.listing, self.unopened, self.no_prf, self.skipped);
             listing.set(Load::NotAsked);
+            let mut kept = self.kept;
+            kept.set(None);
             unopened.set(Vec::new());
             no_prf.set(None);
             skipped.set(false);
@@ -809,7 +864,12 @@ impl DmKeyStore {
             }
             let mut listing = self.listing;
             match answer {
-                Ok(keys) => listing.set(Load::Loaded(Rc::new(keys))),
+                Ok(keys) => {
+                    let keys = Rc::new(keys);
+                    let mut kept = self.kept;
+                    kept.set(Some(keys.clone()));
+                    listing.set(Load::Loaded(keys));
+                }
                 Err(e) => listing.set(Load::Failed(format!(
                     "Your private-message keys couldn't be read: {e}."
                 ))),
@@ -822,7 +882,10 @@ impl DmKeyStore {
         let mut asked = self.asked;
         *asked.write() += 1;
         let mut listing = self.listing;
-        listing.set(Load::Loaded(Rc::new(keys)));
+        let keys = Rc::new(keys);
+        let mut kept = self.kept;
+        kept.set(Some(keys.clone()));
+        listing.set(Load::Loaded(keys));
     }
 
     fn nickname(&self, passkey: OperatorPasskeyId) -> String {
@@ -2014,8 +2077,8 @@ pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
     // this passkey: the server's reading until then
     let live = if mounted() {
         let shown = store.passkeys.read().iter().find(|p| p.id == id).cloned();
-        match (store.listing(), shown) {
-            (Load::Loaded(listing), Some(passkey)) => Some((listing, passkey)),
+        match (store.kept_for_page(), shown) {
+            (Some(listing), Some(passkey)) => Some((listing, passkey)),
             _ => None,
         }
     } else {
@@ -2032,7 +2095,8 @@ pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
         (Some((listing, _)), Some(handle))
             if matches!(
                 handle.get(),
-                Session::SignedIn(ref s) if s.poster().is_some()
+                Session::SignedIn(ref s)
+                    if s.poster().is_some() && !store.other_account(s)
             ) =>
         {
             Some((listing.clone(), handle))
@@ -2060,6 +2124,9 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
     match handle.get() {
         Session::SignedIn(s) if s.poster().is_none() => rsx! {
             p { class: skin.quiet(), "{NO_POSTER}" }
+        },
+        Session::SignedIn(s) if store.other_account(&s) => rsx! {
+            p { class: skin.warning(), role: "status", "{OTHER_ACCOUNT}" }
         },
         Session::SignedIn(s) => {
             let blocked = (!s.can_write()).then(|| match s.suspension() {
@@ -2151,6 +2218,8 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
                 ChangeArea { store, handle }
             };
         }
+        // The last change's outcome stays: a re-read that fails after a
+        // write whose outcome is unknown must not hide what was said of it
         Load::Failed(why) => {
             return rsx! {
                 p { class: skin.error(), "{why}" }
@@ -2160,13 +2229,18 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
                     onclick: move |_| store.read(handle),
                     "Try again"
                 }
+                ChangeArea { store, handle }
             };
         }
         Load::Loaded(listing) => listing,
     };
     let passkeys = store.passkeys.read().clone();
     let busy = store.step() != Step::Idle;
-    let can_write = writer(&handle).is_some();
+    // Read tracked: the props don't change when the account's standing does
+    let can_write = matches!(
+        handle.get(),
+        Session::SignedIn(s) if s.can_write() && s.poster().is_some()
+    );
     let live = Listed(&listing).live().cloned();
     let holders = store.holder_names(&listing);
     let words: Vec<String> = listing
@@ -2268,7 +2342,11 @@ fn RowActions(
     let passkeys = store.passkeys.read().clone();
     let no_prf = *store.no_prf.read();
     let busy = store.step() != Step::Idle;
-    let can_write = writer(&handle).is_some();
+    // Read tracked: the props don't change when the account's standing does
+    let can_write = matches!(
+        handle.get(),
+        Session::SignedIn(s) if s.can_write() && s.poster().is_some()
+    );
     let holders = store.holder_names(&listing);
     let may_give = Listed(&listing).live().is_some() && !holders.is_empty();
     let just_added = *store.just_added.read();
@@ -2303,6 +2381,15 @@ fn RowActions(
         _ => None,
     };
     let disabled = busy || !can_write;
+    let pointer = if here {
+        Some(CONTINUES_BELOW)
+    } else if busy && (action.is_some() || offer_now) {
+        Some(OTHER_CHANGE)
+    } else if !can_write && (action.is_some() || offer_now) {
+        Some(ROW_BLOCKED)
+    } else {
+        None
+    };
     let reason_id = last_copy_id(id);
     rsx! {
         if no_prf_note {
@@ -2348,9 +2435,12 @@ fn RowActions(
             },
             None => rsx! {},
         }
-        if here {
+        // Why the row's buttons wait, where they do, linked to the block
+        if let Some(why) = pointer {
             " "
-            span { class: skin.quiet(), role: "status", "{CONTINUES_BELOW}" }
+            span { class: skin.quiet(), role: "status",
+                a { href: "#{ROOT_ID}", "{why}" }
+            }
         }
         if offer_now {
             div { class: "ui-dm-key-offer",
@@ -2439,7 +2529,11 @@ fn ChangeArea(store: DmKeyStore, handle: SessionHandle) -> Element {
 fn SetUpPrompt(store: DmKeyStore, handle: SessionHandle) -> Element {
     let skin = use_skin();
     let busy = store.step() != Step::Idle;
-    let can_write = writer(&handle).is_some();
+    // Read tracked: the props don't change when the account's standing does
+    let can_write = matches!(
+        handle.get(),
+        Session::SignedIn(s) if s.can_write() && s.poster().is_some()
+    );
     rsx! {
         div { class: "ui-dm-key-setup",
             p { "{SET_UP_LEDE}" }
