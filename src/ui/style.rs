@@ -42,13 +42,39 @@ impl Skin {
             Self::OperatorPage => "op-btn-small op-btn-danger",
         }
     }
+
+    /// A standing warning
+    pub const fn warning(self) -> &'static str {
+        match self {
+            Self::WebClient => "ui-notice ui-notice-warning",
+            Self::OperatorPage => "op-warning",
+        }
+    }
+
+    /// What went wrong
+    pub const fn error(self) -> &'static str {
+        match self {
+            Self::WebClient => "ui-notice ui-notice-error",
+            Self::OperatorPage => "op-error",
+        }
+    }
+
+    /// What was done
+    pub const fn notice(self) -> &'static str {
+        match self {
+            Self::WebClient => "ui-notice",
+            Self::OperatorPage => "op-notice",
+        }
+    }
+
+    /// A quiet line: a reason, a note, a wait
+    pub const fn quiet(self) -> &'static str {
+        match self {
+            Self::WebClient => "ui-muted",
+            Self::OperatorPage => "op-meta",
+        }
+    }
 }
-
-/// A standing warning in an operator page. `site.css` has none
-pub const OPERATOR_WARNING: &str = "op-warning";
-
-/// A quiet line in an operator page: a reason, a date
-pub const OPERATOR_NOTE: &str = "op-meta";
 
 /// The [`Skin`] for this component and its descendants
 pub fn provide(skin: Skin) {

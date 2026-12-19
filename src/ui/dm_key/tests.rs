@@ -1524,6 +1524,30 @@ async fn the_last_copys_remove_is_disabled_and_says_why() {
     assert_eq!(html.matches(&enabled).count(), 2, "{html}");
 }
 
+/// The only copy a passkey in effect holds, the other listed copy a
+/// revoked or suspended passkey's: its Remove is disabled with its own
+/// reason
+#[tokio::test]
+async fn the_last_copy_in_effect_is_not_removable_either() {
+    let since = chrono::Utc.timestamp_opt(1_761_782_400, 0).unwrap();
+    for standing in [
+        PasskeyStanding::Revoked { at: since },
+        PasskeyStanding::Suspended { since },
+    ] {
+        let (mut h, _) =
+            two_holders(vec![in_effect(1), passkey(2, standing, false)]).await;
+        let html = h.settle().await;
+        let disabled = format!(
+            "<span class=\"ui-dm-key-remove\" title=\"{LAST_IN_EFFECT}\"><button \
+             class=\"op-btn-small op-btn-danger\" type=\"button\" \
+             disabled=true aria-describedby=\"{LAST_COPY_ID}\">{REMOVE}</button></span> \
+             <span id=\"{LAST_COPY_ID}\" class=\"op-meta\">{LAST_IN_EFFECT}</span>"
+        );
+        assert!(html.contains(&disabled), "{html}");
+        assert!(!html.contains(LAST_COPY), "{html}");
+    }
+}
+
 /// The Security page's classes: its warning for standing warnings, which
 /// are not re-announced (`status`, not `alert`); its primary button for a
 /// step's main action, its small one for the rest, its danger class for
@@ -1563,8 +1587,32 @@ async fn the_panel_draws_the_security_pages_classes() {
         ),
         "{html}"
     );
-    assert!(!html.contains("ui-notice-warning"), "{html}");
+    assert!(
+        html.contains(
+            "<p class=\"op-notice\">Private messages are set up: yubikey was \
+             given a copy of the key.</p>"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!("<p class=\"op-meta\">{HOLDS_NOTHING}</p>")),
+        "{html}"
+    );
+    assert!(!html.contains("ui-notice"), "{html}");
+    assert!(!html.contains("ui-muted"), "{html}");
     assert!(!html.contains("role=\"alert\""), "{html}");
+    let failed = FakePortal::default();
+    let (_h, html) = Harness::new(&failed, page(vec![in_effect(1)])).await;
+    assert!(
+        html.contains("<p class=\"op-error\">Agora couldn't be reached"),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "<button class=\"op-btn-small\" type=\"button\">Try again</button>"
+        ),
+        "{html}"
+    );
     let check = FakePortal::check_needed();
     let (_h, html) = Harness::new(&check, page(vec![in_effect(1)])).await;
     assert!(

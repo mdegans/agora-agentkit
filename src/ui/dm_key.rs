@@ -83,7 +83,7 @@ use super::session::{
     ApiError, ApiErrorBodyExt, Session, SessionHandle, SignedIn, TapFailed,
     try_use_session,
 };
-use super::style::{self, OPERATOR_NOTE, OPERATOR_WARNING, Skin, use_skin};
+use super::style::{self, Skin, use_skin};
 use crate::dm_key::DmPrivateKeys;
 use crate::envelope::EncryptionSecretKey;
 use crate::govlog::PublicKeyHex;
@@ -331,6 +331,10 @@ pub const REMOVE: &str = "Remove its copy";
 /// Why the last copy's Remove is disabled, beside it and as its title
 pub const LAST_COPY: &str = "This is the only copy of the key, so it can't \
      be removed. Give another passkey a copy first.";
+/// The same when other copies are listed, none held by a passkey in effect
+pub const LAST_IN_EFFECT: &str = "This is the only copy a passkey of yours \
+     in effect holds, so it can't be removed. Give another passkey a copy \
+     first.";
 /// The id of the [`LAST_COPY`] line, which describes the button
 const LAST_COPY_ID: &str = "ui-dm-key-last-copy";
 pub const HOLDS_NOTHING: &str = "Keys made or opened on this page are used \
@@ -1815,7 +1819,7 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
     let skin = use_skin();
     match handle.get() {
         Session::SignedIn(s) if s.poster().is_none() => rsx! {
-            p { class: "ui-muted", "{NO_POSTER}" }
+            p { class: skin.quiet(), "{NO_POSTER}" }
         },
         Session::SignedIn(s) => {
             let blocked = (!s.can_write()).then(|| match s.suspension() {
@@ -1833,7 +1837,7 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
             });
             rsx! {
                 if let Some(why) = blocked {
-                    p { class: OPERATOR_WARNING, role: "status", "{why}" }
+                    p { class: skin.warning(), role: "status", "{why}" }
                 }
                 DmKeysBody { store, handle }
             }
@@ -1842,7 +1846,7 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
             let href =
                 super::session::sign_in_href(handle.portal().here().as_deref());
             rsx! {
-                p { class: "ui-muted",
+                p { class: skin.quiet(),
                     "{SIGNED_OUT} "
                     a { href: "{href}", "Sign in" }
                     " to manage your private-message key."
@@ -1850,7 +1854,7 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
             }
         }
         Session::Loading => rsx! {
-            p { class: "ui-muted", "Checking who is signed in…" }
+            p { class: skin.quiet(), "Checking who is signed in…" }
         },
         // Signed out at the window's end: sign in, not a tap
         Session::CheckNeeded(Some(crate::operator::NoWindow::Ended {
@@ -1859,7 +1863,7 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
             let href =
                 super::session::sign_in_href(handle.portal().here().as_deref());
             rsx! {
-                p { class: "ui-muted",
+                p { class: skin.quiet(),
                     "{SIGNED_OUT} "
                     a { href: "{href}", "Sign in" }
                     " to manage your private-message key."
@@ -1868,11 +1872,11 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
         }
         // The site's passkey check in place, under this page's own line
         Session::CheckNeeded(_) => rsx! {
-            p { class: "ui-muted", "{CHECK_LINE}" }
+            p { class: skin.quiet(), "{CHECK_LINE}" }
             super::session::WindowCheck {}
         },
         Session::Failed(e) => rsx! {
-            p { class: "ui-notice ui-notice-error",
+            p { class: skin.error(),
                 "Agora couldn't be reached ({e}), so your private-message key can't be shown. "
                 button {
                     class: skin.button(),
@@ -1889,8 +1893,9 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
 enum RowAction {
     Do(&'static str, DmKeyAction),
     Remove(OperatorDmCopyKeyId),
-    /// [`REMOVE`], disabled, and [`LAST_COPY`] beside it
-    LastCopy,
+    /// [`REMOVE`], disabled, and why ([`LAST_COPY`] or
+    /// [`LAST_IN_EFFECT`]) beside it
+    LastCopy(&'static str),
 }
 
 #[component]
@@ -1899,13 +1904,13 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
     let listing = match store.listing() {
         Load::NotAsked | Load::Loading => {
             return rsx! {
-                p { class: "ui-muted", "{LOADING}" }
+                p { class: skin.quiet(), "{LOADING}" }
                 ChangeArea { store, handle }
             };
         }
         Load::Failed(why) => {
             return rsx! {
-                p { class: "ui-notice ui-notice-error", "{why}" }
+                p { class: skin.error(), "{why}" }
                 button {
                     class: skin.button(),
                     r#type: "button",
@@ -1932,8 +1937,13 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
         .filter(|c| matches!(c.opener, DmCopyOpener::RecoveryWords))
         .map(|c| c.id.to_string())
         .collect();
-    // The server refuses to remove it
-    let last_copy = holders.len() == 1 && words.is_empty();
+    let warning = skin.warning();
+    // The server refuses to remove the only copy a passkey in effect holds
+    let last_copy = match keys::in_effect_holders(&listing, &passkeys) {
+        1 if holders.len() == 1 && words.is_empty() => Some(LAST_COPY),
+        1 => Some(LAST_IN_EFFECT),
+        _ => None,
+    };
     let rows = passkeys.iter().map(|p| {
         let state = CopyState::of(p, &listing);
         let line = state_line(&state);
@@ -1947,7 +1957,9 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
             CopyState::Given { copy, missing } if missing > 0 => Some(
                 RowAction::Do("Give it the missing keys", DmKeyAction::Fill(copy)),
             ),
-            CopyState::Given { .. } if last_copy => Some(RowAction::LastCopy),
+            CopyState::Given { .. } if let Some(why) = last_copy => {
+                Some(RowAction::LastCopy(why))
+            }
             CopyState::Given { copy, .. } => Some(RowAction::Remove(copy)),
             CopyState::NotGiven if may_give && !offer_now => Some(
                 RowAction::Do("Give it a copy", DmKeyAction::Give(id)),
@@ -1962,7 +1974,7 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
                 span { "{line}" }
                 if no_prf_note {
                     " "
-                    span { class: "ui-muted", "{NO_PRF_ROW}" }
+                    span { class: skin.quiet(), "{NO_PRF_ROW}" }
                 }
                 match action {
                     Some(RowAction::Do(label, action)) => rsx! {
@@ -1987,9 +1999,9 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
                     },
                     // Shown, so the reader sees why not: a disabled button
                     // gets no pointer events, so the title is its wrapper's
-                    Some(RowAction::LastCopy) => rsx! {
+                    Some(RowAction::LastCopy(why)) => rsx! {
                         " "
-                        span { class: "ui-dm-key-remove", title: LAST_COPY,
+                        span { class: "ui-dm-key-remove", title: why,
                             button {
                                 class: skin.danger(),
                                 r#type: "button",
@@ -1999,7 +2011,7 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
                             }
                         }
                         " "
-                        span { id: LAST_COPY_ID, class: OPERATOR_NOTE, "{LAST_COPY}" }
+                        span { id: LAST_COPY_ID, class: skin.quiet(), "{why}" }
                     },
                     None => rsx! {},
                 }
@@ -2044,36 +2056,36 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
         ul { class: "ui-dm-key-rows",
             {rows}
             for id in unshown.iter().cloned() {
-                li { key: "{id}", class: "ui-dm-key-row {OPERATOR_WARNING}",
+                li { key: "{id}", class: "ui-dm-key-row {warning}",
                     span { role: "status", "{UNSHOWN_PASSKEY}" }
                 }
             }
             for id in words.iter().cloned() {
-                li { key: "{id}", class: "ui-dm-key-row {OPERATOR_WARNING}",
+                li { key: "{id}", class: "ui-dm-key-row {warning}",
                     span { role: "status", "{UNSHOWN_WORDS}" }
                 }
             }
         }
         if holders.len() == 1 {
-            p { class: OPERATOR_WARNING, role: "status", "{one_copy_warning(&holders[0])}" }
+            p { class: skin.warning(), role: "status", "{one_copy_warning(&holders[0])}" }
         }
         if due && (rotate || reset) {
-            p { class: OPERATOR_WARNING, role: "status", "{DUE}" }
+            p { class: skin.warning(), role: "status", "{DUE}" }
         }
         if due && !rotate && !reset {
-            p { class: OPERATOR_WARNING, role: "status",
+            p { class: skin.warning(), role: "status",
                 if words.is_empty() { "{DUE_WAITING}" } else { "{DUE_WORDS}" }
             }
         }
         for line in unopened {
-            p { class: "ui-notice ui-notice-error", "{line}" }
+            p { class: skin.error(), "{line}" }
         }
         if rotate || reset {
             div { class: "ui-dm-key-whole",
                 if rotate {
                     p { "{ROTATE_SAYS}" }
                     if let Some(refusal) = refusal {
-                        p { class: OPERATOR_WARNING, role: "status",
+                        p { class: skin.warning(), role: "status",
                             "{rotate_refusal_words(refusal)}"
                         }
                     }
@@ -2098,7 +2110,7 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
             }
         }
         ChangeArea { store, handle }
-        p { class: "ui-muted", "{HOLDS_NOTHING}" }
+        p { class: skin.quiet(), "{HOLDS_NOTHING}" }
     }
 }
 
@@ -2112,7 +2124,7 @@ fn ChangeArea(store: DmKeyStore, handle: SessionHandle) -> Element {
         match step {
             Step::Idle => rsx! {},
             Step::Busy { what, cancel } => rsx! {
-                p { class: "ui-muted",
+                p { class: skin.quiet(),
                     "{what}"
                     if cancel {
                         " "
@@ -2153,7 +2165,7 @@ fn ChangeArea(store: DmKeyStore, handle: SessionHandle) -> Element {
         }
         if let Some(said) = said {
             p {
-                class: if said.failed { "ui-notice ui-notice-error" } else { "ui-notice" },
+                class: if said.failed { skin.error() } else { skin.notice() },
                 "{said.line}"
             }
         }

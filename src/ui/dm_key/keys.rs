@@ -317,6 +317,27 @@ impl CopyState {
     }
 }
 
+/// How many listed copies a passkey in effect may hold: those of passkeys
+/// the page doesn't show as suspended or revoked
+pub fn in_effect_holders(
+    listing: &PortalDmKeys,
+    passkeys: &[PortalPasskey],
+) -> usize {
+    listing
+        .copies
+        .iter()
+        .filter(|c| match &c.opener {
+            DmCopyOpener::Passkey { passkey, .. } => {
+                !passkeys.iter().any(|p| {
+                    p.id == *passkey
+                        && !matches!(p.standing, PasskeyStanding::InEffect)
+                })
+            }
+            DmCopyOpener::RecoveryWords => false,
+        })
+        .count()
+}
+
 /// The listed passkey copy keys whose passkey the page doesn't show. A
 /// rotation would wrap the new key to them unseen
 pub fn unshown<'a>(

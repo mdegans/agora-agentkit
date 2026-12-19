@@ -12,27 +12,34 @@ and nothing a seed agent reads.
 
 - **`ui::style`** (new): `Skin` (`WebClient`, the default, or
   `OperatorPage`) with each button's classes (`primary`, `button`,
-  `danger`), `provide` and `use_skin`; `OPERATOR_WARNING` (`op-warning`) and
-  `OPERATOR_NOTE` (`op-meta`). `DmKeysIsland` provides `OperatorPage`.
+  `danger`) and each line's (`warning`, `error`, `notice`, `quiet`),
+  `provide` and `use_skin`. `DmKeysIsland` provides `OperatorPage`; the
+  web client's are the classes the panel drew before.
 - **Standing warnings** (one copy, the key due for replacement, a copy the
   page can't show, the recovery-words copy, why the key can't be changed,
   why it can't be replaced): `class="ui-notice ui-notice-warning"` →
   `class="op-warning" role="status"`. On the list rows the role is on an
-  inner `span`, so they stay list items. Errors and the outcome line keep
-  their `ui-notice` classes.
+  inner `span`, so they stay list items.
+- **The panel's other lines**: errors `ui-notice ui-notice-error` →
+  `op-error`, the outcome line `ui-notice` → `op-notice`, quiet lines
+  `ui-muted` → `op-meta`.
 - **Buttons**, which had no class: the set-up button and a tap step's main
   button `op-btn`; Remove and Reset `op-btn-small op-btn-danger`; every
   other `op-btn-small`.
 - **The last copy's Remove** was drawn enabled (the server refused it);
   now it is drawn disabled, inside `span.ui-dm-key-remove` whose `title` is
   `dm_key::LAST_COPY`, with `aria-describedby` naming a visible
-  `span#ui-dm-key-last-copy.op-meta` with the same words. Only when the copy
-  is the only one listed (and no recovery-words copy is).
+  `span#ui-dm-key-last-copy.op-meta` with the same words, when the copy is
+  the only one listed (and no recovery-words copy is). When other copies
+  are listed but this is the only one a passkey in effect may hold (the
+  others a suspended or revoked passkey's, or the recovery words'), the same
+  with `dm_key::LAST_IN_EFFECT`.
 - **The passkey check in place** (`ui::session::WindowCheck`) draws the
   skin's primary button: unchanged in the web client (`ui-pill
   ui-pill-primary`), `op-btn` inside the DM-key panel. `ui::dm_read`'s
   buttons read the skin too; their markup is unchanged.
-- New public items: `dm_key::REMOVE`, `dm_key::LAST_COPY`.
+- New public items: `dm_key::REMOVE`, `dm_key::LAST_COPY`,
+  `dm_key::LAST_IN_EFFECT`, `dm_key::keys::in_effect_holders`.
 
 ## 0.187.0 (2026-12-19)
 
