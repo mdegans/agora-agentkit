@@ -50,7 +50,10 @@
 //! checked when the page is shown again, so sleep or the back-forward cache
 //! can't outlast it); when the page is shown again and Agora can't say the
 //! window is open; and when the panel goes (another page). A drop that
-//! fails is shown on the page. Nothing is written to
+//! doesn't clear is its own state ([`Lock::Dropping`]): nothing opens,
+//! Unlock isn't offered, the page says so with "Try again" and retries by
+//! itself every [`DROP_RETRY`] until it clears, then says what the drop's
+//! caller would have. Nothing is written to
 //! browser storage. Every wait with keys held is bounded and has its own
 //! token: the hand-over ([`OPEN_LIMIT`]), each pass over the listed
 //! messages ([`OPEN_LIMIT`]), the window's end; a timer ends only the wait
@@ -137,9 +140,9 @@ pub const LOCKED_LEDE: &str = "Unlock them with your passkey: your \
      messages is sent to Agora, and nothing is stored in this browser; the \
      page asks Agora when your passkey check ends.";
 /// Sealed rows listed, none of which a key of the operator's opens here
-pub const NONE_OPENABLE: &str = "All of them were sent well before private \
-     messages were set up here, so none is likely to open in this browser; \
-     each says why.";
+pub const NONE_OPENABLE: &str = "None of them can be opened with your \
+     passkeys: each was sent well before any key a passkey of yours holds a \
+     copy of was made (by the dates Agora gives); each says why.";
 pub const COPY_SHARED: &str = "Agora lists two copies of your key for the \
      passkey you tapped, which it should never do, so the page opened \
      nothing. Reload the page; if this stays, contact Agora's support.";
@@ -150,9 +153,19 @@ pub const SHOWN_UNREACHABLE: &str = "Agora couldn't be reached when this page \
      Unlock again once it answers.";
 pub const READ_TIMED_OUT: &str = "Agora didn't answer in time, so nothing \
      was unlocked: try again.";
-pub const DROP_FAILED: &str = "This page couldn't drop your private-message \
-     keys or the messages they opened. Close this tab to be sure they are \
-     gone.";
+pub const DROP_FAILED: &str = "This page couldn't clear your \
+     private-message keys or the messages they opened just now. It is trying \
+     again; close this tab to be sure they are gone.";
+pub const TRY_AGAIN: &str = "Try again";
+/// Two passkey copies listed for one credential, said before any press
+pub const COPY_SHARED_LISTED: &str = "Agora lists two copies of your key for \
+     one passkey, which it should never do, so the page won't unlock. Reload \
+     the page; if this stays, contact Agora's support.";
+/// A row no passkey-held key could have sealed (every one made well after)
+pub const ROW_NOT_WRAPPED: &str = "It was sent well before any key a \
+     passkey of yours holds a copy of was made (by the date Agora gives for \
+     it), so it was likely sealed to a key none of them holds; it can't be \
+     opened in this browser.";
 pub const LEFT_LIST: &str = "Your private-message keys were dropped when the \
      list of sealed messages went away. Unlock again to read them.";
 /// The badge on a sealed row's top line, outside its body
@@ -235,6 +248,8 @@ pub const ROW_NO_ENVELOPE: &str = "Agora listed it without its envelope, so \
 pub const SHOWN_RECHECK: Duration = Duration::from_secs(60);
 /// The one retry of a window status that got no answer when shown again
 pub const SHOWN_RETRY: Duration = Duration::from_secs(5);
+/// How often a failed drop is tried again
+pub const DROP_RETRY: Duration = Duration::from_secs(2);
 /// How long the page waits on the browser with key material in hand
 pub const OPEN_LIMIT: Duration = Duration::from_secs(30);
 /// How long the prompt is offered
@@ -305,7 +320,30 @@ pub fn locked_line(
     listing: &PortalDmKeys,
     sent: chrono::DateTime<chrono::Utc>,
 ) -> Option<String> {
-    clearly_before(listing, sent).then(|| ROW_BEFORE_KEYS.to_owned())
+    if clearly_before(listing, sent) {
+        return Some(ROW_BEFORE_KEYS.to_owned());
+    }
+    (!may_open(listing, sent)).then(|| ROW_NOT_WRAPPED.to_owned())
+}
+
+/// Whether a row sent at `sent` may open with a key a passkey copy of the
+/// operator's has a wrap of: some such generation was made by `sent` +
+/// [`CLEARLY_BEFORE`] (live around then, or older: a sender may seal with a
+/// cached older key). Only rows sent well before every such key are left out
+pub fn may_open(
+    listing: &PortalDmKeys,
+    sent: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    listing.keys.iter().any(|g| {
+        g.created_at <= sent + CLEARLY_BEFORE
+            && listing.wraps.iter().any(|w| {
+                w.key == g.id
+                    && listing.copies.iter().any(|c| {
+                        c.id == w.copy
+                            && matches!(c.opener, DmCopyOpener::Passkey { .. })
+                    })
+            })
+    })
 }
 
 /// `sent` is more than [`CLEARLY_BEFORE`] before the first generation, or
@@ -385,16 +423,20 @@ pub fn is_sealed(message: &MessageSummary) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    /// A test's seam: the next drops of the keys fail (the fake can't make
-    /// a signal's write fail)
-    pub(crate) static FAIL_DROPS: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
+    /// A test's seam: the next this many attempts to clear the keys fail
+    /// (the fake can't make a signal's write fail)
+    pub(crate) static FAIL_DROPS: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(0) };
 }
 
-/// Whether a drop must fail: only ever in a test
+/// Whether this attempt to clear must fail: only ever in a test
 fn drop_fails() -> bool {
     #[cfg(test)]
-    return FAIL_DROPS.with(|f| f.get());
+    return FAIL_DROPS.with(|f| {
+        let n = f.get();
+        f.set(n.saturating_sub(1));
+        n > 0
+    });
     #[cfg(not(test))]
     false
 }
@@ -410,6 +452,10 @@ pub enum Lock {
     Opening,
     /// `held` generations' keys are held
     Unlocked { held: usize },
+    /// A drop didn't fully clear the keys or the texts: nothing opens,
+    /// Unlock isn't offered, and the page tries again by itself
+    /// ([`DROP_RETRY`]) and on "Try again" until it clears
+    Dropping,
 }
 
 /// What a sealed row shows
@@ -478,6 +524,12 @@ pub struct DmReadStore {
     /// server's, less the skew at unlock): checked when the page is shown
     /// again, which timers don't see across a sleep
     deadline: CopyValue<Option<chrono::DateTime<chrono::Utc>>>,
+    /// While [`Lock::Dropping`]: what the drop's caller would have said
+    then: CopyValue<Option<(String, bool)>>,
+    /// Bumped by each retry loop of a failed drop: one runs at a time
+    retry: CopyValue<u64>,
+    /// The session the panel follows, for a failed drop's retry timer
+    handle: CopyValue<Option<SessionHandle>>,
 }
 
 /// The page's [`DmReadStore`]: the one in context, or a new one provided
@@ -497,6 +549,9 @@ pub fn use_dm_read_store() -> DmReadStore {
                 wait: CopyValue::new_in_scope(0, ScopeId::ROOT),
                 owner: CopyValue::new_in_scope(None, ScopeId::ROOT),
                 deadline: CopyValue::new_in_scope(None, ScopeId::ROOT),
+                then: CopyValue::new_in_scope(None, ScopeId::ROOT),
+                retry: CopyValue::new_in_scope(0, ScopeId::ROOT),
+                handle: CopyValue::new_in_scope(None, ScopeId::ROOT),
             })
         })
     })
@@ -572,45 +627,123 @@ impl DmReadStore {
     }
 
     /// Drops the keys, what they opened and any unlock in progress, saying
-    /// `line` when there is one. `false` when the drop failed: the page
-    /// then says [`DROP_FAILED`] and nothing else, and keeps showing the
-    /// keys as held (no Unlock is offered over them; Lock tries again)
+    /// `line` when there was something to drop
     fn drop_all(self, line: Option<&str>) -> bool {
         let had = self.held.peek().is_some()
             || !matches!(*self.lock.peek(), Lock::Locked);
+        self.drop_then(line.filter(|_| had).map(|l| (l.to_owned(), true)), None)
+    }
+
+    /// Drops everything, then says `said` (when `Some`). A drop that doesn't
+    /// clear enters [`Lock::Dropping`] (one design for every caller): the
+    /// page says [`DROP_FAILED`], tries again every [`DROP_RETRY`] and on
+    /// "Try again", and says `said` once it clears. `handle` gives the
+    /// retry its timer (`None`: the caller's own `handle`'s is taken from
+    /// the last unlock). `true` when it cleared now
+    fn drop_then(
+        self,
+        said: Option<(String, bool)>,
+        handle: Option<SessionHandle>,
+    ) -> bool {
+        // Whatever is in flight is stale from here, cleared or not: nothing
+        // it answers opens or holds anything
         self.bump(self.seq);
+        if matches!(*self.lock.peek(), Lock::Dropping) {
+            // Already dropping: the first caller's words stand, unless it
+            // had none
+            let mut then = self.then;
+            if then.peek().is_none() {
+                then.set(said);
+            }
+            return self.attempt();
+        }
+        if self.clear() {
+            put(self.lock, Lock::Locked);
+            if said.is_some() {
+                put(self.said, said);
+            }
+            return true;
+        }
+        tracing::error!("a drop of the keys failed; trying again");
+        let mut then = self.then;
+        then.set(said);
+        put(self.lock, Lock::Dropping);
+        put(self.said, Some((DROP_FAILED.to_owned(), true)));
+        self.keep_trying(handle.or(*self.handle.peek()));
+        false
+    }
+
+    /// Clears the keys, the texts and what is opening: whether all cleared
+    fn clear(self) -> bool {
         let mut deadline = self.deadline;
-        deadline.set(None);
-        // `put` fails only while the signal is borrowed or its owner gone:
-        // never silently for the keys or the texts
+        // `put` fails only while the signal is borrowed or its owner gone
         let kept_keys = drop_fails() || !put(self.held, None);
         let kept_texts = !put(self.opened, BTreeMap::new());
         put(self.pending, BTreeSet::new());
-        if kept_keys || kept_texts {
-            tracing::error!(kept_keys, kept_texts, "a drop of the keys failed");
-            put(self.said, Some((DROP_FAILED.to_owned(), true)));
+        let cleared = !kept_keys && !kept_texts;
+        if cleared {
+            deadline.set(None);
+        }
+        cleared
+    }
+
+    /// One attempt while [`Lock::Dropping`]; cleared, the page is locked and
+    /// says what the drop's caller would have
+    fn attempt(self) -> bool {
+        if !matches!(*self.lock.peek(), Lock::Dropping) {
+            return true;
+        }
+        if !self.clear() {
             return false;
         }
+        self.bump(self.retry);
+        let mut then = self.then;
+        let said = then.peek().clone();
+        then.set(None);
         put(self.lock, Lock::Locked);
-        if let Some(line) = line
-            && had
-        {
-            put(self.said, Some((line.to_owned(), true)));
-        }
+        // The failure line goes, whatever replaces it
+        put(self.said, said);
         true
+    }
+
+    /// "Try again" on a failed drop
+    pub fn retry_drop(self) {
+        self.attempt();
+    }
+
+    /// Tries a failed drop again every [`DROP_RETRY`] until it clears, its
+    /// own token ending an older loop
+    fn keep_trying(self, handle: Option<SessionHandle>) {
+        let Some(handle) = handle else {
+            return;
+        };
+        let token = self.bump(self.retry);
+        dioxus::core::spawn_forever(async move {
+            loop {
+                handle.portal().after(DROP_RETRY).await;
+                if *self.retry.peek() != token
+                    || !matches!(*self.lock.peek(), Lock::Dropping)
+                {
+                    return;
+                }
+                if self.attempt() {
+                    return;
+                }
+            }
+        });
     }
 
     /// Ends the unlock in progress with `line`, holding nothing
     fn fail(self, line: String) {
-        if self.drop_all(None) {
-            put(self.said, Some((line, true)));
-        }
+        self.drop_then(Some((line, true)), None);
     }
 
     /// "Lock": the keys and what they opened are dropped now
     pub fn lock_now(self) {
-        if self.held.peek().is_some() && self.drop_all(None) {
-            put(self.said, Some((LOCKED_BY_YOU.to_owned(), false)));
+        if self.held.peek().is_some()
+            && !matches!(*self.lock.peek(), Lock::Dropping)
+        {
+            self.drop_then(Some((LOCKED_BY_YOU.to_owned(), false)), None);
         }
     }
 
@@ -619,9 +752,14 @@ impl DmReadStore {
     /// unreachable), that is said, and still said when the panel is back;
     /// keys that were held are said to have gone
     pub fn gone(self, handle: SessionHandle) {
-        let had_keys = self.held.peek().is_some();
         self.session_is(handle);
-        self.drop_all(had_keys.then_some(LEFT_LIST));
+        // Still held after the session's say: the list going is why
+        let had_keys = self.held.peek().is_some()
+            && !matches!(*self.lock.peek(), Lock::Dropping);
+        self.drop_then(
+            had_keys.then(|| (LEFT_LIST.to_owned(), true)),
+            Some(handle),
+        );
     }
 
     /// The session is `handle`'s now. Held only while it is the same
@@ -632,6 +770,10 @@ impl DmReadStore {
     /// (it stays signed in: [`Session::after_refresh`]): the window's
     /// absolute end still drops them
     pub fn session_is(self, handle: SessionHandle) {
+        let mut kept = self.handle;
+        if kept.peek().is_none() {
+            kept.set(Some(handle));
+        }
         let now = match &handle.get_untracked() {
             Session::SignedIn(s) => owner_of(s),
             Session::Loading => return,
@@ -669,7 +811,7 @@ impl DmReadStore {
             return;
         }
         if shares_a_credential(&listing) {
-            put(self.said, Some((COPY_SHARED.to_owned(), true)));
+            put(self.said, Some((COPY_SHARED_LISTED.to_owned(), true)));
             return;
         }
         put(self.said, None);
@@ -1003,6 +1145,9 @@ impl DmReadStore {
         inbox: &InboxResponse,
         listing: Option<Rc<PortalDmKeys>>,
     ) {
+        if !matches!(*self.lock.peek(), Lock::Unlocked { .. }) {
+            return;
+        }
         // Weak: a row still opening holds no key once the hold is dropped
         let keys: Vec<Key> = match &*self.held.peek() {
             Some(held) => held
@@ -1244,6 +1389,21 @@ pub fn SealedPanel(
                 }
             }
         }
+        (Lock::Dropping, _) => rsx! {
+            button {
+                class: "ui-pill ui-pill-action",
+                r#type: "button",
+                onclick: move |_| store.retry_drop(),
+                "{TRY_AGAIN}"
+            }
+        },
+        (Lock::Locked, Load::Loaded(listing))
+            if shares_a_credential(&listing) =>
+        {
+            rsx! {
+                p { class: "ui-compose-alert", role: "alert", "{COPY_SHARED_LISTED}" }
+            }
+        }
         (Lock::Locked, Load::Loaded(listing))
             if !has_passkey_copy(&listing) =>
         {
@@ -1254,10 +1414,8 @@ pub fn SealedPanel(
             }
         }
         (Lock::Locked, Load::Loaded(listing)) => {
-            let openable = sent
-                .iter()
-                .filter(|at| !clearly_before(&listing, **at))
-                .count();
+            let openable =
+                sent.iter().filter(|at| may_open(&listing, **at)).count();
             if openable == 0 {
                 rsx! {
                     p { class: "ui-note", "{NONE_OPENABLE}" }
@@ -1299,8 +1457,11 @@ pub fn SealedPanel(
 #[component]
 pub fn SealedBadge(message: MessageId) -> Element {
     let store = use_dm_read_store();
-    match store.opened(message) {
-        Some(Opened::Text(_)) => rsx! {
+    match (store.lock(), store.opened(message)) {
+        (Lock::Dropping, _) => rsx! {
+            span { class: "ui-pill ui-badge ui-badge-sealed", "{BADGE}" }
+        },
+        (_, Some(Opened::Text(_))) => rsx! {
             span { class: "ui-pill ui-badge ui-badge-sealed", "{BADGE_OPENED}" }
         },
         _ => rsx! {
@@ -1319,7 +1480,12 @@ pub fn SealedBody(
 ) -> Element {
     let store = use_dm_read_store();
     let keys = use_dm_key_store();
-    match store.opened(message) {
+    // While a drop is being retried, no text is drawn, whatever is left
+    let opened = match store.lock() {
+        Lock::Dropping => None,
+        _ => store.opened(message),
+    };
+    match opened {
         Some(Opened::Text(text)) => {
             let source: String = text.as_str().to_owned();
             rsx! {

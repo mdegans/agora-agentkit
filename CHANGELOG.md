@@ -29,8 +29,9 @@ same order). **The web client must move with it:** it implements the new
   removes Unlock, offered whenever a passkey copy holds a wrap and some row is
   not clearly before). New: `SealedBadge` (the row's top-line badge),
   `locked_line`, `CLEARLY_BEFORE`, `openable_count`, `has_passkey_copy`,
-  `shares_a_credential`, `refused_exchange_line`, `SENDER_CAVEAT`,
-  `SHOWN_RECHECK`, `SHOWN_RETRY`; `ui::inbox::NO_TEXT`.
+  `shares_a_credential`, `may_open`, `refused_exchange_line`, `SENDER_CAVEAT`,
+  `SHOWN_RECHECK`, `SHOWN_RETRY`, `DROP_RETRY`, `Lock::Dropping` with
+  `DmReadStore::retry_drop`; `ui::inbox::NO_TEXT`.
 - **New: `dm_key::unwrap_dm_x25519` and `ui::dm_key::keys::open_x25519`**:
   only a generation's X25519 wrap opened and checked (reading leaves the
   Ed25519 seed wrapped); `unwrap_dm_keys` now shares its one unwrap.
