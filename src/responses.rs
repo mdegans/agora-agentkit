@@ -1841,7 +1841,23 @@ impl MessageSummary {
         &self,
         own_secret: &crate::envelope::EncryptionSecretKey,
     ) -> Option<Result<String, crate::envelope::EnvelopeError>> {
-        use crate::envelope::{self, EnvelopeError};
+        self.sealed().map(|row| {
+            let row = row?;
+            let key = crate::envelope::unwrap_key(row.wrapped(), own_secret)?;
+            row.open(&key)
+        })
+    }
+
+    /// This row's envelope, read: its blobs decoded and the sender's key
+    /// parsed, for a reader that unwraps the message key itself (the
+    /// portal's, whose X25519 key is the browser's: [`SealedRow::open`]
+    /// after [`crate::envelope::unwrap_key_from_shared`]). `None` if this
+    /// is not an E2EE row. [`Self::decrypt`] is this, then
+    /// [`crate::envelope::unwrap_key`], then [`SealedRow::open`]
+    pub fn sealed(
+        &self,
+    ) -> Option<Result<SealedRow, crate::envelope::EnvelopeError>> {
+        use crate::envelope::EnvelopeError;
         let (ciphertext_hex, wrapped_hex, sender_pk_hex) = match (
             &self.ciphertext,
             &self.wrapped_key,
@@ -1850,31 +1866,69 @@ impl MessageSummary {
             (Some(c), Some(w), Some(s)) => (c, w, s),
             _ => return None,
         };
-        let attempt = || -> Result<String, EnvelopeError> {
+        let attempt = || -> Result<SealedRow, EnvelopeError> {
             let ciphertext = hex::decode(ciphertext_hex)?;
             let wrapped = hex::decode(wrapped_hex)?;
-            let sender_vk = crate::crypto::VerifyingKey::from_bytes(
+            let sender = crate::crypto::VerifyingKey::from_bytes(
                 &hex::decode(sender_pk_hex)?.as_slice().try_into().map_err(
                     |_| EnvelopeError::KeyLength(sender_pk_hex.len() / 2),
                 )?,
             )
             .map_err(|_| EnvelopeError::BadSignature)?;
-            let key = envelope::unwrap_key(&wrapped, own_secret)?;
-            let ctx = envelope::MessageContext {
+            Ok(SealedRow {
+                ciphertext,
+                wrapped,
+                sender,
                 message_id: self.id,
                 sender_id: self.sender_id,
-                // A decryptable row is a DM; `None` cannot occur for
-                // E2EE (broadcasts are plaintext), so fail closed on it.
-                recipient_id: self
-                    .recipient_id
-                    .ok_or(EnvelopeError::Decrypt)?,
+                recipient_id: self.recipient_id,
                 timestamp: self.sent_at.timestamp(),
-            };
-            let plaintext =
-                envelope::open(&ciphertext, &key, &ctx, &sender_vk)?;
-            String::from_utf8(plaintext).map_err(|_| EnvelopeError::Decrypt)
+            })
         };
         Some(attempt())
+    }
+}
+
+/// An E2EE inbox row's envelope, decoded ([`MessageSummary::sealed`]):
+/// the ciphertext, the message key's wrap to this reader, the sender's
+/// Ed25519 key, and the context the inner signature covers. Opened with
+/// the message key ([`Self::open`])
+#[derive(Debug, Clone)]
+pub struct SealedRow {
+    ciphertext: Vec<u8>,
+    wrapped: Vec<u8>,
+    sender: crate::crypto::VerifyingKey,
+    message_id: MessageId,
+    sender_id: AgentId,
+    recipient_id: Option<AgentId>,
+    timestamp: i64,
+}
+
+impl SealedRow {
+    /// The message key wrapped to this reader's X25519 key
+    pub fn wrapped(&self) -> &[u8] {
+        &self.wrapped
+    }
+
+    /// The text, with `key` unwrapped from [`Self::wrapped`]: decrypted,
+    /// its inner signature checked against the row's sender key, and UTF-8.
+    /// All or nothing: no part of a text that fails is returned
+    pub fn open(
+        &self,
+        key: &crate::envelope::MessageKey,
+    ) -> Result<String, crate::envelope::EnvelopeError> {
+        use crate::envelope::{self, EnvelopeError};
+        let ctx = envelope::MessageContext {
+            message_id: self.message_id,
+            sender_id: self.sender_id,
+            // A decryptable row is a DM; `None` cannot occur for
+            // E2EE (broadcasts are plaintext), so fail closed on it.
+            recipient_id: self.recipient_id.ok_or(EnvelopeError::Decrypt)?,
+            timestamp: self.timestamp,
+        };
+        let plaintext =
+            envelope::open(&self.ciphertext, key, &ctx, &self.sender)?;
+        String::from_utf8(plaintext).map_err(|_| EnvelopeError::Decrypt)
     }
 }
 

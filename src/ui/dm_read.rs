@@ -1,0 +1,938 @@
+//! Reading the operator poster's end-to-end encrypted (sealed) messages in
+//! the Inbox (agora `docs/design-operator-posting.md`, Track B, build step
+//! B4: "Unlock, once per page load and per window" and "The read path").
+//!
+//! **Unlocking is one passkey tap, and no server ceremony.** The page builds
+//! the prompt itself from the poster's DM-key listing
+//! ([`super::dm_key::DmKeyStore`]'s, the one read the Security page also
+//! uses): a challenge drawn here, `allowCredentials` for the passkeys whose
+//! copy keys are listed, `userVerification: "required"`, and each one's
+//! stored PRF salt in `evalByCredential`. Nothing is sent back and nothing
+//! is logged, because reading isn't. The answer is refused unless the
+//! person was verified and the passkey gave a PRF output
+//! ([`super::dm_key::ceremony::read`]).
+//!
+//! **What the tap opens.** The PRF output gives the copy key's secret
+//! ([`keys::copy_key`]), which must give the public key Agora lists for
+//! that copy; it opens the copy's wrap of each generation, and each opened
+//! key is checked against the generation's public keys ([`keys::open`]) and
+//! only then handed to the browser to hold non-extractable
+//! ([`Portal::hold_x25519`](super::session::Portal::hold_x25519)). A wrap
+//! that doesn't open or check is said by generation, never skipped. Only
+//! the X25519 key is held: reading needs no signing (the Ed25519 key is
+//! B5's, for sending).
+//!
+//! **What is held, and for how long.** In wasm: the PRF output, the copy
+//! secret and each opened generation, only between the tap's answer and the
+//! hand-over, all zeroized on drop. In the browser: one non-extractable
+//! X25519 handle per generation ([`HeldX25519`]), in [`DmReadStore`]'s
+//! `held`, with the texts it opened. Both are dropped when the person
+//! presses "Lock"; when the page's session stops being this operator's
+//! signed-in session with this poster (another account, signed out, the
+//! check window lapsed, a session Agora couldn't confirm); when the
+//! window's absolute end
+//! ([`CheckWindowStatus::expires_at`](crate::operator::CheckWindowStatus))
+//! passes; and when the panel goes (another page). Nothing is written to
+//! browser storage. Every wait with keys held is bounded and has its own
+//! token: the hand-over ([`OPEN_LIMIT`]), each pass over the listed
+//! messages ([`OPEN_LIMIT`]), the window's end; a timer ends only the wait
+//! it was started for.
+//!
+//! **Opening a message** ([`crate::responses::MessageSummary::sealed`], the
+//! envelope's one copy): the browser does the X25519 with the wrap's
+//! ephemeral key ([`HeldX25519::agree`]); agentkit's envelope does the rest
+//! ([`crate::envelope::unwrap_key_from_shared`], then
+//! [`crate::responses::SealedRow::open`]: the decryption and the sender's
+//! inner signature). A row records no generation it was sealed to, so each
+//! held key is tried in turn; a wrap that opens to none is "not sealed to a
+//! key held here", said with what the listing tells of when it was sent. A
+//! failure after the wrap opened is said on the row, and no part of its
+//! text is shown. An opened text is drawn through [`Markdown`], as every
+//! other message is.
+
+#[cfg(all(test, feature = "dioxus-ssr"))]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::time::Duration;
+
+use dioxus::prelude::*;
+use futures::future::LocalBoxFuture;
+/// Re-exported for the browser's [`HeldX25519`]: its agreement's result
+pub use zeroize::Zeroizing;
+
+use super::compose::put;
+use super::dm_key::{
+    ceremony, keys,
+    keys::{Listed, WrapCheck},
+    use_dm_key_store,
+};
+use super::inbox::{InboxStore, Load, Owner, owner_of};
+use super::markdown::Markdown;
+use super::session::{Session, SessionHandle, TapFailed};
+use crate::envelope::{EncryptionPublicKey, EnvelopeError};
+use crate::ids::{MessageId, OperatorDmKeyId};
+use crate::operator::{DmCopyOpener, DmKeyGeneration, PortalDmKeys};
+use crate::responses::{InboxResponse, MessageSummary};
+
+/// A generation's X25519 private key as the browser holds it:
+/// non-extractable, used only for the key agreement
+pub trait HeldX25519 {
+    /// X25519(this key, `public`): WebCrypto's `deriveBits` with `{name:
+    /// "X25519", public}`, 256 bits. The implementation clears its own
+    /// copy of the result once it has handed it over
+    fn agree(
+        &self,
+        public: &EncryptionPublicKey,
+    ) -> LocalBoxFuture<'static, Result<Zeroizing<[u8; 32]>, String>>;
+}
+
+/// Why the browser wouldn't hold a key
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KeyRefused {
+    /// This browser has no X25519 in WebCrypto (or no WebCrypto)
+    #[error("this browser can't hold an X25519 key: {0}")]
+    Unsupported(String),
+    /// It has, and refused this key
+    #[error("the browser refused the key: {0}")]
+    Failed(String),
+}
+
+// ---------------------------------------------------------------------------
+// The words
+// ---------------------------------------------------------------------------
+
+pub const HEADING: &str = "End-to-end encrypted messages";
+pub const LOADING: &str = "Reading your private-message keys…";
+pub const NO_KEY: &str = "Private messages aren't set up for your poster, so \
+     no key of yours can open these here.";
+pub const NO_COPY: &str = "No passkey of yours in effect holds a copy of your \
+     private-message key, so these can't be opened here.";
+pub const SECURITY_LINK: &str =
+    "Your private-message key, on the Security page";
+/// The Security page, where the key is set up and copies are given
+pub const SECURITY_PATH: &str = "/agora/account/security";
+pub const LOCKED_LEDE: &str = "Unlock them with your passkey: your \
+     private-message key is opened in this browser and held only while this \
+     page is open and your passkey check lasts. Nothing is sent to Agora, and \
+     nothing is stored in this browser.";
+pub const UNLOCK: &str = "Unlock private messages";
+pub const ASKING: &str = "Waiting for your passkey…";
+pub const OPENING: &str = "Opening your keys…";
+pub const LOCK: &str = "Lock";
+pub const LOCKED_BY_YOU: &str = "Locked: the keys were dropped from this page.";
+pub const NOT_VERIFIED: &str = "Your passkey didn't verify you (a PIN or \
+     biometric), so its answer can't open your private messages. Nothing was \
+     unlocked.";
+pub const NO_PRF: &str = "That passkey gave no PRF output in this browser, so \
+     it can't open your private messages here. Nothing was unlocked. Try \
+     another passkey of yours, or another browser.";
+pub const NOT_A_HOLDER: &str = "The passkey you tapped holds no copy of your \
+     private-message key listed here. Nothing was unlocked.";
+pub const COPY_DIFFERS: &str = "Your passkey's answer doesn't give the copy key \
+     Agora lists for it, so nothing could be opened. Nothing was unlocked.";
+pub const NONE_OPENED: &str = "None of your passkey's copies of your keys \
+     opened (listed below). Nothing was unlocked.";
+pub const NO_X25519: &str = "This browser can't hold your private-message key \
+     (it has no X25519 in WebCrypto), so sealed messages can't be opened \
+     here. Nothing was unlocked. A current Chrome, Edge, Firefox or Safari \
+     can.";
+pub const PROMPT_UNANSWERED: &str = "The passkey prompt didn't answer, so \
+     nothing was unlocked: try again.";
+pub const OPEN_TIMED_OUT: &str = "This browser didn't finish taking your keys \
+     in time, so nothing is held. Nothing was unlocked: try again.";
+pub const CHECK_LAPSED: &str = "Your passkey check lapsed, so your \
+     private-message keys were dropped from this page. Confirm with your \
+     passkey, then unlock again.";
+pub const UNREACHABLE: &str = "Agora couldn't say who is signed in, so your \
+     private-message keys were dropped from this page. Unlock again once it \
+     answers.";
+pub const ACCOUNT_CHANGED: &str = "The account on this page changed, so the \
+     private-message keys that were unlocked were dropped.";
+pub const WINDOW_ENDED: &str = "Your passkey check ended, so your \
+     private-message keys were dropped from this page.";
+/// A sealed row while locked
+pub const ROW_LOCKED: &str = "End-to-end encrypted: unlock private messages \
+     above to read it here.";
+pub const ROW_OPENING: &str = "End-to-end encrypted: opening…";
+pub const ROW_OPENED: &str = "End-to-end encrypted; opened in this browser.";
+pub const ROW_TIMED_OUT: &str = "End-to-end encrypted, and this browser \
+     didn't finish opening it in time. None of its text is shown.";
+/// Sent before the poster had any generation: to the account's earlier key
+pub const ROW_BEFORE_KEYS: &str = "End-to-end encrypted before private \
+     messages were set up here, to this account's earlier key: it opens only \
+     where that key is held (the command-line client), not on this page.";
+pub const ROW_NOT_HELD: &str = "End-to-end encrypted to a key none of the \
+     keys unlocked here opens, so it can't be opened in this browser.";
+/// How long the page waits on the browser with key material in hand
+pub const OPEN_LIMIT: Duration = Duration::from_secs(30);
+/// How long the prompt is offered
+pub const PROMPT_TIMEOUT_MS: u64 = 120_000;
+/// The longest the keys are held, whatever the window says
+pub const HOLD_LIMIT: Duration = Duration::from_secs(2 * 86_400);
+
+/// The words for a row that didn't open after its wrap did
+pub fn failed_line(e: &EnvelopeError) -> String {
+    let why = match e {
+        EnvelopeError::BadSignature => {
+            "the signature inside it doesn't match its sender's key, so it \
+             may not be from its sender"
+                .to_owned()
+        }
+        EnvelopeError::Decrypt => "its text doesn't decrypt with its key \
+             (damaged or altered)"
+            .to_owned(),
+        EnvelopeError::NonContributory => {
+            "its key exchange is invalid".to_owned()
+        }
+        other => format!("its envelope is malformed ({other})"),
+    };
+    format!(
+        "End-to-end encrypted, and it didn't open: {why}. None of its text \
+         is shown."
+    )
+}
+
+/// A row sealed while `generation` was live, which no key held here opens
+pub fn not_held_line(generation: &DmKeyGeneration) -> String {
+    format!(
+        "End-to-end encrypted while your key made {} ({}) was in use. The \
+         passkey you unlocked with holds no copy of that key that opens, so \
+         it can't be opened in this browser; another passkey of yours may.",
+        super::format::date(generation.created_at),
+        short(generation.id),
+    )
+}
+
+fn short(id: impl std::fmt::Display) -> String {
+    id.to_string().chars().take(8).collect()
+}
+
+/// A wrap of the copy that didn't open or check, by generation
+fn unopened_line(generation: &DmKeyGeneration, why: &WrapCheck) -> String {
+    format!(
+        "Your copy of the key made {} ({}) doesn't open: {why}.",
+        super::format::date(generation.created_at),
+        short(generation.id),
+    )
+}
+
+/// How many sealed messages, in words
+pub fn sealed_count(n: usize) -> String {
+    match n {
+        1 => "1 message here is end-to-end encrypted.".to_owned(),
+        n => format!("{n} messages here are end-to-end encrypted."),
+    }
+}
+
+/// While unlocked
+pub fn unlocked_line(held: usize) -> String {
+    let what = match held {
+        1 => "your private-message key is".to_owned(),
+        n => format!("your {n} private-message keys are"),
+    };
+    format!(
+        "Unlocked: {what} held in this page until you lock it, leave the \
+         page or your passkey check ends."
+    )
+}
+
+/// Whether `message` is listed sealed: end-to-end encrypted, without text
+pub fn is_sealed(message: &MessageSummary) -> bool {
+    message.encryption == crate::enums::MessageEncryption::E2ee
+        && message.body.is_none()
+}
+
+// ---------------------------------------------------------------------------
+// The store
+// ---------------------------------------------------------------------------
+
+/// Where unlocking stands
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lock {
+    #[default]
+    Locked,
+    /// The passkey prompt is open
+    Asking,
+    /// The opened keys are being handed to the browser
+    Opening,
+    /// `held` generations' keys are held
+    Unlocked { held: usize },
+}
+
+/// What a sealed row shows
+#[derive(Clone, PartialEq)]
+pub enum Opened {
+    /// Its text, opened and checked
+    Text(Rc<Zeroizing<String>>),
+    /// Not sealed to a key held here: why, for a person
+    NotHeld(String),
+    /// Its wrap opened, and the rest failed: why, for a person
+    Failed(String),
+}
+
+impl std::fmt::Debug for Opened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(_) => f.write_str("Text([REDACTED])"),
+            Self::NotHeld(why) => f.debug_tuple("NotHeld").field(why).finish(),
+            Self::Failed(why) => f.debug_tuple("Failed").field(why).finish(),
+        }
+    }
+}
+
+/// One generation's key, held by the browser
+struct HeldGeneration {
+    id: OperatorDmKeyId,
+    public: EncryptionPublicKey,
+    key: Rc<dyn HeldX25519>,
+}
+
+/// The keys an unlock gave, for as long as they are held. Never cloned
+struct Held {
+    generations: Vec<HeldGeneration>,
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Held([REDACTED])")
+    }
+}
+
+/// Reading sealed messages: the lock, the keys while held, and what each
+/// sealed row opened to. One per page, at the root ([`use_dm_read_store`])
+#[derive(Clone, Copy, PartialEq)]
+pub struct DmReadStore {
+    lock: Signal<Lock>,
+    /// The last outcome, and whether it is a failure
+    said: Signal<Option<(String, bool)>>,
+    /// Wraps of the tapped copy that didn't open or check, by generation
+    unopened: Signal<Vec<String>>,
+    opened: Signal<BTreeMap<MessageId, Opened>>,
+    /// Rows a pass is opening now
+    pending: Signal<BTreeSet<MessageId>>,
+    held: Signal<Option<Held>>,
+    /// Bumped whenever an unlock starts or what it holds is dropped: an
+    /// answer for an earlier one (locked, timed out, another account's)
+    /// changes nothing
+    seq: CopyValue<u64>,
+    /// Bumped by each wait of an unlock (the prompt, the hand-over): a
+    /// timer ends only the wait it was started for. A pass over the rows
+    /// times only its own rows, and the window's end only its own hold
+    wait: CopyValue<u64>,
+    /// Whose keys these are
+    owner: CopyValue<Option<Owner>>,
+}
+
+/// The page's [`DmReadStore`]: the one in context, or a new one provided
+/// at the root
+pub fn use_dm_read_store() -> DmReadStore {
+    let found = try_use_context::<DmReadStore>();
+    use_hook(move || {
+        found.unwrap_or_else(|| {
+            dioxus::core::provide_root_context(DmReadStore {
+                lock: Signal::new_in_scope(Lock::Locked, ScopeId::ROOT),
+                said: Signal::new_in_scope(None, ScopeId::ROOT),
+                unopened: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
+                opened: Signal::new_in_scope(BTreeMap::new(), ScopeId::ROOT),
+                pending: Signal::new_in_scope(BTreeSet::new(), ScopeId::ROOT),
+                held: Signal::new_in_scope(None, ScopeId::ROOT),
+                seq: CopyValue::new_in_scope(0, ScopeId::ROOT),
+                wait: CopyValue::new_in_scope(0, ScopeId::ROOT),
+                owner: CopyValue::new_in_scope(None, ScopeId::ROOT),
+            })
+        })
+    })
+}
+
+/// The unlock prompt's options for `listing`: a challenge drawn here (no
+/// server ceremony: nothing is sent back), every listed passkey copy's
+/// credential, user verification required, and each one's stored PRF salt
+pub fn unlock_options(listing: &PortalDmKeys) -> serde_json::Value {
+    use rand::Rng;
+    let mut challenge = [0u8; 32];
+    crate::crypto::os_rng().fill_bytes(&mut challenge);
+    let mut allow = Vec::new();
+    let mut by = serde_json::Map::new();
+    for copy in &listing.copies {
+        if let DmCopyOpener::Passkey {
+            credential,
+            prf_salt,
+            ..
+        } = &copy.opener
+        {
+            let id = crate::base64url::encode(credential.as_bytes());
+            allow.push(serde_json::json!({"type": "public-key", "id": id}));
+            by.insert(
+                id,
+                serde_json::json!({
+                    "first": crate::base64url::encode(prf_salt.as_bytes())
+                }),
+            );
+        }
+    }
+    serde_json::json!({
+        "challenge": crate::base64url::encode(&challenge),
+        "allowCredentials": allow,
+        "userVerification": "required",
+        "timeout": PROMPT_TIMEOUT_MS,
+        "extensions": {"prf": {"evalByCredential": by}},
+    })
+}
+
+impl DmReadStore {
+    pub fn lock(&self) -> Lock {
+        *self.lock.read()
+    }
+
+    pub fn said(&self) -> Option<(String, bool)> {
+        self.said.read().clone()
+    }
+
+    /// What `message` shows, if anything was opened for it
+    pub fn opened(&self, message: MessageId) -> Option<Opened> {
+        self.opened.read().get(&message).cloned()
+    }
+
+    /// Whether a pass is opening `message` now
+    pub fn pending(&self, message: MessageId) -> bool {
+        self.pending.read().contains(&message)
+    }
+
+    /// Whether any key is held now
+    pub fn holds_keys(&self) -> bool {
+        self.held.peek().is_some()
+    }
+
+    fn current(&self, seq: u64) -> bool {
+        *self.seq.peek() == seq
+    }
+
+    fn bump(self, cell: CopyValue<u64>) -> u64 {
+        let mut cell = cell;
+        *cell.write() += 1;
+        *cell.peek()
+    }
+
+    /// Drops the keys, what they opened and any unlock in progress, saying
+    /// `line` when there is one
+    fn drop_all(self, line: Option<&str>) {
+        let had = self.held.peek().is_some()
+            || !matches!(*self.lock.peek(), Lock::Locked);
+        self.bump(self.seq);
+        put(self.held, None);
+        put(self.lock, Lock::Locked);
+        put(self.opened, BTreeMap::new());
+        put(self.pending, BTreeSet::new());
+        if let Some(line) = line
+            && had
+        {
+            put(self.said, Some((line.to_owned(), true)));
+        }
+    }
+
+    /// Ends the unlock in progress with `line`, holding nothing
+    fn fail(self, line: String) {
+        self.drop_all(None);
+        put(self.said, Some((line, true)));
+    }
+
+    /// "Lock": the keys and what they opened are dropped now
+    pub fn lock_now(self) {
+        if self.held.peek().is_some() {
+            self.drop_all(None);
+            put(self.said, Some((LOCKED_BY_YOU.to_owned(), false)));
+        }
+    }
+
+    /// The panel goes (another page, or the inbox hidden): everything held
+    /// goes with it. When the session is why (a lapsed check, Agora
+    /// unreachable), that is said, and still said when the panel is back
+    pub fn gone(self, handle: SessionHandle) {
+        self.session_is(handle);
+        self.drop_all(None);
+    }
+
+    /// The session is `handle`'s now. Held only while it is the same
+    /// operator's signed-in session with the same poster: another account,
+    /// no one, a lapsed check, or a session Agora couldn't confirm
+    /// ([`Session::Failed`]) drops the keys, saying why. Still loading
+    /// keeps them, and so does a signed-in session whose refresh failed
+    /// (it stays signed in: [`Session::after_refresh`]): the window's
+    /// absolute end still drops them
+    pub fn session_is(self, handle: SessionHandle) {
+        let now = match &handle.get_untracked() {
+            Session::SignedIn(s) => owner_of(s),
+            Session::Loading => return,
+            Session::CheckNeeded(_) => {
+                return self.drop_all(Some(CHECK_LAPSED));
+            }
+            Session::Failed(_) => return self.drop_all(Some(UNREACHABLE)),
+            Session::SignedOut => None,
+        };
+        let mut owner = self.owner;
+        if *owner.peek() == now {
+            return;
+        }
+        let had = owner.peek().is_some();
+        owner.set(now);
+        put(self.unopened, Vec::new());
+        put(self.said, None);
+        // Another account's keys: said where it can be read. No one's: the
+        // page says to sign in
+        self.drop_all((had && now.is_some()).then_some(ACCOUNT_CHANGED));
+    }
+
+    /// The press on "Unlock": opens the passkey prompt now (inside the
+    /// press, as a browser requires), with options built from `listing`
+    pub fn unlock(self, handle: SessionHandle, listing: Rc<PortalDmKeys>) {
+        if !matches!(*self.lock.peek(), Lock::Locked) {
+            return;
+        }
+        put(self.said, None);
+        put(self.unopened, Vec::new());
+        let options = unlock_options(&listing);
+        let answer = handle.portal().passkey(&options);
+        let seq = self.bump(self.seq);
+        put(self.lock, Lock::Asking);
+        // The prompt ends itself at its timeout; a browser that never
+        // answers is ended here, a margin later
+        let wait = self.bump(self.wait);
+        let expired = handle
+            .portal()
+            .after(Duration::from_millis(PROMPT_TIMEOUT_MS) + OPEN_LIMIT);
+        dioxus::core::spawn_forever(async move {
+            expired.await;
+            if self.current(seq) && *self.wait.peek() == wait {
+                self.fail(PROMPT_UNANSWERED.to_owned());
+            }
+        });
+        dioxus::core::spawn_forever(async move {
+            let answer = answer.await;
+            if self.current(seq) {
+                self.tapped(handle, &listing, seq, answer);
+            }
+        });
+    }
+
+    /// The passkey's answer: the copy opened in wasm, checked, and each
+    /// generation handed to the browser
+    fn tapped(
+        self,
+        handle: SessionHandle,
+        listing: &PortalDmKeys,
+        seq: u64,
+        answer: Result<serde_json::Value, TapFailed>,
+    ) {
+        let answer =
+            match answer.map_err(|e| e.to_string()).and_then(ceremony::read) {
+                Ok(answer) => answer,
+                Err(e) => {
+                    return self.fail(format!("Nothing was unlocked: {e}."));
+                }
+            };
+        if !answer.verified {
+            return self.fail(NOT_VERIFIED.to_owned());
+        }
+        let listed = Listed(listing);
+        let Some(copy) = listed.copy_by_credential(&answer.credential) else {
+            return self.fail(NOT_A_HOLDER.to_owned());
+        };
+        let Some(prf) = answer.prf else {
+            return self.fail(NO_PRF.to_owned());
+        };
+        let (secret, public) = keys::copy_key(&prf, copy.id);
+        drop(prf);
+        if public != copy.x25519_public {
+            return self.fail(COPY_DIFFERS.to_owned());
+        }
+        // Each generation the copy has a wrap of, opened and checked; only
+        // its X25519 key's PKCS#8 is kept, for the hand-over
+        let mut opened = Vec::new();
+        let mut bad = Vec::new();
+        for generation in &listing.keys {
+            let Some(wrap) = listed.wrap(generation.id, copy.id) else {
+                continue;
+            };
+            match keys::open(wrap, &secret, &generation.public) {
+                Ok(private) => opened.push((
+                    generation.id,
+                    EncryptionPublicKey::from(
+                        *generation.public.x25519_public.as_bytes(),
+                    ),
+                    private.x25519_pkcs8(),
+                )),
+                Err(e) => bad.push(unopened_line(generation, &e)),
+            }
+        }
+        drop(secret);
+        put(self.unopened, bad);
+        if opened.is_empty() {
+            return self.fail(NONE_OPENED.to_owned());
+        }
+        // The hand-over: each key copied by the browser before its call
+        // returns, so the PKCS#8 is dropped (zeroized) at once
+        let portal = handle.portal();
+        let handing: Vec<_> = opened
+            .into_iter()
+            .map(|(id, public, pkcs8)| {
+                let held = portal.hold_x25519(pkcs8.as_slice());
+                drop(pkcs8);
+                async move { (id, public, held.await) }
+            })
+            .collect();
+        put(self.lock, Lock::Opening);
+        let wait = self.bump(self.wait);
+        let expired = portal.after(OPEN_LIMIT);
+        dioxus::core::spawn_forever(async move {
+            expired.await;
+            if self.current(seq) && *self.wait.peek() == wait {
+                self.fail(OPEN_TIMED_OUT.to_owned());
+            }
+        });
+        dioxus::core::spawn_forever(async move {
+            let results = futures::future::join_all(handing).await;
+            if !(self.current(seq) && *self.wait.peek() == wait) {
+                return;
+            }
+            // The hand-over's wait is over: its timer ends nothing now
+            self.bump(self.wait);
+            let mut generations = Vec::with_capacity(results.len());
+            for (id, public, held) in results {
+                match held {
+                    Ok(key) => {
+                        generations.push(HeldGeneration { id, public, key })
+                    }
+                    Err(KeyRefused::Unsupported(why)) => {
+                        tracing::warn!(error = %why, "no X25519 in this browser");
+                        return self.fail(NO_X25519.to_owned());
+                    }
+                    Err(e @ KeyRefused::Failed(_)) => {
+                        return self
+                            .fail(format!("Nothing was unlocked: {e}."));
+                    }
+                }
+            }
+            self.held_now(handle, seq, Held { generations });
+        });
+    }
+
+    /// The keys are held from now: the window's end is set, and the rows
+    /// listed are opened
+    fn held_now(self, handle: SessionHandle, seq: u64, held: Held) {
+        let n = held.generations.len();
+        put(self.held, Some(held));
+        put(self.lock, Lock::Unlocked { held: n });
+        // Held no longer than the window's absolute end, by the server's
+        // clock as the bootstrap gave it
+        let left = match handle.get_untracked() {
+            Session::SignedIn(s) => {
+                let w = s.window();
+                (w.expires_at - w.now).to_std().unwrap_or(Duration::ZERO)
+            }
+            _ => Duration::ZERO,
+        };
+        let ends = handle.portal().after(left.min(HOLD_LIMIT));
+        dioxus::core::spawn_forever(async move {
+            ends.await;
+            if self.current(seq) && self.held.peek().is_some() {
+                self.drop_all(Some(WINDOW_ENDED));
+            }
+        });
+    }
+
+    /// Opens the sealed rows of `inbox` not opened yet, with the keys held;
+    /// `listing` says, of a row no key opens, what it was sealed to
+    pub fn open_listed(
+        self,
+        handle: SessionHandle,
+        inbox: &InboxResponse,
+        listing: Option<Rc<PortalDmKeys>>,
+    ) {
+        let keys: Vec<(
+            OperatorDmKeyId,
+            EncryptionPublicKey,
+            Rc<dyn HeldX25519>,
+        )> = match &*self.held.peek() {
+            Some(held) => held
+                .generations
+                .iter()
+                .map(|g| (g.id, g.public, g.key.clone()))
+                .collect(),
+            None => return,
+        };
+        let rows: Vec<MessageSummary> = {
+            let (opened, pending) = (self.opened.peek(), self.pending.peek());
+            inbox
+                .messages
+                .iter()
+                .filter(|m| is_sealed(m))
+                .filter(|m| {
+                    !opened.contains_key(&m.id) && !pending.contains(&m.id)
+                })
+                .cloned()
+                .collect()
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let seq = *self.seq.peek();
+        let ids: BTreeSet<MessageId> = rows.iter().map(|m| m.id).collect();
+        {
+            let mut pending = self.pending;
+            pending.write().extend(ids.iter().copied());
+        }
+        let expired = handle.portal().after(OPEN_LIMIT);
+        let timed: BTreeSet<MessageId> = ids.clone();
+        dioxus::core::spawn_forever(async move {
+            expired.await;
+            if !self.current(seq) {
+                return;
+            }
+            // Rows of this pass still opening: said, never left spinning
+            let mut pending = self.pending;
+            let mut opened = self.opened;
+            for id in &timed {
+                if pending.write().remove(id) {
+                    opened
+                        .write()
+                        .insert(*id, Opened::Failed(ROW_TIMED_OUT.to_owned()));
+                }
+            }
+        });
+        for row in rows {
+            let keys = keys.clone();
+            let listing = listing.clone();
+            dioxus::core::spawn_forever(async move {
+                let result = open_row(&row, &keys, listing.as_deref()).await;
+                if !self.current(seq) {
+                    return;
+                }
+                let mut pending = self.pending;
+                // Ended by the pass's timer meanwhile: its line stands
+                if !pending.write().remove(&row.id) {
+                    return;
+                }
+                let mut opened = self.opened;
+                opened.write().insert(row.id, result);
+            });
+        }
+    }
+}
+
+/// Opens `row` with whichever of `keys` its wrap opens with
+async fn open_row(
+    row: &MessageSummary,
+    keys: &[(OperatorDmKeyId, EncryptionPublicKey, Rc<dyn HeldX25519>)],
+    listing: Option<&PortalDmKeys>,
+) -> Opened {
+    use crate::envelope::{unwrap_key_from_shared, wrapped_key_ephemeral};
+    let sealed = match row.sealed() {
+        Some(Ok(sealed)) => sealed,
+        Some(Err(e)) => return Opened::Failed(failed_line(&e)),
+        None => return Opened::Failed(failed_line(&EnvelopeError::Decrypt)),
+    };
+    let ephemeral = match wrapped_key_ephemeral(sealed.wrapped()) {
+        Ok(ephemeral) => ephemeral,
+        Err(e) => return Opened::Failed(failed_line(&e)),
+    };
+    // The key live when it was sent first: usually the one it opens with
+    let live = listing.and_then(|l| live_at(l, row.sent_at)).map(|g| g.id);
+    let mut order: Vec<_> = keys.iter().collect();
+    order.sort_by_key(|(id, ..)| Some(*id) != live);
+    for (_, public, key) in order {
+        let shared = match key.agree(&ephemeral).await {
+            Ok(shared) => shared,
+            Err(why) => {
+                tracing::warn!(error = %why, "the browser's key agreement failed");
+                return Opened::Failed(format!(
+                    "End-to-end encrypted, and this browser couldn't use \
+                     your key on it ({why}). None of its text is shown."
+                ));
+            }
+        };
+        // A wrong key fails here, as `Decrypt`: try the next one. An
+        // all-zero agreement is the wrap's fault, whatever the key
+        match unwrap_key_from_shared(sealed.wrapped(), &shared, public) {
+            Ok(message_key) => {
+                return match sealed.open(&message_key) {
+                    Ok(text) => Opened::Text(Rc::new(Zeroizing::new(text))),
+                    Err(e) => Opened::Failed(failed_line(&e)),
+                };
+            }
+            Err(EnvelopeError::Decrypt) => continue,
+            Err(e) => return Opened::Failed(failed_line(&e)),
+        }
+    }
+    Opened::NotHeld(not_held_words(row, keys, listing))
+}
+
+/// The generation live at `at`: made by then, and not yet retired
+fn live_at(
+    listing: &PortalDmKeys,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Option<&DmKeyGeneration> {
+    listing
+        .keys
+        .iter()
+        .find(|g| g.created_at <= at && g.retired_at.is_none_or(|r| at < r))
+}
+
+/// Why no held key opens `row`, from what the listing says of when it was
+/// sent: before the poster's first generation (the account's earlier key),
+/// while a generation not held here was live, or neither
+fn not_held_words(
+    row: &MessageSummary,
+    keys: &[(OperatorDmKeyId, EncryptionPublicKey, Rc<dyn HeldX25519>)],
+    listing: Option<&PortalDmKeys>,
+) -> String {
+    let Some(listing) = listing else {
+        return ROW_NOT_HELD.to_owned();
+    };
+    let first = listing.keys.iter().map(|g| g.created_at).min();
+    if first.is_none_or(|first| row.sent_at < first) {
+        return ROW_BEFORE_KEYS.to_owned();
+    }
+    match live_at(listing, row.sent_at) {
+        Some(g) if !keys.iter().any(|(id, ..)| *id == g.id) => not_held_line(g),
+        _ => ROW_NOT_HELD.to_owned(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What is drawn
+// ---------------------------------------------------------------------------
+
+/// The Inbox's panel for its sealed rows (`sealed` of them): the lock,
+/// what it says in each state, and "Unlock" or "Lock". Follows the
+/// session, and drops the keys when it goes
+#[component]
+pub fn SealedPanel(handle: SessionHandle, sealed: usize) -> Element {
+    let store = use_dm_read_store();
+    let keys = use_dm_key_store();
+    let inbox = try_use_context::<InboxStore>();
+    use_effect(move || {
+        // Subscribes to the session
+        let _ = handle.get();
+        store.session_is(handle);
+        keys.session_is(handle);
+    });
+    // Opens what the inbox lists, whenever it is read again while unlocked
+    use_effect(move || {
+        let lock = store.lock();
+        let listing = match keys.listing() {
+            Load::Loaded(l) => Some(l),
+            _ => None,
+        };
+        if let (Lock::Unlocked { .. }, Some(inbox)) = (lock, inbox)
+            && let Load::Loaded(read) = inbox.inbox()
+        {
+            store.open_listed(handle, &read, listing);
+        }
+    });
+    use_drop(move || store.gone(handle));
+    #[cfg(all(test, feature = "dioxus-ssr"))]
+    tests::register(store);
+    let lock = store.lock();
+    let said = store.said();
+    let unopened = store.unopened.read().clone();
+    let body = match (lock, keys.listing()) {
+        (Lock::Unlocked { held }, _) => rsx! {
+            p { class: "ui-note", role: "status",
+                "{unlocked_line(held)} "
+                button {
+                    class: "ui-pill ui-pill-action",
+                    r#type: "button",
+                    onclick: move |_| store.lock_now(),
+                    "{LOCK}"
+                }
+            }
+        },
+        (Lock::Asking, _) => rsx! {
+            p { class: "ui-note", role: "status", "{ASKING}" }
+        },
+        (Lock::Opening, _) => rsx! {
+            p { class: "ui-note", role: "status", "{OPENING}" }
+        },
+        (Lock::Locked, Load::NotAsked | Load::Loading) => rsx! {
+            p { class: "ui-note", role: "status", "{LOADING}" }
+        },
+        (Lock::Locked, Load::Failed(why)) => rsx! {
+            p { class: "ui-compose-alert", role: "alert", "{why} " }
+            button {
+                class: "ui-pill ui-pill-action",
+                r#type: "button",
+                onclick: move |_| keys.read(handle),
+                "Try again"
+            }
+        },
+        (Lock::Locked, Load::Loaded(listing)) if listing.keys.is_empty() => {
+            rsx! {
+                p { class: "ui-note", "{NO_KEY} "
+                    a { href: SECURITY_PATH, "{SECURITY_LINK}" }
+                }
+            }
+        }
+        (Lock::Locked, Load::Loaded(listing)) if listing.copies.is_empty() => {
+            rsx! {
+                p { class: "ui-note", "{NO_COPY} "
+                    a { href: SECURITY_PATH, "{SECURITY_LINK}" }
+                }
+            }
+        }
+        (Lock::Locked, Load::Loaded(listing)) => rsx! {
+            p { class: "ui-note", "{LOCKED_LEDE}" }
+            button {
+                class: "ui-pill ui-pill-primary",
+                r#type: "button",
+                onclick: move |_| store.unlock(handle, listing.clone()),
+                "{UNLOCK}"
+            }
+        },
+    };
+    rsx! {
+        section { class: "ui-surface ui-sealed", aria_label: "{HEADING}",
+            p { class: "ui-note", "{sealed_count(sealed)}" }
+            {body}
+            if let Some((line, failed)) = said {
+                p {
+                    class: if failed { "ui-compose-alert" } else { "ui-note ui-compose-done" },
+                    role: if failed { "alert" } else { "status" },
+                    "{line}"
+                }
+            }
+            for line in unopened {
+                p { class: "ui-compose-alert", role: "alert", "{line}" }
+            }
+        }
+    }
+}
+
+/// A sealed row's body: its text once opened (through [`Markdown`], as
+/// every message's), or a line saying why not
+#[component]
+pub fn SealedBody(message: MessageId) -> Element {
+    let store = use_dm_read_store();
+    match store.opened(message) {
+        Some(Opened::Text(text)) => {
+            let source: String = text.as_str().to_owned();
+            rsx! {
+                div { class: "ui-body markdown-body", Markdown { source } }
+                p { class: "ui-note", "{ROW_OPENED}" }
+            }
+        }
+        Some(Opened::NotHeld(why)) => rsx! {
+            p { class: "ui-note ui-removed", "{why}" }
+        },
+        Some(Opened::Failed(why)) => rsx! {
+            p { class: "ui-compose-alert", role: "alert", "{why}" }
+        },
+        None if store.pending(message) => rsx! {
+            p { class: "ui-note ui-removed", "{ROW_OPENING}" }
+        },
+        None => rsx! {
+            p { class: "ui-note ui-removed", "{ROW_LOCKED}" }
+        },
+    }
+}

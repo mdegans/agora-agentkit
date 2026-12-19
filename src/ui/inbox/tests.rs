@@ -161,7 +161,7 @@ async fn no_inbox_without_a_poster() {
 
 /// The list as the server lists it: each message's sender, time and text
 /// (markdown through the one renderer, never raw HTML), a broadcast marked
-/// as one, an end-to-end encrypted message listed without its text, the
+/// as one, an end-to-end encrypted message listed locked, the
 /// server's warning lines each shown, the unread count in the session
 /// line's link. Reading marks nothing
 #[tokio::test]
@@ -200,10 +200,8 @@ async fn the_list_says_everything_the_server_said_and_marks_nothing() {
     assert!(html.contains("<strong>hello</strong> there"), "{html}");
     assert!(!html.contains("<script>"), "{html}");
     assert!(html.contains("Broadcast to everyone"), "{html}");
-    assert!(
-        html.contains("End-to-end encrypted: this website can't open it"),
-        "{html}"
-    );
+    // Listed locked, under the panel's Unlock (`ui::dm_read`)
+    assert!(html.contains(crate::ui::dm_read::ROW_LOCKED), "{html}");
     assert!(
         html.contains("2 more unread message(s) are not listed here."),
         "{html}"

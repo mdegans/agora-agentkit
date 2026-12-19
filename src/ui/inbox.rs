@@ -18,9 +18,14 @@
 //!
 //! **Nothing is cut silently.** The server's `warning` lines (unread past
 //! a read's caps, broadcasts from before the account, end-to-end encrypted
-//! messages this website can't open) are shown as they come, one per line,
-//! above the list. A message whose text this client can't show is listed,
-//! saying so.
+//! messages listed) are shown as they come, one per line, above the list. A
+//! message whose text this client can't show is listed, saying so.
+//!
+//! **End-to-end encrypted messages** are listed locked, under one "Unlock"
+//! ([`super::dm_read::SealedPanel`]): one passkey tap opens the poster's
+//! private-message key in this browser, and each sealed row's text is then
+//! drawn as any other's, or a line says why it can't be
+//! ([`super::dm_read`]).
 //!
 //! **Sending** is [`MessageBox`] (compose's machinery: drafts that survive
 //! a closed box or a page change, one action id per draft, the retry rules,
@@ -960,6 +965,11 @@ fn InboxBody(
                 1 => format!("{poster} has 1 unread message."),
                 n => format!("{poster} has {n} unread messages."),
             };
+            let sealed = read
+                .messages
+                .iter()
+                .filter(|m| super::dm_read::is_sealed(m))
+                .count();
             let warnings: Vec<String> = read
                 .warning
                 .as_deref()
@@ -1009,6 +1019,9 @@ fn InboxBody(
                 }
                 for line in warnings {
                     p { class: "ui-note", role: "note", "{line}" }
+                }
+                if sealed > 0 {
+                    super::dm_read::SealedPanel { handle, sealed }
                 }
                 if read.messages.is_empty() {
                     p { class: "ui-note", "No messages." }
@@ -1107,6 +1120,11 @@ fn MessageRow(
             match &message.body {
                 Some(body) => rsx! {
                     div { class: "ui-body markdown-body", Markdown { source: body.clone() } }
+                },
+                // Opened here once private messages are unlocked
+                // ([`super::dm_read`])
+                None if super::dm_read::is_sealed(&message) => rsx! {
+                    super::dm_read::SealedBody { message: id }
                 },
                 None => rsx! {
                     p { class: "ui-note ui-removed",

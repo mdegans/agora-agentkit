@@ -171,6 +171,33 @@ pub struct Fake {
     pub dm_rotate_salts: bool,
     /// A server storing a copy key under another salt than it offered
     pub dm_stored_salt: Option<[u8; 32]>,
+    /// What the browser answers when handed a DM key to hold; past them,
+    /// it holds it ([`FakeHeld`])
+    pub hold_answers: VecDeque<Result<(), super::dm_read::KeyRefused>>,
+    /// The browser never finishes taking a key (a hung WebCrypto)
+    pub hold_pending: bool,
+    /// The keys the browser was handed, as it holds them
+    pub held: Vec<Rc<FakeHeld>>,
+}
+
+/// A key the fake browser holds: the X25519 secret its PKCS#8 gave, and
+/// how many agreements it was asked for. Dropping the page's handle is
+/// seen as the `Rc`'s count
+pub struct FakeHeld {
+    secret: crate::envelope::EncryptionSecretKey,
+    pub agreements: std::cell::Cell<usize>,
+}
+
+impl super::dm_read::HeldX25519 for FakeHeld {
+    fn agree(
+        &self,
+        public: &crate::envelope::EncryptionPublicKey,
+    ) -> LocalBoxFuture<'static, Result<zeroize::Zeroizing<[u8; 32]>, String>>
+    {
+        self.agreements.set(self.agreements.get() + 1);
+        let shared = self.secret.diffie_hellman(public);
+        ready(Ok(zeroize::Zeroizing::new(*shared.as_bytes())))
+    }
 }
 
 impl FakePortal {
@@ -1087,6 +1114,30 @@ impl Portal for FakePortal {
             }
         };
         gated(gate, answer)
+    }
+
+    fn hold_x25519(
+        &self,
+        pkcs8: &[u8],
+    ) -> LocalBoxFuture<
+        'static,
+        Result<Rc<dyn super::dm_read::HeldX25519>, super::dm_read::KeyRefused>,
+    > {
+        let mut fake = self.0.borrow_mut();
+        let secret = crate::dm_key::x25519_from_pkcs8(pkcs8)
+            .expect("the page hands over RFC 8410's PKCS#8");
+        if fake.hold_pending {
+            return futures::future::pending().boxed_local();
+        }
+        if let Some(Err(refused)) = fake.hold_answers.pop_front() {
+            return ready(Err(refused));
+        }
+        let held = Rc::new(FakeHeld {
+            secret,
+            agreements: std::cell::Cell::new(0),
+        });
+        fake.held.push(held.clone());
+        ready(Ok(held as Rc<dyn super::dm_read::HeldX25519>))
     }
 
     fn set_checks_done(&self, done: u32) -> Result<(), StorageRefused> {
