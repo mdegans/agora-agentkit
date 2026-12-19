@@ -112,6 +112,9 @@ pub struct Fake {
     pub passkey_answers: VecDeque<Result<serde_json::Value, TapFailed>>,
     /// The options each prompt was opened with
     pub prompts: Vec<serde_json::Value>,
+    /// Past the scripted answers, a prompt that never answers (a slow
+    /// passkey) instead of [`assertion`]
+    pub passkey_pending: bool,
     /// Answers to the window's tap call; past them, [`window_options`]
     pub window_tap_answers: VecDeque<Result<PortalWindowTap, ApiError>>,
     pub window_taps: usize,
@@ -907,6 +910,9 @@ impl Portal for FakePortal {
             "{MAX_PROMPTS} passkey prompts on one page: a prompt loop"
         );
         fake.prompts.push(options.clone());
+        if fake.passkey_answers.is_empty() && fake.passkey_pending {
+            return futures::future::pending().boxed_local();
+        }
         ready(
             fake.passkey_answers
                 .pop_front()

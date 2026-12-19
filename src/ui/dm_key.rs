@@ -222,6 +222,8 @@ enum Stage {
     Rotate {
         keys: DmPrivateKeys,
         public: DmKeyPublic,
+        /// The recipients the tap step showed: the wraps go to exactly these
+        shown: Vec<(OperatorDmCopyKeyId, PublicKeyHex)>,
     },
     Remove {
         copy: OperatorDmCopyKeyId,
@@ -280,6 +282,9 @@ pub struct DmKeyStore {
     /// Bumped whenever `held` is set or dropped: an answer for an earlier
     /// change (cancelled, timed out, another account's) changes nothing
     seq: CopyValue<u64>,
+    /// Bumped by each wait of a change (the ask, the tap step, the prompt,
+    /// the send): a timer ends only the wait it was started for
+    wait: CopyValue<u64>,
     /// Bumped by each read of the keys: an older answer never replaces a
     /// newer one
     asked: CopyValue<u64>,
@@ -304,6 +309,7 @@ pub fn use_dm_key_store() -> DmKeyStore {
                 unopened: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
                 held: Signal::new_in_scope(None, ScopeId::ROOT),
                 seq: CopyValue::new_in_scope(0, ScopeId::ROOT),
+                wait: CopyValue::new_in_scope(0, ScopeId::ROOT),
                 asked: CopyValue::new_in_scope(0, ScopeId::ROOT),
                 owner: CopyValue::new_in_scope(None, ScopeId::ROOT),
             })
@@ -373,7 +379,28 @@ pub const STORED_OTHER: &str = "Agora stored something else than this page \
 pub const DUE_WAITING: &str = "The key must be replaced, but no passkey of \
      yours in effect holds a copy and a suspended one does: it can be \
      replaced or reset once that suspension is decided.";
-pub const WORDS_LINE: &str = "Your recovery words were given a copy.";
+pub const ROTATE_CHANGED: &str = "Your copies changed while the prompt was \
+     open, so the page sent nothing. Nothing was changed: start again.";
+// Recovery words: no flow makes a words copy yet, so one listed wasn't put
+// there by this operator. When a recovery-words set-up exists, they become
+// a known kind and a rotation's recipient
+pub const UNSHOWN_WORDS: &str = "A copy held by recovery words, which this \
+     page cannot set up: it wasn't made from here.";
+pub const ROTATE_WORDS: &str = "Agora lists a copy of the key held by \
+     recovery words, which this page cannot set up, so the page won't \
+     replace the key: the new key would be given to it too. Don't replace \
+     the key. Reload the page; if this stays, contact Agora's support.";
+pub const DUE_WORDS: &str = "The key must be replaced, but no passkey of \
+     yours in effect holds a copy, and this page can't replace or reset it \
+     while Agora lists a copy held by recovery words. Contact Agora's \
+     support.";
+pub const CHECK_LAPSED: &str = "Your passkey check lapsed, so the change in \
+     progress was dropped. Nothing was changed.";
+pub const UNREACHABLE: &str = "Agora couldn't say who is signed in, so the \
+     change in progress was dropped. Nothing was changed.";
+pub const CHECK_LINE: &str = "Agora needs a recent passkey check before this \
+     panel can show or change your private-message key.";
+pub const LOADING: &str = "Reading your private-message keys…";
 /// How long the page waits on Agora with key material held: the web
 /// client's 30-second request timeout, and a margin
 pub const ANSWER_LIMIT: Duration = Duration::from_secs(45);
@@ -387,6 +414,7 @@ pub fn rotate_refusal_words(refusal: keys::RotateRefusal) -> &'static str {
         keys::RotateRefusal::Shared => ROTATE_SHARED,
         keys::RotateRefusal::Withheld => ROTATE_WITHHELD,
         keys::RotateRefusal::Unshown => ROTATE_UNSHOWN,
+        keys::RotateRefusal::Words => ROTATE_WORDS,
     }
 }
 pub const RESET_SAYS: &str = "Reset the key: no passkey in effect holds a \
@@ -547,7 +575,22 @@ impl DmKeyStore {
     /// change in progress for the last one is dropped with its keys. Reads
     /// the keys when they aren't read yet
     pub fn session_is(self, handle: SessionHandle) {
-        let now = match handle.get_untracked() {
+        let state = handle.get_untracked();
+        // Not an account change: a lapsed check, or not knowing for now.
+        // The owner and its keys are kept; a change in progress is dropped,
+        // saying why, and the line stays for when the panel is back
+        let transient = match &state {
+            Session::CheckNeeded(_) => Some(CHECK_LAPSED),
+            Session::Loading | Session::Failed(_) => Some(UNREACHABLE),
+            Session::SignedIn(_) | Session::SignedOut => None,
+        };
+        if let Some(words) = transient {
+            if self.held.peek().is_some() {
+                self.end(words.to_owned(), true);
+            }
+            return;
+        }
+        let now = match &state {
             Session::SignedIn(s) => s.poster().map(|p| (s.operator().id, p.id)),
             _ => None,
         };
@@ -675,21 +718,32 @@ impl DmKeyStore {
             .collect()
     }
 
-    /// Ends the step `seq` with `words` if it is still waiting on Agora
+    /// A new wait of the change in progress, ending the last one's timer
+    fn next_wait(self) -> u64 {
+        let mut wait = self.wait;
+        *wait.write() += 1;
+        *wait.peek()
+    }
+
+    /// Whether the change's step `seq` is still in wait `wait`
+    fn waiting(&self, seq: u64, wait: u64) -> bool {
+        self.current(seq) && *self.wait.peek() == wait
+    }
+
+    /// Ends wait `wait` of step `seq` with `words` if it is still that wait
     /// after [`ANSWER_LIMIT`]; a write's (`sent`) reads the keys again
     fn bound(
         self,
         handle: SessionHandle,
         seq: u64,
+        wait: u64,
         words: &'static str,
         sent: bool,
     ) {
         let expired = handle.portal().after(ANSWER_LIMIT);
         dioxus::core::spawn_forever(async move {
             expired.await;
-            if self.current(seq)
-                && matches!(*self.step.peek(), Step::Busy { .. })
-            {
+            if self.waiting(seq, wait) {
                 self.end(words.to_owned(), true);
                 if sent {
                     self.read(handle);
@@ -790,7 +844,11 @@ impl DmKeyStore {
                     ),
                     DmKeyAction::Rotate => (
                         PortalDmKeyStart::Rotate { public },
-                        Stage::Rotate { keys, public },
+                        Stage::Rotate {
+                            keys,
+                            public,
+                            shown: Vec::new(),
+                        },
                     ),
                     _ => {
                         let Some(live) = Listed(&listing).live() else {
@@ -846,12 +904,13 @@ impl DmKeyStore {
             what: "Asking Agora for the passkey tap…",
             cancel: true,
         });
-        self.bound(handle, seq, ASK_TIMED_OUT, false);
+        let asking = self.next_wait();
+        self.bound(handle, seq, asking, ASK_TIMED_OUT, false);
         let answer = handle.portal().dm_key_start(signed_in.portal(), &start);
         let operator = signed_in.operator().id;
         dioxus::core::spawn_forever(async move {
             let answer = answer.await;
-            if !self.current(seq) {
+            if !self.waiting(seq, asking) {
                 return;
             }
             let tap = match answer {
@@ -878,8 +937,15 @@ impl DmKeyStore {
                     return;
                 };
                 held.tap = Some(tap);
+                // A rotation's recipients, as the tap step shows them
+                if let (Stage::Rotate { shown, .. }, Load::Loaded(listing)) =
+                    (&mut held.stage, &*self.listing.peek())
+                {
+                    *shown = recipient_set(listing);
+                }
                 self.tap_words(&held.stage)
             };
+            let tapping = self.next_wait();
             let mut step = self.step;
             step.set(Step::Tap {
                 button,
@@ -891,9 +957,7 @@ impl DmKeyStore {
             let expired = handle.portal().after(timeout);
             dioxus::core::spawn_forever(async move {
                 expired.await;
-                if self.current(seq)
-                    && matches!(*self.step.peek(), Step::Tap { .. })
-                {
+                if self.waiting(seq, tapping) {
                     self.end(TIMED_OUT.to_owned(), true);
                 }
             });
@@ -987,6 +1051,8 @@ impl DmKeyStore {
             _ => return,
         };
         let seq = *self.seq.peek();
+        // The prompt has its own timeout: no timer of ours ends it
+        self.next_wait();
         let answer = handle.portal().passkey(&options);
         let mut step = self.step;
         step.set(Step::Busy {
@@ -1085,10 +1151,19 @@ impl DmKeyStore {
                 );
             }
             (
-                Stage::Rotate { keys, public },
+                Stage::Rotate {
+                    keys,
+                    public,
+                    shown,
+                },
                 PortalDmKeyTap::Rotate { key, .. },
             ) => {
                 let key = *key;
+                // The recipients are the ones the tap step showed
+                if recipient_set(&listing) != shown {
+                    drop(keys);
+                    return self.end(ROTATE_CHANGED.to_owned(), true);
+                }
                 // Checked again on the listing as it is now
                 if let Some(refusal) =
                     keys::rotation_refusal(&listing, &self.passkeys.peek())
@@ -1450,7 +1525,8 @@ impl DmKeyStore {
             cancel: false,
         });
         let seq = *self.seq.peek();
-        self.bound(handle, seq, SEND_TIMED_OUT, true);
+        let sending = self.next_wait();
+        self.bound(handle, seq, sending, SEND_TIMED_OUT, true);
         let answer = handle.portal().dm_key_write(signed_in.portal(), &request);
         dioxus::core::spawn_forever(async move {
             let answer = answer.await;
@@ -1478,6 +1554,20 @@ impl DmKeyStore {
             }
         });
     }
+}
+
+/// A rotation's recipients in `listing`, by copy key and public key,
+/// sorted
+fn recipient_set(
+    listing: &PortalDmKeys,
+) -> Vec<(OperatorDmCopyKeyId, PublicKeyHex)> {
+    let mut set: Vec<_> = listing
+        .copies
+        .iter()
+        .map(|c| (c.id, c.x25519_public))
+        .collect();
+    set.sort_by_key(|(id, _)| *id);
+    set
 }
 
 /// Agora's answer to `request` holds what the page sent: every wrap byte
@@ -1574,12 +1664,13 @@ impl Done {
             Self::Rotated {
                 checked: Some(name),
             } => format!(
-                "The key was replaced: each passkey that held a copy was given \
-                 the new one. {name}'s was checked here; the others' can't be."
+                "The key was replaced: the passkeys listed were given the new \
+                 key. {name}'s new copy was checked here; the others' can't \
+                 be."
             ),
-            Self::Rotated { checked: None } => "The key was replaced: each \
-                 passkey that held a copy was given the new one. None of the \
-                 new copies could be checked here."
+            Self::Rotated { checked: None } => "The key was replaced: the \
+                 passkeys listed were given the new key. None of the new \
+                 copies could be checked here."
                 .to_owned(),
             Self::Removed { name } => format!("{name}'s copy was removed."),
             Self::Given {
@@ -1716,7 +1807,19 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
             p { class: "ui-muted", "{NO_POSTER}" }
         },
         Session::SignedIn(s) => {
-            let blocked = (!s.can_write()).then(|| cannot_write(&handle));
+            let blocked = (!s.can_write()).then(|| match s.suspension() {
+                Some(ban) => {
+                    use super::session::BanInfoExt;
+                    format!(
+                        "{}. Your private-message key can't be changed while \
+                         it lasts.",
+                        ban.human_summary()
+                    )
+                }
+                None => {
+                    "Your private-message key can't be changed now.".to_owned()
+                }
+            });
             rsx! {
                 if let Some(why) = blocked {
                     p { class: "ui-notice ui-notice-warning", "{why}" }
@@ -1735,21 +1838,50 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
                 }
             }
         }
-        // Checking who is signed in, outside the check window (with the
-        // site's passkey check in place), or Agora unreachable (with "Try
-        // again"): the site's own line
-        Session::Loading | Session::CheckNeeded(_) | Session::Failed(_) => {
+        Session::Loading => rsx! {
+            p { class: "ui-muted", "Checking who is signed in…" }
+        },
+        // Signed out at the window's end: sign in, not a tap
+        Session::CheckNeeded(Some(crate::operator::NoWindow::Ended {
+            ended: crate::enums::CheckWindowEnd::SignedOut,
+        })) => {
+            let href =
+                super::session::sign_in_href(handle.portal().here().as_deref());
             rsx! {
-                super::session::SessionStatus {}
+                p { class: "ui-muted",
+                    "{SIGNED_OUT} "
+                    a { href: "{href}", "Sign in" }
+                    " to manage your private-message key."
+                }
             }
         }
+        // The site's passkey check in place, under this page's own line
+        Session::CheckNeeded(_) => rsx! {
+            p { class: "ui-muted", "{CHECK_LINE}" }
+            super::session::WindowCheck {}
+        },
+        Session::Failed(e) => rsx! {
+            p { class: "ui-notice ui-notice-error",
+                "Agora couldn't be reached ({e}), so your private-message key can't be shown. "
+                button {
+                    r#type: "button",
+                    onclick: move |_| handle.refresh(),
+                    "Try again"
+                }
+            }
+        },
     }
 }
 
 #[component]
 fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
     let listing = match store.listing() {
-        Load::NotAsked | Load::Loading => return rsx! {},
+        Load::NotAsked | Load::Loading => {
+            return rsx! {
+                p { class: "ui-muted", "{LOADING}" }
+                ChangeArea { store, handle }
+            };
+        }
         Load::Failed(why) => {
             return rsx! {
                 p { class: "ui-notice ui-notice-error", "{why}" }
@@ -1860,7 +1992,7 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
                 li { key: "{id}", class: "ui-dm-key-row ui-notice-warning", "{UNSHOWN_PASSKEY}" }
             }
             for id in words.iter().cloned() {
-                li { key: "{id}", class: "ui-dm-key-row", "{WORDS_LINE}" }
+                li { key: "{id}", class: "ui-dm-key-row ui-notice-warning", "{UNSHOWN_WORDS}" }
             }
         }
         if holders.len() == 1 {
@@ -1870,7 +2002,9 @@ fn DmKeysBody(store: DmKeyStore, handle: SessionHandle) -> Element {
             p { class: "ui-notice ui-notice-warning", "{DUE}" }
         }
         if due && !rotate && !reset {
-            p { class: "ui-notice ui-notice-warning", "{DUE_WAITING}" }
+            p { class: "ui-notice ui-notice-warning",
+                if words.is_empty() { "{DUE_WAITING}" } else { "{DUE_WORDS}" }
+            }
         }
         for line in unopened {
             p { class: "ui-notice ui-notice-error", "{line}" }

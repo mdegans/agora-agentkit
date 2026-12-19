@@ -312,8 +312,8 @@ pub fn unshown<'a>(
 }
 
 /// Why the page won't rotate to the copies listed, if it won't: what it
-/// found that the server should never list. Recovery words are a known
-/// kind, given the new key like a passkey's copy
+/// found that the server should never list. Recovery words are refused too
+/// while no flow makes them
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RotateRefusal {
     /// A copy of a passkey the page shows as suspended or revoked
@@ -324,6 +324,8 @@ pub enum RotateRefusal {
     Withheld,
     /// A copy of a passkey the page doesn't show
     Unshown,
+    /// A copy held by recovery words, which no flow makes yet
+    Words,
 }
 
 /// The first [`RotateRefusal`] the listing gives, checked in this order
@@ -340,6 +342,7 @@ pub fn rotation_refusal(
             RotateRefusal::Shared => 1,
             RotateRefusal::Withheld => 2,
             RotateRefusal::Unshown => 3,
+            RotateRefusal::Words => 4,
         };
         if found.is_none_or(|f| rank(r) < rank(f)) {
             found = Some(r);
@@ -352,6 +355,9 @@ pub fn rotation_refusal(
             ..
         } = &copy.opener
         else {
+            // Recovery words: no flow makes them yet (this flips when one
+            // does)
+            note(RotateRefusal::Words);
             continue;
         };
         if !seen_passkeys.insert(*passkey)

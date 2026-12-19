@@ -2,61 +2,77 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## 0.186.0 (unreleased)
+## 0.186.0 (2026-12-19)
 
-- **The DM key on the Security page** (`ui::dm_key`; agora Track B, B3):
-  each passkey's line says whether it was given a copy of the operator
-  poster's private-message key, and if not, why (never given one; its tap
-  gave no PRF output; suspended, copy withheld; revoked, copy kept but never
+The operator poster's private-message key on the portal's Security page
+(agora Track B, B3; agora #1453 and agora-web #41 ship with it). **Nothing
+in this release reaches a seed agent:** no runner code, tool description,
+agent request or display text changes (the diff touches no `client`,
+`reactor`, `tools` or `display` file, and the tool-catalog golden is as in
+0.185.1), so no beta round and no prompt-cache miss. **The server and the
+web client must move with it:** `PortalDmKeyTap` gains a required field
+that agora's DM-key start fills, and the web client implements the new
+`Portal` methods. **Breaking**, in full:
+
+- **`operator::PortalDmKeyTap`: every variant gains a required `approves`
+  (`TapApproval`)**, what the tap's challenge is derived from; and
+  `PortalDmKeyTap::approves` and `PortalDmKeyTap::check(start, operator,
+  poster)`, which refuse a tap over other 0x14 bytes, with a challenge not
+  derived from them, or approving for another poster.
+- **New: `operator::PortalPasskey` and `PasskeyStanding`** (every field
+  required): a passkey as the Security page lists it, with
+  `dm_copy_withheld`, in the island's data block.
+- **New: `ui::island::Own`** (`Own::of_the_reader`),
+  **`island::script_element_own`** and **`ui::ssr::render_own_island`**: a
+  data block for a reader's own data, for a session-gated `no-store` page
+  only, escaped exactly as a public one and read back by the same
+  `from_script_text`.
+- **New: `ui::dm_key`**: `DmKeysIsland(page: DmKeysPage)`, a root
+  function as the other islands' roots are; `DmKeysPage { passkeys,
+  just_added }`; `ROOT_ID` (`agora-dm-keys`) and `DATA_ID`
+  (`agora-dm-keys-data`); `render(DmKeysPage)` (feature `dioxus-ssr`), the
+  pre-render with its data block; `DmKeySetUp`, the set-up prompt alone;
+  `DmKeyStore`, `DmKeyAction`, `DmKeyWrite` (with `path`), `Step` (`Idle`,
+  `Busy { what, cancel }`, `Tap { button, note, lines }`), `Said`; the
+  `ceremony` (`read`, `Answer`, `PrfOutput`) and `keys` (`CopyState`,
+  `Listed`, `checked_wrap`, `rotation_refusal`, …) submodules; and the
+  page's texts and limits (`ANSWER_LIMIT`, `TAP_LIMIT`).
+- **`ui::session::Portal` gains `dm_keys`, `dm_key_start` and
+  `dm_key_write`**: every implementer must provide them.
+
+What the island does:
+
+- Each passkey's line says whether it was given a copy of the poster's
+  private-message key, and if not, why (never given one; its last tap gave
+  no PRF output; suspended, copy withheld; revoked, copy kept but never
   used). Set-up, giving a passkey a copy (its own tap, then a holder's
   approval, one request), filling a copy's missing generations, rotate,
   reset and removing a passkey's own copy, each behind the server's 0x14
-  tap. Before a wrap to a copy whose passkey just tapped is sent, the page
-  opens it again and checks it against the generation's public keys, and
-  sends nothing if it doesn't open to them; a holder's wrap that fails to
-  open is said by generation. The PRF output is taken out of the assertion
-  before anything is sent (`ui::dm_key::ceremony`). Key material is held
-  only for the change in hand, zeroized on drop. `DmKeySetUp` is the
-  set-up prompt alone, for the Inbox later. Repairing one wrap
-  (`…/wraps/replace`) is not built.
-  Each start's answer is checked before a prompt opens (the page's own
-  0x14 bytes, the challenge, an approval's poster); a pending change and its
-  keys are dropped at the tap's timeout, when the island goes and when
-  another account signs in; rotation is refused while a copy is listed that
-  no passkey on the page holds, and checks the tapping holder's own new
-  copy when Agora offers the holders' salts; a copy just made that Agora
-  lists under another key or salt than the page used is said not to be
-  relied on.
-- **Breaking: `operator::PortalDmKeyTap` gains a required `approves`
-  (`TapApproval`) on every variant**, and `PortalDmKeyTap::check`. agora's
-  DM-key start must fill it.
-- **Breaking: `ui::session::Portal` gains `dm_keys`, `dm_key_start` and
-  `dm_key_write`** (with `ui::dm_key::DmKeyWrite`, whose `path` is the
-  change's route).
-- `operator::PortalPasskey` and `PasskeyStanding`: a passkey as the Security
-  page lists it, with `dm_copy_withheld`, for the island's props
-  (`ui::dm_key::DmKeysPage`). No agora route or page serves them yet.
-- `ui::island::Own` (made by `Own::of_the_reader`), `script_element_own`
-  and `ui::ssr::render_own_island`: a data block for a reader's own data,
-  for a session-gated `no-store` page only, escaped exactly as a public one
-  and read back by the same `from_script_text`. `ui::dm_key::ROOT_ID`,
-  `DATA_ID` and `render(DmKeysPage)` (feature `dioxus-ssr`): the Security
-  page's island named once, and its pre-render with its data block.
-- The DM-key island after the B3 security review: a line for every state
-  of the session (the site's passkey check, "Try again", a sign-in line,
-  no poster, and why an account can't write); rotation refused, at the
-  start and again after the tap, for a listed copy of a passkey not on the
-  page, not in effect or withheld, or two of one passkey or credential
-  (`keys::rotation_refusal`), with recovery words a known recipient; each
-  recipient on its own line; a rotate tap without PRF output goes
-  unchecked and says so; waits on Agora with keys held are bounded
-  (`ANSWER_LIMIT`, Cancel before anything is sent), and a tap's timeout is
-  at most `TAP_LIMIT`; a write's answer must hold every wrap sent and the
-  new generation, or the page says not to rely on it. **Breaking:**
-  `ui::dm_key::Step`'s `Busy` and `Tap` gain fields.
-- **Breaking: `ui::dm_key::DmKeysIsland` is a root function taking
-  `DmKeysPage`** (as the other islands' roots), not a component with
-  `DmKeysIslandProps`.
+  tap, checked against what the page asked before any prompt opens.
+  Repairing one wrap (`…/wraps/replace`) is not built.
+- The page's own check: a wrap to a copy whose passkey just tapped is
+  opened again and compared with the generation's public keys before it is
+  sent; a holder's wrap that doesn't open is said by generation; a rotation
+  checks the tapping holder's own new copy when Agora offers the holders'
+  salts and the tap gives PRF output (otherwise unchecked, and said). After
+  a write, Agora's answer must hold every wrap sent, the new generation and
+  (set-up, reset, add) the copy's key and PRF salt, or the page says not to
+  rely on it.
+- Rotation is refused, at the start and again after the tap, for a listed
+  copy of a passkey not on the page, not in effect or withheld, two of one
+  passkey or credential, or a copy held by recovery words (no flow makes
+  one yet); each recipient is listed on its own line, and the wraps go to
+  exactly the recipients shown (a listing that changed while the prompt
+  was open is refused).
+- The PRF output is taken out of every assertion before it is sent. Key
+  material is held only for the change in hand, zeroized on drop, and
+  dropped on a refusal, a cancel, the tap's timeout (at most ten minutes),
+  45 seconds without an answer to the ask or the send (each wait has its
+  own timer: a slow passkey prompt is never cut short, and a send's answer
+  is never thrown away), the island going, the passkey check lapsing (said
+  when the panel is back), or another account signing in. A line for every
+  state of the session, true on this page: the site's passkey check in
+  place, "Try again", sign-in, no poster, and why an account can't write.
 
 ## 0.185.1 (2026-12-19)
 

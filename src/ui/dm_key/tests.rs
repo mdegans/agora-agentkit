@@ -321,8 +321,8 @@ async fn rotation_wraps_the_new_key_to_every_copy() {
     let html = h.press(&portal, tap_without_prf(2)).await;
     assert!(
         html.contains(
-            "The key was replaced: each passkey that held a copy was given \
-             the new one. None of the new copies could be checked here."
+            "The key was replaced: the passkeys listed were given the new \
+             key. None of the new copies could be checked here."
         ),
         "{html}"
     );
@@ -928,7 +928,9 @@ async fn a_salted_rotation_checks_the_holders_own_copy() {
     h.begin(DmKeyAction::Rotate).await;
     let html = h.press(&portal, tap(1)).await;
     assert!(
-        html.contains("yubikey's was checked here; the others' can't be."),
+        html.contains(
+            "yubikey's new copy was checked here; the others' can't be."
+        ),
         "{html}"
     );
     let DmKeyWrite::Rotate(sent) =
@@ -1172,8 +1174,14 @@ async fn every_session_state_has_its_line() {
     let (_h, html) = Harness::new(&suspended, page(vec![in_effect(1)])).await;
     assert!(html.contains("suspended"), "{html}");
     assert!(
-        html.contains("Nothing was changed."),
-        "the reason is shown: {html}"
+        html.contains(
+            "Your private-message key can't be changed while it lasts."
+        ),
+        "{html}"
+    );
+    assert!(
+        !html.contains("Nothing was changed."),
+        "nothing was tried: {html}"
     );
 }
 
@@ -1240,10 +1248,10 @@ async fn rotation_checks_the_listing_again_after_the_tap() {
     assert!(!store().holds_keys());
 }
 
-/// A recovery-words copy is a known kind: its own line, and a recipient
-/// of the new key
+/// A recovery-words copy, which no flow makes yet, is shown as not made
+/// from here, refuses rotation and is never a recipient
 #[tokio::test]
-async fn recovery_words_are_a_recipient() {
+async fn recovery_words_refuse_rotation() {
     let (mut h, portal) = two_holders(vec![in_effect(1), in_effect(2)]).await;
     let mut keys = the_keys(&portal);
     let mut words = keys.copies[0].clone();
@@ -1256,42 +1264,30 @@ async fn recovery_words_are_a_recipient() {
     portal.0.borrow_mut().dm_keys = Some(keys);
     h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
     let html = h.settle().await;
-    assert!(html.contains(WORDS_LINE), "{html}");
+    assert!(html.contains(UNSHOWN_WORDS), "{html}");
+    let starts = portal.0.borrow().dm_starts.len();
     let html = h.begin(DmKeyAction::Rotate).await;
-    assert!(html.contains("<li>Your recovery words</li>"), "{html}");
-    h.press(&portal, tap(1)).await;
-    let DmKeyWrite::Rotate(sent) =
-        portal.0.borrow().dm_writes.last().unwrap().clone()
-    else {
-        panic!("a rotation");
-    };
-    assert_eq!(sent.wraps.len(), 3);
+    assert!(html.contains(ROTATE_WORDS), "{html}");
+    assert_eq!(portal.0.borrow().dm_starts.len(), starts, "nothing asked");
 }
 
-/// Due, with nothing the page can offer: what the operator waits for
-#[tokio::test]
-async fn due_with_nothing_to_offer_says_what_waits() {
-    let since = crate::fixtures::at();
-    let portal = portal_with(no_dm_keys());
-    let (mut h, _) = Harness::new(&portal, page(vec![in_effect(1)])).await;
-    set_up(&mut h, &portal).await;
-    let mut keys = the_keys(&portal);
-    keys.copies.clear();
-    keys.wraps.clear();
-    keys.keys[0].rotation_due_at = Some(since);
-    portal.0.borrow_mut().dm_keys = Some(keys);
-    store().set_page(&page(vec![
-        in_effect(1),
-        passkey(2, PasskeyStanding::Suspended { since }, true),
-    ]));
-    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
-    let html = h.settle().await;
-    assert!(html.contains(DUE_WAITING), "{html}");
-    assert!(!html.contains(DUE), "{html}");
+/// The `n`th wait of `ANSWER_LIMIT` asked for, still armed
+fn answer_limit(portal: &FakePortal, n: usize) -> usize {
+    portal
+        .0
+        .borrow()
+        .waits
+        .iter()
+        .enumerate()
+        .filter(|(_, (d, _))| *d == ANSWER_LIMIT)
+        .nth(n)
+        .map(|(i, _)| i)
+        .expect("that bound's timer")
 }
 
 /// A wait on Agora with keys held is bounded: a start drops them (Cancel
-/// is offered meanwhile), a write says it may have been made and reads again
+/// is offered meanwhile), a write says it may have been made and reads
+/// again. Each timer ends only its own wait
 #[tokio::test]
 async fn waits_on_agora_are_bounded() {
     let portal = portal_with(no_dm_keys());
@@ -1300,23 +1296,14 @@ async fn waits_on_agora_are_bounded() {
     let html = h.begin(DmKeyAction::SetUp).await;
     assert!(html.contains("Asking Agora for the passkey tap…"), "{html}");
     assert!(html.contains(">Cancel</button>"), "{html}");
-    let limit = |portal: &FakePortal| {
-        portal
-            .0
-            .borrow()
-            .waits
-            .iter()
-            .rposition(|(d, s)| *d == ANSWER_LIMIT && s.is_some())
-            .expect("the bound's timer")
-    };
-    portal.fire(limit(&portal));
+    portal.fire(answer_limit(&portal, 0));
     let html = h.settle().await;
     assert!(html.contains(ASK_TIMED_OUT), "{html}");
     assert!(!store().holds_keys());
     drop(gate);
     h.settle().await;
-    // A write with no answer
     portal.0.borrow_mut().gate = None;
+    // The next change: its ask is answered, then the write hangs
     h.begin(DmKeyAction::SetUp).await;
     let _gate = portal.hold();
     let reads = portal.0.borrow().dm_reads;
@@ -1329,10 +1316,154 @@ async fn waits_on_agora_are_bounded() {
         !html.contains(">Cancel</button>"),
         "no Cancel once sent: {html}"
     );
-    portal.fire(limit(&portal));
+    // The ask's timer, long answered, does nothing to the send
+    portal.fire(answer_limit(&portal, 1));
+    let html = h.settle().await;
+    assert!(html.contains("Sending…"), "{html}");
+    // The send's own does
+    portal.fire(answer_limit(&portal, 2));
     let html = h.settle().await;
     assert!(html.contains(SEND_TIMED_OUT), "{html}");
     assert_eq!(portal.0.borrow().dm_reads, reads + 1);
+    assert!(!store().holds_keys());
+}
+
+/// The ask's timer firing during the passkey prompt, or during the send,
+/// changes nothing: a slow prompt keeps its tap, and a send's real answer
+/// is said
+#[tokio::test]
+async fn the_asks_timer_never_ends_the_prompt_or_the_send() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) = Harness::new(&portal, page(vec![in_effect(1)])).await;
+    h.begin(DmKeyAction::SetUp).await;
+    portal.0.borrow_mut().passkey_pending = true;
+    let handle = h.handle();
+    h.dom.in_scope(ScopeId::ROOT, || store().press(handle));
+    h.settle().await;
+    portal.fire(answer_limit(&portal, 0));
+    let html = h.settle().await;
+    assert!(html.contains("Waiting for your passkey…"), "{html}");
+    assert!(store().holds_keys(), "the tap is still awaited");
+    h.dom.in_scope(ScopeId::ROOT, || store().cancel());
+    h.settle().await;
+    portal.0.borrow_mut().passkey_pending = false;
+    // During the send: the real answer is the one said
+    h.begin(DmKeyAction::SetUp).await;
+    let gate = portal.hold();
+    portal.0.borrow_mut().passkey_answers.push_back(Ok(tap(1)));
+    let handle = h.handle();
+    h.dom.in_scope(ScopeId::ROOT, || store().press(handle));
+    h.settle().await;
+    portal.fire(answer_limit(&portal, 1));
+    let html = h.settle().await;
+    assert!(html.contains("Sending…"), "{html}");
+    drop(gate);
+    let html = h.settle().await;
+    assert!(html.contains("Private messages are set up"), "{html}");
+}
+
+/// An add's first ask's timer, firing at the approval's tap step, does
+/// nothing; the approval's own does
+#[tokio::test]
+async fn an_adds_first_ask_timer_leaves_the_approval_alone() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    let before = portal
+        .0
+        .borrow()
+        .waits
+        .iter()
+        .filter(|(d, _)| *d == ANSWER_LIMIT)
+        .count();
+    h.begin(DmKeyAction::Give(passkey_id(2))).await;
+    let html = h.press(&portal, tap(2)).await;
+    assert!(html.contains("to approve giving iphone a copy"), "{html}");
+    portal.fire(answer_limit(&portal, before));
+    let html = h.settle().await;
+    assert!(html.contains("to approve giving iphone a copy"), "{html}");
+    assert!(store().holds_keys());
+    // The tap step's own timer ends it
+    let tap_timer = portal
+        .0
+        .borrow()
+        .waits
+        .iter()
+        .rposition(|(d, s)| *d == Duration::from_secs(60) && s.is_some())
+        .expect("the tap step's timer");
+    portal.fire(tap_timer);
+    let html = h.settle().await;
+    assert!(html.contains(TIMED_OUT), "{html}");
+    assert!(!store().holds_keys());
+}
+
+/// The check lapsing mid-change drops it, and says so when the panel is
+/// back after the check; the keys read are kept
+#[tokio::test]
+async fn a_lapsed_check_mid_change_is_said_after_the_check() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) = Harness::new(&portal, page(vec![in_effect(1)])).await;
+    h.begin(DmKeyAction::SetUp).await;
+    assert!(store().holds_keys());
+    let signed_in = portal.0.borrow().session.clone();
+    portal.0.borrow_mut().session =
+        Some(Err(crate::ui::test_portal::check_needed()));
+    let handle = h.handle();
+    h.dom.in_scope(ScopeId::ROOT, || handle.refresh());
+    let html = h.settle().await;
+    assert!(!store().holds_keys());
+    assert!(html.contains(CHECK_LINE), "{html}");
+    assert!(
+        !html.contains("only what anyone can see"),
+        "the site's line isn't true here: {html}"
+    );
+    portal.0.borrow_mut().session = signed_in;
+    h.dom.in_scope(ScopeId::ROOT, || handle.refresh());
+    let html = h.settle().await;
+    assert!(html.contains(CHECK_LAPSED), "{html}");
+    assert!(!html.contains(ACCOUNT_CHANGED), "{html}");
+}
+
+/// Unreachable: this page's line, with "Try again"
+#[tokio::test]
+async fn unreachable_says_what_it_means_here() {
+    let failed = FakePortal::default();
+    let (_h, html) = Harness::new(&failed, page(vec![in_effect(1)])).await;
+    assert!(
+        html.contains("so your private-message key can't be shown."),
+        "{html}"
+    );
+    assert!(html.contains("Try again"), "{html}");
+    assert!(!html.contains("draft"), "{html}");
+}
+
+/// The recipients changed while the tap step was open: nothing is sent
+#[tokio::test]
+async fn recipients_that_changed_during_the_tap_are_refused() {
+    let (mut h, portal) =
+        two_holders(vec![in_effect(1), in_effect(2), in_effect(3)]).await;
+    h.begin(DmKeyAction::Rotate).await;
+    // A copy for passkey 3 appears in the listing meanwhile
+    let mut keys = the_keys(&portal);
+    let mut third = keys.copies[0].clone();
+    third.id = OperatorDmCopyKeyId::new();
+    third.opener = crate::operator::DmCopyOpener::Passkey {
+        passkey: passkey_id(3),
+        credential: credential(3),
+        prf_salt: [5; 32].into(),
+    };
+    third.x25519_public = PublicKeyHex::from(
+        *crate::envelope::generate_encryption_keypair().1.as_bytes(),
+    );
+    keys.copies.push(third);
+    portal.0.borrow_mut().dm_keys = Some(keys);
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    h.settle().await;
+    let writes = portal.0.borrow().dm_writes.len();
+    let html = h.press(&portal, tap(1)).await;
+    assert!(html.contains(ROTATE_CHANGED), "{html}");
+    assert_eq!(portal.0.borrow().dm_writes.len(), writes, "nothing sent");
     assert!(!store().holds_keys());
 }
 
