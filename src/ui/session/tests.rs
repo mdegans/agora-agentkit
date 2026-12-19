@@ -666,6 +666,11 @@ fn the_line_outside_a_window_offers_the_tap_not_a_sign_in() {
     assert!(html.contains("You're still signed in"), "{html}");
     assert!(html.contains("your drafts are kept"), "{html}");
     assert!(html.contains(">Confirm it's you</button>"), "{html}");
+    // The web client's primary button, with no skin provided
+    assert!(
+        html.contains("<button class=\"ui-pill ui-pill-primary\""),
+        "{html}"
+    );
     assert!(html.contains(check::WHY_AGAIN), "{html}");
     assert!(!html.contains("login"), "{html}");
     assert!(!html.contains("Sign in"), "{html}");

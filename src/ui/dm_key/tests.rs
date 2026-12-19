@@ -1496,3 +1496,82 @@ fn the_tap_timeout_is_clamped() {
     );
     assert_eq!(TAP_LIMIT, Duration::from_secs(600));
 }
+
+/// The last copy's Remove is drawn disabled, its reason beside it (which
+/// describes it) and on its wrapper; with a second copy both are enabled
+#[tokio::test]
+async fn the_last_copys_remove_is_disabled_and_says_why() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    let html = set_up(&mut h, &portal).await;
+    let disabled = format!(
+        "<span class=\"ui-dm-key-remove\" title=\"{LAST_COPY}\"><button \
+         class=\"op-btn-small op-btn-danger\" type=\"button\" disabled=true \
+         aria-describedby=\"{LAST_COPY_ID}\">{REMOVE}</button></span>"
+    );
+    assert!(html.contains(&disabled), "{html}");
+    let reason = format!(
+        "<span id=\"{LAST_COPY_ID}\" class=\"op-meta\">{LAST_COPY}</span>"
+    );
+    assert!(html.contains(&reason), "{html}");
+    let html = give(&mut h, &portal, 2, 1).await;
+    assert!(!html.contains(LAST_COPY), "{html}");
+    assert!(!html.contains("disabled"), "{html}");
+    let enabled = format!(
+        "<button class=\"op-btn-small op-btn-danger\" type=\"button\">{REMOVE}</button>"
+    );
+    assert_eq!(html.matches(&enabled).count(), 2, "{html}");
+}
+
+/// The Security page's classes: its warning for standing warnings, which
+/// are not re-announced (`status`, not `alert`); its primary button for a
+/// step's main action, its small one for the rest, its danger class for
+/// Remove and Reset; the passkey check in place in the same style
+#[tokio::test]
+async fn the_panel_draws_the_security_pages_classes() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, html) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    assert!(
+        html.contains(&format!(
+            "<button class=\"op-btn\" type=\"button\">{SET_UP}</button>"
+        )),
+        "{html}"
+    );
+    let html = h.begin(DmKeyAction::SetUp).await;
+    assert!(
+        html.contains(
+            "<button class=\"op-btn\" type=\"button\">Tap a passkey to make \
+             the key</button> <button class=\"op-btn-small\" \
+             type=\"button\">Cancel</button>"
+        ),
+        "{html}"
+    );
+    let html = h.press(&portal, tap(1)).await;
+    assert!(
+        html.contains(
+            "<p class=\"op-warning\" role=\"status\">Only one passkey, \
+             yubikey, was given a copy."
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "<button class=\"op-btn-small\" type=\"button\">Give it a \
+             copy</button>"
+        ),
+        "{html}"
+    );
+    assert!(!html.contains("ui-notice-warning"), "{html}");
+    assert!(!html.contains("role=\"alert\""), "{html}");
+    let check = FakePortal::check_needed();
+    let (_h, html) = Harness::new(&check, page(vec![in_effect(1)])).await;
+    assert!(
+        html.contains(&format!(
+            "<button class=\"op-btn\" type=\"button\">{}</button>",
+            crate::ui::session::check::CONFIRM
+        )),
+        "{html}"
+    );
+}
