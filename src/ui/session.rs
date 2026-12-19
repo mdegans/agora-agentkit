@@ -590,6 +590,28 @@ pub trait Portal {
         session: &PortalSessionResponse,
         request: &super::dm_key::DmKeyWrite,
     ) -> LocalBoxFuture<'static, Result<PortalDmKeys, ApiError>>;
+    /// Hands the browser a generation's X25519 private key to hold
+    /// **non-extractable** (WebCrypto's `importKey("pkcs8", …, {name:
+    /// "X25519"}, false, ["deriveBits"])`), for reading sealed messages
+    /// ([`super::dm_read`]). `pkcs8` is RFC 8410's 48-byte form
+    /// ([`crate::dm_key::DmPrivateKeys::x25519_pkcs8`]).
+    ///
+    /// **The implementation copies `pkcs8` before it returns** (the caller
+    /// zeroizes its own buffer at once) and clears its copy once the
+    /// browser has taken it, whatever the outcome, in the returned future
+    /// (which [`super::dm_read`] always awaits). A browser without X25519
+    /// in WebCrypto answers [`KeyRefused::Unsupported`]: no fallback to a
+    /// key the page could read back (the design's decision, 2026-11-23). A
+    /// host with no WebCrypto answers the same
+    ///
+    /// [`KeyRefused::Unsupported`]: super::dm_read::KeyRefused::Unsupported
+    fn hold_x25519(
+        &self,
+        pkcs8: &[u8],
+    ) -> LocalBoxFuture<
+        'static,
+        Result<Rc<dyn super::dm_read::HeldX25519>, super::dm_read::KeyRefused>,
+    >;
 }
 
 /// The portal session, as far as this page knows.

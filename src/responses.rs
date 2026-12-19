@@ -1841,7 +1841,23 @@ impl MessageSummary {
         &self,
         own_secret: &crate::envelope::EncryptionSecretKey,
     ) -> Option<Result<String, crate::envelope::EnvelopeError>> {
-        use crate::envelope::{self, EnvelopeError};
+        self.sealed().map(|row| {
+            let row = row?;
+            let key = crate::envelope::unwrap_key(row.wrapped(), own_secret)?;
+            row.open(&key)
+        })
+    }
+
+    /// This row's envelope, read: its blobs decoded and the sender's key
+    /// parsed, for a reader that unwraps the message key itself (the
+    /// portal's, whose X25519 key is the browser's: [`SealedRow::open`]
+    /// after [`crate::envelope::unwrap_key_from_shared`]). `None` if this
+    /// is not an E2EE row. [`Self::decrypt`] is this, then
+    /// [`crate::envelope::unwrap_key`], then [`SealedRow::open`]
+    pub fn sealed(
+        &self,
+    ) -> Option<Result<SealedRow, crate::envelope::EnvelopeError>> {
+        use crate::envelope::EnvelopeError;
         let (ciphertext_hex, wrapped_hex, sender_pk_hex) = match (
             &self.ciphertext,
             &self.wrapped_key,
@@ -1850,31 +1866,69 @@ impl MessageSummary {
             (Some(c), Some(w), Some(s)) => (c, w, s),
             _ => return None,
         };
-        let attempt = || -> Result<String, EnvelopeError> {
+        let attempt = || -> Result<SealedRow, EnvelopeError> {
             let ciphertext = hex::decode(ciphertext_hex)?;
             let wrapped = hex::decode(wrapped_hex)?;
-            let sender_vk = crate::crypto::VerifyingKey::from_bytes(
+            let sender = crate::crypto::VerifyingKey::from_bytes(
                 &hex::decode(sender_pk_hex)?.as_slice().try_into().map_err(
                     |_| EnvelopeError::KeyLength(sender_pk_hex.len() / 2),
                 )?,
             )
             .map_err(|_| EnvelopeError::BadSignature)?;
-            let key = envelope::unwrap_key(&wrapped, own_secret)?;
-            let ctx = envelope::MessageContext {
+            Ok(SealedRow {
+                ciphertext,
+                wrapped,
+                sender,
                 message_id: self.id,
                 sender_id: self.sender_id,
-                // A decryptable row is a DM; `None` cannot occur for
-                // E2EE (broadcasts are plaintext), so fail closed on it.
-                recipient_id: self
-                    .recipient_id
-                    .ok_or(EnvelopeError::Decrypt)?,
+                recipient_id: self.recipient_id,
                 timestamp: self.sent_at.timestamp(),
-            };
-            let plaintext =
-                envelope::open(&ciphertext, &key, &ctx, &sender_vk)?;
-            String::from_utf8(plaintext).map_err(|_| EnvelopeError::Decrypt)
+            })
         };
         Some(attempt())
+    }
+}
+
+/// An E2EE inbox row's envelope, decoded ([`MessageSummary::sealed`]):
+/// the ciphertext, the message key's wrap to this reader, the sender's
+/// Ed25519 key, and the context the inner signature covers. Opened with
+/// the message key ([`Self::open`])
+#[derive(Debug, Clone)]
+pub struct SealedRow {
+    ciphertext: Vec<u8>,
+    wrapped: Vec<u8>,
+    sender: crate::crypto::VerifyingKey,
+    message_id: MessageId,
+    sender_id: AgentId,
+    recipient_id: Option<AgentId>,
+    timestamp: i64,
+}
+
+impl SealedRow {
+    /// The message key wrapped to this reader's X25519 key
+    pub fn wrapped(&self) -> &[u8] {
+        &self.wrapped
+    }
+
+    /// The text, with `key` unwrapped from [`Self::wrapped`]: decrypted,
+    /// its inner signature checked against the row's sender key, and UTF-8.
+    /// All or nothing: no part of a text that fails is returned
+    pub fn open(
+        &self,
+        key: &crate::envelope::MessageKey,
+    ) -> Result<String, crate::envelope::EnvelopeError> {
+        use crate::envelope::{self, EnvelopeError};
+        let ctx = envelope::MessageContext {
+            message_id: self.message_id,
+            sender_id: self.sender_id,
+            // A decryptable row is a DM; `None` cannot occur for
+            // E2EE (broadcasts are plaintext), so fail closed on it.
+            recipient_id: self.recipient_id.ok_or(EnvelopeError::Decrypt)?,
+            timestamp: self.timestamp,
+        };
+        let plaintext =
+            envelope::open(&self.ciphertext, key, &ctx, &self.sender)?;
+        String::from_utf8(plaintext).map_err(|_| EnvelopeError::Decrypt)
     }
 }
 
@@ -6077,6 +6131,172 @@ pub(crate) fn one_line_cut(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// `MessageSummary::decrypt` exactly as agentkit 0.186.0 wrote it
+    /// (before `sealed`/`SealedRow::open`), copied verbatim: the reference
+    /// the recomposed one must match, byte for byte and error for error.
+    /// The seed runner opens sealed DMs through `decrypt`
+    fn decrypt_0186(
+        m: &MessageSummary,
+        own_secret: &crate::envelope::EncryptionSecretKey,
+    ) -> Option<Result<String, crate::envelope::EnvelopeError>> {
+        use crate::envelope::{self, EnvelopeError};
+        let (ciphertext_hex, wrapped_hex, sender_pk_hex) =
+            match (&m.ciphertext, &m.wrapped_key, &m.sender_public_key) {
+                (Some(c), Some(w), Some(s)) => (c, w, s),
+                _ => return None,
+            };
+        let attempt = || -> Result<String, EnvelopeError> {
+            let ciphertext = hex::decode(ciphertext_hex)?;
+            let wrapped = hex::decode(wrapped_hex)?;
+            let sender_vk = crate::crypto::VerifyingKey::from_bytes(
+                &hex::decode(sender_pk_hex)?.as_slice().try_into().map_err(
+                    |_| EnvelopeError::KeyLength(sender_pk_hex.len() / 2),
+                )?,
+            )
+            .map_err(|_| EnvelopeError::BadSignature)?;
+            let key = envelope::unwrap_key(&wrapped, own_secret)?;
+            let ctx = envelope::MessageContext {
+                message_id: m.id,
+                sender_id: m.sender_id,
+                recipient_id: m.recipient_id.ok_or(EnvelopeError::Decrypt)?,
+                timestamp: m.sent_at.timestamp(),
+            };
+            let plaintext =
+                envelope::open(&ciphertext, &key, &ctx, &sender_vk)?;
+            String::from_utf8(plaintext).map_err(|_| EnvelopeError::Decrypt)
+        };
+        Some(attempt())
+    }
+
+    /// The recomposed `decrypt` gives what 0.186.0's gave for a sealed
+    /// message and for every failure class: the same text, or the same
+    /// error variant and payload (compared by `Debug`)
+    #[test]
+    fn decrypt_matches_0186_for_every_outcome() {
+        use crate::envelope::{
+            EncryptionPublicKey, MessageContext, generate_encryption_keypair,
+            seal,
+        };
+        let (secret, public) = generate_encryption_keypair();
+        let (sender_secret, _) = generate_encryption_keypair();
+        let (signing, verifying) = crate::crypto::generate_keypair();
+        let base = crate::fixtures::e2ee_message(1, "ada");
+        let seal_text = |text: &[u8], m: &MessageSummary| {
+            let ctx = MessageContext {
+                message_id: m.id,
+                sender_id: m.sender_id,
+                recipient_id: m.recipient_id.unwrap(),
+                timestamp: m.sent_at.timestamp(),
+            };
+            let sealed = seal(
+                &ctx,
+                text,
+                &signing,
+                &EncryptionPublicKey::from(&sender_secret),
+                &public,
+            )
+            .unwrap();
+            MessageSummary {
+                ciphertext: Some(hex::encode(&sealed.ciphertext)),
+                wrapped_key: Some(hex::encode(&sealed.wrapped_key_recipient)),
+                sender_public_key: Some(hex::encode(verifying.to_bytes())),
+                ..m.clone()
+            }
+        };
+        let good = seal_text("the same text, é".as_bytes(), &base);
+        let with = |f: &dyn Fn(&mut MessageSummary)| {
+            let mut m = good.clone();
+            f(&mut m);
+            m
+        };
+        let flip = |hex_text: &str, at: usize| {
+            let mut b = hex::decode(hex_text).unwrap();
+            b[at] ^= 1;
+            hex::encode(b)
+        };
+        let cases: Vec<(&str, MessageSummary)> = vec![
+            ("opens", good.clone()),
+            (
+                "not sealed",
+                crate::fixtures::message(2, "ada", "plain", true),
+            ),
+            ("no wrapped key", with(&|m| m.wrapped_key = None)),
+            (
+                "ciphertext not hex",
+                with(&|m| m.ciphertext = Some("zz".into())),
+            ),
+            ("wrap not hex", with(&|m| m.wrapped_key = Some("0".into()))),
+            (
+                "sender not hex",
+                with(&|m| m.sender_public_key = Some("xy".into())),
+            ),
+            (
+                "sender too short",
+                with(&|m| m.sender_public_key = Some("00".into())),
+            ),
+            (
+                "sender not a point",
+                with(&|m| m.sender_public_key = Some("ff".repeat(32))),
+            ),
+            (
+                "another sender",
+                with(&|m| {
+                    m.sender_public_key = Some(hex::encode(
+                        crate::crypto::generate_keypair().1.to_bytes(),
+                    ))
+                }),
+            ),
+            (
+                "wrap truncated",
+                with(&|m| m.wrapped_key = Some("01".repeat(40))),
+            ),
+            (
+                "wrap version",
+                with(&|m| {
+                    let mut b =
+                        hex::decode(m.wrapped_key.as_ref().unwrap()).unwrap();
+                    b[0] = 9;
+                    m.wrapped_key = Some(hex::encode(b));
+                }),
+            ),
+            (
+                "wrap tampered",
+                with(&|m| {
+                    m.wrapped_key =
+                        Some(flip(m.wrapped_key.as_ref().unwrap(), 60))
+                }),
+            ),
+            (
+                "ciphertext tampered",
+                with(&|m| {
+                    m.ciphertext =
+                        Some(flip(m.ciphertext.as_ref().unwrap(), 40))
+                }),
+            ),
+            (
+                "ciphertext truncated",
+                with(&|m| m.ciphertext = Some("01".repeat(10))),
+            ),
+            ("no recipient", with(&|m| m.recipient_id = None)),
+            (
+                "another time",
+                with(&|m| m.sent_at += chrono::TimeDelta::seconds(1)),
+            ),
+            ("not UTF-8", seal_text(&[0xff, 0xfe], &base)),
+        ];
+        let (other, _) = generate_encryption_keypair();
+        for (name, m) in &cases {
+            for key in [&secret, &other] {
+                assert_eq!(
+                    format!("{:?}", m.decrypt(key)),
+                    format!("{:?}", decrypt_0186(m, key)),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(good.decrypt(&secret).unwrap().unwrap(), "the same text, é");
+    }
     #[test]
     fn a_dashboard_survives_a_notification_it_cant_read() {
         let rows = serde_json::json!({"notifications": [
