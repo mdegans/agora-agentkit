@@ -109,6 +109,18 @@ pub trait HeldX25519 {
     ) -> LocalBoxFuture<'static, Result<Zeroizing<[u8; 32]>, String>>;
 }
 
+/// The live generation's Ed25519 private key as the browser holds it:
+/// non-extractable, used only to sign inside a sealed message (Track B,
+/// B5)
+pub trait HeldEd25519 {
+    /// Ed25519(this key, `message`): WebCrypto's `sign` with `{name:
+    /// "Ed25519"}`, 64 bytes
+    fn sign(
+        &self,
+        message: &[u8],
+    ) -> LocalBoxFuture<'static, Result<[u8; 64], String>>;
+}
+
 /// Why the browser wouldn't hold a key
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeyRefused {
@@ -171,7 +183,8 @@ pub const ROW_NOT_WRAPPED: &str = "It was sent well before any key a \
      it), so it was likely sealed to a key none of them holds; it can't be \
      opened in this browser.";
 pub const LEFT_LIST: &str = "Your private-message keys were dropped when the \
-     list of sealed messages went away. Unlock again to read them.";
+     inbox's list went away. Unlock again to read or send end-to-end \
+     encrypted messages.";
 /// The badge on a sealed row's top line, outside its body
 pub const BADGE: &str = "End-to-end encrypted";
 pub const BADGE_OPENED: &str = "End-to-end encrypted, opened here";
@@ -260,6 +273,184 @@ pub const OPEN_LIMIT: Duration = Duration::from_secs(30);
 pub const PROMPT_TIMEOUT_MS: u64 = 120_000;
 /// The longest the keys are held, whatever the window says
 pub const HOLD_LIMIT: Duration = Duration::from_secs(2 * 86_400);
+
+/// An unlock in a browser without Ed25519 in WebCrypto: it reads, and
+/// can't send sealed
+pub const SEND_NO_ED25519: &str = "This browser can't sign with your \
+     private-message key (it has no Ed25519 in WebCrypto), so it can't send \
+     end-to-end encrypted messages; it can still open them. A current \
+     Chrome, Edge, Firefox or Safari can.";
+/// The live generation is marked for rotation: no sealed send with it
+pub const SEND_KEY_DUE: &str = "Your private-message key is due to be \
+     replaced (a passkey that held a copy of it was removed, suspended or \
+     revoked), so this page \
+     won't send end-to-end encrypted messages with it. Replace it on the \
+     Security page, then unlock again.";
+/// The tapped copy has no wrap of the live generation
+pub const SEND_COPY_LACKS_LIVE: &str = "The passkey you unlocked with holds no \
+     copy of your current private-message key, so this page can't send \
+     end-to-end encrypted messages with it. Unlock with another passkey, or \
+     give this one the key on the Security page.";
+/// No live generation listed
+pub const SEND_NO_LIVE: &str = "You have no current private-message key, so \
+     this page can't send end-to-end encrypted messages. Set one up on the \
+     Security page.";
+/// How long the unlock waits for the browser to take the signing key,
+/// short of [`OPEN_LIMIT`] so reading never waits on it
+pub const SIGNER_LIMIT: Duration = Duration::from_secs(20);
+/// The browser didn't take the signing key in time: reading goes on
+pub const SEND_SIGNER_TIMED_OUT: &str = "This browser didn't take your \
+     private-message signing key in time, so this page can't send end-to-end \
+     encrypted messages; it can still open them. Lock and unlock again to \
+     try.";
+
+/// The live generation's X25519 copy didn't open in this unlock: a sealed
+/// send's own copy would be wrapped to a key this page never proved it holds
+pub const SEND_OWN_COPY: &str = "Your current key's copy didn't open here, so \
+     this page can't keep your own copy of what you send readable: nothing is \
+     sent end-to-end. Unlock with another passkey, or check your key on the \
+     Security page.";
+/// The live generation's two public halves don't bind
+pub const SEND_BINDING_BAD: &str = "Your current private-message key, as Agora \
+     lists it, doesn't hold together (its two halves don't verify against each \
+     other), so this page won't send end-to-end encrypted messages with it. \
+     Replace it on the Security page.";
+
+/// The signing key went between the press and the signature
+pub const SEND_KEYS_GONE: &str = "Your private-message keys were dropped from \
+     this page before it could seal the message, so nothing was sent. Unlock \
+     again, then send it.";
+
+/// The browser refused the live generation's signing key
+pub fn signing_refused_line(e: &KeyRefused) -> String {
+    format!(
+        "This browser refused your private-message signing key ({e}), so it \
+         can't send end-to-end encrypted messages; it can still open them."
+    )
+}
+
+/// The live generation's signing key from the tapped copy: its id, its
+/// public keys and its seed's PKCS#8, or why this unlock can't send
+type Signing = (
+    OperatorDmKeyId,
+    EncryptionPublicKey,
+    crate::crypto::VerifyingKey,
+    Zeroizing<[u8; crate::dm_key::PKCS8_LEN]>,
+);
+
+fn signing_key_of(
+    listed: &Listed<'_>,
+    copy: crate::ids::OperatorDmCopyKeyId,
+    secret: &crate::envelope::EncryptionSecretKey,
+    live_opened: bool,
+) -> Result<Signing, String> {
+    let Some(live) = listed.live() else {
+        return Err(SEND_NO_LIVE.to_owned());
+    };
+    if live.rotation_due_at.is_some() {
+        return Err(SEND_KEY_DUE.to_owned());
+    }
+    // Sealed sends wrap the sender's own copy to the live X25519 key: only
+    // when this unlock opened it (so it is the key listed) is the copy
+    // readable, and only when the listed halves bind is it this key's
+    // A copy with no wrap of the live key first: its own, precise line
+    // (give this passkey the key), before "didn't open", which it implies
+    let Some(wrap) = listed.wrap(live.id, copy) else {
+        return Err(SEND_COPY_LACKS_LIVE.to_owned());
+    };
+    if !live_opened {
+        return Err(SEND_OWN_COPY.to_owned());
+    }
+    if !live.public.binding_verifies() {
+        return Err(SEND_BINDING_BAD.to_owned());
+    }
+    let key = keys::open_ed25519(wrap, secret, &live.public).map_err(|e| {
+        format!(
+            "Your copy of your current private-message key doesn't open for \
+             signing: {e}. This page can't send end-to-end encrypted messages \
+             with it."
+        )
+    })?;
+    let ed25519_public = key.verifying_key();
+    let pkcs8 = crate::dm_key::ed25519_pkcs8(&key);
+    drop(key);
+    Ok((
+        live.id,
+        EncryptionPublicKey::from(*live.public.x25519_public.as_bytes()),
+        ed25519_public,
+        pkcs8,
+    ))
+}
+
+/// Whether this page can send a sealed message now, as the keys stand
+#[derive(Clone)]
+pub enum CanSeal {
+    /// No keys are held: unlock first
+    Locked,
+    /// An unlock or a drop is in progress
+    Busy,
+    /// Keys are held, but this unlock can't sign: why, for a person
+    Cannot(String),
+    Ready(Box<Sealer>),
+}
+
+impl PartialEq for CanSeal {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Locked, Self::Locked) | (Self::Busy, Self::Busy) => true,
+            (Self::Cannot(a), Self::Cannot(b)) => a == b,
+            (Self::Ready(a), Self::Ready(b)) => {
+                a.key == b.key && a.seq == b.seq
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The live generation, as a sealed send needs it: its id, the X25519 key
+/// the sender's own copy is wrapped to, the Ed25519 key readers check the
+/// inner signature against, and the browser's signing key, held weakly
+/// (a dropped hold signs nothing)
+#[derive(Clone)]
+pub struct Sealer {
+    pub key: OperatorDmKeyId,
+    pub x25519_public: EncryptionPublicKey,
+    pub ed25519_public: crate::crypto::VerifyingKey,
+    signer: std::rc::Weak<dyn HeldEd25519>,
+    seq: u64,
+    store: DmReadStore,
+}
+
+impl std::fmt::Debug for Sealer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sealer").field("key", &self.key).finish()
+    }
+}
+
+impl Sealer {
+    /// Signs `message` with the held key, while the hold it came from
+    /// lasts: a hold dropped before or during the signature gives none
+    /// ([`SEND_KEYS_GONE`])
+    pub async fn sign(
+        &self,
+        message: &[u8],
+    ) -> Result<crate::crypto::Signature, String> {
+        let Some(key) = self
+            .signer
+            .upgrade()
+            .filter(|_| self.store.current(self.seq))
+        else {
+            return Err(SEND_KEYS_GONE.to_owned());
+        };
+        let signing = key.sign(message);
+        drop(key);
+        let signature = signing.await?;
+        if !self.store.current(self.seq) {
+            return Err(SEND_KEYS_GONE.to_owned());
+        }
+        Ok(crate::crypto::Signature::from_bytes(&signature))
+    }
+}
 
 /// The words for a row that didn't open after its wrap did
 pub fn failed_line(e: &EnvelopeError) -> String {
@@ -384,15 +575,22 @@ pub fn sealed_count(n: usize) -> String {
     }
 }
 
-/// While unlocked
-pub fn unlocked_line(held: usize) -> String {
+/// While unlocked; `signs`: the live generation's signing key is held too
+pub fn unlocked_line(held: usize, signs: bool) -> String {
     let what = match held {
         1 => "your private-message key is".to_owned(),
         n => format!("your {n} private-message keys are"),
     };
+    let signing = match signs {
+        true => {
+            " While unlocked, this page can also sign private messages as \
+                 your poster."
+        }
+        false => "",
+    };
     format!(
         "Unlocked: {what} held in this page until you lock it, leave the \
-         page or your passkey check ends. {SENDER_CAVEAT}"
+         page or your passkey check ends.{signing} {SENDER_CAVEAT}"
     )
 }
 
@@ -506,9 +704,21 @@ struct HeldGeneration {
     key: Rc<dyn HeldX25519>,
 }
 
+/// The live generation's signing key, held by the browser: what a sealed
+/// send signs with, and the public keys it seals under
+struct HeldSigner {
+    id: OperatorDmKeyId,
+    x25519_public: EncryptionPublicKey,
+    ed25519_public: crate::crypto::VerifyingKey,
+    key: Rc<dyn HeldEd25519>,
+}
+
 /// The keys an unlock gave, for as long as they are held. Never cloned
 struct Held {
     generations: Vec<HeldGeneration>,
+    /// The live generation's signing key, or why this unlock can't send
+    /// sealed messages (words for a person)
+    signer: Result<HeldSigner, String>,
 }
 
 impl std::fmt::Debug for Held {
@@ -634,6 +844,39 @@ impl DmReadStore {
     /// Whether any key is held now
     pub fn holds_keys(&self) -> bool {
         self.held.peek().is_some()
+    }
+
+    /// Whether a sealed message can be sent now, and with what (reactive)
+    pub fn can_seal(&self) -> CanSeal {
+        let lock = *self.lock.read();
+        match lock {
+            Lock::Locked => return CanSeal::Locked,
+            Lock::Asking | Lock::Opening | Lock::Dropping => {
+                return CanSeal::Busy;
+            }
+            Lock::Unlocked { .. } => {}
+        }
+        let held = self.held.read();
+        match held.as_ref().map(|h| &h.signer) {
+            None => CanSeal::Locked,
+            Some(Err(why)) => CanSeal::Cannot(why.clone()),
+            // Belt and braces: the signer's generation is one held here
+            Some(Ok(signer))
+                if !held.as_ref().is_some_and(|h| {
+                    h.generations.iter().any(|g| g.id == signer.id)
+                }) =>
+            {
+                CanSeal::Cannot(SEND_OWN_COPY.to_owned())
+            }
+            Some(Ok(signer)) => CanSeal::Ready(Box::new(Sealer {
+                key: signer.id,
+                x25519_public: signer.x25519_public,
+                ed25519_public: signer.ed25519_public,
+                signer: Rc::downgrade(&signer.key),
+                seq: *self.seq.peek(),
+                store: *self,
+            })),
+        }
     }
 
     fn current(&self, seq: u64) -> bool {
@@ -971,6 +1214,12 @@ impl DmReadStore {
                 Err(e) => bad.push(unopened_line(generation, &e)),
             }
         }
+        // The live generation's Ed25519 seed, for a sealed send: only it,
+        // only when it can sign (not due), checked against its public key
+        let live_opened = listed
+            .live()
+            .is_some_and(|live| opened.iter().any(|(id, ..)| *id == live.id));
+        let signing = signing_key_of(&listed, copy.id, &secret, live_opened);
         drop(secret);
         put(self.unopened, bad);
         if opened.is_empty() {
@@ -987,6 +1236,46 @@ impl DmReadStore {
                 async move { (id, public, held.await) }
             })
             .collect();
+        let signer: LocalBoxFuture<'static, Result<HeldSigner, String>> =
+            match signing {
+                Ok((id, x25519_public, ed25519_public, pkcs8)) => {
+                    let held = portal.hold_ed25519(pkcs8.as_slice());
+                    drop(pkcs8);
+                    // Its own, shorter wait: a slow signing key never fails
+                    // the reading unlock (OPEN_LIMIT's)
+                    let limit = portal.after(SIGNER_LIMIT);
+                    Box::pin(async move {
+                        let held = match futures::future::select(held, limit)
+                            .await
+                        {
+                            futures::future::Either::Left((held, _)) => held,
+                            futures::future::Either::Right(_) => {
+                                tracing::warn!(
+                                    "the browser didn't take the signing key in time"
+                                );
+                                return Err(SEND_SIGNER_TIMED_OUT.to_owned());
+                            }
+                        };
+                        match held {
+                            Ok(key) => Ok(HeldSigner {
+                                id,
+                                x25519_public,
+                                ed25519_public,
+                                key,
+                            }),
+                            Err(KeyRefused::Unsupported(why)) => {
+                                tracing::warn!(error = %why, "no Ed25519 in this browser");
+                                Err(SEND_NO_ED25519.to_owned())
+                            }
+                            Err(e @ KeyRefused::Failed(_)) => {
+                                tracing::warn!(error = %e, "the browser refused the signing key");
+                                Err(signing_refused_line(&e))
+                            }
+                        }
+                    })
+                }
+                Err(why) => Box::pin(std::future::ready(Err(why))),
+            };
         put(self.lock, Lock::Opening);
         let wait = self.bump(self.wait);
         let expired = portal.after(OPEN_LIMIT);
@@ -997,7 +1286,11 @@ impl DmReadStore {
             }
         });
         dioxus::core::spawn_forever(async move {
-            let results = futures::future::join_all(handing).await;
+            let (results, signer) = futures::future::join(
+                futures::future::join_all(handing),
+                signer,
+            )
+            .await;
             if !(self.current(seq) && *self.wait.peek() == wait) {
                 return;
             }
@@ -1019,7 +1312,14 @@ impl DmReadStore {
                     }
                 }
             }
-            self.held_now(handle, seq, Held { generations });
+            self.held_now(
+                handle,
+                seq,
+                Held {
+                    generations,
+                    signer,
+                },
+            );
         });
     }
 
@@ -1387,18 +1687,41 @@ pub fn SealedPanel(
     let lock = store.lock();
     let said = store.said();
     let unopened = store.unopened.read().clone();
+    // With no sealed row, the panel is only the keys' hold (for a sealed
+    // send, [`super::compose::MessageBox`]'s): it says nothing while
+    // locked, as there is nothing here to open
+    let quiet = sealed == 0
+        && matches!(lock, Lock::Locked)
+        && said.is_none()
+        && unopened.is_empty();
+    if quiet {
+        return rsx! {};
+    }
     let body = match (lock, keys.listing()) {
-        (Lock::Unlocked { held }, _) => rsx! {
-            p { class: "ui-note", role: "status",
-                "{unlocked_line(held)} "
-                button {
-                    class: skin.button(),
-                    r#type: "button",
-                    onclick: move |_| store.lock_now(),
-                    "{LOCK}"
+        (Lock::Locked, _) if sealed == 0 => rsx! {},
+        (Lock::Unlocked { held }, _) => {
+            // What this unlock can't do, said here too: send sealed
+            let can = store.can_seal();
+            let signs = matches!(can, CanSeal::Ready(_));
+            let cannot = match can {
+                CanSeal::Cannot(why) => Some(why),
+                _ => None,
+            };
+            rsx! {
+                p { class: "ui-note", role: "status",
+                    "{unlocked_line(held, signs)} "
+                    button {
+                        class: skin.button(),
+                        r#type: "button",
+                        onclick: move |_| store.lock_now(),
+                        "{LOCK}"
+                    }
+                }
+                if let Some(why) = cannot {
+                    p { class: "ui-note", role: "note", "{why}" }
                 }
             }
-        },
+        }
         (Lock::Asking, _) => rsx! {
             p { class: "ui-note", role: "status", "{ASKING}" }
         },
@@ -1470,7 +1793,9 @@ pub fn SealedPanel(
     };
     rsx! {
         section { class: "ui-surface ui-sealed", aria_label: "{HEADING}",
-            p { class: "ui-note", "{sealed_count(sealed)}" }
+            if sealed > 0 {
+                p { class: "ui-note", "{sealed_count(sealed)}" }
+            }
             {body}
             if let Some((line, failed)) = said {
                 p {

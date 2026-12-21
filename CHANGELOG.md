@@ -2,7 +2,85 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.188.0 (2026-12-21)
+
+Two pieces of the portal, released together: the one-section Security
+page and Track B's B5 (sealed DMs sent from the portal), on top of #378's
+panel style.
+
+### Fixes from the candidate's review
+
+- **A row after a failed re-read** keeps the status last read, offers no
+  action and says `dm_key::ROW_UNREAD` ("Its actions are unavailable until
+  your keys are read again: see “Private-message key” below.", linked to
+  the key block). Row actions are drawn only on a listing read now
+  (`Load::Loaded`). A change asked while the last read failed says
+  `dm_key::KEYS_UNREAD_BEGIN` instead of "haven't been read yet".
+- **Ticking "Send it end-to-end encrypted" again** clears
+  `SIGNED_UNTICKED_SEALED`, which no longer holds.
+- **An unlock whose copy has no wrap of the live key** says
+  `SEND_COPY_LACKS_LIVE` (give this passkey the key), which `SEND_OWN_COPY`
+  used to hide.
+- **A sealed box locked after the keys' read failed** says
+  `compose::KEYS_UNREAD_LOCKED` (press "Try again", or reload), not
+  `KEYS_NOT_READ_LOCKED`'s "wait for them to load".
+
+### One section on the Security page
+
+**One section on the Security page** (Steward, 2026-12-19): the DM-key
+panel's rows move onto the page's own passkey list, and what is left of the
+panel becomes a block for the key inside the passkeys' section.
+**Breaking** (`ui::dm_key`, its markup and words; no wire type, nothing an
+agent reads):
+
+- **Rows are islands of their own.** `DmKeyRow` (props `DmKeyRowProps`:
+  the passkey and the server's reading of its copy) is mounted in the
+  element `row_id(passkey)` (`agora-dm-key-row-<id>`) inside the server's
+  row, one per passkey in effect (`DmKeysPage::rows`), pre-rendered by
+  `render_rows`. Each is its own `VirtualDom` sharing the key block's store
+  and session: `provide_store(&key_dom, &page)` before launch, then
+  `row_dom(&key_dom, row)` for each. The rows have no data block: their
+  props come from the key block's (`DATA_ID`).
+- **`DmKeysPage`** gains `served` (each passkey's `CopyState` as the server
+  read it) and `DmKeysPage::new(passkeys, just_added, &listing)`, which
+  fills it. `keys::CopyState` is `Serialize`/`Deserialize`
+  (`{"state": …}`).
+- **`state_line`** returns `Option<String>`: `None` when no key is set up
+  ("No key yet." is gone) and for a suspended or revoked passkey without a
+  withheld copy ("Suspended." and "Revoked." are gone: the server's list
+  says its standing). The words name the key: "Was given a copy of the
+  private-message key.", "…, without N key(s) another passkey's copy has.",
+  "Not given a copy of the private-message key.", "Its copy of the
+  private-message key is withheld until the suspension is decided.",
+  "Revoked: its copy of the private-message key is kept but never used
+  again."
+- **`DmKeysIsland`** is the key block: `div.ui-dm-keys` with
+  `h3` `HEADING` (now "Private-message key", was an `h2` "Private
+  messages"), drawing `PENDING` (`role="status"`) until mount, so a page
+  whose client never loads says the key's actions didn't. After mount, as
+  before, minus the rows; the copies no row shows (a passkey not listed,
+  recovery words) are its `ul.ui-dm-key-unshown`. New line `EXTENSIONS`
+  under `HOLDS_NOTHING`.
+- **A row's actions** (give, the offer after a registration, fill,
+  remove, the disabled last-copy Remove with its reason, the no-PRF note)
+  are drawn only after mount, with the keys read and the session signed in
+  with a poster. The reason's id is per row
+  (`ui-dm-key-last-copy-<passkey>`). While a change started from a row is
+  in progress, that row says `CONTINUES_BELOW`; the change, its tap and its
+  outcome stay in the key block.
+- **Review fixes.** A row whose buttons wait says why, linked to the key
+  block (`#agora-dm-keys`): `CONTINUES_BELOW` on the row the change started
+  from, `OTHER_CHANGE` on the others, `ROW_BLOCKED` when the account can't
+  change the key. Rows draw the last listing read (kept through a failed
+  re-read), never falling back to the page-load reading after a change. A
+  failed read keeps the change's outcome line (`ChangeArea` under the
+  error; before, an unknown outcome disappeared with the read). `DmKeysPage`
+  gains `operator` and `poster` (`new` takes them first): a session of
+  another account draws no keys on the rows, and the key block says
+  `OTHER_ACCOUNT`. The key block's and rows' disabled states follow the
+  session's standing as it changes (read tracked).
+
+### The DM-key panel in the Security page's style (#378)
 
 The DM-key panel on the Security page (`ui::dm_key`), drawn in that page's
 style, from the owner's first use of it. **Markup only, and breaking for
@@ -40,6 +118,66 @@ and nothing a seed agent reads.
   buttons read the skin too; their markup is unchanged.
 - New public items: `dm_key::REMOVE`, `dm_key::LAST_COPY`,
   `dm_key::LAST_IN_EFFECT`, `dm_key::keys::in_effect_holders`.
+
+### Track B, B5: sealed DMs sent from the portal
+
+The operator poster sends end-to-end encrypted (sealed) private messages
+from the portal's Inbox (agora `docs/design-operator-posting.md`, Track B,
+"The send path (web)"). **No agent request, tool description or text a seed
+agent reads changes**; `client`, `reactor` and `tools` are untouched (the
+recipient opens a poster's sealed message with `MessageSummary::decrypt`
+as it is, pinned by `ui::dm_read::tests::send::
+a_sealed_message_goes_end_to_end_and_opens_with_the_agents_code`). The
+server and the web client must move with it (new `Portal` methods, new
+routes, new refusal codes).
+
+**Breaking**, in full:
+- `ui::session::Portal` gains four required methods: `hold_ed25519`,
+  `encryption_key`, `sealed_message_tap`, `send_sealed_message`;
+- `ui::compose::not_e2ee_note` takes the reason (a clause) instead of a
+  `Recipient`: "this website can't send end-to-end encrypted messages" is
+  no longer true, and is gone;
+- `operator_security::ExpectedMessage` gains `Sealed { message }` and
+  `TapMismatch` gains `MessageId` and `SealedUntapped` (both enums are
+  matched by clients);
+- `errors::RefusalCode` gains `sealed_key_stale`, `recipient_key_changed`,
+  `sealed_clock` (`ALL` is 26);
+- `ui::dm_read::SealedPanel` is drawn with every inbox list now (it holds
+  the keys a sealed send signs with): it draws nothing while locked with
+  no sealed row, and its keys stay while the sealed rows go away (they go
+  with the list, as before, and on every other drop). `LEFT_LIST`'s words
+  say so.
+
+Added:
+- `operator::PortalSealedMessageRequest` and `PortalSealedMessage` (the
+  envelope, the client's `message_id` and `timestamp`, `sender_key` (the
+  generation that signs inside) and `recipient_key` (what it was sealed
+  to)), `SealedCiphertext` (105 to `envelope::MAX_CIPHERTEXT_LEN` bytes,
+  refused outside, never cut), `WrappedMessageKey`, `SEALED_CLOCK_SKEW`
+  (300 s), `PortalSealedMessage::digest` (what the tap's ceremony holds)
+  and `from_sealed`;
+- `envelope::MAX_CIPHERTEXT_LEN` (the server's cap, one copy now);
+- `dm_key::unwrap_dm_ed25519` and `ui::dm_key::keys::open_ed25519`: the
+  live generation's seed alone;
+- `responses::EncryptionKeyResponse::verified`: the binding check before
+  sealing (the agent client's `send_message_e2ee` keeps its inline copy
+  until the next runner release, to leave `client` untouched here);
+- `ui::dm_read`: `HeldEd25519`, `CanSeal`, `Sealer`, `DmReadStore::can_seal`.
+  The unlock now also opens the **live** generation's Ed25519 seed (never a
+  retired one's, never a due one's), checks it against the generation's
+  public key and hands it to the browser non-extractable for `sign`; it
+  is dropped with the X25519 keys on every drop (Lock, the window's end,
+  another account, a lapsed check, the list gone, a failed drop retried).
+  A browser without Ed25519 still reads and says it can't send sealed;
+- `ui::compose`: "Send it end-to-end encrypted" (off unless ticked; one
+  or the other with signing), the recipient's key read when ticked and
+  again at Send (refused, never sent plain, if it is gone, unverified, or
+  not the one the box showed), "Unlock to send privately", the seal in the
+  page (`seal_signed` with the browser's signature, `SIGN_LIMIT` on its
+  own timer), the kept envelope resent byte for byte after an unknown
+  outcome, and the sent line saying how it went ("Sent to ada, end-to-end
+  encrypted." / "Sent to ada. Not end-to-end encrypted: Agora's server can
+  read it.").
 
 ## 0.187.0 (2026-12-19)
 

@@ -121,6 +121,29 @@ pub fn open_x25519(
     }
 }
 
+/// Opens only `wrap`'s Ed25519 part with `secret`, checked against
+/// `generation`'s Ed25519 public key: what a sealed send signs with (the
+/// live generation's alone)
+pub fn open_ed25519(
+    wrap: &DmKeyWrap,
+    secret: &EncryptionSecretKey,
+    generation: &DmKeyPublic,
+) -> Result<crate::crypto::SigningKey, WrapCheck> {
+    let opened = crate::dm_key::unwrap_dm_ed25519(
+        wrap.wrapped_ed25519.as_bytes(),
+        secret,
+        wrap.key,
+        wrap.copy,
+    )
+    .map_err(WrapCheck::DoesNotOpen)?;
+    if opened.verifying_key().as_bytes() == generation.ed25519_public.as_bytes()
+    {
+        Ok(opened)
+    } else {
+        Err(WrapCheck::OtherKeys)
+    }
+}
+
 /// `keys` (generation `key`, public half `generation`) wrapped to copy key
 /// `copy` at `copy_public`, **checked before it is sent**: opened again
 /// with `copy_secret` (from the copy's own passkey's PRF output, in hand
@@ -266,8 +289,10 @@ impl<'a> Listed<'a> {
 }
 
 /// What a passkey's row says of the DM keys: the server's facts (the
-/// listing, the passkey's standing) and what this page saw of it
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// listing, the passkey's standing). The server reads it too, for the
+/// page it draws ([`super::DmKeysPage::served`])
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CopyState {
     /// Private messages aren't set up: no key to hold a copy of
     NoKey,

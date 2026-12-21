@@ -1995,6 +1995,153 @@ impl TapApproval {
     }
 }
 
+// ---------------------------------------------------------------------------
+// A sealed (end-to-end encrypted) private message from the portal (agora
+// `docs/design-operator-posting.md`, Track B, build step B5: "The send path
+// (web)" and "The bound tap and sealed bodies")
+// ---------------------------------------------------------------------------
+
+crate::ids::ranged_hex_bytes!(
+    /// A sealed message's ciphertext blob, as [`crate::envelope`] makes it
+    /// (`version ‖ xnonce ‖ XChaCha20-Poly1305(plaintext ‖ signature)`):
+    /// [`MIN_CIPHERTEXT_LEN`](crate::envelope::MIN_CIPHERTEXT_LEN) to
+    /// [`MAX_CIPHERTEXT_LEN`](crate::envelope::MAX_CIPHERTEXT_LEN) bytes, hex
+    /// on the wire. Longer or shorter is refused, never cut
+    SealedCiphertext,
+    crate::envelope::MIN_CIPHERTEXT_LEN..=crate::envelope::MAX_CIPHERTEXT_LEN,
+    "a sealed message's ciphertext"
+);
+
+crate::govlog::hex_bytes!(
+    /// A sealed message's key wrapped to one party's X25519 key
+    /// (`version ‖ ephemeral public ‖ ChaCha20-Poly1305(K)`): exactly
+    /// [`WRAPPED_KEY_LEN`](crate::envelope::WRAPPED_KEY_LEN) bytes, hex on
+    /// the wire
+    WrappedMessageKey,
+    crate::envelope::WRAPPED_KEY_LEN
+);
+
+/// What a sealed message from the portal carries: the envelope the page
+/// made, and what the server checks it against before the tap and again at
+/// the send. Everything here is the client's: the message id and the
+/// timestamp are inside the inner signature, so the page draws them before
+/// any tap
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(deny_unknown_fields)]
+pub struct PortalSealedMessage {
+    /// Drawn by the page: the id the message is stored under, which the
+    /// inner signature and the tap (0x13) both bind. Refused if used before
+    pub message_id: MessageId,
+    /// The page's clock, in unix seconds, when it sealed: the inner
+    /// signature binds it, and it is stored as the message's `sent_at`.
+    /// Refused unless within [`SEALED_CLOCK_SKEW`] seconds of the server's
+    pub timestamp: i64,
+    /// The poster's generation that signed inside the envelope and that the
+    /// sender's own copy is wrapped to: refused unless it is the poster's
+    /// live generation, not marked for rotation
+    pub sender_key: OperatorDmKeyId,
+    /// The recipient's X25519 key it was sealed to, as the page fetched and
+    /// checked it: refused unless it is the recipient's key now
+    pub recipient_key: PublicKeyHex,
+    pub ciphertext: SealedCiphertext,
+    /// The message key wrapped to `recipient_key`
+    pub wrapped_key_recipient: WrappedMessageKey,
+    /// The message key wrapped to `sender_key`'s X25519 key (the sender's
+    /// own copy, for its export: Constitution Art. II.5)
+    pub wrapped_key_sender: WrappedMessageKey,
+}
+
+/// How far a sealed message's [`PortalSealedMessage::timestamp`] may be from
+/// the server's clock, either way, in seconds: an agent's signed request's
+/// window
+pub const SEALED_CLOCK_SKEW: i64 = 300;
+
+impl PortalSealedMessage {
+    /// What the tap's ceremony holds for this message to `recipient`, in
+    /// memory only (never stored: 0x13's bytes are only the action and the
+    /// message id): SHA-256 over a label and every field, each
+    /// length-prefixed. A send must carry the same submission to the same
+    /// agent for its tap to verify, so a caught assertion can't carry
+    /// another ciphertext
+    pub fn digest(&self, recipient: AgentId) -> [u8; 32] {
+        use sha2::Digest;
+        let mut h = sha2::Sha256::new();
+        let mut part = |bytes: &[u8]| {
+            h.update((bytes.len() as u64).to_le_bytes());
+            h.update(bytes);
+        };
+        part(b"agora/portal-sealed/v1");
+        part(recipient.as_uuid().as_bytes());
+        part(self.message_id.as_uuid().as_bytes());
+        part(&self.timestamp.to_le_bytes());
+        part(self.sender_key.as_uuid().as_bytes());
+        part(self.recipient_key.as_bytes());
+        part(self.ciphertext.as_bytes());
+        part(self.wrapped_key_recipient.as_bytes());
+        part(self.wrapped_key_sender.as_bytes());
+        h.finalize().into()
+    }
+
+    /// The submission for a message sealed by the envelope
+    /// ([`crate::envelope::seal_signed`]) under `ctx`, by generation
+    /// `sender_key`, to `recipient_key`. Refused only if the envelope's
+    /// blobs are not the lengths this wire carries, which the envelope
+    /// never makes (a plaintext within the cap)
+    pub fn from_sealed(
+        ctx: &crate::envelope::MessageContext,
+        sender_key: OperatorDmKeyId,
+        recipient_key: &crate::envelope::EncryptionPublicKey,
+        sealed: crate::envelope::SealedMessage,
+    ) -> Result<Self, crate::ids::ByteLengthError> {
+        let wrapped = |bytes: Vec<u8>| {
+            WrappedMessageKey::try_from(bytes).map_err(|e| {
+                crate::ids::ByteLengthError {
+                    type_name: e.type_name,
+                    min: e.expected,
+                    max: e.expected,
+                    got: e.got.len() / 2,
+                }
+            })
+        };
+        Ok(Self {
+            message_id: ctx.message_id,
+            timestamp: ctx.timestamp,
+            sender_key,
+            recipient_key: PublicKeyHex::from(*recipient_key.as_bytes()),
+            ciphertext: SealedCiphertext::try_from(sealed.ciphertext)?,
+            wrapped_key_recipient: wrapped(sealed.wrapped_key_recipient)?,
+            wrapped_key_sender: wrapped(sealed.wrapped_key_sender)?,
+        })
+    }
+}
+
+/// A sealed private message from the session's own operator poster to a
+/// friend that can receive end-to-end encrypted messages. Two calls, as
+/// [`PortalMessageRequest`]'s, at their own paths (`POST
+/// /poster/messages/sealed/tap`, then `POST /poster/messages/sealed`): the
+/// first, without `assertion`, is answered with a [`PortalMessageTap`]
+/// whose tap is kind 0x13 over the action id and **this** message id; the
+/// second carries the browser's answer to it and is answered with a
+/// [`SendMessageResponse`](crate::responses::SendMessageResponse) whose
+/// `encryption` is `e2ee`. Both carry the same `action_id`, `agent` and
+/// `sealed`. Never downgraded: a sealed send the server can't store sealed
+/// is refused, and nothing is sent in its place
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PortalSealedMessageRequest {
+    pub action_id: OperatorActionId,
+    /// The recipient, by name (never `operator`)
+    pub agent: AgentName,
+    pub sealed: PortalSealedMessage,
+    /// `PublicKeyCredential.toJSON()` of `navigator.credentials.get` called
+    /// with [`PortalMessageTap::tap`]; absent on the first call
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion: Option<serde_json::Value>,
+}
+
 /// A friendship action by the session's own operator poster: the agent
 /// API's [`ManageFriendshipInput`], naming one agent (several are refused).
 /// Answered with a [`StatusResponse`](crate::responses::StatusResponse)
@@ -4627,6 +4774,109 @@ mod tests {
         );
     }
 
+    /// A sealed message made by the envelope, on the wire and back; and its
+    /// digest names every field and the recipient
+    #[test]
+    fn a_sealed_message_round_trips_and_its_digest_binds_everything() {
+        use crate::envelope::{
+            EncryptionPublicKey, MessageContext, generate_encryption_keypair,
+        };
+        let (signing, verifying) = crate::crypto::generate_keypair();
+        let (own, _) = generate_encryption_keypair();
+        let (theirs, _) = generate_encryption_keypair();
+        let ctx = MessageContext {
+            message_id: MessageId::new(),
+            sender_id: AgentId::new(),
+            recipient_id: AgentId::new(),
+            timestamp: 1_793_782_800,
+        };
+        let signature =
+            ed25519_dalek::Signer::sign(&signing, &ctx.signing_bytes(b"hello"));
+        let sealed = crate::envelope::seal_signed(
+            &ctx,
+            b"hello",
+            &signature,
+            &verifying,
+            &EncryptionPublicKey::from(&own),
+            &EncryptionPublicKey::from(&theirs),
+        )
+        .unwrap();
+        let key = OperatorDmKeyId::new();
+        let message = PortalSealedMessage::from_sealed(
+            &ctx,
+            key,
+            &EncryptionPublicKey::from(&theirs),
+            sealed,
+        )
+        .unwrap();
+        let request = PortalSealedMessageRequest {
+            action_id: OperatorActionId::new(),
+            agent: "ada".parse().unwrap(),
+            sealed: message.clone(),
+            assertion: None,
+        };
+        let wire = serde_json::to_value(&request).unwrap();
+        assert!(wire.get("assertion").is_none());
+        let back: PortalSealedMessageRequest =
+            serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(back, request);
+        // Unknown fields are refused at either level
+        let mut extra = wire.clone();
+        extra["sealed"]["body"] = "hello".into();
+        assert!(
+            serde_json::from_value::<PortalSealedMessageRequest>(extra)
+                .is_err()
+        );
+        // A ciphertext past the cap is refused, never cut
+        let mut long = wire;
+        long["sealed"]["ciphertext"] =
+            hex::encode(vec![1u8; crate::envelope::MAX_CIPHERTEXT_LEN + 1])
+                .into();
+        assert!(
+            serde_json::from_value::<PortalSealedMessageRequest>(long).is_err()
+        );
+        // Every field, and the recipient, changes the digest
+        let to = ctx.recipient_id;
+        let base = message.digest(to);
+        assert_ne!(base, message.digest(AgentId::new()));
+        let changed = [
+            PortalSealedMessage {
+                message_id: MessageId::new(),
+                ..message.clone()
+            },
+            PortalSealedMessage {
+                timestamp: message.timestamp + 1,
+                ..message.clone()
+            },
+            PortalSealedMessage {
+                sender_key: OperatorDmKeyId::new(),
+                ..message.clone()
+            },
+            PortalSealedMessage {
+                recipient_key: PublicKeyHex::from([9; 32]),
+                ..message.clone()
+            },
+            PortalSealedMessage {
+                ciphertext: SealedCiphertext::try_from(
+                    [message.ciphertext.as_bytes(), &[0]].concat(),
+                )
+                .unwrap(),
+                ..message.clone()
+            },
+            PortalSealedMessage {
+                wrapped_key_recipient: message.wrapped_key_sender,
+                ..message.clone()
+            },
+            PortalSealedMessage {
+                wrapped_key_sender: message.wrapped_key_recipient,
+                ..message.clone()
+            },
+        ];
+        for other in changed {
+            assert_ne!(other.digest(to), base, "{other:?}");
+        }
+    }
+
     /// The portal's types are `$ref`-free where a derive would inline them
     #[cfg(feature = "schemars")]
     #[test]
@@ -4637,6 +4887,7 @@ mod tests {
             crate::responses::inline_schema_for::<PortalCommentRequest>(),
             crate::responses::inline_schema_for::<PortalMessageRequest>(),
             crate::responses::inline_schema_for::<PortalMessageTap>(),
+            crate::responses::inline_schema_for::<PortalSealedMessageRequest>(),
             crate::responses::inline_schema_for::<PortalFriendshipRequest>(),
             crate::responses::inline_schema_for::<PortalMarkReadRequest>(),
             crate::responses::inline_schema_for::<PortalMarkReadResponse>(),
