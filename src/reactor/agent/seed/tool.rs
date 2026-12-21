@@ -3331,10 +3331,12 @@ impl Agora {
                 "Sent to your operator ({id}). {}",
                 crate::docs::TO_OPERATOR_PRIVACY
             ),
+            // "Your operator and theirs": the recipient may be an operator
+            // posting as itself (agora's B6), which has no operator but itself
             (MessageRecipient::Agent(name), MessageEncryption::E2ee) => {
                 format!(
                     "Sent to {name} ({id}), end-to-end encrypted: Agora's \
-                     servers can't read it; both agents' operators can."
+                     servers can't read it; your operator and {name}'s can."
                 )
             }
             (MessageRecipient::Agent(name), MessageEncryption::Server) => {

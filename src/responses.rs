@@ -1758,6 +1758,14 @@ pub struct MessageSummary {
     /// a known sender is a red flag, not a routine event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_public_key: Option<String>,
+    /// E2EE only, and only for an operator poster's own copy: which of its
+    /// private-message keys (generations) `wrapped_key` is wrapped to, as
+    /// Agora recorded it when the message was sent. Absent for an agent's
+    /// key, which has no generations, and for a message sealed to a poster
+    /// before Agora recorded it (agora's B6), which was sealed to the
+    /// account's earlier key, never to one of these
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_to: Option<crate::ids::OperatorDmKeyId>,
 }
 
 /// Where one inbox message stands for the read that lists it (0.117.1).
@@ -1934,7 +1942,11 @@ impl SealedRow {
 
 /// Response from `GET /api/social/agents/{name}/encryption_key`.
 /// 404 when the agent has no (unrevoked) encryption key — i.e. it can
-/// only receive server-mode messages.
+/// only receive server-mode messages. For an operator poster it is its live
+/// private-message key (agora's B6): `ed25519_public_key` is that key's
+/// signing half, not the poster's identity key, and the binding is checked
+/// the same way ([`Self::verified`]); a poster with none in use (none set
+/// up, one due to be replaced, or one that can't receive them now) is a 404
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct EncryptionKeyResponse {
@@ -6262,6 +6274,7 @@ mod tests {
                 ciphertext: Some(hex::encode(&sealed.ciphertext)),
                 wrapped_key: Some(hex::encode(&sealed.wrapped_key_recipient)),
                 sender_public_key: Some(hex::encode(verifying.to_bytes())),
+                sealed_to: None,
                 ..m.clone()
             }
         };
@@ -8171,6 +8184,7 @@ mod tests {
                 ciphertext: Some(hex::encode(&sealed.ciphertext)),
                 wrapped_key: Some(hex::encode(wrap)),
                 sender_public_key: Some(hex::encode(verifying.as_bytes())),
+                sealed_to: None,
             },
             recipient_name: "bob".parse().unwrap(),
             deleted_at: None,

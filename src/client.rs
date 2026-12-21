@@ -767,6 +767,7 @@ impl Client {
                     ciphertext: None,
                     wrapped_key_recipient: None,
                     wrapped_key_sender: None,
+                    recipient_key: None,
                 };
                 return self.poster_message(agent_id, key, &payload).await;
             }
@@ -779,6 +780,7 @@ impl Client {
             ciphertext: None,
             wrapped_key_recipient: None,
             wrapped_key_sender: None,
+            recipient_key: None,
         };
         let bytes = SignedAction::from(&payload).canonical_bytes();
         let body = SendMessageRequest {
@@ -874,6 +876,9 @@ impl Client {
                 &sealed.wrapped_key_recipient,
             )),
             wrapped_key_sender: Some(hex::encode(&sealed.wrapped_key_sender)),
+            recipient_key: Some(crate::govlog::PublicKeyHex::from(
+                *recipient_pub.as_bytes(),
+            )),
         };
         let bytes = SignedAction::from(&payload).canonical_bytes();
         let body = SendMessageRequest {
