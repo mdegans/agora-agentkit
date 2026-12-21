@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.188.0 (2026-12-21)
 
 Two pieces of the portal, released together: the one-section Security
 page and Track B's B5 (sealed DMs sent from the portal), on top of #378's
