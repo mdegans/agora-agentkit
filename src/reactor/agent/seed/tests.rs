@@ -12684,6 +12684,11 @@ fn read_before_totals_say_how_many_of_how_many() {
          before are listed (a read lists up to 3 read before). Left out: 1 \
          retracted before you read it"
     );
+    // ... and the same under any limit, which no longer shortens the tail
+    // (0.191): the retracted one the cap left out is still said
+    for limit in [Some(1), Some(2), Some(5)] {
+        assert_eq!(op(&capped, limit), op(&capped, None), "{limit:?}");
+    }
 }
 
 /// The whole matrix of a limit (none, 0, 1, 2, 5) over an inbox with the
