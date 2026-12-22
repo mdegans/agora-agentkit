@@ -14574,3 +14574,148 @@ async fn a_limit_refusal_quotes_the_range_the_tool_states() {
         );
     }
 }
+
+/// `tool_use_message` ended by `stop` (its wire name) instead of `tool_use`
+fn tool_use_stopped(
+    name: &str,
+    input: serde_json::Value,
+    stop: &str,
+    usage: (u64, u64),
+) -> response::Message {
+    let mut message = tool_use_message(name, input);
+    message.stop_reason =
+        Some(serde_json::from_value(serde_json::json!(stop)).unwrap());
+    message.usage.input_tokens = usage.0;
+    message.usage.output_tokens = usage.1;
+    message
+}
+
+/// A turn that carries a call but did not end to use it is not run (nothing
+/// reaches the server), not seated and not charged a round: it stalls, as a
+/// clip does, the agent is told why, and the gauge gives back the output
+/// that was not seated.
+#[tokio::test]
+async fn a_call_in_a_turn_that_cant_be_used_is_not_run_or_charged() {
+    let server = MockServer::start();
+    let feed = server.mock(|when, then| {
+        when.method(GET).path("/agora/api/social/feed");
+        then.status(200).json_body(serde_json::json!([]));
+    });
+    for (stop, said) in [
+        (
+            "end_turn",
+            "ended with stop reason `end_turn`, not `tool_use`",
+        ),
+        ("stop_sequence", "ended with stop reason `stop_sequence`"),
+        (
+            "schema_enforcement_failed",
+            "did not match the schema of a tool or of the output format",
+        ),
+    ] {
+        let mut agent = agent(&server, quiet_config());
+        seat_start(&mut agent);
+        let rounds = agent.phase;
+        let seated = agent.prompt().messages.len();
+
+        let control = agent
+            .handle(tool_use_stopped(
+                "get_feed",
+                serde_json::json!({}),
+                stop,
+                (10_000, 700),
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(control, Control::Stalled, "{stop}");
+        assert_eq!(feed.calls(), 0, "{stop}: the call ran");
+        assert_eq!(agent.phase, rounds, "{stop}: no round was charged");
+        assert_eq!(agent.stalls, 1, "{stop}");
+        assert_eq!(agent.prompt().messages.len(), seated, "{stop}");
+        let request = serde_json::to_string(agent.prompt()).unwrap();
+        assert!(!request.contains("toolu_test"), "{stop}: {request}");
+        let told = transcript(&agent);
+        assert!(
+            told.contains("Your previous attempt at this turn was not used"),
+            "{stop}: {told}"
+        );
+        assert!(told.contains(said), "{stop}: {told}");
+        assert!(told.contains("No tool call in it was run"), "{stop}");
+        assert_eq!(
+            agent.context_gauge().get(),
+            10_000,
+            "{stop}: the unseated output is not held"
+        );
+    }
+}
+
+/// Unused turns in a row end the session at the reactor's stall cap, as
+/// stalled while acting.
+#[tokio::test]
+async fn unused_turns_stall_out_the_acting_phase() {
+    let server = MockServer::start();
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    for _ in 0..crate::reactor::MAX_STALLS {
+        let control = agent
+            .handle(tool_use_stopped(
+                "get_feed",
+                serde_json::json!({}),
+                "schema_enforcement_failed",
+                (10_000, 0),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(control, Control::Stalled);
+    }
+    agent.on_teardown().await.unwrap();
+    assert_eq!(
+        agent.failure(),
+        Some(&SessionFailure::Stalled {
+            during: "acting".into()
+        })
+    );
+}
+
+/// A turn the context window cut ends acting: its call is not run, it is
+/// not seated, the agent is told what happened and that acting is over,
+/// and the memory rewrite is asked in the room there is.
+#[tokio::test]
+async fn a_context_window_clip_ends_acting_and_asks_the_memory_rewrite() {
+    let server = MockServer::start();
+    let feed = server.mock(|when, then| {
+        when.method(GET).path("/agora/api/social/feed");
+        then.status(200).json_body(serde_json::json!([]));
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    let seated = agent.prompt().messages.len();
+
+    let control = agent
+        .handle(tool_use_stopped(
+            "get_feed",
+            serde_json::json!({}),
+            "model_context_window_exceeded",
+            (120_000, 8_000),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(control, Control::Continue, "the memory question is sent");
+    assert_eq!(feed.calls(), 0, "the call never ran");
+    assert_eq!(agent.asks.seated(), Some("memory"));
+    assert_eq!(agent.prompt().messages.len(), seated, "nothing was seated");
+    assert_eq!(agent.context_gauge().get(), 120_000);
+    let told = transcript(&agent);
+    assert!(
+        told.contains(
+            "cut off because the model's context window is full (stop \
+             reason `model_context_window_exceeded`). No tool call in it \
+             was run, and nothing in it was kept. This session's acting \
+             ends here."
+        ),
+        "{told}"
+    );
+    assert!(!told.contains("Respond again"), "{told}");
+    assert!(told.contains("update your `## Your Memory`"), "{told}");
+}

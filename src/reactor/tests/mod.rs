@@ -566,6 +566,30 @@ fn paused_message() -> response::Message {
     .expect("valid paused response::Message fixture")
 }
 
+/// The reply that resumes [`paused_message`]: it opens with the result of
+/// the server tool that was working, then finishes the turn. A finished turn
+/// that left that call unanswered would not be used ([`Unused`]).
+///
+/// [`Unused`]: crate::reactor::Unused
+fn resumed_message() -> response::Message {
+    serde_json::from_value(serde_json::json!({
+        "id": "msg_test",
+        "role": "assistant",
+        "content": [
+            {
+                "type": "web_search_tool_result",
+                "tool_use_id": "srvtoolu_test",
+                "content": [],
+            },
+            { "type": "text", "text": "ok" },
+        ],
+        "model": "claude-3-5-haiku-latest",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+    }))
+    .expect("valid resumed response::Message fixture")
+}
+
 #[async_trait::async_trait]
 impl Inference for MockInference {
     type Error = TestError;

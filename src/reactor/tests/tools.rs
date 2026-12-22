@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use misanthropic::prompt::message::Content;
+use misanthropic::prompt::message::{Block, Content};
 use misanthropic::response::StopReason;
 use misanthropic::tool::tool;
 use schemars::JsonSchema;
@@ -163,4 +163,227 @@ async fn truncated_tool_use_is_not_dispatched() {
         "the clipped call never ran"
     );
     assert_eq!(a.prompt.messages.len(), seated, "nothing was seated");
+}
+
+/// The text of the last message: what the model reads next.
+fn tail_text(a: &TestAgent) -> String {
+    let last = a.prompt.messages.last().expect("a non-empty prompt");
+    assert_eq!(last.role, Role::User, "the prompt ends in a user turn");
+    last.content
+        .iter()
+        .filter_map(|block| match block {
+            Block::Text { text, .. } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<&str>>()
+        .join("\n")
+}
+
+/// Hand `a` a response that calls its tool but ended with `stop`, and return
+/// what it is told. The call never runs, no assistant turn and no tool
+/// result is seated, and the round stalls.
+async fn unused_tool_call(stop: StopReason) -> String {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (mut a, route) = tool_agent(calls.clone(), false);
+    let seated = a.prompt.messages.len();
+    let budget = a.prompt.max_tokens;
+
+    let control = a
+        .handle(tool_use_message(
+            "toolu_1",
+            &route,
+            serde_json::json!({ "text": "hi" }),
+            stop,
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(control, Control::Stalled, "{stop:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "{stop:?}: the call ran");
+    assert_eq!(
+        a.prompt.messages.len(),
+        seated,
+        "{stop:?}: no turn was seated; the note joined the user turn"
+    );
+    let request = serde_json::to_string(&a.prompt).unwrap();
+    assert!(!request.contains("toolu_1"), "{stop:?}: {request}");
+    assert!(!request.contains("tool_result"), "{stop:?}: {request}");
+    assert_eq!(a.prompt.max_tokens, budget, "{stop:?}: no budget raise");
+    let told = tail_text(&a);
+    assert!(
+        told.starts_with("start"),
+        "the turn before it stands: {told}"
+    );
+    assert!(
+        told.contains("Your previous attempt at this turn was not used"),
+        "{told}"
+    );
+    assert!(told.contains("No tool call in it was run"), "{told}");
+    told
+}
+
+/// A `schema_enforcement_failed` response is discarded whole: its call is
+/// not run, and the model is told its output did not match a schema.
+#[tokio::test]
+async fn a_schema_failure_with_a_call_is_discarded_and_said() {
+    let told = unused_tool_call(StopReason::SchemaEnforcementFailed).await;
+    assert!(
+        told.contains(
+            "did not match the schema of a tool or of the output format \
+             (stop reason `schema_enforcement_failed`), so it was discarded \
+             whole"
+        ),
+        "{told}"
+    );
+    assert!(told.ends_with("Respond again, keeping to the schemas."));
+}
+
+/// A refusal can cut a call short: a refused turn's call is not run, and
+/// the model is told the turn ended as a refusal.
+#[tokio::test]
+async fn a_refusal_with_a_call_runs_nothing_and_says_so() {
+    let told = unused_tool_call(StopReason::Refusal).await;
+    assert!(
+        told.contains(
+            "it carried a tool call but ended with stop reason `refusal`, \
+             not `tool_use`"
+        ),
+        "{told}"
+    );
+}
+
+/// A finished turn's calls never run: `end_turn` or a stop sequence (which
+/// can cut a call's argument at the match) with a call in it.
+#[tokio::test]
+async fn a_finished_turn_with_a_call_runs_nothing_and_says_so() {
+    for (stop, wire) in [
+        (StopReason::EndTurn, "end_turn"),
+        (StopReason::StopSequence, "stop_sequence"),
+    ] {
+        let told = unused_tool_call(stop).await;
+        assert!(
+            told.contains(&format!("ended with stop reason `{wire}`")),
+            "{told}"
+        );
+        assert!(
+            told.ends_with("If you meant to call a tool, call it again."),
+            "{told}"
+        );
+    }
+}
+
+/// The context window clips like `max_tokens`, but a higher budget can't
+/// cure it: the call is not run, the budget is not raised (asserted in
+/// `unused_tool_call`), and the model is told which limit it was.
+#[tokio::test]
+async fn a_context_window_clip_runs_nothing_and_says_so() {
+    let told = unused_tool_call(StopReason::ModelContextWindowExceeded).await;
+    assert!(
+        told.contains(
+            "cut off because the model's context window is full (stop \
+             reason `model_context_window_exceeded`)"
+        ),
+        "{told}"
+    );
+    assert!(told.ends_with("much more briefly: there is little room left."));
+}
+
+/// The stall cap bounds a model that keeps sending the same unusable turn:
+/// after `MAX_STALLS` the session fails, the tool never having run. The
+/// script holds exactly that many responses, so one more `infer` would
+/// panic the mock.
+#[tokio::test]
+async fn unused_turns_stall_to_the_cap() {
+    const MAX: usize =
+        Reactor::<MockInference, MemStore, TestAgent>::MAX_STALLS;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (a, route) = tool_agent(calls.clone(), false);
+    let mock = MockInference::scripted((0..MAX).map(|i| {
+        tool_use_message(
+            &format!("toolu_{i}"),
+            &route,
+            serde_json::json!({ "text": "hi" }),
+            StopReason::SchemaEnforcementFailed,
+        )
+    }));
+    let mut reactor: Reactor<_, _, TestAgent> =
+        Reactor::new(mock, MemStore::default(), [a]);
+    let report = reactor.run().await.unwrap();
+
+    assert_eq!(report.failed, 1, "stalled to the cap");
+    assert_eq!(report.done, 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no call ever ran");
+}
+
+/// A turn the model then gets right clears the stalls: one discarded turn
+/// costs a round-trip, not the session.
+#[tokio::test]
+async fn a_discarded_turn_then_a_good_one_completes() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (a, route) = tool_agent(calls.clone(), false);
+    let call = |stop| {
+        tool_use_message(
+            "toolu_1",
+            &route,
+            serde_json::json!({ "text": "hi" }),
+            stop,
+        )
+    };
+    let mock = MockInference::scripted([
+        call(StopReason::SchemaEnforcementFailed),
+        call(StopReason::ToolUse),
+        message(StopReason::EndTurn),
+    ]);
+    let mut reactor: Reactor<_, _, TestAgent> =
+        Reactor::new(mock, MemStore::default(), [a]);
+    let report = reactor.run().await.unwrap();
+
+    assert_eq!(report.done, 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "only the good turn's call");
+}
+
+/// A provider that reports no stop reason still has its calls run: the
+/// content is all there is to go on.
+#[tokio::test]
+async fn a_call_with_no_stop_reason_is_still_dispatched() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (mut a, route) = tool_agent(calls.clone(), false);
+    let mut call = tool_use_message(
+        "toolu_1",
+        &route,
+        serde_json::json!({ "text": "hi" }),
+        StopReason::ToolUse,
+    );
+    call.stop_reason = None;
+
+    let control = a.handle(call).await.unwrap();
+
+    assert_eq!(control, Control::Continue);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// A finished turn that leaves a server tool without a result can't be
+/// seated (only an assistant continuation may follow one): it goes, with
+/// the paused partial it continued, and the model is told.
+#[tokio::test]
+async fn a_finished_turn_with_a_server_tool_in_flight_is_dropped_whole() {
+    let mut a = agent(Behavior::Complete, 1);
+    let seated = a.prompt.messages.len();
+    assert_eq!(a.handle(paused_message()).await.unwrap(), Control::Continue);
+    assert_eq!(a.prompt.messages.len(), seated + 1, "the partial is seated");
+
+    let control = a.handle(message(StopReason::EndTurn)).await.unwrap();
+
+    assert_eq!(control, Control::Stalled);
+    assert_eq!(a.prompt.messages.len(), seated, "the partial went too");
+    let request = serde_json::to_string(&a.prompt).unwrap();
+    assert!(!request.contains("srvtoolu_test"), "{request}");
+    let told = tail_text(&a);
+    assert!(
+        told.contains(
+            "it ended (stop reason `end_turn`) while a server tool call in \
+             it had no result. Nothing in it was kept."
+        ),
+        "{told}"
+    );
 }

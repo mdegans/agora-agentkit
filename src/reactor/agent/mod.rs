@@ -15,7 +15,7 @@ use misanthropic::{
         Prompt, TurnOrderError,
         message::{Block, Content, Role},
     },
-    response::{self, StopReason},
+    response::{self, Disposition, StopReason},
     tool::{Notification, Notifications, Tool, ToolBox, Use},
 };
 
@@ -133,6 +133,141 @@ pub fn seat_assistant(
     Ok(())
 }
 
+/// Why a turn was not used, for [`Agent::on_unused`]. Nothing of such a turn
+/// is seated and none of its tool calls run
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unused {
+    /// `schema_enforcement_failed`: the output never matched a strict
+    /// tool's schema or the output format's. The content can be empty or
+    /// cut short
+    SchemaEnforcementFailed,
+    /// `model_context_window_exceeded`: cut off by the context window,
+    /// which a higher `max_tokens` can't cure
+    ContextWindow,
+    /// A finished turn (`end_turn`, `stop_sequence`, `refusal`) that still
+    /// carries a client tool call. A refusal or a stop sequence can cut a
+    /// call short and leave valid JSON
+    FinishedWithCalls,
+    /// A finished turn that leaves a server tool call without a result: its
+    /// own, or the paused turn's it continues. Only an assistant
+    /// continuation may follow one
+    ServerToolInFlight,
+}
+
+impl Unused {
+    /// Why `response`, the reply to `prompt`, can't be used. `None` for a
+    /// turn that can, and for a pause or a `max_tokens` clip, which have
+    /// their own hooks
+    pub fn of(prompt: &Prompt, response: &response::Message) -> Option<Self> {
+        match response.disposition() {
+            Disposition::Discard => Some(Self::SchemaEnforcementFailed),
+            Disposition::Clipped => matches!(
+                response.stop_reason,
+                Some(StopReason::ModelContextWindowExceeded)
+            )
+            .then_some(Self::ContextWindow),
+            Disposition::Done => {
+                let content = &response.inner.content;
+                if content.iter().any(|block| block.tool_use().is_some()) {
+                    return Some(Self::FinishedWithCalls);
+                }
+                // With the paused partial it continues, as seated
+                let blocks: Vec<Block> = prompt
+                    .messages
+                    .iter()
+                    .rev()
+                    .take_while(|m| m.role == Role::Assistant)
+                    .flat_map(|m| m.content.iter())
+                    .chain(content.iter())
+                    .cloned()
+                    .collect();
+                let turn = misanthropic::prompt::Message::from((
+                    Role::Assistant,
+                    Content(blocks),
+                ));
+                turn.unfinished_server_tool_uses()
+                    .next()
+                    .is_some()
+                    .then_some(Self::ServerToolInFlight)
+            }
+            Disposition::Paused | Disposition::ToolUse => None,
+        }
+    }
+
+    /// What the model is told happened to `response`: that the attempt was
+    /// not used, and why. Worded, as [`TRUNCATION_WARNING`] is, so that only
+    /// the attempt reads as dropped, not anything posted before it
+    ///
+    /// [`TRUNCATION_WARNING`]: super::ask::TRUNCATION_WARNING
+    pub fn what(self, response: &response::Message) -> String {
+        let stop = super::stop_reason_str(response);
+        match self {
+            Self::SchemaEnforcementFailed => format!(
+                "Your previous attempt at this turn was not used: the \
+                 server reported that its output did not match the schema \
+                 of a tool or of the output format (stop reason `{stop}`), \
+                 so it was discarded whole. No tool call in it was run, and \
+                 nothing in it was kept."
+            ),
+            Self::ContextWindow => format!(
+                "Your previous attempt at this turn was not used: it was \
+                 cut off because the model's context window is full (stop \
+                 reason `{stop}`). No tool call in it was run, and nothing \
+                 in it was kept."
+            ),
+            Self::FinishedWithCalls => format!(
+                "Your previous attempt at this turn was not used: it \
+                 carried a tool call but ended with stop reason `{stop}`, \
+                 not `tool_use`, and a tool call in such a turn can be cut \
+                 short. No tool call in it was run, and nothing in it was \
+                 kept."
+            ),
+            Self::ServerToolInFlight => format!(
+                "Your previous attempt at this turn was not used: it ended \
+                 (stop reason `{stop}`) while a server tool call in it had \
+                 no result. Nothing in it was kept."
+            ),
+        }
+    }
+
+    /// [`what`](Self::what), then what to do about it
+    pub fn note(self, response: &response::Message) -> String {
+        let next = match self {
+            Self::SchemaEnforcementFailed => {
+                "Respond again, keeping to the schemas."
+            }
+            Self::ContextWindow => {
+                "Respond again, much more briefly: there is little room left."
+            }
+            Self::FinishedWithCalls => {
+                "Respond again. If you meant to call a tool, call it again."
+            }
+            Self::ServerToolInFlight => "Respond again.",
+        };
+        format!("{} {next}", self.what(response))
+    }
+}
+
+/// Seat `note` where the turn it is about would have been: on the trailing
+/// user turn, after taking back any paused partial turn the unused reply
+/// continued (every trailing assistant message; a user turn can't follow an
+/// unanswered `server_tool_use`). Only the tail after the last user turn is
+/// cut
+pub fn seat_unused_note(
+    prompt: &mut Prompt,
+    note: impl Into<Content>,
+) -> Result<(), TurnOrderError> {
+    while prompt
+        .messages
+        .last()
+        .is_some_and(|m| m.role == Role::Assistant)
+    {
+        prompt.messages.pop();
+    }
+    seat_user(prompt, note)
+}
+
 /// Seat drained `notes` as [`Role::User`] content via [`seat_user`]: one
 /// label per source, naming its authoritative source, before everything
 /// that source sent, in the order the sources first sent (agora
@@ -161,18 +296,20 @@ fn seat_notifications(
     seat_user(prompt, blocks).map_err(boxed)
 }
 
-/// The default [`Agent::handle`] body as a free function: pass through a
-/// `PauseTurn`; route a `MaxTokens` clip to [`Agent::on_truncate`]; dispatch
-/// `tool_use` blocks through the [`ToolBox`] (seating the `tool_result`-led
-/// user turn); hand a quiescent response to [`Agent::on_quiesce`] — unless a
-/// tool pushed [`Notification`]s meanwhile, which are seated instead. Free so
-/// a `handle` override (e.g. a phase machine) can delegate its tool-using
-/// phase back to it.
 /// The text seated after a thinking-only quiescent turn's thought, so the
 /// turn renders as closed on every template. Visible to the model on its
 /// next turn; worded as what happened, not as something it said.
 pub const THINKING_ONLY_PLACEHOLDER: &str = "(no reply)";
 
+/// The default [`Agent::handle`] body as a free function: pass through a
+/// `PauseTurn`; route a `MaxTokens` clip to [`Agent::on_truncate`] and any
+/// other turn that can't be used ([`Unused`]) to [`Agent::on_unused`];
+/// dispatch the `tool_use` blocks of a [`Disposition::ToolUse`] turn, and of
+/// no other, through the [`ToolBox`] (seating the `tool_result`-led user
+/// turn); hand a quiescent response to [`Agent::on_quiesce`] — unless a tool
+/// pushed [`Notification`]s meanwhile, which are seated instead. Free so a
+/// `handle` override (e.g. a phase machine) can delegate its tool-using
+/// phase back to it.
 pub async fn default_handle<A: Agent>(
     agent: &mut A,
     response: response::Message,
@@ -191,12 +328,45 @@ pub async fn default_handle<A: Agent>(
         return agent.on_truncate(&response).await;
     }
 
-    let calls: Vec<Use> = response
-        .inner
-        .content
-        .iter()
-        .filter_map(|block| block.tool_use().cloned())
-        .collect();
+    // Nor from any other turn that can't be used: discarded for its schema,
+    // cut by the context window, or finished while still carrying a call
+    if let Some(why) = Unused::of(agent.prompt(), &response) {
+        // Categories and counts only, never the turn's words
+        tracing::warn!(
+            event_type = "turn_unused",
+            agent_id = %agent.id(),
+            model = %response.model,
+            response_id = %response.id,
+            stop_reason = super::stop_reason_str(&response),
+            why = ?why,
+            tool_calls = response
+                .inner
+                .content
+                .iter()
+                .filter(|block| block.tool_use().is_some())
+                .count(),
+            output_tokens = response.usage.output_tokens,
+            "a turn was not used: nothing of it is seated and no tool ran"
+        );
+        return agent.on_unused(&response, why).await;
+    }
+
+    // Tools run only from a turn that ended to use them (or one with no
+    // stop reason that carries calls, for providers that report none). A
+    // clip this release has no name for dispatches nothing: `on_truncate`
+    // bounds it as it does `max_tokens`
+    let calls: Vec<Use> = match response.disposition() {
+        Disposition::ToolUse => response
+            .inner
+            .content
+            .iter()
+            .filter_map(|block| block.tool_use().cloned())
+            .collect(),
+        Disposition::Clipped => return agent.on_truncate(&response).await,
+        Disposition::Paused | Disposition::Discard | Disposition::Done => {
+            Vec::new()
+        }
+    };
 
     if calls.is_empty() {
         // Quiescent: seat the assistant turn, then advance the session —
@@ -333,10 +503,12 @@ pub trait Agent: Sized + Send {
     ///
     /// The **default** is the whole agentic mechanic and rarely needs
     /// overriding: pass through a `PauseTurn`; route a `MaxTokens` clip to
-    /// [`on_truncate`](Agent::on_truncate); otherwise extract `tool_use`
-    /// blocks, and either dispatch them through the [`ToolBox`] (seating the
-    /// `tool_result`-led user turn) or — if the model called no tools — hand
-    /// the quiescent response to [`on_quiesce`](Agent::on_quiesce). A round
+    /// [`on_truncate`](Agent::on_truncate) and any other turn that can't be
+    /// used to [`on_unused`](Agent::on_unused); otherwise, for a turn that
+    /// ended to use tools, dispatch its `tool_use` blocks through the
+    /// [`ToolBox`] (seating the `tool_result`-led user turn) or — if the
+    /// model called no tools — hand the quiescent response to
+    /// [`on_quiesce`](Agent::on_quiesce). A round
     /// that lands no successful tool call returns [`Control::Stalled`], which
     /// the reactor counts toward a give-up cap.
     ///
@@ -412,6 +584,29 @@ pub trait Agent: Sized + Send {
         {
             prompt.max_tokens = raised;
         }
+        Ok(Control::Stalled)
+    }
+
+    /// Decide what happens when a turn can't be used, for a reason other
+    /// than a pause or a `max_tokens` clip: see [`Unused`]. Nothing of it
+    /// has been seated and none of its tool calls has run, and an override
+    /// must keep it so: a seated turn with an unanswered `tool_use` makes
+    /// every later request a 400.
+    ///
+    /// The default takes back any paused partial turn the reply continued,
+    /// tells the model on the trailing user turn ([`Unused::note`], through
+    /// [`seat_unused_note`]) and returns [`Control::Stalled`], so the stall
+    /// cap bounds the retries as it does a clip's. A `refusal` that carries
+    /// a call is retried like the rest: override to end the session on one.
+    async fn on_unused(
+        &mut self,
+        response: &response::Message,
+        why: Unused,
+    ) -> Result<Control, Self::Error> {
+        let note = why.note(response);
+        let (_, prompt) = self.parts();
+        seat_unused_note(prompt, note)
+            .map_err(|e| Self::Error::from(boxed(e)))?;
         Ok(Control::Stalled)
     }
 
@@ -578,8 +773,8 @@ pub enum Control {
     /// Progress was made (tool results seated, or a new turn began). Keep going.
     Continue,
     /// A round happened but landed nothing: no successful tool call, couldn't
-    /// be parsed, or the response was clipped. The reactor counts consecutive
-    /// stalls and gives up past a cap.
+    /// be parsed, or the response was clipped or not used ([`Unused`]). The
+    /// reactor counts consecutive stalls and gives up past a cap.
     Stalled,
     /// The session is over.
     Done(Outcome),

@@ -21,8 +21,9 @@ pub use agent::cache;
 #[cfg(feature = "seed")]
 pub use agent::seed;
 pub use agent::{
-    Agent, Control, Epilogue, Outcome, SessionFailure, State, default_handle,
-    seat_assistant, seat_unused_reply, seat_user,
+    Agent, Control, Epilogue, Outcome, SessionFailure, State, Unused,
+    default_handle, seat_assistant, seat_unused_note, seat_unused_reply,
+    seat_user,
 };
 
 mod backend;

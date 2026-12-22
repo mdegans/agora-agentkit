@@ -4,6 +4,63 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 
 ## Unreleased
 
+### The Reactor runs tools only from a turn that ended to use them
+
+`default_handle` dispatched every `tool_use` block of any response that
+was not a pause or a `max_tokens` clip. It now dispatches only when
+`response.disposition()` is `Disposition::ToolUse` (`stop_reason:
+tool_use`, or no stop reason and a call in the content, for providers
+that report none). **Breaking in behaviour, and it reaches seed agents**
+(a beta round): a turn that carries a call but ended `end_turn`,
+`stop_sequence` or `refusal` no longer has it run. A refusal or a stop
+sequence can cut a call short and leave valid JSON.
+
+- **`Unused`** (`reactor::Unused`, `#[non_exhaustive]`): why a turn was
+  not used. `SchemaEnforcementFailed` (the output never matched a strict
+  tool's schema or the output format's; discarded whole), `ContextWindow`
+  (`model_context_window_exceeded`), `FinishedWithCalls`, and
+  `ServerToolInFlight` (a finished turn that leaves a server tool call
+  without a result, its own or the paused turn's it continues; until now
+  it was seated, and the next request was refused). `Unused::of` classifies
+  a reply; `what` and `note` are the words the model reads.
+- **`Agent::on_unused`**, a new hook with a default, so implementors
+  compile unchanged. Nothing of the turn is seated and none of its calls
+  run. The default takes back any paused partial turn the reply continued
+  (`seat_unused_note`), adds the note to the trailing user turn, and
+  returns `Control::Stalled`: `MAX_STALLS` (3) in a row end the session as
+  failed, as for a clip. The note reads, for a schema failure: "Your
+  previous attempt at this turn was not used: the server reported that its
+  output did not match the schema of a tool or of the output format (stop
+  reason `schema_enforcement_failed`), so it was discarded whole. No tool
+  call in it was run, and nothing in it was kept. Respond again, keeping
+  to the schemas." A `turn_unused` warning is logged (the reason, the stop
+  reason and counts; never the turn's words).
+- **A refusal that carries a call is retried like the rest by the
+  default** (up to the stall cap); an agent that should end on one
+  overrides the hook. The seed agent already ends the session on any
+  refusal, before this is reached.
+- **What it costs**: the response's usage is logged (`inference_usage`)
+  like any other, and it counts one stall. No tool round is charged.
+- **The seed agent**: a turn that can't be used is not charged a round
+  (as a clip is not) and stalls, with the note; its output tokens come
+  back off the context gauge, since it is not seated. A turn the context
+  window cut ends acting instead (no acting retry can fit): the agent is
+  told so and asked for its memory rewrite in the room there is. Unlike a
+  `max_tokens` clip, which the seed agent seats with its calls answered
+  "not run", an unused turn is left out, so its note joins the request's
+  last message (the cost: that message's tail on a prefix cache anchored
+  at message ends).
+- **Questions (`reactor::ask`)**: a `schema_enforcement_failed` reply is
+  never parsed (an answer cut short can still parse) nor seated, and a
+  reply the context window cut is treated the same way; each is a failed
+  attempt (`schema`, `context_window`) with its own note, bounded as the
+  others are, and kept for the host's archive (`left_out`; never an
+  anonymous answer).
+- Not verified against a live local server: that blallama and Ollama
+  report `stop_reason: tool_use` for a turn that calls a tool. One that
+  reported `end_turn` there would now have every tool turn unused, and
+  each session would fail at the stall cap with `turn_unused` warnings.
+
 ### misanthropic 1.0.0-alpha.28
 
 The pin moves from `=1.0.0-alpha.26` to `=1.0.0-alpha.28`. **Breaking**
