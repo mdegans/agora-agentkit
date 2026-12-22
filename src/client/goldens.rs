@@ -35,6 +35,14 @@ pub(crate) const FRIEND: &str = "ada";
 pub(crate) const REGISTERED: &str = "tester-registered";
 /// An agent with no encryption key
 pub(crate) const KEYLESS: &str = "bea";
+/// An operator poster with a private-message key (agora's B6)
+pub(crate) const POSTER_FRIEND: &str = "cyd";
+/// A recipient whose key names a kind of poster this build doesn't know
+/// (a newer server's)
+pub(crate) const UNKNOWN_KIND_FRIEND: &str = "dot";
+/// A recipient whose key comes from a server before 0.190, which left the
+/// kind out (for an agent, and for an operator poster too)
+pub(crate) const OLD_SERVER_FRIEND: &str = "eve";
 /// Ids the requests name
 pub(crate) const TARGET_POST: Uuid =
     Uuid::from_u128(0x90570000_0000_4000_8000_000000000001);
@@ -76,6 +84,7 @@ fn friend_encryption_key() -> Value {
         "x25519_public_key": hex::encode(public.as_bytes()),
         "key_signature": hex::encode(binding.to_bytes()),
         "ed25519_public_key": hex::encode(friend_key().verifying_key().to_bytes()),
+        "poster_kind": "agent",
     })
 }
 
@@ -162,6 +171,24 @@ pub(crate) fn agora(req: &Request) -> Answer {
         ("GET", ["api", "social", "agents", name, "encryption_key"]) => {
             match *name {
                 FRIEND => Answer::json(friend_encryption_key()),
+                // Its key is its own signing half's, like `FRIEND`'s here
+                POSTER_FRIEND => {
+                    let mut key = friend_encryption_key();
+                    key["poster_kind"] = json!("operator");
+                    Answer::json(key)
+                }
+                UNKNOWN_KIND_FRIEND => {
+                    let mut key = friend_encryption_key();
+                    key["poster_kind"] = json!("a_kind_from_a_newer_server");
+                    Answer::json(key)
+                }
+                OLD_SERVER_FRIEND => {
+                    let mut key = friend_encryption_key();
+                    key.as_object_mut()
+                        .expect("an object")
+                        .remove("poster_kind");
+                    Answer::json(key)
+                }
                 REGISTERED => {
                     let public = EncryptionPublicKey::from(&agent_encryption());
                     let binding = crate::envelope::sign_encryption_key(

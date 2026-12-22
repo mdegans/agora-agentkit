@@ -354,17 +354,16 @@ fn model_info(batch: bool) -> ModelInfo {
 /// negotiation reads.
 fn model_info_named(name: &str, batch: bool) -> ModelInfo {
     use misanthropic::model::{Capabilities, Kind};
+    let mut capabilities = Capabilities::default();
+    capabilities.batch = batch.into();
     ModelInfo {
         id: name.to_owned().into(),
         display_name: name.to_owned().into(),
-        capabilities: Capabilities {
-            batch: batch.into(),
-            ..Default::default()
-        },
+        capabilities,
         max_input_tokens: 0,
         max_tokens: 0,
         kind: Kind::Model,
-        created_at: chrono::DateTime::from_timestamp(0, 0).unwrap(),
+        created_at: std::time::SystemTime::UNIX_EPOCH,
     }
 }
 
@@ -521,6 +520,11 @@ fn stop_str(stop: StopReason) -> &'static str {
         StopReason::MaxTokens => "max_tokens",
         StopReason::StopSequence => "stop_sequence",
         StopReason::Refusal => "refusal",
+        StopReason::ModelContextWindowExceeded => {
+            "model_context_window_exceeded"
+        }
+        StopReason::SchemaEnforcementFailed => "schema_enforcement_failed",
+        other => panic!("no wire string here for {other:?}: add it"),
     }
 }
 
@@ -560,6 +564,30 @@ fn paused_message() -> response::Message {
         "stop_sequence": null,
     }))
     .expect("valid paused response::Message fixture")
+}
+
+/// The reply that resumes [`paused_message`]: it opens with the result of
+/// the server tool that was working, then finishes the turn. A finished turn
+/// that left that call unanswered would not be used ([`Unused`]).
+///
+/// [`Unused`]: crate::reactor::Unused
+fn resumed_message() -> response::Message {
+    serde_json::from_value(serde_json::json!({
+        "id": "msg_test",
+        "role": "assistant",
+        "content": [
+            {
+                "type": "web_search_tool_result",
+                "tool_use_id": "srvtoolu_test",
+                "content": [],
+            },
+            { "type": "text", "text": "ok" },
+        ],
+        "model": "claude-3-5-haiku-latest",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+    }))
+    .expect("valid resumed response::Message fixture")
 }
 
 #[async_trait::async_trait]

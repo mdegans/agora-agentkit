@@ -452,6 +452,12 @@ struct ScriptedInference {
     route: String,
     counter: AtomicUsize,
     pad: usize,
+    /// The server tool a paused turn left working. The reply that resumes
+    /// the turn opens with its result, as the API's does: a finished turn
+    /// that left it unanswered would not be used ([`Unused`])
+    ///
+    /// [`Unused`]: crate::reactor::Unused
+    open: Mutex<Option<String>>,
 }
 
 impl ScriptedInference {
@@ -480,7 +486,7 @@ impl ScriptedInference {
                 "input": {"text": format!("result {turn}.{i}: {}", "x".repeat(self.pad))},
             })
         };
-        let (content, stop) = match reply {
+        let (mut content, stop) = match reply {
             Reply::Text => (vec![text(0)], "end_turn"),
             Reply::ThoughtOnly => (vec![thought], "end_turn"),
             Reply::Parallel(n) => {
@@ -504,6 +510,24 @@ impl ScriptedInference {
                 (blocks, "pause_turn")
             }
         };
+        let mut open = self.open.lock().unwrap();
+        if let Some(id) = open.as_ref() {
+            content.insert(
+                0,
+                json!({
+                    "type": "web_search_tool_result",
+                    "tool_use_id": id,
+                    "content": [],
+                }),
+            );
+        }
+        match reply {
+            Reply::Paused(_) => *open = Some(format!("srvtoolu_{turn}")),
+            // Not seated, so the turn it would have resumed is still open
+            Reply::Truncated => {}
+            _ => *open = None,
+        }
+        drop(open);
         serde_json::from_value(json!({
             "id": "msg_test",
             "role": "assistant",
@@ -705,6 +729,7 @@ async fn run_session_with(
         route,
         counter: AtomicUsize::new(0),
         pad: size.block,
+        open: Mutex::new(None),
     };
     let mut agent = CacheAgent {
         id: AgentId::new(),

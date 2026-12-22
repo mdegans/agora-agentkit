@@ -105,7 +105,7 @@ fn models_from_tags(body: &str) -> Result<Models, misanthropic::client::Error> {
             max_input_tokens: 0,
             max_tokens: 0,
             kind: Default::default(),
-            created_at: tag.modified_at.unwrap_or_default(),
+            created_at: tag.modified_at.unwrap_or_default().into(),
         })
         .collect())
 }

@@ -423,21 +423,23 @@ pub fn thinking(key: &str, value: &Value) -> Option<Vec<Thought>> {
     else {
         return None;
     };
-    Some(
-        thoughts
-            .into_iter()
-            .map(|thought| match thought {
-                Block::Thinking { thought, signature } => {
-                    if signature.is_empty() {
-                        Thought::Own(thought.into_owned())
-                    } else {
-                        Thought::Summary(thought.into_owned())
-                    }
-                }
-                Block::Redacted { .. } => Thought::Withheld,
-            })
-            .collect(),
-    )
+    thoughts
+        .into_iter()
+        .map(|thought| match thought {
+            Block::Thinking { thought, signature } => {
+                Some(if signature.is_empty() {
+                    Thought::Own(thought.into_owned())
+                } else {
+                    Thought::Summary(thought.into_owned())
+                })
+            }
+            Block::Redacted { .. } => Some(Thought::Withheld),
+            // A kind of thinking block this release doesn't know: the
+            // whole rationale is `None`, so the reader draws the value as
+            // it stands instead of a list with a block missing
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether any rationale in `data` is thinking, so the reader needs

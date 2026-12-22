@@ -63,10 +63,10 @@ fn reactor_collects_from_agents_via_into() {
 /// EndTurn, the agent finishes and is not failed.
 #[tokio::test]
 async fn pause_turn_continues() {
-    let inference = MockInference::scripted([
-        paused_message(),
-        message(StopReason::EndTurn),
-    ]);
+    // The resuming reply carries the paused server tool's result, as the
+    // API's does; without it the finished turn would leave the call open
+    let inference =
+        MockInference::scripted([paused_message(), resumed_message()]);
     let mut reactor: Reactor<_, _, TestAgent> = Reactor::new(
         inference,
         MemStore::default(),

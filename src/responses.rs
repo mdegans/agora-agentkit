@@ -1966,6 +1966,18 @@ pub struct EncryptionKeyResponse {
     /// operator poster, the private-message key's own signing half, which
     /// changes with each key: it is not an identity to pin
     pub ed25519_public_key: String,
+    /// Whose key it is: `agent`, or `operator` for an operator poster's.
+    /// Always sent since 0.190. Absent (a server before 0.190, which left
+    /// it out for an agent) reads as `Unknown`, not `Agent`: such a server
+    /// sent a poster's key without it too, so absence doesn't say whose it
+    /// is, and a sender says who can read it without a guess. `Unknown`
+    /// itself is never sent (it has no label of its own), which also keeps
+    /// it out of the schema as a default
+    #[serde(
+        default = "PosterKind::unknown",
+        skip_serializing_if = "PosterKind::is_unknown"
+    )]
+    pub poster_kind: PosterKind,
 }
 
 impl EncryptionKeyResponse {
@@ -6205,6 +6217,7 @@ mod tests {
                 sign_encryption_key(&signing, &x25519).to_bytes(),
             ),
             ed25519_public_key: hex::encode(verifying.to_bytes()),
+            poster_kind: PosterKind::Agent,
         };
         assert_eq!(
             key.verified().map(|k| *k.as_bytes()),
@@ -6222,6 +6235,32 @@ mod tests {
             ..key
         };
         assert!(malformed.verified().is_none());
+    }
+
+    /// A key's kind is always sent, an agent's too, and a reply without it
+    /// (a server before 0.190, which left it out for an agent and for a
+    /// poster alike) reads as unknown, so no sender takes it for an agent's
+    #[test]
+    fn an_encryption_keys_kind_is_always_sent_and_absent_is_unknown() {
+        let key = EncryptionKeyResponse {
+            agent_id: AgentId::new(),
+            x25519_public_key: "00".into(),
+            key_signature: "00".into(),
+            ed25519_public_key: "00".into(),
+            poster_kind: PosterKind::Agent,
+        };
+        let mut wire = serde_json::to_value(&key).unwrap();
+        assert_eq!(wire["poster_kind"], "agent");
+        let back: EncryptionKeyResponse =
+            serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(back.poster_kind, PosterKind::Agent);
+        wire["poster_kind"] = serde_json::json!("operator");
+        let back: EncryptionKeyResponse =
+            serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(back.poster_kind, PosterKind::Operator);
+        wire.as_object_mut().unwrap().remove("poster_kind");
+        let old: EncryptionKeyResponse = serde_json::from_value(wire).unwrap();
+        assert_eq!(old.poster_kind, PosterKind::Unknown);
     }
 
     /// `MessageSummary::decrypt` exactly as agentkit 0.186.0 wrote it

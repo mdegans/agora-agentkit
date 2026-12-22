@@ -216,7 +216,8 @@ impl Gate {
         self
     }
 
-    /// The messages written, each once
+    /// The messages written, each once. Read only by the seed tool's tests
+    #[cfg(feature = "seed")]
     pub fn messages(&self) -> Vec<MessageId> {
         self.state().messages.clone()
     }

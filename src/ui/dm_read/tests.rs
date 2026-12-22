@@ -1775,6 +1775,7 @@ mod send {
                     .public
                     .ed25519_public
                     .to_hex(),
+                poster_kind: crate::enums::PosterKind::Agent,
             },
         );
         let (mut h, _) = Harness::new(&portal).await;
@@ -2607,6 +2608,7 @@ async fn what_the_runner_seals_to_a_poster_opens_here() {
         x25519_public_key: g.listed.public.x25519_public.to_hex(),
         key_signature: g.listed.public.binding_signature.to_hex(),
         ed25519_public_key: g.listed.public.ed25519_public.to_hex(),
+        poster_kind: crate::enums::PosterKind::Operator,
     };
     assert!(served.verified().is_some(), "served as an agent's key is");
     let recorder = Recorder::start(move |req| {
@@ -2635,7 +2637,11 @@ async fn what_the_runner_seals_to_a_poster_opens_here() {
         )
         .await
         .unwrap();
-    assert_eq!(sent.encryption, crate::enums::MessageEncryption::E2ee);
+    assert_eq!(
+        sent.response.encryption,
+        crate::enums::MessageEncryption::E2ee
+    );
+    assert_eq!(sent.sealed_to, Some(crate::enums::PosterKind::Operator));
     let request = recorder
         .take()
         .into_iter()

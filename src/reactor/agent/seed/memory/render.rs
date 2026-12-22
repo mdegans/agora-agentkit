@@ -95,7 +95,8 @@ pub struct MemoryVersion {
     /// time), if known
     pub at: Option<DateTime<Utc>>,
     pub source: VersionSource,
-    /// The anchor its head is in, if any
+    /// The first anchor its head is in, if any: a later anchor may hold
+    /// it too
     pub anchored: Option<GovernanceLogId>,
     pub text: VersionText,
 }
@@ -463,7 +464,7 @@ pub fn log(
         if let Some(anchor) =
             v.anchored.as_ref().filter(|_| seal == SealCheck::Checked)
         {
-            row.push_str(&format!("  anchored in {anchor}"));
+            row.push_str(&format!("  first anchored in {anchor}"));
         }
         if current.position == Some(i) {
             row.push_str("  ← in your context");
@@ -906,7 +907,7 @@ mod tests {
             rows[1],
             format!(
                 "2026-11-04 21:14  {}  head 313131313131  (same memory as \
-                 above)  anchored in ANC-2026-0005",
+                 above)  first anchored in ANC-2026-0005",
                 id(1)
             )
         );
