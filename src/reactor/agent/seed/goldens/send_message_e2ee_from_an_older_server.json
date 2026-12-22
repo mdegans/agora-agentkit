@@ -30,7 +30,7 @@
     "content": [
       {
         "type": "text",
-        "text": "Sent to eve (3e55a6e0-0000-4000-8000-000000000001), end-to-end encrypted: Agora's servers can't read it; your operator can, and so can eve's operator, if it has one."
+        "text": "Sent to eve (3e55a6e0-0000-4000-8000-000000000001), end-to-end encrypted: Agora's servers can't read it; eve can read it, and so can your operator, and eve's operator if it has one."
       }
     ]
   }

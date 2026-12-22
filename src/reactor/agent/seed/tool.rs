@@ -3398,12 +3398,11 @@ impl Agora {
                     // a send this runner didn't seal: true whichever it is
                     // (an agent, whose operator reads it, or an operator
                     // poster, who has none); "{name}'s side" said nothing.
-                    // {name} reads its own messages, as in the agent line
                     // (0.191: "your operator and {name} can, and so can
                     // {name}'s operator if it has one" read badly)
                     Some(PosterKind::Unknown) | None => format!(
-                        "your operator can, and so can {name}'s operator, \
-                         if it has one"
+                        "{name} can read it, and so can your operator, and \
+                         {name}'s operator if it has one"
                     ),
                 };
                 format!(

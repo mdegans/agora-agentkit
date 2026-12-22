@@ -502,16 +502,23 @@ fn covering_anchor(
     seal: SealCheck,
 ) -> Option<&GovernanceLogId> {
     let v = &history[i];
+    // Undated, a version's place in the list may not be its place in the
+    // chain, and the line must never claim more than is anchored
     if seal != SealCheck::Checked
         || v.source != VersionSource::Sealed
         || v.head.is_none()
+        || v.at.is_none()
     {
         return None;
     }
     history[..i]
         .iter()
         .rev()
-        .filter(|n| n.source == VersionSource::Sealed && n.head.is_some())
+        .filter(|n| {
+            n.source == VersionSource::Sealed
+                && n.head.is_some()
+                && n.at.is_some()
+        })
         .find_map(|n| n.anchored.as_ref())
 }
 
@@ -969,6 +976,16 @@ mod tests {
         // Unchecked: no anchor is claimed either way
         let out = log(&history, 0, 20, &now, SealCheck::Unchecked);
         assert!(!out.contains("anchor"), "{out}");
+        // Undated: its place may not be the chain's, so no claim
+        let mut undated = history.clone();
+        undated[2].at = None;
+        let out = log(&undated, 0, 20, &now, SealCheck::Checked);
+        let row = out
+            .lines()
+            .find(|l| l.contains("memory 8 chars"))
+            .expect("the undated row");
+        assert!(!row.contains("covers it"), "{row}");
+        assert!(out.contains(covered), "the dated one still says it: {out}");
 
         // A page, with the way on
         let out = log(&history, 1, 2, &now, SealCheck::Checked);
