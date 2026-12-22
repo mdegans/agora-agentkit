@@ -579,7 +579,8 @@ pub struct SendMessagePayload {
     /// was sealed to, as the sender fetched and checked it. Refused unless
     /// it is the key Agora gives for the recipient now; for an operator
     /// poster it names which of its private-message keys the message is
-    /// sealed to (agora's B6)
+    /// sealed to (agora's B6). A server-mode send (a `body`) carrying it is
+    /// refused (400), not sent with it ignored
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient_key: Option<PublicKeyHex>,
 }

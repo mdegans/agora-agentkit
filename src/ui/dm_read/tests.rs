@@ -469,7 +469,10 @@ async fn a_row_no_held_key_opens_says_what_it_was_sealed_to() {
     assert!(html.contains(ROW_KEY_UNLISTED), "{html}");
     let html = h.unlock(&portal, tap(1)).await;
     assert!(html.contains(ROW_EARLIER_KEY), "{html}");
-    assert!(html.contains(&not_held_line(&older.listed)), "{html}");
+    // No passkey copy wraps `older`: the same words as while locked, never
+    // "another passkey of yours may open it"
+    assert!(html.contains(&unwrapped_line(&older.listed)), "{html}");
+    assert!(!html.contains(&not_held_line(&older.listed)), "{html}");
     assert!(html.contains(ROW_KEY_UNLISTED), "{html}");
     assert!(html.contains(ROW_WRAP_DAMAGED), "{html}");
     for hidden in ["words one", "words two", "words three", "words four"] {
@@ -478,6 +481,28 @@ async fn a_row_no_held_key_opens_says_what_it_was_sealed_to() {
     // One agreement: the damaged row's, with the key it names. The rows
     // naming no key, or a key not held, try none
     assert_eq!(portal.0.borrow().held[0].agreements.get(), 1);
+}
+
+/// A row sealed to a key another passkey's copy wraps, and the passkey
+/// unlocked with doesn't: after the unlock it says another passkey may open
+/// it, which is true here (and only here: see the test above)
+#[tokio::test]
+async fn a_row_another_passkey_wraps_says_another_may_open_it() {
+    let older = generation(fixtures::at() - day() * 3);
+    let live = generation(fixtures::at() - chrono::TimeDelta::hours(1));
+    let row = sealed_to(1, &sender(), public_of(&older), "words one");
+    let mut listing = listing_with(1, &[&live]);
+    let other = listing_with(2, &[&older]);
+    listing.keys.push(older.listed.clone());
+    listing.copies.extend(other.copies);
+    listing.wraps.extend(other.wraps);
+    let portal = portal(vec![row], listing);
+    let (mut h, html) = Harness::new(&portal).await;
+    // Locked, it may open: no line
+    assert!(!html.contains(&unwrapped_line(&older.listed)), "{html}");
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains(&not_held_line(&older.listed)), "{html}");
+    assert!(!html.contains("words one"), "{html}");
 }
 
 /// `message` sealed again for its own (changed) time

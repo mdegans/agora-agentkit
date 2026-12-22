@@ -471,7 +471,9 @@ pub fn refused_exchange_line(why: &str) -> String {
     )
 }
 
-/// A row sealed to `generation`, which this unlock doesn't hold
+/// A row sealed to `generation`, which this unlock doesn't hold and another
+/// passkey copy of the operator's has a wrap of ([`may_open`]); with none,
+/// [`unwrapped_line`]
 pub fn not_held_line(generation: &DmKeyGeneration) -> String {
     format!(
         "It was sealed to your private-message key made {} ({}), and the \
@@ -1596,13 +1598,21 @@ async fn open_row(
     }
 }
 
-/// Why a row sealed to `named` isn't opened by this unlock
+/// Why a row sealed to `named` isn't opened by this unlock: "another
+/// passkey may open it" only when a passkey copy has a wrap of that key
+/// ([`may_open`]); otherwise the locked state's words ([`unwrapped_line`])
 fn not_held_words(
     named: OperatorDmKeyId,
     listing: Option<&PortalDmKeys>,
 ) -> String {
-    match listing.and_then(|l| l.keys.iter().find(|g| g.id == named)) {
-        Some(generation) => not_held_line(generation),
+    let Some(listing) = listing else {
+        return ROW_KEY_UNLISTED.to_owned();
+    };
+    match listing.keys.iter().find(|g| g.id == named) {
+        Some(generation) if may_open(listing, Some(named)) => {
+            not_held_line(generation)
+        }
+        Some(generation) => unwrapped_line(generation),
         None => ROW_KEY_UNLISTED.to_owned(),
     }
 }

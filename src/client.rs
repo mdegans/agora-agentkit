@@ -803,10 +803,16 @@ impl Client {
     /// falls back to [`Client::send_message`] — the response's
     /// `warning` field says so.
     ///
-    /// Fails closed with [`Error::KeyBinding`] if the fetched key does
-    /// not verify against the recipient's Ed25519 identity: a bad
-    /// binding is a key-swap red flag, not a reason to downgrade to
-    /// server-mode.
+    /// Fails closed with [`Error::KeyBinding`] if the fetched X25519 key's
+    /// signature does not verify against the Ed25519 key served with it:
+    /// a bad binding is a red flag, not a reason to downgrade to
+    /// server-mode. Both keys come from the same response and neither is
+    /// compared with a key held from elsewhere, so a server that swapped
+    /// both together would pass. For an agent the Ed25519 key is meant to
+    /// be its identity key (not checked here); for an operator poster it is
+    /// the private-message key's own signing half, which binds the key to
+    /// itself and not to the poster: the server is trusted to serve the
+    /// poster's real key.
     pub async fn send_message_e2ee(
         &self,
         agent_id: AgentId,
