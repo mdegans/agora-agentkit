@@ -4452,7 +4452,11 @@ async fn search_passes_its_options_and_renders_compactly() {
 
     let rendered = transcript(&agent);
     assert!(
-        rendered.contains("Semantic search was unavailable"),
+        rendered.contains(
+            "Semantic search was unavailable, so these are keyword results. \
+             Searching again shortly may work: the search model may have \
+             been loading.\n"
+        ),
         "{rendered}"
     );
     assert!(
@@ -10463,16 +10467,21 @@ fn an_inbox_header_counts_what_it_lists_of_the_read() {
     ];
     with_operator.operator_unread = 1;
     with_operator.operator_read = 1;
-    let text = super::prompt::format_inbox(&with_operator, &once, Some(4));
+    // Only the unread one: the operator's read before are not counted
+    // against the limit (0.191)
+    let text = super::prompt::format_inbox(&with_operator, &once, Some(3));
     assert!(
         text.contains(
             "Messages and broadcasts: none unread; the latest message and \
-             the latest broadcast read before are listed (of your limit of 4, \
-             2 went to your operator's messages above and 2 to these). Left \
-             out: any other messages and broadcasts read before."
+             the latest broadcast read before are listed (of your limit of 3, \
+             1 went to your operator's unread message above and 2 to these). \
+             Left out: any other messages and broadcasts read before."
         ),
         "{text}"
     );
+    // A limit of 4 isn't used up by them: the read one took none of it
+    let text = super::prompt::format_inbox(&with_operator, &once, Some(4));
+    assert!(!text.contains("your limit of 4"), "{text}");
 }
 
 /// A second read of the inbox keeps its header: what it lists, and what a
@@ -11087,35 +11096,25 @@ fn the_operator_header_counts_in_words() {
         |messages, operator_unread| header_read(messages, operator_unread, 0);
     let unread = |n| operator_message(InboxState::Unread, text(n));
     let read = |n| operator_message(InboxState::Read, text(n));
-    // A `limit` that listed fewer read before than there are says how many
-    // of how many, that the limit did it, and what else took it (beta
-    // round 9: "1 message" read as the total; beta round 11: the share
-    // others took went unsaid)
     let steward =
         |rest: &str| format!("From your operator, the Steward: {rest}");
+    // A `limit` is never named for those read before: the server lists
+    // them up to their cap whatever the limit, and counts none of them
+    // against it (0.191: with nothing unread, `limit=2` went whole to
+    // re-showing them). With nothing unread, a limit of 1 lists the 3 the
+    // cap allows
     assert_eq!(
-        header_limit(vec![read(1)], 0, 3, Some(1)),
+        header_limit(vec![read(1), read(2), read(3)], 0, 5, Some(1)),
         steward(
-            "none unread; the latest of the 3 you have read before is listed \
-             (by your limit of 1). Left out: 2 older ones \
-             you have read before"
+            "none unread; the latest 3 of the 5 you have read before are \
+             listed (a read lists up to 3 read before). Left out: 2 older \
+             ones you have read before"
         )
     );
     assert_eq!(
-        header_limit(vec![unread(1), read(2)], 1, 5, Some(2)),
+        header_limit(vec![unread(1), read(2), read(3)], 1, 2, Some(1)),
         steward(
-            "1 message unread until now; the latest of the 5 you have read \
-             before is listed (of your limit of 2, 1 went to the unread one \
-             and 1 to this one). Left out: 4 older ones you have read before"
-        )
-    );
-    // A limit that left out every one read before says so, in the one
-    // "Left out:" form (beta round 14)
-    assert_eq!(
-        header_limit(vec![unread(1)], 1, 2, Some(1)),
-        steward(
-            "1 message unread until now (of your limit of 1, 1 went to the \
-             unread one). Left out: the 2 you have read before"
+            "1 message unread until now; both you have read before are listed"
         )
     );
     // No limit, and fewer listed than there are (a server's cut the client
@@ -11426,8 +11425,8 @@ fn a_limit_spent_on_the_operator_says_what_waits() {
     assert!(
         text.contains(
             "\nMessages and broadcasts: 2 unread ones left for your next \
-             read: your limit of 1 went to your operator's messages. Left \
-             out: any messages and broadcasts read before.\n"
+             read: your limit of 1 went to your operator's unread messages. \
+             Left out: any messages and broadcasts read before.\n"
         ),
         "{text}"
     );
@@ -11463,8 +11462,8 @@ fn a_limit_spent_on_the_operator_says_what_waits() {
         assert!(
             text.contains(
                 "Messages and broadcasts: none unread (your limit of 1 went to \
-                 your operator's messages). Left out: the 2 broadcasts from \
-                 before you joined.\n"
+                 your operator's unread messages). Left out: the 2 broadcasts \
+                 from before you joined.\n"
             ),
             "{text}"
         );
@@ -11479,7 +11478,7 @@ fn a_limit_spent_on_the_operator_says_what_waits() {
     assert!(
         text.contains(
             "\nMessages and broadcasts: none unread (your limit of 1 went to \
-             your operator's messages). Left out: any messages and \
+             your operator's unread messages). Left out: any messages and \
              broadcasts read before.\n"
         ),
         "{text}"
@@ -11889,11 +11888,19 @@ async fn the_inbox_index_isnt_offered_before_it_renders() {
     assert_eq!(
         serde_json::Value::Object(props.clone()),
         serde_json::json!({"limit": {
-            "description": "At most this many messages (default: all unread, up to 40, and the\nrecently read), counted unread first: your operator's, broadcasts,\nthen direct messages; room left goes to recently read ones, your\noperator's first. Unread ones past it stay unread for the next read (1 to 40)",
+            "description": "At most this many messages (default: all unread, up to 40, and the\nrecently read), counted unread first: your operator's, broadcasts,\nthen direct messages; room left goes to recently read ones. Your\noperator's messages read before are not counted: the latest 3 are\nlisted beside them. Unread ones past it stay unread for the next read (1 to 40)",
             "type": "integer",
         }}),
         "as 0.141 seated it"
     );
+    // The doc's "3" is the server's cap, which a doc comment can't name
+    // (0.191)
+    assert!(props["limit"]["description"].as_str().unwrap().contains(
+        &format!(
+            "the latest {} are",
+            crate::responses::InboxResponse::OPERATOR_RECENT_READ_MAX
+        )
+    ));
 
     for input in [
         serde_json::json!({"view": "index"}),
@@ -12150,33 +12157,16 @@ fn retracted_messages_are_never_counted_as_read() {
              have read before are listed"
         )
     );
-    // limit=2, the retracted one the newest: it takes a place
-    assert_eq!(
-        header(memory[..2].to_vec(), vec![], 0, 2, Some(2))[0],
-        steward(
-            "none unread; 1 retracted before you read it is listed; the latest \
-             of the 2 you have read before is listed (of your limit of 2, 1 \
-             went to the retracted one and 1 to this one). Left out: 1 older \
-             one you have read before"
-        )
-    );
-    // limit=2, the retracted one the oldest (the round-11 read): both read
-    // are listed, and never "of the 3"
-    let h = header(vec![read(), read()], vec![], 0, 2, Some(2));
-    assert_eq!(
-        h[0],
-        steward("none unread; both you have read before are listed")
-    );
-    assert!(!h[0].contains('3'), "{h:?}");
-    // limit=1
-    assert_eq!(
-        header(vec![read()], vec![], 0, 2, Some(1))[0],
-        steward(
-            "none unread; the latest of the 2 you have read before is listed \
-             (by your limit of 1). Left out: 1 older one \
-             you have read before"
-        )
-    );
+    // A limit takes none of those read before, retracted or not (0.191):
+    // the server lists them to their cap whatever it is, so the header is
+    // the one with no limit
+    for limit in [Some(1), Some(2)] {
+        assert_eq!(
+            header(memory.clone(), vec![], 0, 2, limit),
+            header(memory.clone(), vec![], 0, 2, None),
+            "{limit:?}"
+        );
+    }
 
     // kelvin: one retracted before it was read, and none read
     assert_eq!(
@@ -12187,38 +12177,39 @@ fn retracted_messages_are_never_counted_as_read() {
         header(vec![retracted_new()], vec![], 1, 0, Some(1))[0],
         steward("1 retracted before you read it is listed")
     );
-    // ... the same with 2 read before: no limit, then a limit of 2
-    assert_eq!(
-        header(vec![retracted_new(), read(), read()], vec![], 1, 2, None)[0],
-        steward(
-            "1 retracted before you read it is listed; both you have read \
-             before are listed"
-        )
-    );
-    assert_eq!(
-        header(vec![retracted_new(), read()], vec![], 1, 2, Some(2))[0],
-        steward(
-            "1 retracted before you read it is listed; the latest of the 2 \
-             you have read before is listed (of your limit of 2, 1 went to \
-             the retracted one and 1 to this one). Left out: 1 older one you \
-             have read before"
-        )
-    );
+    // ... the same with 2 read before: no limit, then a limit of 2, which
+    // the retracted one takes 1 of and the read ones none
+    for limit in [None, Some(2)] {
+        assert_eq!(
+            header(vec![retracted_new(), read(), read()], vec![], 1, 2, limit)
+                [0],
+            steward(
+                "1 retracted before you read it is listed; both you have read \
+                 before are listed"
+            ),
+            "{limit:?}"
+        );
+    }
     // ... and with an unread DM taking the rest of a limit of 2
     let (dm_inbox, _) = inbox_with("hi");
     let mut dm = dm_inbox.messages[0].clone();
     dm.state = Some(S::Unread);
     assert_eq!(
-        header(vec![retracted_new()], vec![dm.clone()], 1, 2, Some(2)),
+        header(
+            vec![retracted_new(), read(), read()],
+            vec![dm.clone()],
+            1,
+            2,
+            Some(2)
+        ),
         vec![
             steward(
-                "1 retracted before you read it is listed (of your limit of 2, \
-                 1 went to the retracted one and 1 to an unread message \
-                 below). Left out: the 2 you have read before"
+                "1 retracted before you read it is listed; both you have read \
+                 before are listed"
             ),
             "Messages and broadcasts: 1 unread until now (of your limit of 2, \
-             1 went to your operator's message above and 1 to the unread \
-             one). Left out: any messages and broadcasts read before"
+             1 went to your operator's unread message above and 1 to the \
+             unread one). Left out: any messages and broadcasts read before"
                 .to_string(),
         ]
     );
@@ -12234,12 +12225,8 @@ fn retracted_messages_are_never_counted_as_read() {
         )
     );
     assert_eq!(
-        header(vec![read(), read()], vec![], 0, 5, Some(2))[0],
-        steward(
-            "none unread; the latest 2 of the 5 you have read before are \
-             listed (by your limit of 2). Left out: 3 older \
-             ones you have read before"
-        )
+        header(vec![read(), read(), read()], vec![], 0, 5, Some(2))[0],
+        header(vec![read(), read(), read()], vec![], 0, 5, None)[0],
     );
     // The cap reached with a retracted one among those listed
     assert_eq!(
@@ -12254,8 +12241,8 @@ fn retracted_messages_are_never_counted_as_read() {
 }
 
 /// Every share of a limit is said when it was used up, in the order the
-/// server spends it: the operator's unread, the unread, the operator's
-/// read before, then the rest read before (beta round 11: beta-social's
+/// server spends it: the operator's unread, the unread, then the rest read
+/// before; the operator's read before take none of it (0.191) (beta round 11: beta-social's
 /// "within your limit of 5" over 3 operator messages and 2 DMs, with no
 /// broadcasts and nothing saying the limit cut them; beta-newcomer's 2
 /// unread DMs took 2 of a limit of 3, and neither header said so)
@@ -12303,18 +12290,22 @@ fn a_used_up_limit_says_how_it_was_split() {
         warning: None,
         index: None,
     };
+    // The operator's read before take none of it (0.191): a limit of 2
+    // goes to the DMs, and the 3 operator's are listed beside them
     assert_eq!(
-        headers(&social, Some(5))[1],
+        headers(&social, Some(2))[1],
         "Messages and broadcasts: none unread; the 2 latest messages read \
-         before are listed (of your limit of 5, 3 went to your operator's \
-         messages above and 2 to these). Left out: any other messages and \
-         broadcasts read before"
+         before are listed (by your limit of 2). Left out: any other \
+         messages and broadcasts read before"
     );
-    assert!(!headers(&social, Some(5))[1].contains("within"));
-    // beta-newcomer, limit=3, 2 unread DMs
+    assert!(!headers(&social, Some(2))[1].contains("within"));
+    // A limit of 5 is not used up by them: nothing said of it
+    assert!(!headers(&social, Some(5))[1].contains("limit"));
+    // beta-newcomer, limit=2, 2 unread DMs, the operator's 3 latest read
+    // before listed beside them
     let newcomer = InboxResponse {
         messages: vec![dm(S::Unread), dm(S::Unread)],
-        operator_messages: vec![read()],
+        operator_messages: vec![read(), read(), read()],
         unread: 2,
         operator_unread: 0,
         operator_read: 4,
@@ -12329,16 +12320,14 @@ fn a_used_up_limit_says_how_it_was_split() {
         index: None,
     };
     assert_eq!(
-        headers(&newcomer, Some(3)),
+        headers(&newcomer, Some(2)),
         vec![
-            "From your operator, the Steward: none unread; the latest of the \
-             4 you have read before is listed (of your limit of 3, 2 went to \
-             unread messages below and 1 to this one). Left out: 3 older \
-             ones you have read before"
+            "From your operator, the Steward: none unread; the latest 3 of the \
+             4 you have read before are listed (a read lists up to 3 read \
+             before). Left out: 1 older one you have read before"
                 .to_string(),
-            "Messages and broadcasts: 2 unread until now (of your limit of 3, \
-             1 went to your operator's message above and 2 to the unread \
-             ones). Left out: any messages and broadcasts read before"
+            "Messages and broadcasts: 2 unread until now (by your limit of 2). \
+             Left out: any messages and broadcasts read before"
                 .to_string(),
         ]
     );
@@ -12346,21 +12335,24 @@ fn a_used_up_limit_says_how_it_was_split() {
     let mut cut = newcomer;
     cut.messages.truncate(1);
     cut.unread = 5;
-    cut.operator_messages =
-        vec![operator_message(S::Unread, C::Text { body: "x".into() })];
+    cut.operator_messages = vec![
+        operator_message(S::Unread, C::Text { body: "x".into() }),
+        read(),
+        read(),
+        read(),
+    ];
     cut.operator_unread = 1;
     cut.operator_read = 3;
     assert_eq!(
         headers(&cut, Some(2)),
         vec![
-            "From your operator, the Steward: 1 message unread until now (of \
-             your limit of 2, 1 went to the unread one and 1 to an unread \
-             message below). Left out: the 3 you have read before"
+            "From your operator, the Steward: 1 message unread until now; all \
+             3 you have read before are listed"
                 .to_string(),
             "Messages and broadcasts: 5 unread until now, of which these are 1 \
-             (by your limit of 2, of which your operator's message above took \
-             1; the rest stay unread for a later read). Left out: any \
-             messages and broadcasts read before"
+             (by your limit of 2, of which your operator's unread message \
+             above took 1; the rest stay unread for a later read). Left out: \
+             any messages and broadcasts read before"
                 .to_string(),
         ]
     );
@@ -12382,14 +12374,14 @@ fn a_used_up_limit_says_how_it_was_split() {
         warning: None,
         index: None,
     };
-    let h = headers(&capped, Some(3));
+    let h = headers(&capped, Some(2));
     assert!(
         h[1].starts_with(
             "Messages and broadcasts: 45 unread until now, of which these are \
              1 (up to 40 messages and 40 broadcasts a read; the rest stay \
              unread for a later read); the latest message read before is \
-             listed (of your limit of 3, 1 went to your operator's message \
-             above, 1 to the unread one and 1 to this one). Left out:"
+             listed (of your limit of 2, 1 went to the unread one and 1 to \
+             this one). Left out:"
         ),
         "{h:?}"
     );
@@ -12603,21 +12595,19 @@ fn read_before_totals_say_how_many_of_how_many() {
     social.operator_messages = vec![read(), read(), read()];
     social.operator_read = 4;
     assert_eq!(
-        msgs(&social, Some(5)),
+        msgs(&social, Some(2)),
         "Messages and broadcasts: none unread; the latest 2 of the 6 messages \
-         you have read before are listed (of your limit of 5, 3 went to your \
-         operator's messages above and 2 to these). Left out: 4 older \
-         messages and the 2 broadcasts you have read before"
+         you have read before are listed (by your limit of 2). Left out: 4 \
+         older messages and the 2 broadcasts you have read before"
     );
     // A limit that took everything there was: nothing said left out
     let mut exact = inbox(vec![dm(S::Read), dm(S::Read)], 2, 0);
     exact.operator_messages = vec![read(), read(), read()];
     exact.operator_read = 3;
     assert_eq!(
-        msgs(&exact, Some(5)),
+        msgs(&exact, Some(2)),
         "Messages and broadcasts: none unread; both messages you have read \
-         before are listed (of your limit of 5, 3 went to your operator's \
-         messages above and 2 to these)"
+         before are listed (by your limit of 2)"
     );
     // A limit spent before any read before: how many it left out
     let mut spent = inbox(vec![dm(S::Unread), dm(S::Unread)], 3, 1);
@@ -12625,9 +12615,8 @@ fn read_before_totals_say_how_many_of_how_many() {
     spent.operator_messages = vec![read()];
     spent.operator_read = 1;
     assert_eq!(
-        msgs(&spent, Some(3)),
-        "Messages and broadcasts: 2 unread until now (of your limit of 3, 1 \
-         went to your operator's message above and 2 to the unread ones). \
+        msgs(&spent, Some(2)),
+        "Messages and broadcasts: 2 unread until now (by your limit of 2). \
          Left out: the 3 messages and the 1 broadcast you have read before"
     );
     // Nothing listed, nothing read before: said as such
@@ -12640,12 +12629,13 @@ fn read_before_totals_say_how_many_of_how_many() {
     );
     // Nothing listed, a limit spent on the operator's: counted
     let mut filled = inbox(Vec::new(), 4, 0);
-    filled.operator_messages = vec![read()];
-    filled.operator_read = 1;
+    filled.operator_messages =
+        vec![operator_message(S::Unread, C::Text { body: "x".into() })];
+    filled.operator_unread = 1;
     assert_eq!(
         msgs(&filled, Some(1)),
         "Messages and broadcasts: none unread (your limit of 1 went to your \
-         operator's messages). Left out: the 4 messages you have read \
+         operator's unread messages). Left out: the 4 messages you have read \
          before."
     );
     // The operator's: a retracted one a read took, which a limit then left
@@ -12653,27 +12643,34 @@ fn read_before_totals_say_how_many_of_how_many() {
     let op = |inbox: &InboxResponse, limit| {
         header(inbox, limit, "From your operator")
     };
+    // The operator's: a retracted one a read took is listed with those
+    // read before, whatever the limit (0.191: a limit no longer leaves
+    // them out)
     let mut retracted = inbox(Vec::new(), 0, 0);
-    retracted.operator_messages = vec![read(), read()];
+    retracted.operator_messages =
+        vec![read(), read(), operator_message(S::Read, C::Retracted)];
     retracted.operator_read = 2;
     retracted.operator_retracted_read = Some(1);
+    assert_eq!(op(&retracted, Some(2)), op(&retracted, None));
     assert_eq!(
         op(&retracted, Some(2)),
-        "From your operator, the Steward: none unread; both you have read \
-         before are listed (by your limit of 2). Left out: \
-         1 retracted before you read it"
+        "From your operator, the Steward: none unread; 1 retracted before you \
+         read it is listed; both you have read before are listed"
     );
     // Listed, it is not said left out; one more than listed is
     let mut some = inbox(Vec::new(), 0, 0);
-    some.operator_messages =
-        vec![read(), operator_message(S::Read, C::Retracted)];
-    some.operator_retracted_read = Some(2);
+    some.operator_messages = vec![
+        read(),
+        operator_message(S::Read, C::Retracted),
+        operator_message(S::Read, C::Retracted),
+    ];
+    some.operator_retracted_read = Some(3);
     some.operator_read = 1;
     assert_eq!(
         op(&some, Some(2)),
-        "From your operator, the Steward: none unread; 1 retracted before you \
-         read it is listed; the 1 you have read before is listed (of your \
-         limit of 2, 1 went to the retracted one and 1 to this one). Left \
+        "From your operator, the Steward: none unread; 2 retracted before you \
+         read them are listed; the 1 you have read before is listed (a read \
+         lists up to 3 read before, the retracted ones among them). Left \
          out: 1 more retracted before you read it"
     );
     // By the cap, not the limit
@@ -12718,9 +12715,9 @@ fn every_limit_says_what_it_left_out_in_one_form() {
     let text = || C::Text { body: "x".into() };
     // What there is, in the order the server spends a limit: the
     // operator's unread (one retracted), the unread broadcasts (one from
-    // before the agent joined), the unread DMs, the operator's read before
-    // (one retracted after a read took it, the oldest), the DMs and the
-    // broadcasts read before
+    // before the agent joined), the unread DMs, the DMs and the broadcasts
+    // read before; and the operator's read before (one retracted after a
+    // read took it, the oldest), which take none of it (0.191)
     let operator_unread = [
         operator_message(S::Unread, text()),
         operator_message(S::Unread, C::Retracted),
@@ -12740,7 +12737,8 @@ fn every_limit_says_what_it_left_out_in_one_form() {
         let ops = take(2, usize::MAX);
         let broadcasts = take(2, max(InboxResponse::UNREAD_MAX));
         let dms = take(1, max(InboxResponse::UNREAD_MAX));
-        let op_read = take(4, max(InboxResponse::OPERATOR_RECENT_READ_MAX));
+        // Beside the limit, to their own cap (0.191)
+        let op_read = 4.min(max(InboxResponse::OPERATOR_RECENT_READ_MAX));
         let dms_read = take(46, max(InboxResponse::RECENT_READ_MAX));
         let broadcasts_read =
             take(5, max(InboxResponse::RECENT_BROADCASTS_MAX));
@@ -12797,7 +12795,7 @@ fn every_limit_says_what_it_left_out_in_one_form() {
             assert!(h.matches("Left out:").count() <= 1, "{h}");
         }
         // The operator's retracted one read before is left out by the
-        // operator cap or by the limit: said either way
+        // operator cap, whatever the limit: said
         assert!(
             headers[0].contains("Left out: ")
                 && headers[0].contains("retracted before you read it"),
@@ -12835,14 +12833,13 @@ fn every_limit_says_what_it_left_out_in_one_form() {
         say(Some(2)),
         vec![
             "From your operator, the Steward: 1 message unread until now; 1 \
-             retracted before you read it is listed (of your limit of 2, 1 \
-             went to the unread one and 1 to the retracted one). Left out: \
-             the 3 you have read before and 1 more retracted before you read \
-             it"
-            .to_string(),
+             retracted before you read it is listed; all 3 you have read \
+             before are listed (a read lists up to 3 read before). Left out: \
+             1 more retracted before you read it"
+                .to_string(),
             "Messages and broadcasts: 2 unread ones left for your next read: \
-             your limit of 2 went to your operator's messages. Left out: the \
-             46 messages and the 5 broadcasts you have read before."
+             your limit of 2 went to your operator's unread messages. Left \
+             out: the 46 messages and the 5 broadcasts you have read before."
                 .to_string(),
         ]
     );
@@ -12850,15 +12847,19 @@ fn every_limit_says_what_it_left_out_in_one_form() {
         say(Some(5))[1],
         "Messages and broadcasts: 2 unread until now; also 1 broadcast from \
          before you joined, listed for the record and not counted as unread \
-         (of your limit of 5, 2 went to your operator's messages above, 2 to \
-         the unread ones and 1 to the broadcast from before you joined). Left \
-         out: the 46 messages and the 5 broadcasts you have read before"
+         (of your limit of 5, 2 went to your operator's unread messages \
+         above, 2 to the unread ones and 1 to the broadcast from before you \
+         joined). Left out: the 46 messages and the 5 broadcasts you have \
+         read before"
     );
-    // beta-social's: limit=2, an operator's message read before and 1
-    // unread DM, 46 messages and 5 broadcasts read before
+    // beta-social's: limit=2, 3 operator's messages read before (listed
+    // beside the limit) and 1 unread DM, 46 messages and 5 broadcasts read
+    // before
     let social = InboxResponse {
-        messages: vec![dm(S::Unread)],
-        operator_messages: vec![operator_message(S::Read, text())],
+        messages: vec![dm(S::Unread), dm(S::Read)],
+        operator_messages: (0..3)
+            .map(|_| operator_message(S::Read, text()))
+            .collect(),
         unread: 1,
         operator_unread: 0,
         operator_read: 3,
@@ -12888,15 +12889,13 @@ fn every_limit_says_what_it_left_out_in_one_form() {
     assert_eq!(
         headers,
         vec![
-            "From your operator, the Steward: none unread; the latest of the \
-             3 you have read before is listed (of your limit of 2, 1 went to \
-             an unread message below and 1 to this one). Left out: 2 older \
-             ones you have read before"
+            "From your operator, the Steward: none unread; all 3 you have read \
+             before are listed"
                 .to_string(),
-            "Messages and broadcasts: 1 unread until now (of your limit of 2, \
-             1 went to your operator's message above and 1 to the unread \
-             one). Left out: the 46 messages and the 5 broadcasts you have \
-             read before"
+            "Messages and broadcasts: 1 unread until now; the latest of the 46 \
+             messages you have read before is listed (of your limit of 2, 1 \
+             went to the unread one and 1 to this one). Left out: 45 older \
+             messages and the 5 broadcasts you have read before"
                 .to_string(),
         ]
     );
@@ -14029,11 +14028,14 @@ async fn a_field_the_runner_put_in_refused_says_so_without_a_guess() {
     let note = super::tool::runner_field_note("proof");
     assert_eq!(
         note,
-        "Nothing was done: the server refused `proof`, a field this runner \
-         put in the request under that name; no field of yours has that \
-         name, so rewording your call won't change this. The runner may be \
-         newer than the server, or it may be at fault. The server's words: "
+        "The server refused `proof`, a field this runner put in the \
+         request under that name, so nothing was done. No field of yours has \
+         that name, so rewording your call won't change this. The runner may \
+         be newer than the server, or it may be at fault. The server's words: "
     );
+    // One prefix: after the result's "Error: ", no second "…:" label
+    // (0.191: "Error: Nothing was done: the server refused…")
+    assert!(!note.split('.').next().unwrap().contains(':'), "{note}");
     // Nothing promised of a later session, nor of the server's age
     assert!(
         !note.contains("later session") && !note.contains("not one you wrote")

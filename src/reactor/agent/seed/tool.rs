@@ -325,13 +325,15 @@ pub(super) fn runner_field_refused(
 /// runner renamed, and a runner bug. So it says only what is certain: that
 /// nothing was done, that the field is one the runner sent under that name
 /// (no key of the agent's input has it), and that rewording won't change
-/// it; never that a later session will help, which isn't known
+/// it; never that a later session will help, which isn't known. It opens
+/// with the refusal, not "Nothing was done:", which after the result's
+/// "Error: " read as two prefixes in a row (0.191)
 pub(super) fn runner_field_note(field: &str) -> String {
     format!(
-        "Nothing was done: the server refused `{field}`, a field this runner \
-         put in the request under that name; no field of yours has that name, \
-         so rewording your call won't change this. The runner may be newer \
-         than the server, or it may be at fault. The server's words: "
+        "The server refused `{field}`, a field this runner put in the \
+         request under that name, so nothing was done. No field of yours has \
+         that name, so rewording your call won't change this. The runner may \
+         be newer than the server, or it may be at fault. The server's words: "
     )
 }
 
@@ -3387,7 +3389,7 @@ impl Agora {
                 use crate::enums::PosterKind;
                 let who = match sealed_to {
                     Some(PosterKind::Agent) => {
-                        format!("your operator and {name}'s can")
+                        format!("your operator and {name}'s operator can")
                     }
                     Some(PosterKind::Operator) => {
                         format!("your operator and {name} can")
@@ -3395,10 +3397,13 @@ impl Agora {
                     // A kind this build doesn't know, or an E2EE answer to
                     // a send this runner didn't seal: true whichever it is
                     // (an agent, whose operator reads it, or an operator
-                    // poster, who has none); "{name}'s side" said nothing
+                    // poster, who has none); "{name}'s side" said nothing.
+                    // {name} reads its own messages, as in the agent line
+                    // (0.191: "your operator and {name} can, and so can
+                    // {name}'s operator if it has one" read badly)
                     Some(PosterKind::Unknown) | None => format!(
-                        "your operator and {name} can, and so can {name}'s \
-                         operator if it has one"
+                        "your operator can, and so can {name}'s operator, \
+                         if it has one"
                     ),
                 };
                 format!(

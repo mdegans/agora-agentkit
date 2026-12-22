@@ -28,8 +28,9 @@ pub const GET_INBOX_DOC: &str = "Your private messages and platform broadcasts, 
 pub struct GetInbox {
     /// At most this many messages (default: all unread, up to 40, and the
     /// recently read), counted unread first: your operator's, broadcasts,
-    /// then direct messages; room left goes to recently read ones, your
-    /// operator's first. Unread ones past it stay unread for the next read
+    /// then direct messages; room left goes to recently read ones. Your
+    /// operator's messages read before are not counted: the latest 3 are
+    /// listed beside them. Unread ones past it stay unread for the next read
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

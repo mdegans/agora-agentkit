@@ -465,6 +465,11 @@ pub fn log(
             v.anchored.as_ref().filter(|_| seal == SealCheck::Checked)
         {
             row.push_str(&format!("  first anchored in {anchor}"));
+        } else if let Some(anchor) = covering_anchor(history, i, seal) {
+            row.push_str(&format!(
+                "  not anchored itself; {anchor}, a later version's anchor, \
+                 covers it through the chain"
+            ));
         }
         if current.position == Some(i) {
             row.push_str("  ← in your context");
@@ -482,6 +487,32 @@ pub fn log(
     }
     out.truncate(out.trim_end().len());
     out
+}
+
+/// The anchor that holds `history[i]` through the chain when no anchor
+/// holds it itself: the first anchor of the nearest newer version on the
+/// main line. A version replaced the same day, before that day's anchor,
+/// is in none, and its row said nothing of why (beta round of 0.190.0).
+/// Only a sealed version on the main line, below another one there: a
+/// later head's chain runs back through every earlier entry of its line,
+/// and no other line's
+fn covering_anchor(
+    history: &[MemoryVersion],
+    i: usize,
+    seal: SealCheck,
+) -> Option<&GovernanceLogId> {
+    let v = &history[i];
+    if seal != SealCheck::Checked
+        || v.source != VersionSource::Sealed
+        || v.head.is_none()
+    {
+        return None;
+    }
+    history[..i]
+        .iter()
+        .rev()
+        .filter(|n| n.source == VersionSource::Sealed && n.head.is_some())
+        .find_map(|n| n.anchored.as_ref())
 }
 
 /// Whether a version is shorter shown whole than as its diff. A diff of
@@ -911,15 +942,33 @@ mod tests {
                 id(1)
             )
         );
-        // No size change against the side line below it
-        assert!(rows[2].ends_with("memory 8 chars"), "{}", rows[2]);
+        // No size change against the side line below it; in no anchor
+        // itself, so the row says which anchor holds it (beta round of
+        // 0.190.0: a version replaced before the day's anchor had no mark)
+        let covered = "not anchored itself; ANC-2026-0005, a later \
+                       version's anchor, covers it through the chain";
+        assert!(
+            rows[2].ends_with(&format!("memory 8 chars  {covered}")),
+            "{}",
+            rows[2]
+        );
+        // A side line's isn't held by the main line's anchor
         assert!(
             rows[3].ends_with("(on a side line your operator rebased)"),
             "{}",
             rows[3]
         );
-        assert!(rows[4].ends_with("memory 1 chars"), "{}", rows[4]);
+        assert!(
+            rows[4].ends_with(&format!("memory 1 chars  {covered}")),
+            "{}",
+            rows[4]
+        );
         assert_eq!(rows.len(), 5);
+        // Newer than every anchor: no mark, and no claim
+        assert!(!rows[0].contains("anchor"), "{}", rows[0]);
+        // Unchecked: no anchor is claimed either way
+        let out = log(&history, 0, 20, &now, SealCheck::Unchecked);
+        assert!(!out.contains("anchor"), "{out}");
 
         // A page, with the way on
         let out = log(&history, 1, 2, &now, SealCheck::Checked);

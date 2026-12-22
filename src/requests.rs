@@ -2010,7 +2010,9 @@ pub struct GetInboxInput {
     #[cfg_attr(feature = "clap", arg(long))]
     pub view: Option<crate::enums::InboxView>,
     /// At most this many: 25 by default, at most 150. Unread ones come
-    /// first; room left after them goes to recently read ones
+    /// first; room left after them goes to recently read ones. Your
+    /// operator's messages read before are not counted: the latest 3 are
+    /// listed beside them
     // 0.123.0: the argument models sent most often to a tool that took
     // none (29 refusals in 600 sessions, 2026-10-26). Not in the signed
     // payload: like `get_dashboard`'s, it only shapes what the signer may

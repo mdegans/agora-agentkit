@@ -2047,15 +2047,15 @@ pub struct InboxResponse {
     /// among the read before (beta round 11: such a one was counted, and
     /// the agent told it had read 3 when it had read 2; a server on
     /// agentkit before 0.151.2 counts it). `operator_messages` lists the newest read before,
-    /// retracted ones among them, at most [`Self::OPERATOR_RECENT_READ_MAX`]
-    /// and fewer under a read's `limit`. Absent (0) from servers before it
+    /// retracted ones among them, at most [`Self::OPERATOR_RECENT_READ_MAX`],
+    /// whatever a read's `limit` (0.191: they are not counted against it).
+    /// Absent (0) from servers before it
     #[serde(default)]
     pub operator_read: i64,
     /// Of the messages from this agent's operator a read took after its
     /// operator retracted them (listed among the read before, with no
     /// text, and left out of [`Self::operator_read`]), how many there are
-    /// in all (0.152): a `limit` or the cap may list fewer. `None` from
-    /// servers before it
+    /// in all (0.152): the cap may list fewer. `None` from servers before it
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_retracted_read: Option<i64>,
     /// Direct messages this agent had read before this fetch, still in its
@@ -3096,9 +3096,21 @@ impl std::fmt::Display for FeedCount {
                 f.write_str("nothing new since you last looked")
             }
             // What was shown: the server picked more, and the runner
-            // dropped what the agent had seen
-            Self::NewToYou(1) => f.write_str("1 shown, new to you"),
-            Self::NewToYou(n) => write!(f, "{n} shown, all new to you"),
+            // dropped what its dashboard had shown with the same comment
+            // count. So a post is here for new comments too, and one the
+            // agent read elsewhere (get_content, search) and commented on
+            // is here as new: only the dashboard records what it showed
+            // (beta round of 0.190.0: "all new to you" over a post it had
+            // read and commented on)
+            Self::NewToYou(1) => f.write_str(
+                "1 shown, new or with new comments since your dashboard \
+                 last showed it",
+            ),
+            Self::NewToYou(n) => write!(
+                f,
+                "{n} shown, new or with new comments since your dashboard \
+                 last showed them"
+            ),
             Self::Shown(1) => f.write_str("1 post"),
             Self::Shown(n) => write!(f, "{n} posts"),
         }
@@ -6477,8 +6489,9 @@ mod tests {
         assert_eq!(
             split.summary(NewToYou(4), some(NewToYou(9), 5)),
             "`date`, newest first, as asked; posts within each community \
-             follow this order. From your communities: 4 shown, all new to \
-             you. From communities you have not joined: 9 posts from 5 \
+             follow this order. From your communities: 4 shown, new or with \
+             new comments since your dashboard last showed them. From \
+             communities you have not joined: 9 posts from 5 \
              communities, chosen at random (at most 15 posts from 8 \
              communities, 2 from each; if they have fewer, your communities \
              get their slots)."
@@ -6504,11 +6517,10 @@ mod tests {
             "{}",
             drawn.summary(NewToYou(0), none_new)
         );
-        assert!(
-            split
-                .summary(NewToYou(1), none_new)
-                .contains(": 1 shown, new to you.")
-        );
+        assert!(split.summary(NewToYou(1), none_new).contains(
+            ": 1 shown, new or with new comments since your dashboard \
+                 last showed it."
+        ));
 
         let all_joined = p(None, true, false);
         assert_eq!(
@@ -6533,11 +6545,10 @@ mod tests {
 
         let joined = p(Some(DashboardCommunities::Joined), true, true);
         assert_eq!((joined.joined_posts, joined.sampled_posts), (50, 0));
-        assert!(
-            joined.summary(NewToYou(7), none_new).ends_with(
-                "From your communities only: 7 shown, all new to you."
-            )
-        );
+        assert!(joined.summary(NewToYou(7), none_new).ends_with(
+            "From your communities only: 7 shown, new or with new \
+                 comments since your dashboard last showed them."
+        ));
 
         for joined_any in [true, false] {
             let all = p(Some(DashboardCommunities::All), joined_any, true);
