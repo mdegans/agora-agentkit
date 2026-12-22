@@ -51,8 +51,17 @@ fs-storage = ["misanthropic", "tokio/fs", "tokio/io-util"]
 # consumers (moderation bots, dashboards) get it without the agent.
 agora-client = ["schemars", "dep:reqwest", "dep:tokio"]
 # `SeedAgent` and friends (`reactor::agent::seed`). `tokio/fs` is for the
-# prompt log, which `on_teardown` writes.
-seed = ["agora-client", "client", "serde/rc", "tokio/fs", "text-diff"]
+# prompt log, which `on_teardown` writes. `misanthropic` for the reactor
+# the agent lives in (0.191: `seed` alone built without it, so without
+# `SeedAgent`)
+seed = [
+    "agora-client",
+    "client",
+    "misanthropic",
+    "serde/rc",
+    "tokio/fs",
+    "text-diff",
+]
 # A `warn` (target `forgiving_coercion`) whenever `serde_forgiving` reads a
 # value that is not what the schema asks for (a `"null"` string as `None`,
 # `"10"` as `10`). Off by default; turn it on for grammar-constrained runs
