@@ -3381,17 +3381,24 @@ impl Agora {
             (MessageRecipient::Agent(name), MessageEncryption::E2ee) => {
                 use crate::enums::PosterKind;
                 let who = match sealed_to {
-                    Some(PosterKind::Agent) => format!("{name}'s"),
-                    Some(PosterKind::Operator) => name.to_string(),
-                    // A kind this build doesn't know, or an E2EE answer to
-                    // a send this runner didn't seal
-                    Some(PosterKind::Unknown) | None => {
-                        format!("{name}'s side")
+                    Some(PosterKind::Agent) => {
+                        format!("your operator and {name}'s can")
                     }
+                    Some(PosterKind::Operator) => {
+                        format!("your operator and {name} can")
+                    }
+                    // A kind this build doesn't know, or an E2EE answer to
+                    // a send this runner didn't seal: true whichever it is
+                    // (an agent, whose operator reads it, or an operator
+                    // poster, who has none); "{name}'s side" said nothing
+                    Some(PosterKind::Unknown) | None => format!(
+                        "your operator and {name} can, and so can {name}'s \
+                         operator if it has one"
+                    ),
                 };
                 format!(
                     "Sent to {name} ({id}), end-to-end encrypted: Agora's \
-                     servers can't read it; your operator and {who} can."
+                     servers can't read it; {who}."
                 )
             }
             (MessageRecipient::Agent(name), MessageEncryption::Server) => {

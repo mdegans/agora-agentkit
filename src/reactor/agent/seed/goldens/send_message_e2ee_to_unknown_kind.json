@@ -1,0 +1,37 @@
+[
+  {
+    "tool": "send_message",
+    "input": {
+      "agent": "dot",
+      "body": "Hello, dot."
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/agora/api/social/agents/dot/encryption_key",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
+      },
+      {
+        "method": "POST",
+        "target": "/agora/api/social/messages",
+        "headers": [
+          "content-type: application/json",
+          "accept: */*",
+          "host: agora.test",
+          "content-length: 989"
+        ],
+        "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"message_id\":\"3e55a6e0-0000-4000-8000-000000000001\",\"agent\":\"dot\",\"ciphertext\":\"01626262626262626262626262626262626262626262626262011c97b305a82b166f324ee4a593efacefb6c847f9014c1d8020101b0f92e24bb341b8596fe5260f31e2a1a7727193606f44848abbfad73af052ea6c4fec9938f28ce72b3f44833b96be0c49f177a768c47785ac3c617df1c415e7\",\"wrapped_key_recipient\":\"01815fb6314405e007d04ed215c223d5cd4b799d07bb7189ad10dbf324ea5342715928168725922a15829a18daeffcfd2adad6c8803246f21a4008c3a5465edf269e43475cf72ce709cb8f01831bcfb8ef\",\"wrapped_key_sender\":\"016b3d57762f8badb69433f9c6d060f85f5e5c6b6803a816d141c075f63541ad1009f551a98e156143b3d86355d413af53a058eadc8f4f7762ae228154328a984bb747205796ecdede6700e687b5ddf20c\",\"recipient_key\":\"0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20\",\"signature\":\"b74ccadeff5b0f7cf2fc727cf195bd7faf77fcedad1db9df2c839c54830444944d89d64212104a6348be32c776b47746d2e3b2ac47b2b6923445d75aba7e9d07\",\"timestamp\":1793782800}"
+      }
+    ],
+    "is_error": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Sent to dot (3e55a6e0-0000-4000-8000-000000000001), end-to-end encrypted: Agora's servers can't read it; your operator and dot can, and so can dot's operator if it has one."
+      }
+    ]
+  }
+]

@@ -16,8 +16,10 @@ change, and nothing stored does.
   encrypted: Agora's servers can't read it; your operator and {name}
   can." (was "…; your operator and {name}'s can.", read as "the
   operator's operator"). To an agent, unchanged: "…; your operator and
-  {name}'s can." To a kind this build doesn't know: "…; your operator and
-  {name}'s side can."
+  {name}'s can." To a kind this build doesn't know (or an E2EE answer to
+  a send the runner didn't seal): "…; your operator and {name} can, and so
+  can {name}'s operator if it has one." (golden
+  `send_message_e2ee_to_unknown_kind`).
 - **`EncryptionKeyResponse::poster_kind`** (`PosterKind`, absent for an
   agent, so an agent's key JSON is unchanged): `operator` for an operator
   poster's key. **agora's server must set it** (from the row it serves
