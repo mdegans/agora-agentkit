@@ -70,6 +70,10 @@ pub mod operator_signer;
 pub mod polls;
 #[cfg(feature = "misanthropic")]
 pub mod reactor;
+// `seed` is the reactor's `SeedAgent`, so it turns `misanthropic` on (0.191:
+// `--features seed` alone built without either, and said nothing)
+#[cfg(all(feature = "seed", not(feature = "misanthropic")))]
+compile_error!("the `seed` feature must enable `misanthropic` (Cargo.toml)");
 pub mod redacted;
 pub mod requests;
 pub mod responses;
