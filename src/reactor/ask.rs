@@ -69,7 +69,7 @@ use serde_json::Value;
 
 use super::gauge::{self, ContextGauge, Fit};
 use super::{
-    Agent, Control, MAX_STALLS, Outcome, seat_unused_reply, seat_user,
+    Agent, Control, MAX_STALLS, Outcome, Unused, seat_unused_reply, seat_user,
 };
 use crate::ids::AgentId;
 
@@ -89,6 +89,11 @@ pub const NOT_RUN_CLIPPED: &str =
 /// answered in JSON text, not with a tool
 pub const NOT_RUN_NOW: &str =
     "Not run: no tools can be used in this turn. Nothing was done.";
+
+/// Said after the last attempt at an optional question, when that attempt
+/// was not seated ([`Unused`]): the question is over
+pub const QUESTION_DROPPED: &str = "That was the last attempt at the \
+question above: it is left unanswered, and nothing more is asked about it.";
 
 /// Said after a reply to a question that called a tool
 pub const NO_TOOLS_NOW: &str = "Do NOT use tools right now. Respond in JSON \
@@ -234,7 +239,8 @@ pub struct Attempt {
     pub raw: String,
     /// Why it couldn't be used, as a kind only: `parse` (with the field's
     /// path where there is one: ``parse at `content` ``), `clipped`,
-    /// `tool_call`, `rejected`, `template`, `refused`, `paused`. Never
+    /// `tool_call`, `rejected`, `template`, `refused`, `paused`, `schema`
+    /// (discarded: `schema_enforcement_failed`), `context_window`. Never
     /// serde's message or the host's: they quote what the agent wrote (a
     /// bare-string memory reply's message is the whole memory; "We Don't
     /// Read Agent Memory"). The agent itself is shown the whole note. This
@@ -608,6 +614,18 @@ impl Who {
     }
 }
 
+/// Where a reply that couldn't be used stands when it [fails](AskTurn::fail)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// Not in the transcript yet: seated for the retry, unless near the edge
+    Fresh,
+    /// Already in the transcript (an answer the host rejected)
+    Seated,
+    /// Never to be seated, for this reason: left out whatever the room,
+    /// with any paused partial turn it continued
+    Discarded(Unused),
+}
+
 /// A queued [`Ask`] and its attempt state
 struct AskTurn<A: Ask> {
     ask: A,
@@ -811,8 +829,7 @@ impl<A: Ask> AskTurn<A> {
 
     /// A reply that couldn't be used: record it; with attempts left, seat it
     /// (or, near the edge, leave it out) and `note` after it, else settle the
-    /// question as missed. `seated` says the reply is already in the
-    /// transcript (an answer the host rejected).
+    /// question as missed. A [`Standing::Discarded`] reply is never seated.
     #[allow(clippy::too_many_arguments)]
     async fn fail<H: Answer<A>>(
         mut self: Box<Self>,
@@ -821,8 +838,10 @@ impl<A: Ask> AskTurn<A> {
         note: &str,
         kind: &'static str,
         not_run: &str,
-        seated: bool,
+        standing: Standing,
     ) -> Result<Taken<H>, H::Error> {
+        let seated = standing == Standing::Seated;
+        let discarded = matches!(standing, Standing::Discarded(_));
         let who = Who::of(host);
         self.push_attempt(reply, note, kind);
         // The reply's words, for debugging, at DEBUG only: never at INFO or
@@ -856,20 +875,44 @@ impl<A: Ask> AskTurn<A> {
             failure = %failure,
             "a reply to a question couldn't be used"
         );
+        if discarded {
+            // Not seated, so the request after it holds none of its output;
+            // and a user turn can't follow the paused partial it continued
+            unrecord(host, reply);
+            let (_, prompt) = host.parts();
+            while prompt
+                .messages
+                .last()
+                .is_some_and(|m| m.role == Role::Assistant)
+            {
+                prompt.messages.pop();
+            }
+        }
         if self.spent() {
-            if !seated {
-                let (_, prompt) = host.parts();
-                seat_unused_reply(prompt, reply, not_run).map_err(error)?;
+            let (_, prompt) = host.parts();
+            match standing {
+                Standing::Fresh => {
+                    seat_unused_reply(prompt, reply, not_run).map_err(error)?;
+                }
+                Standing::Seated => {}
+                // Nothing of it is seated, so whatever is asked next joins
+                // this question's own turn: say that this one is over
+                Standing::Discarded(why) => {
+                    let what = why.what(reply);
+                    seat_user(prompt, format!("{what} {QUESTION_DROPPED}"))
+                        .map_err(error)?;
+                }
             }
             let why = Unanswered::Missed(failure);
             return self.settle(host, why).await.map(Taken::Done);
         }
         let gauge = host.gauge();
         let budget = self.ask.max_tokens().max(1);
-        let unseat = gauge.as_ref().is_some_and(|g| {
-            gauge::unseat_for_retry(g, budget, reply.usage.output_tokens)
-        });
-        if let (true, Some(g)) = (unseat, &gauge) {
+        let unseat = discarded
+            || gauge.as_ref().is_some_and(|g| {
+                gauge::unseat_for_retry(g, budget, reply.usage.output_tokens)
+            });
+        if let (true, false, Some(g)) = (unseat, discarded, &gauge) {
             tracing::info!(
                 event_type = "phase_retry_unseated",
                 agent = who.agent.as_deref(),
@@ -1071,10 +1114,46 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
                         TRUNCATION_WARNING,
                         "clipped",
                         NOT_RUN_CLIPPED,
-                        false,
+                        Standing::Fresh,
                     )
                     .await;
             }
+            // Discarded whole: the output never matched the format's
+            // schema. Never parsed (an answer cut short can still parse)
+            // and never seated
+            Some(StopReason::SchemaEnforcementFailed) => {
+                let note = Unused::SchemaEnforcementFailed.what(&reply);
+                return self
+                    .fail(
+                        host,
+                        &reply,
+                        &note,
+                        "schema",
+                        NOT_RUN_NOW,
+                        Standing::Discarded(Unused::SchemaEnforcementFailed),
+                    )
+                    .await;
+            }
+            // Cut by the context window: as unusable as a `max_tokens`
+            // clip, and seating it would only fill the window more
+            Some(StopReason::ModelContextWindowExceeded) => {
+                let note = Unused::ContextWindow.note(&reply);
+                return self
+                    .fail(
+                        host,
+                        &reply,
+                        &note,
+                        "context_window",
+                        NOT_RUN_NOW,
+                        Standing::Discarded(Unused::ContextWindow),
+                    )
+                    .await;
+            }
+            // A finished turn, or one that ended to call a tool (refused
+            // below). A stop reason added by a later misanthropic comes
+            // here too until the port names it (an unknown one doesn't
+            // deserialize): nothing in a question's reply is ever run, and
+            // an answer must still parse and pass the host's check
             _ => {}
         }
         // A tool call can't be dispatched (the question owns the turn)
@@ -1091,7 +1170,7 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
                     NO_TOOLS_NOW,
                     "tool_call",
                     NOT_RUN_NOW,
-                    false,
+                    Standing::Fresh,
                 )
                 .await;
         }
@@ -1100,7 +1179,14 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
             Ok(answer) => answer,
             Err(e) => {
                 return self
-                    .fail(host, &reply, &e, "parse", NOT_RUN_NOW, false)
+                    .fail(
+                        host,
+                        &reply,
+                        &e,
+                        "parse",
+                        NOT_RUN_NOW,
+                        Standing::Fresh,
+                    )
                     .await;
             }
         };
@@ -1110,7 +1196,14 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
         {
             let note = template_note(&placeholder);
             return self
-                .fail(host, &reply, &note, "template", NOT_RUN_NOW, false)
+                .fail(
+                    host,
+                    &reply,
+                    &note,
+                    "template",
+                    NOT_RUN_NOW,
+                    Standing::Fresh,
+                )
                 .await;
         }
         // Seated before the host takes it, so whatever the host seats
@@ -1123,8 +1216,15 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
         match host.answer(&self.ask, answer, &asked).await {
             Ok(next) => Ok(Taken::Done(next)),
             Err(Rejection::Retry(note)) => {
-                self.fail(host, &reply, &note, "rejected", NOT_RUN_NOW, true)
-                    .await
+                self.fail(
+                    host,
+                    &reply,
+                    &note,
+                    "rejected",
+                    NOT_RUN_NOW,
+                    Standing::Seated,
+                )
+                .await
             }
             Err(Rejection::Error(e)) => Err(e),
         }

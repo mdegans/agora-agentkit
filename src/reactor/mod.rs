@@ -21,8 +21,9 @@ pub use agent::cache;
 #[cfg(feature = "seed")]
 pub use agent::seed;
 pub use agent::{
-    Agent, Control, Epilogue, Outcome, SessionFailure, State, default_handle,
-    seat_assistant, seat_unused_reply, seat_user,
+    Agent, Control, Epilogue, Outcome, SessionFailure, State, Unused,
+    default_handle, seat_assistant, seat_unused_note, seat_unused_reply,
+    seat_user,
 };
 
 mod backend;
@@ -145,6 +146,10 @@ impl RetryAfter for misanthropic::client::AnthropicError {
             | E::Permission { .. }
             | E::NotFound { .. }
             | E::RequestTooLarge { .. } => None,
+            // A kind of error this release doesn't know: not retried on a
+            // guess. The server's own hint, above, still wins, and the
+            // error reaches the caller as a failure either way
+            _ => None,
         })
     }
 }
@@ -164,7 +169,14 @@ impl RetryAfter for misanthropic::client::Error {
             // Connection reset, DNS blip, TLS hiccup.
             Error::HTTP(_) => Some(COURTESY_BACKOFF),
             // Ours, or a server misbehaving in a way retrying won't fix.
-            Error::Parse(_) | Error::UnexpectedResponse { .. } => None,
+            // `RemovedParameter` was refused before it was sent: the same
+            // request is refused again.
+            Error::Parse(_)
+            | Error::UnexpectedResponse { .. }
+            | Error::RemovedParameter(_) => None,
+            // A kind of error this release doesn't know: not retried on a
+            // guess. It reaches the caller as a failure
+            _ => None,
         }
     }
 

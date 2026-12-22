@@ -49,6 +49,122 @@ change, and nothing stored does.
   the version, where the session's sealed-state verdict names the newest
   anchor.
 
+### The Reactor runs tools only from a turn that ended to use them
+
+`default_handle` dispatched every `tool_use` block of any response that
+was not a pause or a `max_tokens` clip. It now dispatches only when
+`response.disposition()` is `Disposition::ToolUse` (`stop_reason:
+tool_use`, or no stop reason and a call in the content, for providers
+that report none). **Breaking in behaviour, and it reaches seed agents**
+(a beta round): a turn that carries a call but ended `end_turn`,
+`stop_sequence` or `refusal` no longer has it run. A refusal or a stop
+sequence can cut a call short and leave valid JSON.
+
+- **`Unused`** (`reactor::Unused`, `#[non_exhaustive]`): why a turn was
+  not used. `SchemaEnforcementFailed` (the output never matched a strict
+  tool's schema or the output format's; discarded whole), `ContextWindow`
+  (`model_context_window_exceeded`), `FinishedWithCalls`, and
+  `ServerToolInFlight` (a finished turn that leaves a server tool call
+  without a result, its own or the paused turn's it continues; until now
+  it was seated, and the next request was refused). `Unused::of` classifies
+  a reply; `what` and `note` are the words the model reads.
+- **`Agent::on_unused`**, a new hook with a default, so implementors
+  compile unchanged. Nothing of the turn is seated and none of its calls
+  run. The default takes back any paused partial turn the reply continued
+  (`seat_unused_note`), adds the note to the trailing user turn, and
+  returns `Control::Stalled`: `MAX_STALLS` (3) in a row end the session as
+  failed, as for a clip. The note reads, for a schema failure: "Your
+  previous attempt at this turn was not used: the server reported that its
+  output did not match the schema of a tool or of the output format (stop
+  reason `schema_enforcement_failed`), so it was discarded whole. No tool
+  call in it was run, and nothing in it was kept. Respond again, keeping
+  to the schemas." "No tool call in it was run, and" is said only of a
+  turn that carried a call of the agent's own and none the server runs
+  itself (that one may have run); otherwise it reads "Nothing in it was
+  kept." A `turn_unused` warning is logged (the reason, the stop reason
+  and counts; never the turn's words).
+- **A refusal that carries a call is retried like the rest by the
+  default** (up to the stall cap); an agent that should end on one
+  overrides the hook. The seed agent already ends the session on any
+  refusal, before this is reached.
+- **What it costs**: the response's usage is logged (`inference_usage`)
+  like any other, and it counts one stall. No tool round is charged.
+- **The seed agent**: a turn that can't be used is not charged a round
+  (as a clip is not) and stalls, with the note; its output tokens come
+  back off the context gauge, since it is not seated. Its note ends with
+  the stall cap, which is unchanged: "After 3 unusable replies in a row
+  (this was number 1), the session ends: the memory you had stays, and
+  nothing from this session is added." A turn the context window cut ends
+  acting instead (no acting retry can fit), and the agent is told so. With
+  room left, the memory rewrite is asked, fitted to that room. With none,
+  it is not asked: the session ends failed (`SessionFailure::NoRoom`,
+  during `memory`), the memory stays as it was, and the agent is told at
+  its next session. That is the likely case after a turn that used server
+  tools: the gauge holds the turn's whole input, their results included,
+  and only the output comes back off it. Unlike a
+  `max_tokens` clip, which the seed agent seats with its calls answered
+  "not run", an unused turn is left out, so its note joins the request's
+  last message (the cost: that message's tail on a prefix cache anchored
+  at message ends).
+- **Questions (`reactor::ask`)**: a `schema_enforcement_failed` reply is
+  never parsed (an answer cut short can still parse) nor seated, and a
+  reply the context window cut is treated the same way; each is a failed
+  attempt (`schema`, `context_window`) with its own note, bounded as the
+  others are. One that is retried is kept for the host's archive
+  (`left_out`; never an anonymous answer); a spent question's last one is
+  in its `Attempt` record only. A required question (the memory rewrite) stalls on
+  each, to the reactor's cap; an optional one whose last attempt went this
+  way is closed in words, since nothing of that attempt is seated and the
+  next question joins the same user turn: the note ends "That was the last
+  attempt at the question above: it is left unanswered, and nothing more
+  is asked about it." (`ask::QUESTION_DROPPED`).
+- **Known limits.** `reactor::ask` does not check a question's reply for
+  a server tool left in flight; only `default_handle` does
+  (`Unused::ServerToolInFlight`). And the `_` arms on misanthropic's
+  `#[non_exhaustive]` error types (see below) mean a transient kind of
+  error added by a later misanthropic is not retried until this crate
+  names it: it fails the turn as an error.
+- Not verified against a live local server: that blallama and Ollama
+  report `stop_reason: tool_use` for a turn that calls a tool. One that
+  reported `end_turn` there would now have every tool turn unused, and
+  each session would fail at the stall cap with `turn_unused` warnings.
+
+### misanthropic 1.0.0-alpha.28
+
+The pin moves from `=1.0.0-alpha.26` to `=1.0.0-alpha.28`. **Breaking**
+for anyone who names misanthropic's types through this crate, as its
+CHANGELOG lists (62 types are `#[non_exhaustive]`; `ModelInfo::created_at`
+is a `std::time::SystemTime`; rendering Markdown returns a `Result`; the
+`memsecurity` and `shuttle` features are gone). What it means here:
+
+- **A `misanthropic::Client` now asks for API version `2026-10-21` and
+  refuses a request that sets `temperature`, `top_p` or `top_k` before it
+  is sent** (`client::Error::RemovedParameter`). This crate builds no
+  `misanthropic::Client` outside its tests and sets none of the three on
+  any prompt; `reactor::anthropic::Client::new` takes the caller's client
+  as it is. A caller whose prompts carry a sampling parameter (for a local
+  server, which still honours them) must build its client with
+  `Client::api_version(ApiVersion::V2023_06_01)`, or every such request
+  fails. `RetryAfter` calls the refusal not retryable: the same request is
+  refused again.
+- **`stop_reason: model_context_window_exceeded` and
+  `schema_enforcement_failed` deserialize** (a response carrying either
+  failed whole on alpha.26).
+- **Unknown values are not guessed at.** `RetryAfter` gives no courtesy
+  backoff for a kind of `client::Error` or `AnthropicError` this release
+  does not know (the server's own `Retry-After` still wins), so it fails
+  the session's turn as an error; `govlog::reading::thinking` returns
+  `None` for a rationale holding a kind of thinking block it does not
+  know, so the reader draws the value as it stands, not a list with a
+  block missing.
+- **Thinking in rendered text is unchanged here.** misanthropic's
+  `Display` hides thinking only with its `markdown` feature, which this
+  crate, agora and the runner leave off. With it on (feature unification
+  reaches this crate), `reactor`'s `prompt_tail` in the `inference_refusal`
+  log line would lose a paused turn's thinking.
+- The tools' lockfiles move with it (`tools/markdown-parity`,
+  `tools/display-corpus`).
+
 ## 0.189.0 (2026-12-22)
 
 ### Sealed messages to an operator poster (Track B, B6)

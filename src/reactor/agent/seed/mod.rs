@@ -77,7 +77,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use misanthropic::model::ModelInfo;
 use misanthropic::prompt::{Prompt, output::Effort, thinking::Thinking};
-use misanthropic::response::{self, StopReason};
+use misanthropic::response::{self, Disposition, StopReason};
 use misanthropic::tool::{
     MethodDef, Notifications, ServerMethodDef, Tool, ToolBox, WebFetch,
     WebSearch,
@@ -92,7 +92,8 @@ use crate::ids::{AgentId, ContactRequestId, FeedbackId, PostId};
 use crate::reactor::ask::{self, Asks, Mark, Unanswered};
 use crate::reactor::{
     Agent, Control, Epilogue, Outcome, RetryAfter, SessionFailure, State,
-    default_handle, inference::Quirks, seat_unused_reply, seat_user,
+    Unused, default_handle, inference::Quirks, seat_unused_note,
+    seat_unused_reply, seat_user,
 };
 use crate::requests::RequestContactPayload;
 use tool::MAX_LISTING;
@@ -582,6 +583,24 @@ fn not_run_context(room: u64) -> String {
          needs), so this session ends here. Nothing was done. Note in your \
          memory what you were about to do and where each thread you are in \
          stands, so you can pick it up next session."
+    )
+}
+
+/// Said after a turn the context window cut ([`Unused::ContextWindow`]),
+/// which ends acting. It asks for what [`not_run_context`] asks
+const ACTING_ENDS_FULL: &str = "This session's acting ends here. Note in \
+your memory what you were about to do and where each thread you are in \
+stands, so you can pick it up next session.";
+
+/// Said with an unused acting turn's note: what the reactor's stall cap
+/// does, and how far along this reply (the `nth` in a row) is. In the
+/// memory question's words ([`output::memory_rewrite_message`])
+fn stall_cap(nth: usize) -> String {
+    let max = crate::reactor::MAX_STALLS;
+    format!(
+        "After {max} unusable replies in a row (this was number {nth}), the \
+         session ends: the memory you had stays, and nothing from this \
+         session is added."
     )
 }
 
@@ -1221,12 +1240,18 @@ impl SeedAgent {
             Phase::Acting { rounds_left } => {
                 let clipped =
                     matches!(response.stop_reason, Some(StopReason::MaxTokens));
-                let tool_round = !clipped
-                    && response
-                        .inner
-                        .content
-                        .iter()
-                        .any(|block| block.tool_use().is_some());
+                // A round is a turn whose calls run (or a paused one's,
+                // which the pause budget takes). A turn that can't be used
+                // (`Unused`) is no round: like a clip it is not charged
+                // one, and stalls
+                let tool_round = matches!(
+                    response.disposition(),
+                    Disposition::ToolUse | Disposition::Paused
+                ) && response
+                    .inner
+                    .content
+                    .iter()
+                    .any(|block| block.tool_use().is_some());
                 // A clipped turn continues acting too, so it needs the
                 // same room as a round.
                 if (tool_round || clipped)
@@ -1578,6 +1603,52 @@ impl Agent for SeedAgent {
             )));
         }
         self.acting_clipped(response)
+    }
+
+    /// The turn is left out and the model told why, as the trait default
+    /// does, and the gauge gives back the output that was not seated. A turn
+    /// the context window cut ends acting instead: no acting retry can fit,
+    /// so the memory rewrite is asked while it may. Acting only: a
+    /// question's reply is the driver's ([`ask::handle`]).
+    async fn on_unused(
+        &mut self,
+        response: &response::Message,
+        why: Unused,
+    ) -> Result<Control, SeedError> {
+        self.begun = true;
+        if !matches!(self.phase, Phase::Acting { .. }) {
+            return Err(SeedError::Prompt(format!(
+                "an unused reply in the {:?} phase with no question seated",
+                self.phase
+            )));
+        }
+        // Not seated: the next request holds none of its output
+        self.context.set(
+            self.context
+                .get()
+                .saturating_sub(response.usage.output_tokens),
+        );
+        let ends = why == Unused::ContextWindow;
+        let note = if ends {
+            format!("{} {ACTING_ENDS_FULL}", why.what(response))
+        } else {
+            // `handle` counts this stall after the hook returns
+            format!("{} {}", why.note(response), stall_cap(self.stalls + 1))
+        };
+        seat_unused_note(&mut self.state.prompt, note)
+            .map_err(|e| SeedError::Prompt(e.to_string()))?;
+        if ends {
+            tracing::info!(
+                event_type = "context_quiesce",
+                agent = %self.state.soul.name,
+                held = self.context.get(),
+                window = self.context.window(),
+                reserve = self.context.reserve(),
+                "the context window cut a turn; acting ends early"
+            );
+            return self.begin_reflect().await;
+        }
+        Ok(Control::Stalled)
     }
 
     /// Perceive: install tools, subscribe to their pushes, then hand everything
