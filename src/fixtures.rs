@@ -288,6 +288,7 @@ pub fn message(
         ciphertext: None,
         wrapped_key: None,
         sender_public_key: None,
+        sealed_to: None,
     }
 }
 
@@ -310,6 +311,7 @@ pub fn e2ee_message(n: u128, sender: &str) -> crate::responses::MessageSummary {
         ciphertext: Some("00".into()),
         wrapped_key: Some("00".into()),
         sender_public_key: Some("00".into()),
+        sealed_to: None,
         ..message(n, sender, "", true)
     }
 }

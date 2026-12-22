@@ -15,14 +15,13 @@
 //! refused unless the person was verified and the passkey gave a PRF
 //! output ([`super::dm_key::ceremony::read`]).
 //!
-//! **While locked, the listing words the rows and never takes the way to
-//! try away** ([`locked_line`]). A row's date is its sender's clock (up to
-//! five minutes old), so only one clearly sent before the poster's first
-//! key ([`CLEARLY_BEFORE`]) says, hedged, that it was likely sealed to the
-//! account's earlier key; every other says to unlock and try. Unlock is
-//! offered whenever a passkey copy holds a wrap of any key and some row is
-//! not clearly before; what no key opened is said definitely only after
-//! the try (every held key is tried).
+//! **Each row names the key it was sealed to** ([`MessageSummary::sealed_to`],
+//! recorded by Agora when it was sent: agora's B6), so the listing words
+//! every row exactly, locked or not ([`locked_line`]): a row sealed to a key
+//! no passkey copy of the operator's has a wrap of says so, by that key's
+//! date and id; a row that names no key was sealed before Agora recorded
+//! one, to the account's earlier key, and says that. Unlock is offered
+//! whenever some row names a key a passkey copy has a wrap of.
 //!
 //! **What the tap opens.** The PRF output gives the copy key's secret
 //! ([`keys::copy_key`]), which must give the public key Agora lists for
@@ -64,11 +63,9 @@
 //! ephemeral key ([`HeldX25519::agree`]); agentkit's envelope does the rest
 //! ([`crate::envelope::unwrap_key_from_shared`], then
 //! [`crate::responses::SealedRow::open`]: the decryption and the sender's
-//! inner signature). A row records no generation it was sealed to, so each
-//! held key is tried in turn; a wrap that opens to none is "not sealed to a
-//! key held here", said with what the listing tells of when it was sent. A
-//! failure after the wrap opened is said on the row, and no part of its
-//! text is shown. An opened text is drawn through [`Markdown`], as every
+//! inner signature), with the one held key the row names and no other; a
+//! row whose key isn't held here says which key it was sealed to. A failure
+//! is said on the row, and no part of its text is shown. An opened text is drawn through [`Markdown`], as every
 //! other message is.
 
 #[cfg(all(test, feature = "dioxus-ssr"))]
@@ -153,8 +150,7 @@ pub const LOCKED_LEDE: &str = "Unlock them with your passkey: your \
      page asks Agora when your passkey check ends.";
 /// Sealed rows listed, none of which a key of the operator's opens here
 pub const NONE_OPENABLE: &str = "None of them can be opened with your \
-     passkeys: each was sent well before any key a passkey of yours holds a \
-     copy of was made (by the dates Agora gives); each says why.";
+     passkeys: each says which key it was sealed to.";
 pub const COPY_SHARED: &str = "Agora lists two copies of your key for the \
      passkey you tapped, which it should never do, so the page opened \
      nothing. Reload the page; if this stays, contact Agora's support.";
@@ -177,11 +173,6 @@ pub const TRY_AGAIN: &str = "Try again";
 pub const COPY_SHARED_LISTED: &str = "Agora lists two copies of your key for \
      one passkey, which it should never do, so the page won't unlock. Reload \
      the page; if this stays, contact Agora's support.";
-/// A row no passkey-held key could have sealed (every one made well after)
-pub const ROW_NOT_WRAPPED: &str = "It was sent well before any key a \
-     passkey of yours holds a copy of was made (by the date Agora gives for \
-     it), so it was likely sealed to a key none of them holds; it can't be \
-     opened in this browser.";
 pub const LEFT_LIST: &str = "Your private-message keys were dropped when the \
      inbox's list went away. Unlock again to read or send end-to-end \
      encrypted messages.";
@@ -239,24 +230,23 @@ pub const SENDER_CAVEAT: &str = "Each opened message's signature is checked \
      only as far as Agora's word on that key goes.";
 pub const ROW_TIMED_OUT: &str = "This browser didn't finish opening it in \
      time. None of its text is shown.";
-/// Sent well before the poster's first generation, by the date Agora gives
-/// for it: likely sealed to the account's earlier key (while locked)
-pub const ROW_BEFORE_KEYS: &str = "It was sent well before private messages \
-     were set up here (by the date Agora gives for it), so it was likely \
-     sealed to this account's earlier key, which opens it only where that \
-     key is held, not on this page.";
-/// The same after an attempt: definite that nothing here opened it
-pub const ROW_BEFORE_KEYS_TRIED: &str = "None of the keys unlocked here \
-     opened it. It was sent before private messages were set up here (by \
-     the date Agora gives for it), so it was likely sealed to this account's \
-     earlier key, which opens it only where that key is held.";
-pub const ROW_NOT_HELD: &str = "None of the keys unlocked here opened it (or \
-     its wrap is damaged), so it can't be opened in this browser.";
-/// How far before the first generation a row's date must be for the page
-/// to say, while locked, it was likely sealed to the earlier key: a sealed
-/// message's date is its sender's clock (up to five minutes old, whole
-/// seconds), so one sealed just after the first key may read as before it
-pub const CLEARLY_BEFORE: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+/// A row that names no key of the poster's: sealed before Agora recorded
+/// one (agora's B6), so to the account's earlier key, never to one of the
+/// private-message keys
+pub const ROW_EARLIER_KEY: &str = "Agora recorded no private-message key of \
+     yours for it, as it does for every message sealed to one, so it was \
+     sealed to this account's earlier key, from before private messages were \
+     set up here. It opens only where that key is held, not on this page.";
+/// A row naming a key the listing doesn't have
+pub const ROW_KEY_UNLISTED: &str = "It was sealed to a private-message key of \
+     yours that Agora no longer lists, so it can't be opened here.";
+/// The hold went while the row was opening (never shown: the texts go too)
+pub const ROW_NOT_HELD: &str = "The keys unlocked here were dropped before \
+     it opened.";
+/// The key the row names is held, and its wrap doesn't open with it
+pub const ROW_WRAP_DAMAGED: &str = "Its wrapped key doesn't open with the \
+     key it was sealed to (damaged or altered), so it can't be opened. None \
+     of its text is shown.";
 /// An E2EE row listed without its envelope
 pub const ROW_NO_ENVELOPE: &str = "Agora listed it without its envelope, so \
      it can't be opened here. None of its text is shown.";
@@ -481,14 +471,26 @@ pub fn refused_exchange_line(why: &str) -> String {
     )
 }
 
-/// A row sealed while `generation` was live, which no key held here opens
+/// A row sealed to `generation`, which this unlock doesn't hold and another
+/// passkey copy of the operator's has a wrap of ([`may_open`]); with none,
+/// [`unwrapped_line`]
 pub fn not_held_line(generation: &DmKeyGeneration) -> String {
     format!(
-        "None of the keys unlocked here opened it. It was likely sealed \
-         while your key made {} ({}) was in use, by the date Agora gives for \
-         it; the passkey you unlocked with holds no copy of that key that \
-         opens (or its wrap is damaged). Another passkey of yours may open \
-         it.",
+        "It was sealed to your private-message key made {} ({}), and the \
+         passkey you unlocked with holds no copy of that key that opens. \
+         Another passkey of yours may open it.",
+        super::format::date(generation.created_at),
+        short(generation.id),
+    )
+}
+
+/// A row sealed to `generation`, which no passkey copy of the operator's
+/// has a wrap of
+pub fn unwrapped_line(generation: &DmKeyGeneration) -> String {
+    format!(
+        "It was sealed to your private-message key made {} ({}), and no \
+         passkey of yours in effect holds a copy of that key, so it can't be \
+         opened here.",
         super::format::date(generation.created_at),
         short(generation.id),
     )
@@ -507,56 +509,41 @@ fn unopened_line(generation: &DmKeyGeneration, why: &WrapCheck) -> String {
     )
 }
 
-/// What a sealed row sent at `sent` says while locked, from the listing:
-/// for WORDING only, never to take the way to try away. `Some` only for a
-/// row clearly sent before the poster's first generation (more than
-/// [`CLEARLY_BEFORE`] before it); `None` (try it) for every other
+/// What a sealed row sealed to `sealed_to` says while locked, from the
+/// listing: `None` when an unlock may open it (a passkey copy has a wrap of
+/// its key), otherwise why it can't be opened here
 pub fn locked_line(
     listing: &PortalDmKeys,
-    sent: chrono::DateTime<chrono::Utc>,
+    sealed_to: Option<OperatorDmKeyId>,
 ) -> Option<String> {
-    if clearly_before(listing, sent) {
-        return Some(ROW_BEFORE_KEYS.to_owned());
-    }
+    let Some(key) = sealed_to else {
+        return Some(ROW_EARLIER_KEY.to_owned());
+    };
     // No passkey copy this page can unlock with: the panel's note says why
     if !has_passkey_copy(listing) || shares_a_credential(listing) {
         return Some(ROW_NO_COPY.to_owned());
     }
-    (!may_open(listing, sent)).then(|| ROW_NOT_WRAPPED.to_owned())
+    let Some(generation) = listing.keys.iter().find(|g| g.id == key) else {
+        return Some(ROW_KEY_UNLISTED.to_owned());
+    };
+    (!may_open(listing, sealed_to)).then(|| unwrapped_line(generation))
 }
 
-/// Whether a row sent at `sent` may open with a key a passkey copy of the
-/// operator's has a wrap of: some such generation was made by `sent` +
-/// [`CLEARLY_BEFORE`] (live around then, or older: a sender may seal with a
-/// cached older key). Only rows sent well before every such key are left out
+/// Whether a row sealed to `sealed_to` may open here: it names a key a
+/// passkey copy of the operator's has a wrap of
 pub fn may_open(
     listing: &PortalDmKeys,
-    sent: chrono::DateTime<chrono::Utc>,
+    sealed_to: Option<OperatorDmKeyId>,
 ) -> bool {
-    listing.keys.iter().any(|g| {
-        g.created_at <= sent + CLEARLY_BEFORE
-            && listing.wraps.iter().any(|w| {
-                w.key == g.id
-                    && listing.copies.iter().any(|c| {
-                        c.id == w.copy
-                            && matches!(c.opener, DmCopyOpener::Passkey { .. })
-                    })
-            })
+    sealed_to.is_some_and(|key| {
+        listing.wraps.iter().any(|w| {
+            w.key == key
+                && listing.copies.iter().any(|c| {
+                    c.id == w.copy
+                        && matches!(c.opener, DmCopyOpener::Passkey { .. })
+                })
+        })
     })
-}
-
-/// `sent` is more than [`CLEARLY_BEFORE`] before the first generation, or
-/// there is none
-fn clearly_before(
-    listing: &PortalDmKeys,
-    sent: chrono::DateTime<chrono::Utc>,
-) -> bool {
-    listing
-        .keys
-        .iter()
-        .map(|g| g.created_at)
-        .min()
-        .is_none_or(|first| sent < first - CLEARLY_BEFORE)
 }
 
 /// How many sealed messages a key of the operator's may open, in words
@@ -1559,9 +1546,9 @@ type Key = (
     std::rc::Weak<dyn HeldX25519>,
 );
 
-/// Opens `row` with whichever of `keys` its wrap opens with, while `live`
-/// (the hold it was started under) says so: a dropped hold stops it
-/// before its next agreement, and it holds no key between them
+/// Opens `row` with the one held key it names
+/// ([`MessageSummary::sealed_to`]), while `live` (the hold it was started
+/// under) says so: a dropped hold stops it before the agreement
 async fn open_row(
     row: &MessageSummary,
     keys: &[Key],
@@ -1578,69 +1565,55 @@ async fn open_row(
         Ok(ephemeral) => ephemeral,
         Err(e) => return Opened::Failed(failed_line(&e)),
     };
-    // The key live when it was sent first: usually the one it opens with
-    let first = listing.and_then(|l| live_at(l, row.sent_at)).map(|g| g.id);
-    let mut order: Vec<_> = keys.iter().collect();
-    order.sort_by_key(|(id, ..)| Some(*id) != first);
-    for (_, public, key) in order {
-        let Some(key) = key.upgrade().filter(|_| live()) else {
-            // The hold is gone: what this says is never shown
-            return Opened::NotHeld(ROW_NOT_HELD.to_owned());
-        };
-        let agreed = key.agree(&ephemeral);
-        drop(key);
-        let shared = match agreed.await {
-            Ok(shared) => shared,
-            Err(why) => {
-                tracing::warn!(error = %why, "the browser refused a row's key exchange");
-                return Opened::Failed(refused_exchange_line(&why));
-            }
-        };
-        // A wrong key fails here, as `Decrypt`: try the next one. An
-        // all-zero agreement is the wrap's fault, whatever the key
-        match unwrap_key_from_shared(sealed.wrapped(), &shared, public) {
-            Ok(message_key) => {
-                return match sealed.open(&message_key) {
-                    Ok(text) => Opened::Text(Rc::new(Zeroizing::new(text))),
-                    Err(e) => Opened::Failed(failed_line(&e)),
-                };
-            }
-            Err(EnvelopeError::Decrypt) => continue,
-            Err(e) => return Opened::Failed(failed_line(&e)),
+    let Some(named) = row.sealed_to else {
+        return Opened::NotHeld(ROW_EARLIER_KEY.to_owned());
+    };
+    let Some((_, public, key)) = keys.iter().find(|(id, ..)| *id == named)
+    else {
+        return Opened::NotHeld(not_held_words(named, listing));
+    };
+    let Some(key) = key.upgrade().filter(|_| live()) else {
+        // The hold is gone: what this says is never shown
+        return Opened::NotHeld(ROW_NOT_HELD.to_owned());
+    };
+    let agreed = key.agree(&ephemeral);
+    drop(key);
+    let shared = match agreed.await {
+        Ok(shared) => shared,
+        Err(why) => {
+            tracing::warn!(error = %why, "the browser refused a row's key exchange");
+            return Opened::Failed(refused_exchange_line(&why));
         }
+    };
+    // An all-zero agreement is the wrap's fault, whatever the key
+    match unwrap_key_from_shared(sealed.wrapped(), &shared, public) {
+        Ok(message_key) => match sealed.open(&message_key) {
+            Ok(text) => Opened::Text(Rc::new(Zeroizing::new(text))),
+            Err(e) => Opened::Failed(failed_line(&e)),
+        },
+        Err(EnvelopeError::Decrypt) => {
+            Opened::Failed(ROW_WRAP_DAMAGED.to_owned())
+        }
+        Err(e) => Opened::Failed(failed_line(&e)),
     }
-    Opened::NotHeld(not_held_words(row, keys, listing))
 }
 
-/// The generation live at `at`: made by then, and not yet retired
-fn live_at(
-    listing: &PortalDmKeys,
-    at: chrono::DateTime<chrono::Utc>,
-) -> Option<&DmKeyGeneration> {
-    listing
-        .keys
-        .iter()
-        .find(|g| g.created_at <= at && g.retired_at.is_none_or(|r| at < r))
-}
-
-/// Why no held key opens `row`, from what the listing says of when it was
-/// sent: before the poster's first generation (the account's earlier key),
-/// while a generation not held here was live, or neither
+/// Why a row sealed to `named` isn't opened by this unlock: "another
+/// passkey may open it" only when a passkey copy has a wrap of that key
+/// ([`may_open`]); otherwise the locked state's words ([`unwrapped_line`])
 fn not_held_words(
-    row: &MessageSummary,
-    keys: &[Key],
+    named: OperatorDmKeyId,
     listing: Option<&PortalDmKeys>,
 ) -> String {
     let Some(listing) = listing else {
-        return ROW_NOT_HELD.to_owned();
+        return ROW_KEY_UNLISTED.to_owned();
     };
-    let first = listing.keys.iter().map(|g| g.created_at).min();
-    if first.is_none_or(|first| row.sent_at < first) {
-        return ROW_BEFORE_KEYS_TRIED.to_owned();
-    }
-    match live_at(listing, row.sent_at) {
-        Some(g) if !keys.iter().any(|(id, ..)| *id == g.id) => not_held_line(g),
-        _ => ROW_NOT_HELD.to_owned(),
+    match listing.keys.iter().find(|g| g.id == named) {
+        Some(generation) if may_open(listing, Some(named)) => {
+            not_held_line(generation)
+        }
+        Some(generation) => unwrapped_line(generation),
+        None => ROW_KEY_UNLISTED.to_owned(),
     }
 }
 
@@ -1648,16 +1621,17 @@ fn not_held_words(
 // What is drawn
 // ---------------------------------------------------------------------------
 
-/// The Inbox's panel for its sealed rows (sent at `sent`, one each): the
-/// lock, what it says in each state, and "Unlock" (only when some row could
-/// open with a key a passkey copy of the operator's holds: [`locked_line`])
-/// or "Lock". Follows the session, and drops the keys when it goes
+/// The Inbox's panel for its sealed rows (the key each was sealed to, one
+/// each): the lock, what it says in each state, and "Unlock" (only when
+/// some row could open with a key a passkey copy of the operator's holds:
+/// [`may_open`]) or "Lock". Follows the session, and drops the keys when it
+/// goes
 #[component]
 pub fn SealedPanel(
     handle: SessionHandle,
-    sent: Vec<chrono::DateTime<chrono::Utc>>,
+    sealed_to: Vec<Option<OperatorDmKeyId>>,
 ) -> Element {
-    let sealed = sent.len();
+    let sealed = sealed_to.len();
     let store = use_dm_read_store();
     let keys = use_dm_key_store();
     let inbox = try_use_context::<InboxStore>();
@@ -1772,8 +1746,10 @@ pub fn SealedPanel(
             }
         }
         (Lock::Locked, Load::Loaded(listing)) => {
-            let openable =
-                sent.iter().filter(|at| may_open(&listing, **at)).count();
+            let openable = sealed_to
+                .iter()
+                .filter(|key| may_open(&listing, **key))
+                .count();
             if openable == 0 {
                 rsx! {
                     p { class: "ui-note", "{NONE_OPENABLE}" }
@@ -1830,13 +1806,13 @@ pub fn SealedBadge(message: MessageId) -> Element {
     }
 }
 
-/// A sealed row's body (sent at `sent`): its text once opened (through
-/// [`Markdown`], as every message's), or a line saying why not; while
-/// locked, what the listing tells of it ([`locked_line`])
+/// A sealed row's body (sealed to `sealed_to`): its text once opened
+/// (through [`Markdown`], as every message's), or a line saying why not;
+/// while locked, what the listing tells of it ([`locked_line`])
 #[component]
 pub fn SealedBody(
     message: MessageId,
-    sent: chrono::DateTime<chrono::Utc>,
+    sealed_to: Option<OperatorDmKeyId>,
 ) -> Element {
     let store = use_dm_read_store();
     let keys = use_dm_key_store();
@@ -1867,7 +1843,7 @@ pub fn SealedBody(
         }
         None => {
             let line = match keys.listing() {
-                Load::Loaded(listing) => locked_line(&listing, sent)
+                Load::Loaded(listing) => locked_line(&listing, sealed_to)
                     .unwrap_or_else(|| {
                         match has_passkey_copy(&listing)
                             && !shares_a_credential(&listing)

@@ -969,7 +969,7 @@ fn InboxBody(
                 .messages
                 .iter()
                 .filter(|m| super::dm_read::is_sealed(m))
-                .map(|m| m.sent_at)
+                .map(|m| m.sealed_to)
                 .collect();
             let warnings: Vec<String> = read
                 .warning
@@ -1025,7 +1025,7 @@ fn InboxBody(
                 // row opens with and a sealed send signs with, and drops
                 // them when the list goes (it draws nothing while locked
                 // with no sealed row)
-                super::dm_read::SealedPanel { handle, sent: sealed }
+                super::dm_read::SealedPanel { handle, sealed_to: sealed }
                 if read.messages.is_empty() {
                     p { class: "ui-note", "No messages." }
                 }
@@ -1135,7 +1135,7 @@ fn MessageRow(
                 // Opened here once private messages are unlocked
                 // ([`super::dm_read`])
                 None if super::dm_read::is_sealed(&message) => rsx! {
-                    super::dm_read::SealedBody { message: id, sent: message.sent_at }
+                    super::dm_read::SealedBody { message: id, sealed_to: message.sealed_to }
                 },
                 None => rsx! {
                     p { class: "ui-note ui-removed", "{NO_TEXT}" }

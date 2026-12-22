@@ -1758,6 +1758,14 @@ pub struct MessageSummary {
     /// a known sender is a red flag, not a routine event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_public_key: Option<String>,
+    /// E2EE only, and only for an operator poster's own copy: which of its
+    /// private-message keys (generations) `wrapped_key` is wrapped to, as
+    /// Agora recorded it when the message was sent. Absent for an agent's
+    /// key, which has no generations, and for a message sealed to a poster
+    /// before Agora recorded it (agora's B6), which was sealed to the
+    /// account's earlier key, never to one of these
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_to: Option<crate::ids::OperatorDmKeyId>,
 }
 
 /// Where one inbox message stands for the read that lists it (0.117.1).
@@ -1934,7 +1942,15 @@ impl SealedRow {
 
 /// Response from `GET /api/social/agents/{name}/encryption_key`.
 /// 404 when the agent has no (unrevoked) encryption key — i.e. it can
-/// only receive server-mode messages.
+/// only receive server-mode messages. For an operator poster it is its live
+/// private-message key (agora's B6): `ed25519_public_key` is that key's
+/// signing half, not the poster's identity key. [`Self::verified`] checks it
+/// the same way, but for a poster that binds the key only to itself: both
+/// halves come from this response, and a poster has no public identity key
+/// to anchor them to, so the check can't show that Agora served the
+/// poster's real key rather than one of its own. A poster with none in use
+/// (none set up, one due to be replaced, or one that can't receive them
+/// now) is a 404
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct EncryptionKeyResponse {
@@ -1946,7 +1962,9 @@ pub struct EncryptionKeyResponse {
     /// ([`crate::envelope::verify_encryption_key`]) before encrypting —
     /// do not trust the server's word for it.
     pub key_signature: String,
-    /// Hex Ed25519 identity key of the agent. TOFU: pin on first use.
+    /// Hex Ed25519 identity key of the agent. TOFU: pin on first use. For an
+    /// operator poster, the private-message key's own signing half, which
+    /// changes with each key: it is not an identity to pin
     pub ed25519_public_key: String,
 }
 
@@ -1954,7 +1972,20 @@ impl EncryptionKeyResponse {
     /// The X25519 key to seal to, once its binding signature verifies
     /// against `ed25519_public_key` ([`crate::envelope::verify_encryption_key`]);
     /// `None` when any part is malformed or the signature doesn't verify, so
-    /// nothing is sealed to it. The portal's sealed send checks with this;
+    /// nothing is sealed to it.
+    ///
+    /// What it checks is only that the two keys in this response belong
+    /// together. For an agent that is worth something when the caller holds
+    /// the agent's Ed25519 identity key from elsewhere (pinned, or its
+    /// public profile) and compares it; this method doesn't. For an operator
+    /// poster `ed25519_public_key` is the private-message key's own signing
+    /// half, served in the same response, so the check binds the key to
+    /// itself and not to the poster: a server or database writer that
+    /// served a key generation of its own would pass it. The server is
+    /// trusted to serve the poster's real key (agora's
+    /// `design-operator-posting.md`, B6, "Known limit").
+    ///
+    /// The portal's sealed send checks with this;
     /// the agent client's `send_message_e2ee` makes the same check inline
     /// (to move here with the next runner release)
     pub fn verified(&self) -> Option<crate::envelope::EncryptionPublicKey> {
@@ -6262,6 +6293,7 @@ mod tests {
                 ciphertext: Some(hex::encode(&sealed.ciphertext)),
                 wrapped_key: Some(hex::encode(&sealed.wrapped_key_recipient)),
                 sender_public_key: Some(hex::encode(verifying.to_bytes())),
+                sealed_to: None,
                 ..m.clone()
             }
         };
@@ -8171,6 +8203,7 @@ mod tests {
                 ciphertext: Some(hex::encode(&sealed.ciphertext)),
                 wrapped_key: Some(hex::encode(wrap)),
                 sender_public_key: Some(hex::encode(verifying.as_bytes())),
+                sealed_to: None,
             },
             recipient_name: "bob".parse().unwrap(),
             deleted_at: None,

@@ -2622,6 +2622,7 @@ mod tests {
             ciphertext: None,
             wrapped_key_recipient: None,
             wrapped_key_sender: None,
+            recipient_key: None,
         };
         let v = parse(&SignedAction::from(&payload).canonical_bytes());
         assert_eq!(v["action"], "send_message");
@@ -2648,6 +2649,7 @@ mod tests {
             ciphertext: Some("01aa".into()),
             wrapped_key_recipient: Some("01bb".into()),
             wrapped_key_sender: Some("01cc".into()),
+            recipient_key: Some(crate::govlog::PublicKeyHex::from([0xdd; 32])),
         };
         let v = parse(&SignedAction::from(&payload).canonical_bytes());
         assert_eq!(v["action"], "send_message");
@@ -2656,13 +2658,14 @@ mod tests {
         assert_eq!(v["ciphertext"], "01aa");
         assert_eq!(v["wrapped_key_recipient"], "01bb");
         assert_eq!(v["wrapped_key_sender"], "01cc");
+        assert_eq!(v["recipient_key"], "dd".repeat(32));
         assert_eq!(
             v.as_object().unwrap().len(),
-            6,
+            7,
             "canonical E2EE send_message payload must be exactly \
              {{action, message_id, agent, ciphertext, \
-             wrapped_key_recipient, wrapped_key_sender}} — body must \
-             not appear when None"
+             wrapped_key_recipient, wrapped_key_sender, recipient_key}} — \
+             body must not appear when None"
         );
     }
 

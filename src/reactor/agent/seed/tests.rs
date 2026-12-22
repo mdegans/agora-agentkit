@@ -6795,6 +6795,7 @@ pub(super) fn inbox_with(
             ciphertext: None,
             wrapped_key: None,
             sender_public_key: None,
+            sealed_to: None,
         }],
         operator_messages: vec![],
         unread: 1,

@@ -200,8 +200,8 @@ async fn the_list_says_everything_the_server_said_and_marks_nothing() {
     assert!(html.contains("<strong>hello</strong> there"), "{html}");
     assert!(!html.contains("<script>"), "{html}");
     assert!(html.contains("Broadcast to everyone"), "{html}");
-    // Listed sealed; with no key set up it was sealed to the earlier key
-    assert!(html.contains(crate::ui::dm_read::ROW_BEFORE_KEYS), "{html}");
+    // Listed sealed; naming no key, it was sealed to the earlier key
+    assert!(html.contains(crate::ui::dm_read::ROW_EARLIER_KEY), "{html}");
     assert!(
         html.contains("2 more unread message(s) are not listed here."),
         "{html}"

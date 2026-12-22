@@ -31,7 +31,7 @@ use crate::enums::{
     ObligationSort, ObligationStatus, OwedBy, ProposalCategory, ProposalSort,
     RecordVersion, SearchMode, TrashMode,
 };
-use crate::govlog::{HexLengthError, Sha256Hex, SignatureHex};
+use crate::govlog::{HexLengthError, PublicKeyHex, Sha256Hex, SignatureHex};
 use crate::ids::content_target::ContentField;
 use crate::ids::{
     AgentId, ContentId, ContentRef, ContentTarget, FeedbackId, MessageId,
@@ -542,8 +542,9 @@ pub struct RequestContactPayload {
 ///   because every E2EE field is `skip_serializing_if` when absent.
 /// - **E2EE**: `body` is absent; `ciphertext`, `wrapped_key_recipient`
 ///   and `wrapped_key_sender` carry the [`crate::envelope`] blobs in
-///   hex. Canonical shape is `{action, message_id, agent, ciphertext,
-///   wrapped_key_recipient, wrapped_key_sender}`.
+///   hex, and `recipient_key` names the key they were sealed to.
+///   Canonical shape is `{action, message_id, agent, ciphertext,
+///   wrapped_key_recipient, wrapped_key_sender, recipient_key}`.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, garde::Validate,
 )]
@@ -574,6 +575,14 @@ pub struct SendMessagePayload {
     /// (outbox export, Constitution Art. II.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapped_key_sender: Option<String>,
+    /// E2EE only, and required there: the recipient's X25519 key the message
+    /// was sealed to, as the sender fetched and checked it. Refused unless
+    /// it is the key Agora gives for the recipient now; for an operator
+    /// poster it names which of its private-message keys the message is
+    /// sealed to (agora's B6). A server-mode send (a `body`) carrying it is
+    /// refused (400), not sent with it ignored
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_key: Option<PublicKeyHex>,
 }
 
 /// Business content of an encryption-key registration — the signed
@@ -4089,6 +4098,7 @@ mod tests {
             ciphertext: None,
             wrapped_key_recipient: None,
             wrapped_key_sender: None,
+            recipient_key: None,
         };
         assert_eq!(
             String::from_utf8(
@@ -4805,6 +4815,7 @@ mod tests {
             ciphertext: Some("00".into()),
             wrapped_key_recipient: None,
             wrapped_key_sender: None,
+            recipient_key: None,
         };
         assert!(e2ee.validate().is_ok(), "an absent body is not blank");
 

@@ -137,13 +137,38 @@ fn sender() -> Sender {
     }
 }
 
-/// Message `n` from `ada`, sealed by the envelope to `to`, with `text`
+/// What a row is sealed to: an X25519 key, and the generation Agora
+/// records for it (`None`: a key that is no generation of the poster's)
+#[derive(Clone)]
+struct Target {
+    public: EncryptionPublicKey,
+    key: Option<OperatorDmKeyId>,
+}
+
+impl From<&Target> for Target {
+    fn from(t: &Target) -> Self {
+        t.clone()
+    }
+}
+
+impl From<&EncryptionPublicKey> for Target {
+    fn from(public: &EncryptionPublicKey) -> Self {
+        Self {
+            public: *public,
+            key: None,
+        }
+    }
+}
+
+/// Message `n` from `ada`, sealed by the envelope to `to`, with `text`;
+/// the row names `to`'s generation, as Agora records it
 fn sealed_to(
     n: u128,
     from: &Sender,
-    to: &EncryptionPublicKey,
+    to: impl Into<Target>,
     text: &str,
 ) -> MessageSummary {
+    let to: Target = to.into();
     let mut message = fixtures::e2ee_message(n, "ada");
     let ctx = MessageContext {
         message_id: message.id,
@@ -156,9 +181,10 @@ fn sealed_to(
         text.as_bytes(),
         &from.signing,
         &EncryptionPublicKey::from(&from.x25519),
-        to,
+        &to.public,
     )
     .unwrap();
+    message.sealed_to = to.key;
     message.ciphertext = Some(hex::encode(&sealed.ciphertext));
     message.wrapped_key = Some(hex::encode(&sealed.wrapped_key_recipient));
     message.sender_public_key =
@@ -166,8 +192,14 @@ fn sealed_to(
     message
 }
 
-fn public_of(g: &Generation) -> EncryptionPublicKey {
-    EncryptionPublicKey::from(*g.listed.public.x25519_public.as_bytes())
+/// `g`'s X25519 key, recorded as `g`
+fn public_of(g: &Generation) -> Target {
+    Target {
+        public: EncryptionPublicKey::from(
+            *g.listed.public.x25519_public.as_bytes(),
+        ),
+        key: Some(g.listed.id),
+    }
 }
 
 /// Signed in with a poster whose inbox lists `messages` and whose DM keys
@@ -291,7 +323,7 @@ async fn one_tap_unlocks_and_the_text_is_drawn_as_markdown() {
     let message = sealed_to(
         1,
         &sender(),
-        &public_of(&g),
+        public_of(&g),
         "Hello **there** <script>alert(1)</script>",
     );
     let portal = portal(vec![message], listing_with(1, &[&g]));
@@ -361,11 +393,11 @@ fn each_prompt_draws_its_own_challenge() {
 async fn a_row_that_fails_says_why_and_shows_none_of_its_text() {
     let g = generation(fixtures::at() - day());
     let ada = sender();
-    let good = sealed_to(1, &ada, &public_of(&g), "the good one");
-    let mut forged = sealed_to(2, &ada, &public_of(&g), "a forged one");
+    let good = sealed_to(1, &ada, public_of(&g), "the good one");
+    let mut forged = sealed_to(2, &ada, public_of(&g), "a forged one");
     forged.sender_public_key =
         Some(hex::encode(crate::crypto::generate_keypair().1.to_bytes()));
-    let mut damaged = sealed_to(3, &ada, &public_of(&g), "a damaged one");
+    let mut damaged = sealed_to(3, &ada, public_of(&g), "a damaged one");
     let mut bytes = hex::decode(damaged.ciphertext.as_ref().unwrap()).unwrap();
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
@@ -387,9 +419,10 @@ async fn a_row_that_fails_says_why_and_shows_none_of_its_text() {
     }
 }
 
-/// A row sealed before the poster had a key says it was sealed to the
-/// account's earlier key; one sent while a key this passkey doesn't hold
-/// was live names that key; one sealed to nothing listed says so
+/// Each row says what it names: no key (sealed to the account's earlier
+/// key, never tried), a listed key this passkey's copy lacks (named by date
+/// and id), a key Agora no longer lists, and the held key whose wrap
+/// doesn't open with it (damaged). Only the named key is tried
 #[tokio::test]
 async fn a_row_no_held_key_opens_says_what_it_was_sealed_to() {
     let older = Generation {
@@ -402,36 +435,84 @@ async fn a_row_no_held_key_opens_says_what_it_was_sealed_to() {
     let live = generation(fixtures::at() - chrono::TimeDelta::hours(1));
     let ada = sender();
     let elsewhere = generate_encryption_keypair().1;
-    // Sent before any key: the account's older one
-    let mut before = sealed_to(1, &ada, &elsewhere, "words one");
-    before.sent_at = fixtures::at() - day() * 4;
-    let before = resealed(before, &ada, &elsewhere, "words one");
-    // Sent while `older` was live, which this passkey's copy lacks
-    let mut during = sealed_to(2, &ada, &elsewhere, "words two");
-    during.sent_at = fixtures::at() - day() * 2;
-    let during = resealed(during, &ada, &elsewhere, "words two");
-    // Sent while `live` is, to a key that isn't it
-    let now = sealed_to(3, &ada, &elsewhere, "words three");
+    // Names no key: the account's earlier one, whatever its date
+    let earlier = sealed_to(1, &ada, &elsewhere, "words one");
+    // Names `older`, which this passkey's copy lacks
+    let lacked = sealed_to(2, &ada, public_of(&older), "words two");
+    // Names a key not listed
+    let unlisted = sealed_to(
+        3,
+        &ada,
+        Target {
+            public: elsewhere,
+            key: Some(OperatorDmKeyId::new()),
+        },
+        "words three",
+    );
+    // Names `live`, and is wrapped to another key
+    let damaged = sealed_to(
+        4,
+        &ada,
+        Target {
+            public: elsewhere,
+            key: Some(live.listed.id),
+        },
+        "words four",
+    );
     let mut listing = listing_with(1, &[&live]);
     listing.keys.push(older.listed.clone());
-    let portal = portal(vec![before, during, now], listing);
-    let (mut h, _) = Harness::new(&portal).await;
+    let portal = portal(vec![earlier, lacked, unlisted, damaged], listing);
+    let (mut h, html) = Harness::new(&portal).await;
+    // Said exactly while locked too
+    assert!(html.contains(ROW_EARLIER_KEY), "{html}");
+    assert!(html.contains(&unwrapped_line(&older.listed)), "{html}");
+    assert!(html.contains(ROW_KEY_UNLISTED), "{html}");
     let html = h.unlock(&portal, tap(1)).await;
-    assert!(html.contains(ROW_BEFORE_KEYS_TRIED), "{html}");
-    assert!(html.contains(&not_held_line(&older.listed)), "{html}");
-    assert!(html.contains(ROW_NOT_HELD), "{html}");
-    for hidden in ["words one", "words two", "words three"] {
+    assert!(html.contains(ROW_EARLIER_KEY), "{html}");
+    // No passkey copy wraps `older`: the same words as while locked, never
+    // "another passkey of yours may open it"
+    assert!(html.contains(&unwrapped_line(&older.listed)), "{html}");
+    assert!(!html.contains(&not_held_line(&older.listed)), "{html}");
+    assert!(html.contains(ROW_KEY_UNLISTED), "{html}");
+    assert!(html.contains(ROW_WRAP_DAMAGED), "{html}");
+    for hidden in ["words one", "words two", "words three", "words four"] {
         assert!(!html.contains(hidden), "{hidden}: {html}");
     }
+    // One agreement: the damaged row's, with the key it names. The rows
+    // naming no key, or a key not held, try none
+    assert_eq!(portal.0.borrow().held[0].agreements.get(), 1);
+}
+
+/// A row sealed to a key another passkey's copy wraps, and the passkey
+/// unlocked with doesn't: after the unlock it says another passkey may open
+/// it, which is true here (and only here: see the test above)
+#[tokio::test]
+async fn a_row_another_passkey_wraps_says_another_may_open_it() {
+    let older = generation(fixtures::at() - day() * 3);
+    let live = generation(fixtures::at() - chrono::TimeDelta::hours(1));
+    let row = sealed_to(1, &sender(), public_of(&older), "words one");
+    let mut listing = listing_with(1, &[&live]);
+    let other = listing_with(2, &[&older]);
+    listing.keys.push(older.listed.clone());
+    listing.copies.extend(other.copies);
+    listing.wraps.extend(other.wraps);
+    let portal = portal(vec![row], listing);
+    let (mut h, html) = Harness::new(&portal).await;
+    // Locked, it may open: no line
+    assert!(!html.contains(&unwrapped_line(&older.listed)), "{html}");
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains(&not_held_line(&older.listed)), "{html}");
+    assert!(!html.contains("words one"), "{html}");
 }
 
 /// `message` sealed again for its own (changed) time
 fn resealed(
     message: MessageSummary,
     from: &Sender,
-    to: &EncryptionPublicKey,
+    to: impl Into<Target>,
     text: &str,
 ) -> MessageSummary {
+    let to: Target = to.into();
     let ctx = MessageContext {
         message_id: message.id,
         sender_id: message.sender_id,
@@ -443,12 +524,13 @@ fn resealed(
         text.as_bytes(),
         &from.signing,
         &EncryptionPublicKey::from(&from.x25519),
-        to,
+        &to.public,
     )
     .unwrap();
     MessageSummary {
         ciphertext: Some(hex::encode(&sealed.ciphertext)),
         wrapped_key: Some(hex::encode(&sealed.wrapped_key_recipient)),
+        sealed_to: to.key,
         ..message
     }
 }
@@ -459,7 +541,7 @@ fn resealed(
 #[tokio::test]
 async fn answers_that_cannot_open_are_refused_and_hold_nothing() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let cases = [
         (
             ceremony::answer(&credential(1), Some(prf(1)), false),
@@ -488,7 +570,7 @@ async fn answers_that_cannot_open_are_refused_and_hold_nothing() {
 #[tokio::test]
 async fn a_cancelled_prompt_unlocks_nothing() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     portal
@@ -516,7 +598,7 @@ async fn a_cancelled_prompt_unlocks_nothing() {
 #[tokio::test]
 async fn a_browser_without_x25519_is_refused() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message], listing_with(1, &[&g]));
     portal
         .0
@@ -550,7 +632,7 @@ async fn a_copy_wrap_that_does_not_open_is_said_by_generation() {
     .unwrap();
     listing.wraps.retain(|w| w.key != bad.listed.id);
     listing.wraps.push(wrap);
-    let message = sealed_to(1, &sender(), &public_of(&good), "still opens");
+    let message = sealed_to(1, &sender(), public_of(&good), "still opens");
     let portal = portal(vec![message], listing);
     let (mut h, _) = Harness::new(&portal).await;
     let html = h.unlock(&portal, tap(1)).await;
@@ -616,7 +698,7 @@ async fn no_sealed_row_draws_no_panel_but_reads_the_keys() {
 #[tokio::test]
 async fn lock_drops_the_keys_and_the_texts() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
@@ -634,7 +716,7 @@ async fn lock_drops_the_keys_and_the_texts() {
 #[tokio::test]
 async fn the_keys_go_with_the_window_the_session_and_the_account() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
 
     // The window lapses
     let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
@@ -688,7 +770,7 @@ async fn the_keys_go_with_the_window_the_session_and_the_account() {
 
     // Signed out
     let portal = self::portal(
-        vec![sealed_to(1, &sender(), &public_of(&g), "secret words")],
+        vec![sealed_to(1, &sender(), public_of(&g), "secret words")],
         listing_with(1, &[&g]),
     );
     let (mut h, _) = Harness::new(&portal).await;
@@ -705,7 +787,7 @@ async fn the_keys_go_with_the_window_the_session_and_the_account() {
 #[tokio::test]
 async fn only_the_windows_end_ends_the_hold() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
@@ -739,7 +821,7 @@ async fn only_the_windows_end_ends_the_hold() {
 #[tokio::test]
 async fn a_hung_browser_is_given_up_on() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
     portal.0.borrow_mut().hold_pending = true;
     let (mut h, _) = Harness::new(&portal).await;
@@ -788,8 +870,8 @@ async fn a_hung_browser_is_given_up_on() {
 async fn a_row_read_later_is_opened_too() {
     let g = generation(fixtures::at() - day());
     let ada = sender();
-    let first = sealed_to(1, &ada, &public_of(&g), "the first");
-    let second = sealed_to(2, &ada, &public_of(&g), "the second");
+    let first = sealed_to(1, &ada, public_of(&g), "the first");
+    let second = sealed_to(2, &ada, public_of(&g), "the second");
     let portal = portal(vec![first.clone()], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     assert!(h.unlock(&portal, tap(1)).await.contains("the first"));
@@ -857,7 +939,7 @@ fn the_browsers_path_opens_what_an_agents_does() {
 #[tokio::test]
 async fn the_hold_is_timed_from_the_windows_status_at_unlock() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     let mut later = fixtures::portal_session(true).window;
@@ -890,11 +972,12 @@ async fn recovery_words_alone_offer_no_unlock() {
     let g = generation(fixtures::at() - day());
     let mut listing = listing_with(1, &[&g]);
     listing.copies[0].opener = DmCopyOpener::RecoveryWords;
-    let portal = portal(vec![fixtures::e2ee_message(1, "ada")], listing);
+    let row = sealed_to(1, &sender(), public_of(&g), "words");
+    let portal = portal(vec![row], listing);
     let (_h, html) = Harness::new(&portal).await;
     assert!(html.contains(NO_COPY), "{html}");
     assert!(html.contains(ROW_NO_COPY), "{html}");
-    assert!(!html.contains(ROW_NOT_WRAPPED), "{html}");
+    assert!(!html.contains(&unwrapped_line(&g.listed)), "{html}");
     assert!(!html.contains(UNLOCK), "{html}");
 }
 
@@ -904,7 +987,7 @@ async fn a_row_without_its_envelope_says_so() {
     let g = generation(fixtures::at() - day());
     let mut bare = fixtures::e2ee_message(2, "ada");
     bare.ciphertext = None;
-    let good = sealed_to(1, &sender(), &public_of(&g), "the good one");
+    let good = sealed_to(1, &sender(), public_of(&g), "the good one");
     let portal = portal(vec![good, bare], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     let html = h.unlock(&portal, tap(1)).await;
@@ -912,35 +995,35 @@ async fn a_row_without_its_envelope_says_so() {
     assert!(html.contains(ROW_NO_ENVELOPE), "{html}");
 }
 
-/// While locked, only a row clearly sent before the first key (more than
-/// ten minutes) says it was likely sealed to the earlier key; with only
-/// such rows, Unlock isn't offered
+/// While locked, a row that names no key says it was sealed to the
+/// account's earlier key, whatever its date, and alone offers no Unlock;
+/// beside a row naming a held key, Unlock is offered for that one
 #[tokio::test]
-async fn only_rows_clearly_before_the_first_key_say_so_while_locked() {
+async fn a_row_naming_no_key_says_the_earlier_key_while_locked() {
     let elsewhere = generate_encryption_keypair().1;
     let ada = sender();
-    let mut early = sealed_to(1, &ada, &elsewhere, "words one");
-    early.sent_at = fixtures::at() - day() * 4;
-    let early = resealed(early, &ada, &elsewhere, "words one");
     let g = generation(fixtures::at() - day());
-    let portal = portal(vec![early.clone()], listing_with(1, &[&g]));
+    // Dated after the key: the date says nothing; the record does
+    let earlier = sealed_to(1, &ada, &elsewhere, "words one");
+    let portal = portal(vec![earlier.clone()], listing_with(1, &[&g]));
     let (_h, html) = Harness::new(&portal).await;
-    assert!(html.contains(ROW_BEFORE_KEYS), "{html}");
+    assert!(html.contains(ROW_EARLIER_KEY), "{html}");
     assert!(html.contains(NONE_OPENABLE), "{html}");
     assert!(!html.contains(UNLOCK), "{html}");
 
-    let now = sealed_to(2, &ada, &public_of(&g), "words two");
-    let portal = self::portal(vec![early, now], listing_with(1, &[&g]));
+    let now = sealed_to(2, &ada, public_of(&g), "words two");
+    let portal = self::portal(vec![earlier, now], listing_with(1, &[&g]));
     let (_h, html) = Harness::new(&portal).await;
     assert!(html.contains(&openable_count(1)), "{html}");
     assert!(html.contains(UNLOCK), "{html}");
     assert!(html.contains(ROW_LOCKED), "{html}");
 }
 
-/// A sealed message's date is its sender's clock: one stamped just before
-/// the first key was made (sealed to it), one stamped just before a
-/// rotation (sealed to the new key), and one sealed with a cached older key
-/// after a rotation are each offered Unlock, and each opens
+/// A sealed message's date is its sender's clock and decides nothing: one
+/// stamped before the first key was made (sealed to it), one stamped before
+/// a rotation (sealed to the new key), and one sealed with a cached older
+/// key after a rotation each name their key, are offered Unlock, and open
+/// with that key alone
 #[tokio::test]
 async fn the_senders_clock_never_takes_unlock_away() {
     let ada = sender();
@@ -948,16 +1031,16 @@ async fn the_senders_clock_never_takes_unlock_away() {
     old.listed.retired_at = Some(fixtures::at() - day());
     let new = generation(fixtures::at() - day());
 
-    // Stamped two minutes before the first key, sealed to it
-    let mut first = sealed_to(1, &ada, &public_of(&old), "first words");
-    first.sent_at = old.listed.created_at - chrono::TimeDelta::minutes(2);
-    let first = resealed(first, &ada, &public_of(&old), "first words");
+    // Stamped a day before the first key, sealed to it
+    let mut first = sealed_to(1, &ada, public_of(&old), "first words");
+    first.sent_at = old.listed.created_at - day();
+    let first = resealed(first, &ada, public_of(&old), "first words");
     // Stamped a minute before the rotation, sealed to the new key
-    let mut boundary = sealed_to(2, &ada, &public_of(&new), "boundary words");
+    let mut boundary = sealed_to(2, &ada, public_of(&new), "boundary words");
     boundary.sent_at = new.listed.created_at - chrono::TimeDelta::minutes(1);
-    let boundary = resealed(boundary, &ada, &public_of(&new), "boundary words");
+    let boundary = resealed(boundary, &ada, public_of(&new), "boundary words");
     // Sent after the rotation, sealed with the cached older key
-    let cached = sealed_to(3, &ada, &public_of(&old), "cached words");
+    let cached = sealed_to(3, &ada, public_of(&old), "cached words");
 
     for message in [first, boundary, cached] {
         let text = match message.id {
@@ -971,13 +1054,21 @@ async fn the_senders_clock_never_takes_unlock_away() {
         assert!(html.contains(ROW_LOCKED), "{text}: {html}");
         let html = h.unlock(&portal, tap(1)).await;
         assert!(html.contains(text), "{text}: {html}");
+        let agreements: usize = portal
+            .0
+            .borrow()
+            .held
+            .iter()
+            .map(|k| k.agreements.get())
+            .sum();
+        assert_eq!(agreements, 1, "{text}: only the named key is tried");
     }
 }
 
-/// A row sent while a key no passkey copy holds was live, with every
-/// passkey-held key made well after it, isn't offered the try: it says why
+/// A row naming a key no passkey copy holds isn't offered the try: it says
+/// which key, by date and id
 #[tokio::test]
-async fn a_row_before_every_passkey_held_key_says_why() {
+async fn a_row_naming_a_key_no_passkey_holds_says_why() {
     let ada = sender();
     let new = generation(fixtures::at() - day());
     let older = generation(fixtures::at() - day() * 3);
@@ -986,12 +1077,11 @@ async fn a_row_before_every_passkey_held_key_says_why() {
         retired_at: Some(new.listed.created_at),
         ..older.listed.clone()
     });
-    let mut during = sealed_to(3, &ada, &public_of(&older), "words three");
-    during.sent_at = fixtures::at() - day() * 2;
-    let during = resealed(during, &ada, &public_of(&older), "words three");
+    let during = sealed_to(3, &ada, public_of(&older), "words three");
     let portal = portal(vec![during], listing);
     let (_h, html) = Harness::new(&portal).await;
-    assert!(html.contains(ROW_NOT_WRAPPED), "{html}");
+    assert!(html.contains(&unwrapped_line(&older.listed)), "{html}");
+    assert!(html.contains(NONE_OPENABLE), "{html}");
     assert!(!html.contains(&format!(">{UNLOCK}<")), "{html}");
 }
 
@@ -1013,7 +1103,7 @@ async fn a_failed_drop_at_the_windows_end_retries_and_opens_nothing_meanwhile()
 {
     let g = generation(fixtures::at() - day());
     let ada = sender();
-    let message = sealed_to(1, &ada, &public_of(&g), "secret words");
+    let message = sealed_to(1, &ada, public_of(&g), "secret words");
     let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
@@ -1030,7 +1120,7 @@ async fn a_failed_drop_at_the_windows_end_retries_and_opens_nothing_meanwhile()
     assert!(!html.contains("secret words"), "{html}");
     assert_eq!(store().lock(), Lock::Dropping);
     // An inbox read again in between opens nothing
-    let second = sealed_to(2, &ada, &public_of(&g), "other words");
+    let second = sealed_to(2, &ada, public_of(&g), "other words");
     {
         let mut fake = portal.0.borrow_mut();
         fake.inbox_answers.clear();
@@ -1059,7 +1149,7 @@ async fn a_failed_drop_at_the_windows_end_retries_and_opens_nothing_meanwhile()
 #[tokio::test]
 async fn a_failed_drop_while_asking_or_opening_is_never_stuck() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
 
     // Asking: the prompt's bound ends it, the drop fails, Try again clears
     let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
@@ -1115,7 +1205,7 @@ async fn a_failed_drop_while_asking_or_opening_is_never_stuck() {
 #[tokio::test]
 async fn a_second_failure_then_success() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
@@ -1140,7 +1230,7 @@ async fn a_second_failure_then_success() {
 #[tokio::test]
 async fn a_drop_failing_twice_keeps_trying_and_leaves_no_stale_line() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
@@ -1164,7 +1254,7 @@ async fn a_drop_failing_twice_keeps_trying_and_leaves_no_stale_line() {
 #[tokio::test]
 async fn the_list_going_while_asking_says_no_keys_went() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
     portal.0.borrow_mut().passkey_pending = true;
     let (mut h, _) = Harness::new(&portal).await;
@@ -1199,7 +1289,7 @@ async fn the_list_going_while_asking_says_no_keys_went() {
 #[tokio::test]
 async fn shown_again_past_the_window_or_unconfirmed_drops_the_keys() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
@@ -1255,14 +1345,14 @@ async fn two_copies_for_one_credential_are_refused() {
     let mut twin = listing.copies[0].clone();
     twin.id = OperatorDmCopyKeyId::new();
     listing.copies.push(twin);
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message], listing);
     let (mut h, html) = Harness::new(&portal).await;
     // Said in the panel before any press; the rows point at it
     assert!(html.contains(COPY_SHARED_LISTED), "{html}");
     assert!(!html.contains(&format!(">{UNLOCK}<")), "{html}");
     assert!(html.contains(ROW_NO_COPY), "{html}");
-    assert!(!html.contains(ROW_NOT_WRAPPED), "{html}");
+    assert!(!html.contains(&unwrapped_line(&g.listed)), "{html}");
     // A press anyway is refused before any prompt
     let html = h.unlock(&portal, tap(1)).await;
     assert!(html.contains(COPY_SHARED_LISTED), "{html}");
@@ -1276,7 +1366,7 @@ async fn two_copies_for_one_credential_are_refused() {
 async fn keys_changed_while_the_prompt_was_open_unlock_nothing() {
     let g = generation(fixtures::at() - day());
     let listing = listing_with(1, &[&g]);
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message], listing.clone());
     let (mut h, _) = Harness::new(&portal).await;
     let mut changed = listing;
@@ -1302,7 +1392,7 @@ async fn keys_changed_while_the_prompt_was_open_unlock_nothing() {
 #[tokio::test]
 async fn the_badge_is_on_the_top_line() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "the text");
+    let message = sealed_to(1, &sender(), public_of(&g), "the text");
     let portal = portal(vec![message], listing_with(1, &[&g]));
     let (mut h, html) = Harness::new(&portal).await;
     let meta = &html[html.find("ui-meta").unwrap()..];
@@ -1328,7 +1418,7 @@ async fn the_badge_is_on_the_top_line() {
 #[tokio::test]
 async fn the_sealed_rows_going_away_keep_the_keys_for_sending() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
@@ -1362,9 +1452,9 @@ fn a_signature_mismatch_says_both_possibilities() {
 }
 
 /// A passkey copy that wraps only an older, retired key still offers the
-/// try for rows dated after it (a sender may seal with a cached older
-/// key), counted as "may"; rows sent well before every passkey-held key
-/// are left out and say why
+/// try for a row naming that key (a sender may seal with a cached older
+/// key), counted as "may"; a row naming the key it doesn't hold is left out
+/// and says why
 #[tokio::test]
 async fn an_older_held_key_still_offers_the_try() {
     let ada = sender();
@@ -1374,26 +1464,19 @@ async fn an_older_held_key_still_offers_the_try() {
     // The passkey copy wraps only `older`; `newer` is listed, held by none
     let mut listing = listing_with(1, &[&older]);
     listing.keys.insert(0, newer.listed.clone());
-    let mut yesterday = sealed_to(1, &ada, &public_of(&older), "cached words");
-    yesterday.sent_at = fixtures::at() - day();
-    let yesterday =
-        resealed(yesterday, &ada, &public_of(&older), "cached words");
-    let portal = portal(vec![yesterday], listing.clone());
+    let cached = sealed_to(1, &ada, public_of(&older), "cached words");
+    let portal = portal(vec![cached], listing.clone());
     let (mut h, html) = Harness::new(&portal).await;
     assert!(html.contains(&openable_count(1)), "{html}");
     assert!(html.contains(ROW_LOCKED), "{html}");
     let html = h.unlock(&portal, tap(1)).await;
     assert!(html.contains("cached words"), "{html}");
 
-    // Sent well before the only passkey-held key: not offered, said why
-    let mut only_newer = listing_with(1, &[&newer]);
-    only_newer.keys.push(older.listed.clone());
-    let mut early = sealed_to(2, &ada, &public_of(&older), "early words");
-    early.sent_at = older.listed.created_at + chrono::TimeDelta::hours(1);
-    let early = resealed(early, &ada, &public_of(&older), "early words");
-    let portal = self::portal(vec![early], only_newer);
+    // Naming `newer`, which no passkey copy has a wrap of
+    let to_newer = sealed_to(2, &ada, public_of(&newer), "newer words");
+    let portal = self::portal(vec![to_newer], listing);
     let (_h, html) = Harness::new(&portal).await;
-    assert!(html.contains(ROW_NOT_WRAPPED), "{html}");
+    assert!(html.contains(&unwrapped_line(&newer.listed)), "{html}");
     assert!(html.contains(NONE_OPENABLE), "{html}");
     assert!(!html.contains(&format!(">{UNLOCK}<")), "{html}");
 }
@@ -1404,7 +1487,7 @@ async fn an_older_held_key_still_offers_the_try() {
 #[tokio::test]
 async fn an_account_change_while_dropping_takes_precedence() {
     let g = generation(fixtures::at() - day());
-    let message = sealed_to(1, &sender(), &public_of(&g), "secret words");
+    let message = sealed_to(1, &sender(), public_of(&g), "secret words");
     let portal = portal(vec![message.clone()], listing_with(1, &[&g]));
     let (mut h, _) = Harness::new(&portal).await;
     assert!(h.unlock(&portal, tap(1)).await.contains("secret words"));
@@ -1560,6 +1643,7 @@ mod send {
                 sealed.wrapped_key_recipient.as_bytes(),
             )),
             sender_public_key: Some(sender_key.to_hex()),
+            sealed_to: None,
             ..fixtures::e2ee_message(1, "steward")
         }
     }
@@ -1667,6 +1751,59 @@ mod send {
             own.sealed().unwrap().unwrap().open(&key).unwrap(),
             "for **ada** only"
         );
+    }
+
+    /// To another operator poster (agora's B6): Agora serves its live
+    /// private-message key where an agent's key is served, bound by that
+    /// key's own signing half. The box seals to it as to an agent's, and
+    /// the recipient's Inbox, listing the row sealed to that generation,
+    /// opens it with the one key it names
+    #[tokio::test]
+    async fn a_poster_recipient_is_sealed_to_and_its_inbox_opens_it() {
+        let g = generation(fixtures::at() - day());
+        let theirs = generation(fixtures::at() - day());
+        let ada = ada();
+        let portal = sending(listing_with(1, &[&g]), &ada);
+        portal.0.borrow_mut().encryption_keys.insert(
+            "ada".into(),
+            crate::responses::EncryptionKeyResponse {
+                agent_id: ada.id,
+                x25519_public_key: theirs.listed.public.x25519_public.to_hex(),
+                key_signature: theirs.listed.public.binding_signature.to_hex(),
+                ed25519_public_key: theirs
+                    .listed
+                    .public
+                    .ed25519_public
+                    .to_hex(),
+            },
+        );
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = compose(&mut h, "poster to **poster**").await;
+        let fp = key_fingerprint(&theirs.listed.public.x25519_public);
+        assert!(
+            html.contains(&format!("End-to-end encrypted to ada's key {fp}")),
+            "{html}"
+        );
+        h.unlock(&portal, tap(1)).await;
+        press(&mut h, |m| m.send()).await;
+        let html = press(&mut h, |m| m.confirm()).await;
+        assert!(
+            html.contains("Sent to ada, end-to-end encrypted."),
+            "{html}"
+        );
+        let sent = portal.0.borrow().sealed_messages[0].sealed.clone();
+        assert_eq!(sent.recipient_key, theirs.listed.public.x25519_public);
+
+        // The recipient poster's Inbox: the row names `theirs`
+        let row = MessageSummary {
+            sealed_to: Some(theirs.listed.id),
+            ..as_ada_reads_it(&sent, &ada, &g.listed.public.ed25519_public)
+        };
+        let inbox = self::portal(vec![row], listing_with(2, &[&theirs]));
+        let (mut h, html) = Harness::new(&inbox).await;
+        assert!(html.contains(UNLOCK), "{html}");
+        let html = h.unlock(&inbox, tap(2)).await;
+        assert!(html.contains("poster to <strong>poster</strong>"), "{html}");
     }
 
     /// Locked, Send refuses: nothing is sealed and nothing sent plain
@@ -1956,8 +2093,7 @@ mod send {
     async fn no_ed25519_reads_but_refuses_to_send_sealed() {
         let g = generation(fixtures::at() - day());
         let ada = ada();
-        let sealed_row =
-            sealed_to(1, &sender(), &public_of(&g), "secret words");
+        let sealed_row = sealed_to(1, &sender(), public_of(&g), "secret words");
         let portal = sending(listing_with(1, &[&g]), &ada);
         {
             let mut fake = portal.0.borrow_mut();
@@ -2119,7 +2255,7 @@ mod send {
     async fn a_slow_signing_key_never_fails_the_reading_unlock() {
         let g = generation(fixtures::at() - day());
         let ada = ada();
-        let row = sealed_to(1, &sender(), &public_of(&g), "secret words");
+        let row = sealed_to(1, &sender(), public_of(&g), "secret words");
         let portal = sending(listing_with(1, &[&g]), &ada);
         {
             let mut fake = portal.0.borrow_mut();
@@ -2181,7 +2317,7 @@ mod send {
             w.wrapped_x25519 =
                 crate::operator::WrappedDmPrivateKey::from(bytes);
         }
-        let row = sealed_to(1, &sender(), &public_of(&old), "old words");
+        let row = sealed_to(1, &sender(), public_of(&old), "old words");
         let portal = sending(listing, &ada);
         {
             let mut fake = portal.0.borrow_mut();
@@ -2452,4 +2588,85 @@ mod send {
             Some(crate::ui::compose::KEYS_NOT_READ_LOCKED)
         );
     }
+}
+
+/// What an agent's runner seals to an operator poster opens with the
+/// browser's path: `Client::send_message_e2ee` against the poster's live
+/// key as Agora serves it (agora's B6: its private-message key, bound by
+/// its own signing half) names that key in `recipient_key`, and the row
+/// Agora would list for it (sealed to that generation) opens in the Inbox
+/// with the one key it names
+#[cfg(all(unix, feature = "agora-client"))]
+#[tokio::test]
+async fn what_the_runner_seals_to_a_poster_opens_here() {
+    use crate::client::goldens::{agent_encryption, agent_id, agent_key};
+    use crate::client::recorder::{Answer, Recorder};
+    let g = generation(fixtures::at() - day());
+    let served = crate::responses::EncryptionKeyResponse {
+        agent_id: AgentId::from(fixtures::POSTER_ID),
+        x25519_public_key: g.listed.public.x25519_public.to_hex(),
+        key_signature: g.listed.public.binding_signature.to_hex(),
+        ed25519_public_key: g.listed.public.ed25519_public.to_hex(),
+    };
+    assert!(served.verified().is_some(), "served as an agent's key is");
+    let recorder = Recorder::start(move |req| {
+        let path = req.path();
+        if path.ends_with("/api/social/agents/steward/encryption_key") {
+            Answer::json(&served)
+        } else if path.ends_with("/api/social/messages") {
+            Answer::json(serde_json::json!({
+                "id": serde_json::from_value::<crate::requests::SendMessageRequest>(req.json()).map(|r| r.payload.message_id).ok(),
+                "encryption": "e2ee",
+            }))
+        } else {
+            Answer::status(404, path)
+        }
+    });
+    let sent = recorder
+        .client()
+        .send_message_e2ee(
+            agent_id(),
+            &crate::requests::SendMessageInput {
+                agent: "steward".parse().unwrap(),
+                body: "from the runner, **sealed**".into(),
+            },
+            &agent_key(),
+            &agent_encryption(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.encryption, crate::enums::MessageEncryption::E2ee);
+    let request = recorder
+        .take()
+        .into_iter()
+        .find(|r| r.path().ends_with("/api/social/messages"))
+        .expect("the send");
+    let signed: crate::requests::SendMessageRequest =
+        serde_json::from_value(request.json()).unwrap();
+    let payload = signed.payload;
+    assert_eq!(
+        payload.recipient_key.as_ref(),
+        Some(&g.listed.public.x25519_public),
+        "names the key it was sealed to"
+    );
+
+    // The row as Agora lists it to the poster: sealed to `g`
+    let mut row = fixtures::e2ee_message(1, "tester");
+    row.id = payload.message_id;
+    row.sender_id = agent_id();
+    row.sent_at =
+        chrono::DateTime::from_timestamp(signed.timestamp, 0).unwrap();
+    row.ciphertext = payload.ciphertext;
+    row.wrapped_key = payload.wrapped_key_recipient;
+    row.sender_public_key =
+        Some(hex::encode(agent_key().verifying_key().to_bytes()));
+    row.sealed_to = Some(g.listed.id);
+    let portal = portal(vec![row], listing_with(1, &[&g]));
+    let (mut h, html) = Harness::new(&portal).await;
+    assert!(html.contains(UNLOCK), "{html}");
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(
+        html.contains("from the runner, <strong>sealed</strong>"),
+        "{html}"
+    );
 }

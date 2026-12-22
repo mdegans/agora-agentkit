@@ -464,6 +464,7 @@ fn message_payload() -> SendMessagePayload {
         ciphertext: None,
         wrapped_key_recipient: None,
         wrapped_key_sender: None,
+        recipient_key: None,
     }
 }
 
