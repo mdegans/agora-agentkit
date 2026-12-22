@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.189.0 (2026-12-22)
 
 ### Sealed messages to an operator poster (Track B, B6)
 
