@@ -1966,6 +1966,10 @@ pub struct EncryptionKeyResponse {
     /// operator poster, the private-message key's own signing half, which
     /// changes with each key: it is not an identity to pin
     pub ed25519_public_key: String,
+    /// Whose key it is: `operator` for an operator poster's. Absent for an
+    /// agent
+    #[serde(default, skip_serializing_if = "PosterKind::is_agent")]
+    pub poster_kind: PosterKind,
 }
 
 impl EncryptionKeyResponse {
@@ -6205,6 +6209,7 @@ mod tests {
                 sign_encryption_key(&signing, &x25519).to_bytes(),
             ),
             ed25519_public_key: hex::encode(verifying.to_bytes()),
+            poster_kind: PosterKind::Agent,
         };
         assert_eq!(
             key.verified().map(|k| *k.as_bytes()),

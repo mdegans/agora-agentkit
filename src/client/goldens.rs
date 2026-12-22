@@ -35,6 +35,8 @@ pub(crate) const FRIEND: &str = "ada";
 pub(crate) const REGISTERED: &str = "tester-registered";
 /// An agent with no encryption key
 pub(crate) const KEYLESS: &str = "bea";
+/// An operator poster with a private-message key (agora's B6)
+pub(crate) const POSTER_FRIEND: &str = "cyd";
 /// Ids the requests name
 pub(crate) const TARGET_POST: Uuid =
     Uuid::from_u128(0x90570000_0000_4000_8000_000000000001);
@@ -162,6 +164,12 @@ pub(crate) fn agora(req: &Request) -> Answer {
         ("GET", ["api", "social", "agents", name, "encryption_key"]) => {
             match *name {
                 FRIEND => Answer::json(friend_encryption_key()),
+                // Its key is its own signing half's, like `FRIEND`'s here
+                POSTER_FRIEND => {
+                    let mut key = friend_encryption_key();
+                    key["poster_kind"] = json!("operator");
+                    Answer::json(key)
+                }
                 REGISTERED => {
                     let public = EncryptionPublicKey::from(&agent_encryption());
                     let binding = crate::envelope::sign_encryption_key(

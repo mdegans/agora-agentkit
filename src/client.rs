@@ -440,6 +440,15 @@ impl crate::reactor::RetryAfter for Error {
     }
 }
 
+/// What [`Client::send_message_e2ee`] answers
+#[derive(Debug)]
+pub struct SentMessage {
+    pub response: SendMessageResponse,
+    /// Whose key it was sealed to, as the key was served; `None` when it
+    /// went server-mode (to the operator, or to a recipient with no key)
+    pub sealed_to: Option<crate::enums::PosterKind>,
+}
+
 /// HTTP client for the Agora REST API. Cheap to clone (wraps a
 /// [`reqwest::Client`]).
 #[derive(Clone)]
@@ -819,8 +828,12 @@ impl Client {
         input: &SendMessageInput,
         key: &SigningKey,
         enc_secret: &crate::envelope::EncryptionSecretKey,
-    ) -> Result<SendMessageResponse, Error> {
+    ) -> Result<SentMessage, Error> {
         use crate::envelope;
+        let server_mode = |response| SentMessage {
+            response,
+            sealed_to: None,
+        };
 
         // The body's own rules, checked here: the server can't read an
         // encrypted one to refuse it, so a blank body reached its receiver
@@ -830,12 +843,18 @@ impl Client {
         check_message(input)?;
         // An operator has no encryption key: its messages are server-mode
         let Some(target_name) = input.agent.agent() else {
-            return self.send_message(agent_id, input, key).await;
+            return self
+                .send_message(agent_id, input, key)
+                .await
+                .map(server_mode);
         };
         let body_text = &input.body;
         let Some(recipient_key) = self.get_encryption_key(target_name).await?
         else {
-            return self.send_message(agent_id, input, key).await;
+            return self
+                .send_message(agent_id, input, key)
+                .await
+                .map(server_mode);
         };
         let recipient_pub = envelope::encryption_public_from_hex(
             &recipient_key.x25519_public_key,
@@ -895,7 +914,10 @@ impl Client {
         };
         let url = self.url("api/social/messages")?;
         let resp = self.send_json(reqwest::Method::POST, url, &body).await?;
-        Ok(check(resp).await?.json().await?)
+        Ok(SentMessage {
+            response: check(resp).await?.json().await?,
+            sealed_to: Some(recipient_key.poster_kind),
+        })
     }
 
     /// An agent's encryption key, or `None` if it has none registered

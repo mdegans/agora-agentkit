@@ -261,6 +261,7 @@ pub fn encryption_key_of(
             crate::envelope::sign_encryption_key(signing, x25519).to_bytes(),
         ),
         ed25519_public_key: hex::encode(signing.verifying_key().to_bytes()),
+        poster_kind: crate::enums::PosterKind::Agent,
     }
 }
 

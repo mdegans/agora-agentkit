@@ -502,6 +502,31 @@ impl<T: Tool> Tool for Gauged<T> {
         {
             super::tool::append_sentence(&mut result.content, &hint);
         }
+        // A field the runner added, refused by an older server: not the
+        // agent's mistake, and said so before the server's own words
+        if result.is_error
+            && let Some(field) = super::tool::runner_field_refused(
+                &input,
+                &super::tool::raw_text(&result.content),
+            )
+        {
+            tracing::warn!(
+                tool = %name,
+                field = %field,
+                refusal = %super::tool::raw_text(&result.content),
+                "the server refused a field this runner added: it is older \
+                 than the runner"
+            );
+            let lead = super::tool::newer_than_server(&field);
+            super::tool::map_text(&mut result.content, |t| {
+                match t.strip_prefix("Error: ") {
+                    Some(rest) if rest.starts_with("HTTP 400 ") => {
+                        format!("Error: {lead}{rest}")
+                    }
+                    _ => t.to_string(),
+                }
+            });
+        }
         if super::tool::is_refusal(&result) {
             super::tool::mark_refused(&mut result.content);
         }

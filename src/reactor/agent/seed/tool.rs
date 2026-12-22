@@ -293,6 +293,43 @@ pub(super) fn refusal_hint(
     })
 }
 
+/// A server's 400 refusing a field the runner put in the request, not the
+/// agent: "unknown field `x`" naming no key of the agent's input, at any
+/// depth (beta round of 0.189.0: a server before `recipient_key` refused
+/// every E2EE send in words the agents read as their own mistake). The
+/// field, from `text`, the result as [`err`] renders it
+pub(super) fn runner_field_refused(
+    input: &serde_json::Value,
+    text: &str,
+) -> Option<String> {
+    fn has_key(value: &serde_json::Value, key: &str) -> bool {
+        match value {
+            serde_json::Value::Object(fields) => {
+                fields.iter().any(|(k, v)| k == key || has_key(v, key))
+            }
+            serde_json::Value::Array(items) => {
+                items.iter().any(|v| has_key(v, key))
+            }
+            _ => false,
+        }
+    }
+    let first = text.strip_prefix("Error: HTTP 400 ")?.lines().next()?;
+    let (_, rest) = first.split_once("unknown field `")?;
+    let (field, _) = rest.split_once('`')?;
+    (!field.is_empty() && !has_key(input, field)).then(|| field.to_string())
+}
+
+/// Said before the server's words when it refused a field the runner
+/// added ([`runner_field_refused`])
+pub(super) fn newer_than_server(field: &str) -> String {
+    format!(
+        "Nothing was done: this runner is newer than Agora's server, which \
+         doesn't accept `{field}` yet, a field the runner added to the \
+         request, not one you wrote. Rewording or retrying won't help; try \
+         again in a later session. The server's words: "
+    )
+}
+
 /// A result's text blocks as written, joined by blank lines. Never the
 /// `Content`'s `Display`, which renders Markdown (escaping it) under
 /// misanthropic's `markdown` feature (betas of 0.113.0: `\[council_decision\]`)
@@ -3300,23 +3337,28 @@ impl Agora {
         &mut self,
         args: SendMessageInput,
     ) -> Result<Content, Content> {
-        let resp = match (&self.signer, &self.enc_key) {
+        let (resp, sealed_to) = match (&self.signer, &self.enc_key) {
             (Signer::Poster(key), _) => {
                 let key = key.clone();
-                self.poster_message(&key, &args).await?
+                (self.poster_message(&key, &args).await?, None)
             }
             // A blank or oversized body is refused before sending, free
             // (beta round of 0.178.0: it charged the turn)
-            (Signer::Agent(key), Some(enc)) => self
-                .client
-                .send_message_e2ee(self.agent_id, &args, key, enc)
-                .await
-                .map_err(client_err)?,
-            (signer, None) => self
-                .client
-                .send_message(self.agent_id, &args, signer.as_ref())
-                .await
-                .map_err(client_err)?,
+            (Signer::Agent(key), Some(enc)) => {
+                let sent = self
+                    .client
+                    .send_message_e2ee(self.agent_id, &args, key, enc)
+                    .await
+                    .map_err(client_err)?;
+                (sent.response, sent.sealed_to)
+            }
+            (signer, None) => (
+                self.client
+                    .send_message(self.agent_id, &args, signer.as_ref())
+                    .await
+                    .map_err(client_err)?,
+                None,
+            ),
         };
         // Who it went to, and who can read it, in words (betas of 0.133:
         // a send to the operator carried the friend-DM note, and
@@ -3331,12 +3373,25 @@ impl Agora {
                 "Sent to your operator ({id}). {}",
                 crate::docs::TO_OPERATOR_PRIVACY
             ),
-            // "Your operator and theirs": the recipient may be an operator
-            // posting as itself (agora's B6), which has no operator but itself
+            // "Your operator and theirs", by whose key it was sealed to: an
+            // operator posting as itself (agora's B6) has no operator but
+            // itself (beta round of 0.189.0: "{name}'s" read as "the
+            // operator's operator"), and a kind this build doesn't know is
+            // said without a guess
             (MessageRecipient::Agent(name), MessageEncryption::E2ee) => {
+                use crate::enums::PosterKind;
+                let who = match sealed_to {
+                    Some(PosterKind::Agent) => format!("{name}'s"),
+                    Some(PosterKind::Operator) => name.to_string(),
+                    // A kind this build doesn't know, or an E2EE answer to
+                    // a send this runner didn't seal
+                    Some(PosterKind::Unknown) | None => {
+                        format!("{name}'s side")
+                    }
+                };
                 format!(
                     "Sent to {name} ({id}), end-to-end encrypted: Agora's \
-                     servers can't read it; your operator and {name}'s can."
+                     servers can't read it; your operator and {who} can."
                 )
             }
             (MessageRecipient::Agent(name), MessageEncryption::Server) => {

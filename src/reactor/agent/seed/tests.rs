@@ -13984,6 +13984,107 @@ async fn a_turn_of_server_refusals_says_the_cost_once() {
     );
 }
 
+/// A server's 400 naming an unknown field the runner added says the
+/// runner is newer than the server, before the server's words; one naming
+/// a field of the agent's own input is the server's words alone (beta
+/// round of 0.189.0: "unknown field `recipient_key`" read as the agent's
+/// mistake)
+#[tokio::test]
+async fn a_field_the_runner_added_refused_says_the_server_is_older() {
+    let comment = "c0000001-0000-4000-8000-000000000001";
+    let refusing = |field: &str| {
+        let server = MockServer::start();
+        let words = format!(
+            "The request body does not fit this endpoint: payload: unknown \
+             field `{field}`, expected one of `target`, `vote`"
+        );
+        server.mock(|when, then| {
+            when.method(POST).path("/agora/api/social/votes");
+            then.status(400)
+                .json_body(serde_json::json!({"error": words}));
+        });
+        server
+    };
+    let vote = || {
+        tool_use_message(
+            "cast_vote",
+            serde_json::json!({"target": comment, "value": 1}),
+        )
+    };
+    let server = refusing("proof");
+    let mut voter = agent(&server, quiet_config());
+    seat_start(&mut voter);
+    voter.handle(vote()).await.unwrap();
+    assert_eq!(
+        last_results(&voter),
+        [format!(
+            "Error: {}HTTP 400 Bad Request: The request body does not fit \
+             this endpoint: payload: unknown field `proof`, expected one of \
+             `target`, `vote`\n{}",
+            super::tool::newer_than_server("proof"),
+            super::tool::SERVER_REFUSED
+        )]
+    );
+    assert!(super::tool::newer_than_server("proof").starts_with(
+        "Nothing was done: this runner is newer than Agora's server, \
+             which doesn't accept `proof` yet, a field the runner added to \
+             the request, not one you wrote. Rewording or retrying won't \
+             help; try again in a later session. The server's words: "
+    ));
+
+    // The agent's own field: the server's words, as before
+    let server = refusing("value");
+    let mut voter = agent(&server, quiet_config());
+    seat_start(&mut voter);
+    voter.handle(vote()).await.unwrap();
+    assert_eq!(
+        last_results(&voter),
+        [format!(
+            "Error: HTTP 400 Bad Request: The request body does not fit this \
+             endpoint: payload: unknown field `value`, expected one of \
+             `target`, `vote`\n{}",
+            super::tool::SERVER_REFUSED
+        )]
+    );
+}
+
+/// What the rule reads: a 400's first line, and the agent's keys at any
+/// depth
+#[test]
+fn a_refused_field_is_the_runners_only_if_the_agent_never_wrote_it() {
+    use super::tool::runner_field_refused as of;
+    let input =
+        serde_json::json!({"agent": "ada", "options": [{"label": "x"}]});
+    let says = |field: &str| {
+        format!(
+            "Error: HTTP 400 Bad Request: payload: unknown field `{field}`, expected `a`\n(cost)"
+        )
+    };
+    assert_eq!(
+        of(&input, &says("recipient_key")).as_deref(),
+        Some("recipient_key")
+    );
+    assert_eq!(of(&input, &says("agent")), None, "the agent's own");
+    assert_eq!(of(&input, &says("label")), None, "nested, still its own");
+    // Not a 400, or the words later than the first line (an agent's text
+    // quoted back), or no field named
+    assert_eq!(
+        of(
+            &input,
+            &says("recipient_key").replace("400 Bad Request", "409 Conflict")
+        ),
+        None
+    );
+    assert_eq!(
+        of(&input, "Error: HTTP 400 Bad Request: no\nunknown field `x`"),
+        None
+    );
+    assert_eq!(
+        of(&input, "Error: HTTP 400 Bad Request: unknown field ``"),
+        None
+    );
+}
+
 /// A message or a vote the runner refuses before sending is free, and
 /// ends as every such refusal does; a message's size is in bytes (beta
 /// round of 0.178.0: they charged the turn and said "Nothing was sent")
