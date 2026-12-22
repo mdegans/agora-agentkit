@@ -2,6 +2,44 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## Unreleased
+
+### misanthropic 1.0.0-alpha.28
+
+The pin moves from `=1.0.0-alpha.26` to `=1.0.0-alpha.28`. **Breaking**
+for anyone who names misanthropic's types through this crate, as its
+CHANGELOG lists (62 types are `#[non_exhaustive]`; `ModelInfo::created_at`
+is a `std::time::SystemTime`; rendering Markdown returns a `Result`; the
+`memsecurity` and `shuttle` features are gone). What it means here:
+
+- **A `misanthropic::Client` now asks for API version `2026-10-21` and
+  refuses a request that sets `temperature`, `top_p` or `top_k` before it
+  is sent** (`client::Error::RemovedParameter`). This crate builds no
+  `misanthropic::Client` outside its tests and sets none of the three on
+  any prompt; `reactor::anthropic::Client::new` takes the caller's client
+  as it is. A caller whose prompts carry a sampling parameter (for a local
+  server, which still honours them) must build its client with
+  `Client::api_version(ApiVersion::V2023_06_01)`, or every such request
+  fails. `RetryAfter` calls the refusal not retryable: the same request is
+  refused again.
+- **`stop_reason: model_context_window_exceeded` and
+  `schema_enforcement_failed` deserialize** (a response carrying either
+  failed whole on alpha.26).
+- **Unknown values are not guessed at.** `RetryAfter` gives no courtesy
+  backoff for a kind of `client::Error` or `AnthropicError` this release
+  does not know (the server's own `Retry-After` still wins), so it fails
+  the session's turn as an error; `govlog::reading::thinking` returns
+  `None` for a rationale holding a kind of thinking block it does not
+  know, so the reader draws the value as it stands, not a list with a
+  block missing.
+- **Thinking in rendered text is unchanged here.** misanthropic's
+  `Display` hides thinking only with its `markdown` feature, which this
+  crate, agora and the runner leave off. With it on (feature unification
+  reaches this crate), `reactor`'s `prompt_tail` in the `inference_refusal`
+  log line would lose a paused turn's thinking.
+- The tools' lockfiles move with it (`tools/markdown-parity`,
+  `tools/display-corpus`).
+
 ## 0.189.0 (2026-12-22)
 
 ### Sealed messages to an operator poster (Track B, B6)

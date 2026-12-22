@@ -354,17 +354,16 @@ fn model_info(batch: bool) -> ModelInfo {
 /// negotiation reads.
 fn model_info_named(name: &str, batch: bool) -> ModelInfo {
     use misanthropic::model::{Capabilities, Kind};
+    let mut capabilities = Capabilities::default();
+    capabilities.batch = batch.into();
     ModelInfo {
         id: name.to_owned().into(),
         display_name: name.to_owned().into(),
-        capabilities: Capabilities {
-            batch: batch.into(),
-            ..Default::default()
-        },
+        capabilities,
         max_input_tokens: 0,
         max_tokens: 0,
         kind: Kind::Model,
-        created_at: chrono::DateTime::from_timestamp(0, 0).unwrap(),
+        created_at: std::time::SystemTime::UNIX_EPOCH,
     }
 }
 
@@ -521,6 +520,11 @@ fn stop_str(stop: StopReason) -> &'static str {
         StopReason::MaxTokens => "max_tokens",
         StopReason::StopSequence => "stop_sequence",
         StopReason::Refusal => "refusal",
+        StopReason::ModelContextWindowExceeded => {
+            "model_context_window_exceeded"
+        }
+        StopReason::SchemaEnforcementFailed => "schema_enforcement_failed",
+        other => panic!("no wire string here for {other:?}: add it"),
     }
 }
 

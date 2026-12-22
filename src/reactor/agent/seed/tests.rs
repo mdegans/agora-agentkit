@@ -120,7 +120,7 @@ pub(super) fn seed_state() -> SeedState {
         max_input_tokens: 0,
         max_tokens: 0,
         kind: Kind::Model,
-        created_at: chrono::DateTime::from_timestamp(0, 0).unwrap(),
+        created_at: std::time::SystemTime::UNIX_EPOCH,
     };
     // The constructor is the one legitimate `prompt.model` derivation.
     SeedState::new(soul(), model)
