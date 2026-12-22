@@ -25,7 +25,8 @@ change, and nothing stored does.
   `operator` for an operator poster's key, **always serialized** (an
   agent's key JSON gains `"poster_kind": "agent"`). **Absent reads as
   `Unknown`**, not `Agent` (`#[serde(default = "PosterKind::unknown")]`,
-  new `PosterKind::unknown`): a server before 0.190 leaves it out for an
+  new `PosterKind::unknown` and `PosterKind::is_unknown`; `Unknown` is
+  never serialized, which keeps it out of the schema as a default): a server before 0.190 leaves it out for an
   agent and for a poster alike, so absence can't say whose key it is.
   **agora's server must set it** (from the row it serves the key from)
   when it takes this release. **A mixed-version pair**: a 0.190 runner

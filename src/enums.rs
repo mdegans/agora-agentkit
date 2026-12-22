@@ -500,6 +500,11 @@ impl PosterKind {
         Self::Unknown
     }
 
+    /// For `skip_serializing_if`: [`Self::Unknown`] is never sent
+    pub fn is_unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
+
     /// For `skip_serializing_if`: an agent's views leave the kind out
     pub fn is_agent(&self) -> bool {
         *self == Self::Agent

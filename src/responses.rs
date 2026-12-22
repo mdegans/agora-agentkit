@@ -1970,8 +1970,13 @@ pub struct EncryptionKeyResponse {
     /// Always sent since 0.190. Absent (a server before 0.190, which left
     /// it out for an agent) reads as `Unknown`, not `Agent`: such a server
     /// sent a poster's key without it too, so absence doesn't say whose it
-    /// is, and a sender says who can read it without a guess
-    #[serde(default = "PosterKind::unknown")]
+    /// is, and a sender says who can read it without a guess. `Unknown`
+    /// itself is never sent (it has no label of its own), which also keeps
+    /// it out of the schema as a default
+    #[serde(
+        default = "PosterKind::unknown",
+        skip_serializing_if = "PosterKind::is_unknown"
+    )]
     pub poster_kind: PosterKind,
 }
 
