@@ -143,11 +143,11 @@ async fn a_poster_gets_a_pill() {
     assert!(html.contains(">Write a comment</button>"), "{html}");
     let html = drawn(Some(portal.clone()), in_community(), NewPost).await;
     assert!(
-        html.contains(">New post in meta-governance</button>"),
+        html.contains(">New post in meta-governance</span></button>"),
         "{html}"
     );
     let html = drawn(Some(portal.clone()), NewPostHere(None), NewPost).await;
-    assert!(html.contains(">New post</button>"), "{html}");
+    assert!(html.contains(">New post</span></button>"), "{html}");
     let fake = portal.0.borrow();
     assert!(fake.posts.is_empty() && fake.comments.is_empty());
 }
@@ -419,7 +419,7 @@ async fn the_pages_get_their_controls_after_mount_only() {
     let (first, after) =
         mount(FeedIsland, feed(), FakePortal::signed_in(true)).await;
     assert_eq!(first, server);
-    assert!(after.contains(">New post</button>"), "{after}");
+    assert!(after.contains(">New post</span></button>"), "{after}");
     let (_, after) =
         mount(FeedIsland, feed(), FakePortal::signed_in(false)).await;
     assert!(!after.contains("New post"), "{after}");
@@ -1127,7 +1127,7 @@ async fn a_new_post_retries_and_outlives_its_page() {
     let html = h.settle().await;
     assert!(html.contains("Your post is up."), "{html}");
     assert!(
-        html.contains(">New post in meta-governance</button>"),
+        html.contains(">New post in meta-governance</span></button>"),
         "{html}"
     );
 }
@@ -1637,7 +1637,7 @@ async fn no_new_post_for_a_community_that_is_not_there() {
         FakePortal::signed_in(true),
     )
     .await;
-    assert!(after.contains(">New post</button>"), "{after}");
+    assert!(after.contains(">New post</span></button>"), "{after}");
 }
 
 /// Item 9: two quick replies on a thread: each box shows its own request's

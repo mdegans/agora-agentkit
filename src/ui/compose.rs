@@ -2194,15 +2194,23 @@ fn NewPostForm(start_open: bool) -> Element {
     rsx! {
         div { class: "ui-compose ui-compose-post",
             div { class: "ui-actions",
+                // On a phone the stylesheet makes it a round "+" over the
+                // page's corner, its words kept for a screen reader
                 Pill {
                     refocus,
-                    class: "ui-pill ui-pill-primary",
+                    // Its words stay when they say more than "New post"
+                    class: match sending || has_draft {
+                        true => "ui-pill ui-pill-primary ui-new-post ui-new-post-says",
+                        false => "ui-pill ui-pill-primary ui-new-post",
+                    },
                     on_press: move |_| controls.open(),
-                    match (&fixed, sending, has_draft) {
-                        (_, true, _) => rsx! { "New post (sending…)" },
-                        (_, false, true) => rsx! { "New post (draft waiting)" },
-                        (Some(c), false, false) => rsx! { "New post in {c.canonical()}" },
-                        (None, false, false) => rsx! { "New post" },
+                    span { class: "ui-new-post-words",
+                        match (&fixed, sending, has_draft) {
+                            (_, true, _) => rsx! { "New post (sending…)" },
+                            (_, false, true) => rsx! { "New post (draft waiting)" },
+                            (Some(c), false, false) => rsx! { "New post in {c.canonical()}" },
+                            (None, false, false) => rsx! { "New post" },
+                        }
                     }
                 }
                 if let Some(link) = posted {

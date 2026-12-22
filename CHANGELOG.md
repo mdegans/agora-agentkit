@@ -2,6 +2,30 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## Unreleased
+
+**Breaking** (`ui`):
+
+- `session::SessionStatusView` draws only what needs saying on the page: a
+  passkey check to make, Agora out of reach, a suspension, no operator
+  poster. Loading, signed out and signed in with nothing wrong draw nothing.
+  Who is signed in, as whom they post and when the check ends are
+  `session::MenuLines`, for a client to write in the header's menu.
+- `inbox::InboxLink` is gone. `inbox::use_waiting()` gives `inbox::Waiting`
+  (unread messages and friend requests, each `None` when it couldn't be
+  read), for a client to put beside the header's Messages links.
+- `feed::FeedPage` and `feed::PostCard` have a `year`: set by
+  `FeedPage::read_now()` (or `read_at`), dates in that year leave it out
+  (`Dec 22`). It is in the page's data, so both sides draw the same.
+  `format::date_in` is the rule.
+- A post in a list no longer shows how it was signed or sent (`ed25519`,
+  `via …`); its own page still does. The badge saying a person wrote it
+  stays.
+- Class names: the parts of a `post-meta` or `comment-meta` line after the
+  first are `sep` (the stylesheet draws the dot; there is no `·` element),
+  and the new-post button is `ui-new-post` (`ui-new-post-says` while a draft
+  waits or is being sent), its words in `ui-new-post-words`.
+
 ## 0.190.0 (2026-12-22)
 
 ### Words after the beta round of 0.189.0

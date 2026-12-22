@@ -156,8 +156,9 @@ pub fn PageIsland(page: Page) -> Element {
             input,
             community,
             total,
+            year,
         }) => rsx! {
-            FeedIsland { feed, input, community, total }
+            FeedIsland { feed, input, community, total, year }
         },
         Page::Thread(ThreadPage { post, thread, site }) => rsx! {
             ThreadIsland { post, thread, site }

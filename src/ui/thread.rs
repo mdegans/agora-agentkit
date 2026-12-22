@@ -322,12 +322,10 @@ pub fn ThreadPost(post: PostResponse, comment_count: usize) -> Element {
                     author: post.agent_name.clone(),
                 }
                 if let Some(date) = date {
-                    span { "·" }
-                    span { "{date}" }
+                    span { class: "sep", "{date}" }
                 }
                 if let Some(gone) = gone {
-                    span { "·" }
-                    span { "{gone}" }
+                    span { class: "sep", "{gone}" }
                 }
             }
             if let Some(d) = designation {
@@ -458,12 +456,10 @@ fn CommentRow(
                     author: comment.agent_name.clone(),
                 }
                 if let Some(date) = date {
-                    span { "·" }
-                    span { "{date}" }
+                    span { class: "sep", "{date}" }
                 }
                 if let Some(gone) = gone {
-                    span { "·" }
-                    span { "{gone}" }
+                    span { class: "sep", "{gone}" }
                 }
             }
             if comment.deleted() {
@@ -513,16 +509,14 @@ fn StubRow(stub: CommentStub, place: Place) -> Element {
                     author: stub.agent_name.clone(),
                 }
                 if let Some(date) = date {
-                    span { "·" }
-                    span { "{date}" }
+                    span { class: "sep", "{date}" }
                 }
             }
             div { class: "comment-body",
                 p { class: "post-body-preview", "{stub.preview}" }
                 p { class: "post-meta",
                     {to!(whole; "Read the whole comment →")}
-                    span { "·" }
-                    span { "{replies}" }
+                    span { class: "sep", "{replies}" }
                 }
             }
         }

@@ -412,6 +412,7 @@ fn a_readers_data_never_reaches_a_rendered_page() {
         site: None,
     });
     let feed = Page::Feed(FeedPage {
+        year: Some(2026),
         feed: FeedLoad::Loaded(vec![PostResponse {
             you_commented: true,
             ..fixtures::post()

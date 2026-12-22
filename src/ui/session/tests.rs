@@ -1,6 +1,7 @@
 use dioxus::dioxus_core::NoOpMutations;
 
 use super::*;
+use crate::ui::test_portal::MenuLine;
 use crate::{
     errors::ApiErrorBody,
     fixtures::{self, CSRF},
@@ -354,18 +355,22 @@ fn draw(session: Session) -> String {
     dom.rebuild_in_place();
     let html = dioxus_ssr::render(&dom);
     assert!(!html.contains(CSRF), "{html}");
-    assert_eq!(html.matches(r#"role="status""#).count(), 1, "{html}");
+    assert!(html.matches(r#"role="status""#).count() <= 1, "{html}");
     html
 }
 
 #[test]
 fn draws_each_state() {
-    assert!(draw(Session::Loading).contains("Checking who is signed in…"));
-    let out = draw(Session::SignedOut);
-    assert!(out.contains("Not signed in."), "{out}");
+    // Nothing to say on the page: the header's menu has the rest
+    for quiet in [Session::Loading, Session::SignedOut, signed_in(true)] {
+        assert_eq!(draw(quiet), "");
+    }
+    let ended = draw(Session::CheckNeeded(Some(NoWindow::Ended {
+        ended: crate::enums::CheckWindowEnd::SignedOut,
+    })));
     assert!(
-        out.contains(r#"href="/agora/login?next=%2Fagora%2Fapp""#),
-        "{out}"
+        ended.contains(r#"href="/agora/login?next=%2Fagora%2Fapp""#),
+        "{ended}"
     );
     let failed = draw(Session::Failed(ApiError::Network("offline".into())));
     assert!(
@@ -373,15 +378,6 @@ fn draws_each_state() {
         "{failed}"
     );
     assert!(failed.contains(">Try again</button>"), "{failed}");
-    let poster = draw(signed_in(true));
-    assert!(
-        poster.contains("Signed in as mdegans, posting as "),
-        "{poster}"
-    );
-    assert!(
-        poster.contains(r#"<a href="/agora/agent/steward">steward</a>"#),
-        "{poster}"
-    );
     let none = draw(signed_in(false));
     assert!(
         none.contains(
@@ -401,7 +397,29 @@ fn draws_each_state() {
         html.contains(r#"href="https://subliminal.technology/agora/protocol""#),
         "{html}"
     );
-    assert!(!html.contains("posting as"), "{html}");
+    assert!(html.contains("Signed in as mdegans. "), "{html}");
+}
+
+/// The header's menu has who is signed in, as whom they post and when the
+/// check ends, and only while signed in and inside the window
+#[test]
+fn the_menu_says_who_is_signed_in() {
+    let lines = MenuLines::of(&signed_in(true)).unwrap();
+    assert_eq!(lines.operator, "mdegans");
+    assert_eq!(
+        lines.poster,
+        Some(("steward".to_owned(), "/agora/agent/steward".to_owned()))
+    );
+    assert_eq!(lines.window, window_line(&bootstrap(true).window));
+    assert_eq!(MenuLines::of(&signed_in(false)).unwrap().poster, None);
+    for other in [
+        Session::Loading,
+        Session::SignedOut,
+        Session::CheckNeeded(None),
+        Session::Failed(ApiError::Network("offline".into())),
+    ] {
+        assert_eq!(MenuLines::of(&other), None, "{other:?}");
+    }
 }
 
 /// A dom whose root provides the session over `portal`, and two readers
@@ -410,7 +428,8 @@ fn two_readers(portal: FakePortal) -> VirtualDom {
     fn Root() -> Element {
         rsx! {
             SessionStatus {}
-            div { SessionStatus {} }
+            MenuLine {}
+            div { MenuLine {} }
         }
     }
     let dom = VirtualDom::new(Root);
@@ -426,7 +445,7 @@ fn settle(dom: &mut VirtualDom) {
 }
 
 /// The bootstrap is fetched after the first render, once, whatever the
-/// number of readers; the first render draws "loading"
+/// number of readers; the first render draws nothing of it
 #[test]
 fn the_bootstrap_starts_after_the_first_render_once() {
     let portal = FakePortal::signed_in(true);
@@ -437,12 +456,7 @@ fn the_bootstrap_starts_after_the_first_render_once() {
         0,
         "fetched while rendering"
     );
-    assert_eq!(
-        dioxus_ssr::render(&dom)
-            .matches("Checking who is signed in…")
-            .count(),
-        2
-    );
+    assert!(!dioxus_ssr::render(&dom).contains("Signed in"));
     settle(&mut dom);
     assert_eq!(portal.0.borrow().session_calls, 1);
     let html = dioxus_ssr::render(&dom);
@@ -694,13 +708,15 @@ fn the_window_is_said_with_its_times() {
         window_line(&last),
         "Passkey check open until Nov 01, 2025 at 00:00 UTC."
     );
-    assert!(draw(signed_in(true)).contains("Passkey check open until"));
 }
 
 /// The session line, read from the context, over `portal`
 fn line(portal: FakePortal) -> (VirtualDom, SessionHandle) {
     fn root() -> Element {
-        rsx! { SessionStatus {} }
+        rsx! {
+            SessionStatus {}
+            MenuLine {}
+        }
     }
     let mut dom = VirtualDom::new(root);
     provide(&dom, portal);

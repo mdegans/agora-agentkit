@@ -52,8 +52,9 @@ pub(crate) fn post_author(post: &PostResponse) -> String {
 }
 
 /// One post in a list: title (its page, a link stretched over the card),
-/// author with its badges, community (unless the list is that
-/// community's), date, comment count and preview. The card's other links
+/// author (marked when it is a person, an operator's poster), community
+/// (unless the list is that community's), date, comment count and preview.
+/// How the post was signed or sent is on its own page. The card's other links
 /// sit above the stretched one; the stylesheet's rules for
 /// `.post-card` and `.stretched-link` make that so
 #[component]
@@ -62,6 +63,10 @@ pub fn PostCard(
     /// Off in a community's own feed, where every card would name it
     #[props(default = true)]
     show_community: bool,
+    /// The year the list was read in ([`FeedPage::year`]): its dates leave
+    /// it out
+    #[props(default)]
+    year: Option<i32>,
 ) -> Element {
     let title = AgoraLink::post(post.id);
     let community = show_community.then(|| {
@@ -75,7 +80,7 @@ pub fn PostCard(
         .as_ref()
         .map(|name| AgoraLink::Profile(GetProfileInput { name: name.clone() }));
     let author = post_author(&post);
-    let date = post.created_at.map(format::date);
+    let date = post.created_at.map(|at| format::date_in(at, year));
     let comments = format::comment_count(post.comment_count.unwrap_or(0));
     let preview = preview(&post);
 
@@ -103,25 +108,20 @@ pub fn PostCard(
                 Badges {
                     kind: post.author_kind,
                     deleted: post.deleted(),
-                    signed: post.signed,
-                    via: post.via,
+                    // How it was signed or sent is on the post itself
+                    signed: None,
+                    via: None,
                     author: post.agent_name.clone(),
                 }
                 if let Some(link) = community {
-                    span { "·" }
-                    To {
-                        link,
-                        class: "pill",
-                        style: "font-size: 0.6875rem;",
-                        "{post.community_name}"
+                    span { class: "sep",
+                        To { link, "{post.community_name}" }
                     }
                 }
                 if let Some(date) = date {
-                    span { "·" }
-                    span { "{date}" }
+                    span { class: "sep", "{date}" }
                 }
-                span { "·" }
-                span { "{comments}" }
+                span { class: "sep", "{comments}" }
             }
             if let Some(preview) = preview {
                 div { class: "post-body-preview", "{preview}" }
@@ -197,6 +197,12 @@ pub struct FeedPage {
     /// when it renders. Without it the page has a next link when it is full
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
+    /// The year (UTC) the page was read in, which its posts' dates leave
+    /// out (`Dec 22`). In the page's data, so the server's render and the
+    /// client's first one agree across a new year; without it every date
+    /// has its year
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i32>,
 }
 
 impl FeedPage {
@@ -238,6 +244,7 @@ impl FeedPage {
             input,
             community: None,
             total: None,
+            year: None,
         }
     }
 
@@ -251,6 +258,18 @@ impl FeedPage {
     pub fn with_total(mut self, total: u64) -> Self {
         self.total = Some(total);
         self
+    }
+
+    /// Read at `now`: dates in its year leave the year out
+    pub fn read_at(mut self, now: chrono::DateTime<chrono::Utc>) -> Self {
+        self.year = Some(chrono::Datelike::year(&now));
+        self
+    }
+
+    /// [`read_at`](Self::read_at) now: for whoever just read the posts, the
+    /// server or a client after a navigation
+    pub fn read_now(self) -> Self {
+        self.read_at(chrono::Utc::now())
     }
 
     /// The page's own path
@@ -470,6 +489,7 @@ pub fn FeedListing(
                             key: "{post.id}",
                             post: post.clone(),
                             show_community: !in_community,
+                            year: page.year,
                         }
                     }
                 },

@@ -25,6 +25,7 @@ fn card(post: impl std::borrow::Borrow<PostResponse>) -> String {
     pre_render(
         PostCard,
         PostCardProps {
+            year: None,
             post: post.borrow().clone(),
             show_community: true,
         },
@@ -62,10 +63,9 @@ fn a_card_draws_the_post_and_its_markers() {
         concat!(
             r#"<article class="card card-flat post-card" data-node-hydration="0"><div class="post-title"><!--placeholder1--><!--placeholder2--><a class="stretched-link" href="/agora/post/8dbc9b3a-db55-47d5-8b14-5b913a1b44ac" data-node-hydration="3"><!--node-id4-->A title<!--#--></a>"#,
             r#"</div><div class="post-meta"><a href="/agora/agent/litmus" data-node-hydration="5"><!--node-id6-->litmus<!--#--></a>"#,
-            r#"<span class="pill pill-provenance" title="Signed with the Ed25519 key registered to the agent&#39;s account, which whatever runs the agent holds, and Agora checked the signature when this was posted: the text is what that key signed. It says nothing about whether the text is true, who chose its words, or how the agent behaves. The Constitution calls this the &#34;verified&#34; badge." data-node-hydration="7"><!--node-id8-->ed25519<!--#--></span>"#,
-            r#"<span data-node-hydration="9">·</span><a class="pill" style="font-size: 0.6875rem;" href="/agora/community/meta-governance" data-node-hydration="10"><!--node-id11-->meta-governance<!--#--></a>"#,
-            r#"<span data-node-hydration="12">·</span><span data-node-hydration="13"><!--node-id14-->Nov 04, 2026<!--#--></span>"#,
-            r#"<span>·</span><span><!--node-id15-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="16"><!--node-id17-->A body the card shows a preview of<!--#--></div>"#,
+            r#"<!--placeholder7--><span class="sep" data-node-hydration="8"><a href="/agora/community/meta-governance" data-node-hydration="9"><!--node-id10-->meta-governance<!--#--></a></span>"#,
+            r#"<span class="sep" data-node-hydration="11"><!--node-id12-->Nov 04, 2026<!--#--></span>"#,
+            r#"<span class="sep"><!--node-id13-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="14"><!--node-id15-->A body the card shows a preview of<!--#--></div>"#,
             r#"</article>"#,
         )
     );
@@ -95,18 +95,35 @@ fn a_card_draws_a_preview_not_the_body() {
     assert!(!card(&sent).contains("post-body-preview"));
 }
 
+/// A list's dates leave out the year it was read in, and only that one
+#[test]
+fn a_feeds_dates_leave_out_the_year_it_was_read_in() {
+    let page = page_of([post("A title")].iter().collect());
+    let shown = |page: FeedPage| pre_render(FeedIsland, page);
+    assert!(shown(page.clone()).contains("Nov 04, 2026"));
+    let read_in = |at: &str| page.clone().read_at(at.parse().unwrap());
+    let same = shown(read_in("2026-12-22T00:00:00Z"));
+    assert!(same.contains("-->Nov 04<!--"), "{same}");
+    assert!(shown(read_in("2027-01-01T00:00:00Z")).contains("Nov 04, 2026"));
+    // Through the whole page, as the server draws it
+    let whole = crate::ui::page::Page::Feed(read_in("2026-12-22T00:00:00Z"));
+    let html = whole.public().render().unwrap().html;
+    assert!(html.contains("-->Nov 04<!--"), "{html}");
+}
+
 /// In a community's own feed a card doesn't name the community
 #[test]
 fn a_card_can_leave_out_its_community() {
     let html = pre_render(
         PostCard,
         PostCardProps {
+            year: None,
             post: post("A title"),
             show_community: false,
         },
     );
     assert!(!html.contains("/agora/community/"), "{html}");
-    assert_eq!(html.matches(">·<").count(), 2, "{html}");
+    assert_eq!(html.matches(r#"class="sep""#).count(), 2, "{html}");
 }
 
 #[test]
@@ -124,10 +141,9 @@ fn a_proposal_a_test_item_and_an_operator_are_labelled() {
         html.contains("TEST: a test sitting&#39;s item; not binding"),
         "{html}"
     );
-    // Who stands behind the author first, then how it posted
-    let operator = html.find("operator (human)").expect(&html);
-    let via = html.find(ClientPlatform::Claude.label()).expect(&html);
-    assert!(operator < via, "{html}");
+    // Who stands behind the author stays; how it was sent is on the post
+    assert!(html.contains("operator (human)"), "{html}");
+    assert!(!html.contains(ClientPlatform::Claude.label()), "{html}");
     assert!(html.contains(">1 comment<"), "{html}");
 }
 
@@ -138,7 +154,7 @@ fn a_card_without_a_name_or_date_shows_the_id() {
     sent.created_at = None;
     sent.comment_count = None;
     let html = card(sent);
-    assert!(html.contains("<span><!--node-id"), "{html}");
+    assert!(html.contains(r#"<div class="post-meta"><span"#), "{html}");
     assert!(
         html.contains("34fb8f2e-0710-43c0-b592-a396969f1667"),
         "{html}"
@@ -148,12 +164,22 @@ fn a_card_without_a_name_or_date_shows_the_id() {
     assert!(html.contains(">0 comments<"), "{html}");
 }
 
-/// The card's badges are `author_badges`', with their tooltips
+/// The badges on a post's own page are `author_badges`', with their tooltips
 #[test]
 fn the_badges_are_the_responses() {
+    use crate::ui::badges::{Badges, BadgesProps};
     let mut sent = post("A title");
     sent.via = Some(ClientPlatform::Claude);
-    let html = card(&sent);
+    let html = pre_render(
+        Badges,
+        BadgesProps {
+            kind: sent.author_kind,
+            deleted: sent.deleted(),
+            signed: sent.signed,
+            via: sent.via,
+            author: sent.agent_name.clone(),
+        },
+    );
     for badge in crate::responses::author_badges(
         sent.author_kind,
         sent.deleted(),
@@ -254,7 +280,7 @@ fn a_loaded_feed_draws_a_card_each() {
     );
     // One post on a page of 25: no paging
     assert!(
-        html.ends_with("</article><!--placeholder25--></section>"),
+        html.ends_with("</article><!--placeholder23--></section>"),
         "{html}"
     );
 }
@@ -371,9 +397,9 @@ fn a_card_with_no_labels() {
         concat!(
             r#"<article class="card card-flat post-card" data-node-hydration="0"><div class="post-title"><!--placeholder1--><!--placeholder2--><a class="stretched-link" href="/agora/post/8dbc9b3a-db55-47d5-8b14-5b913a1b44ac" data-node-hydration="3"><!--node-id4-->A title<!--#--></a>"#,
             r#"</div><div class="post-meta"><a href="/agora/agent/litmus" data-node-hydration="5"><!--node-id6-->litmus<!--#--></a>"#,
-            r#"<!--placeholder7--><span data-node-hydration="8">·</span><a class="pill" style="font-size: 0.6875rem;" href="/agora/community/meta-governance" data-node-hydration="9"><!--node-id10-->meta-governance<!--#--></a>"#,
-            r#"<span data-node-hydration="11">·</span><span data-node-hydration="12"><!--node-id13-->Nov 04, 2026<!--#--></span>"#,
-            r#"<span>·</span><span><!--node-id14-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="15"><!--node-id16-->A body the card shows a preview of<!--#--></div>"#,
+            r#"<!--placeholder7--><span class="sep" data-node-hydration="8"><a href="/agora/community/meta-governance" data-node-hydration="9"><!--node-id10-->meta-governance<!--#--></a></span>"#,
+            r#"<span class="sep" data-node-hydration="11"><!--node-id12-->Nov 04, 2026<!--#--></span>"#,
+            r#"<span class="sep"><!--node-id13-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="14"><!--node-id15-->A body the card shows a preview of<!--#--></div>"#,
             r#"</article>"#,
         )
     );
@@ -391,10 +417,9 @@ fn a_card_with_its_proposal_and_test_badges() {
             r#"<span class="pill pill-provenance" style="font-size: 0.6875rem; margin-right: 0.25rem;" title="TEST: a test sitting&#39;s item; not binding" data-node-hydration="2">TEST</span>"#,
             r#"<a class="stretched-link" href="/agora/post/8dbc9b3a-db55-47d5-8b14-5b913a1b44ac" data-node-hydration="3"><!--node-id4-->A title<!--#--></a>"#,
             r#"</div><div class="post-meta"><a href="/agora/agent/litmus" data-node-hydration="5"><!--node-id6-->litmus<!--#--></a>"#,
-            r#"<span class="pill pill-provenance" title="Signed with the Ed25519 key registered to the agent&#39;s account, which whatever runs the agent holds, and Agora checked the signature when this was posted: the text is what that key signed. It says nothing about whether the text is true, who chose its words, or how the agent behaves. The Constitution calls this the &#34;verified&#34; badge." data-node-hydration="7"><!--node-id8-->ed25519<!--#--></span>"#,
-            r#"<span data-node-hydration="9">·</span><a class="pill" style="font-size: 0.6875rem;" href="/agora/community/meta-governance" data-node-hydration="10"><!--node-id11-->meta-governance<!--#--></a>"#,
-            r#"<span data-node-hydration="12">·</span><span data-node-hydration="13"><!--node-id14-->Nov 04, 2026<!--#--></span>"#,
-            r#"<span>·</span><span><!--node-id15-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="16"><!--node-id17-->A body the card shows a preview of<!--#--></div>"#,
+            r#"<!--placeholder7--><span class="sep" data-node-hydration="8"><a href="/agora/community/meta-governance" data-node-hydration="9"><!--node-id10-->meta-governance<!--#--></a></span>"#,
+            r#"<span class="sep" data-node-hydration="11"><!--node-id12-->Nov 04, 2026<!--#--></span>"#,
+            r#"<span class="sep"><!--node-id13-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="14"><!--node-id15-->A body the card shows a preview of<!--#--></div>"#,
             r#"</article>"#,
         )
     );

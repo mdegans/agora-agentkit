@@ -34,7 +34,7 @@
 //!
 //! **One read per page load.** [`InboxStore`], at the root beside the
 //! session, holds the inbox and the friends list once read: the session
-//! line's [`InboxLink`] (its unread count and the friend requests waiting)
+//! menu's [`use_waiting`] (its unread count and the friend requests waiting)
 //! and the page share it. It is read again only when asked (Refresh, after
 //! marking or a friendship action, or a notice on the event stream), never
 //! on a timer, and cleared when the session becomes another operator's or
@@ -166,7 +166,7 @@ impl<T> Clone for Load<T> {
 pub(crate) type Owner = (OperatorId, AgentId);
 
 /// The inbox and the friends list, read once per page load and shared by
-/// the session line's [`InboxLink`] and the page ([`Inbox`]); provided by
+/// the session menu's [`use_waiting`] and the page ([`Inbox`]); provided by
 /// [`session::provide`](super::session::provide), owned by the root
 #[derive(Clone, Copy)]
 pub struct InboxStore {
@@ -399,7 +399,7 @@ impl InboxStore {
 
     /// A notice arrived on the event stream (a message, a broadcast, or a
     /// gap that says some were missed), or the stream opened: the inbox and
-    /// the friends list are read again, which updates [`InboxLink`] and the
+    /// the friends list are read again, which updates [`use_waiting`] and the
     /// inbox page if it is drawn. The stream has no friendship event, so a
     /// request shows with the next notice of any kind. Notices that arrive
     /// while a read of the inbox is on its way ask for one more read of
@@ -729,14 +729,51 @@ impl InboxControls {
     }
 }
 
-/// The session line's way to the inbox, with the unread count and the
-/// friend requests waiting on the poster once read (one read of each per
-/// page load, shared with the page). The requests are their own words, not
-/// added to the unread count: a request is not a message, and marking read
-/// doesn't answer it. Says quietly when either couldn't be read. Nothing
-/// unless an operator with a poster is signed in
-#[component]
-pub fn InboxLink() -> Element {
+/// What waits in the poster's inbox, for the header's Messages links, which
+/// a client marks: the header is the server's markup, outside the island
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Waiting {
+    /// Unread messages; `None` when they couldn't be counted
+    pub unread: Option<u64>,
+    /// Friend requests to the poster: not messages, and marking read
+    /// doesn't answer them, so never added to `unread`. `None` when they
+    /// couldn't be read
+    pub requests: Option<u64>,
+}
+
+impl Waiting {
+    /// Whether anything waits
+    pub fn any(&self) -> bool {
+        self.unread.unwrap_or(0) + self.requests.unwrap_or(0) > 0
+    }
+
+    /// What the menu says beside "Messages": the counts, and quietly which
+    /// couldn't be read. Empty when nothing waits
+    pub fn words(&self) -> String {
+        let unread = match self.unread {
+            None => Some("count unavailable".to_owned()),
+            Some(0) => None,
+            Some(n) => Some(format!("{n} unread")),
+        };
+        let requests = match self.requests {
+            None => Some("friend requests unavailable".to_owned()),
+            Some(0) => None,
+            Some(1) => Some("1 friend request".to_owned()),
+            Some(n) => Some(format!("{n} friend requests")),
+        };
+        unread
+            .into_iter()
+            .chain(requests)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+/// What waits in the signed-in operator's poster's inbox, once read (one
+/// read of each list per page load, shared with the inbox page). `None`
+/// unless an operator with a poster is signed in, and until both reads
+/// have answered. A hook
+pub fn use_waiting() -> Option<Waiting> {
     let session = try_use_session();
     let store = try_use_context::<InboxStore>();
     use_effect(move || {
@@ -747,41 +784,25 @@ pub fn InboxLink() -> Element {
             store.ensure(handle);
         }
     });
-    let (Some(handle), Some(store)) = (session, store) else {
-        return rsx! {};
-    };
-    let has_poster =
-        matches!(handle.get(), Session::SignedIn(s) if s.poster().is_some());
-    if !has_poster {
-        return rsx! {};
+    let (handle, store) = (session?, store?);
+    if !matches!(handle.get(), Session::SignedIn(s) if s.poster().is_some()) {
+        return None;
     }
-    let mut words = match store.inbox() {
-        Load::Loaded(inbox) if inbox.unread > 0 => {
-            format!("Inbox · {} unread", inbox.unread)
-        }
-        Load::Failed(_) => "Inbox · count unavailable".to_owned(),
-        Load::NotAsked | Load::Loading | Load::Loaded(_) => "Inbox".to_owned(),
+    let unread = match store.inbox() {
+        Load::Loaded(inbox) => Some(u64::try_from(inbox.unread).unwrap_or(0)),
+        Load::Failed(_) => None,
+        Load::NotAsked | Load::Loading => return None,
     };
     // A list read again without success may be out of date: its count is
-    // not shown as if it were current
-    let friends_stale = store.friends_stale.read().is_some();
-    match store.friends() {
-        Load::Loaded(_) if friends_stale => {
-            words.push_str(" · friend requests unavailable")
-        }
-        Load::Loaded(f) => match f.incoming_requests.len() {
-            0 => {}
-            1 => words.push_str(" · 1 friend request"),
-            n => words.push_str(&format!(" · {n} friend requests")),
-        },
-        Load::Failed(_) => words.push_str(" · friend requests unavailable"),
-        Load::NotAsked | Load::Loading => {}
-    }
-    rsx! {
-        p { class: "ui-inbox-link",
-            To { link: link(), class: "ui-pill ui-pill-action", "{words}" }
-        }
-    }
+    // not given as if it were current
+    let stale = store.friends_stale.read().is_some();
+    let requests = match store.friends() {
+        Load::Loaded(_) if stale => None,
+        Load::Loaded(f) => Some(f.incoming_requests.len() as u64),
+        Load::Failed(_) => None,
+        Load::NotAsked | Load::Loading => return None,
+    };
+    Some(Waiting { unread, requests })
 }
 
 /// The inbox page's client content ([`ClientSlot::Inbox`]): a quiet line

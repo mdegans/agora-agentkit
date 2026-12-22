@@ -1324,3 +1324,41 @@ impl Portal for FakePortal {
         Ok(())
     }
 }
+
+/// What a client writes beside the header's Messages links
+/// ([`use_waiting`](super::inbox::use_waiting)), as a line on the page:
+/// `Inbox`, then what waits
+#[allow(non_snake_case)]
+pub(crate) fn InboxLink() -> dioxus::prelude::Element {
+    use dioxus::prelude::*;
+    let line = super::inbox::use_waiting().map(|w| match w.words() {
+        words if words.is_empty() => "Inbox".to_owned(),
+        words => format!("Inbox · {words}"),
+    });
+    rsx! {
+        if let Some(line) = line {
+            p { "{line}" }
+        }
+    }
+}
+
+/// What a client writes in the header's menu
+/// ([`MenuLines`](super::session::MenuLines)), as a line on the page
+#[allow(non_snake_case)]
+pub(crate) fn MenuLine() -> dioxus::prelude::Element {
+    use super::session::{MenuLines, use_session};
+    use dioxus::prelude::*;
+    let lines = MenuLines::of(&use_session().get());
+    rsx! {
+        if let Some(MenuLines { operator, poster, window }) = lines {
+            p {
+                "Signed in as {operator}"
+                if let Some((name, href)) = poster {
+                    ", posting as "
+                    a { href, "{name}" }
+                }
+                ". {window}"
+            }
+        }
+    }
+}

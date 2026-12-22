@@ -1810,7 +1810,7 @@ pub fn sign_in_href(return_to: Option<&str>) -> String {
     url[Position::BeforePath..Position::AfterQuery].to_owned()
 }
 
-/// Who is signed in, from the context: [`SessionStatusView`] of
+/// What of the session needs saying, from the context: [`SessionStatusView`] of
 /// [`use_session`], its "Try again" refreshing it
 #[component]
 pub fn SessionStatus() -> Element {
@@ -1828,12 +1828,14 @@ pub fn SessionStatus() -> Element {
     }
 }
 
-/// Who is signed in, in one line: a sign-in link when no one is, and
-/// whether the operator can post.
+/// What of the session needs saying on the page: a passkey check to make,
+/// Agora out of reach, a suspension, no poster. Nothing when all is well,
+/// loading or signed out: the header's menu has who is signed in
+/// ([`MenuLines`]) and the sign-in (Steward, 2026-12-22: the lines took the
+/// top of every page).
 ///
-/// Every state is drawn in one `role="status"` paragraph, so a screen
-/// reader announces the line as it changes (loading, then who is signed
-/// in), politely; none of it is urgent enough for `alert`.
+/// Each is drawn in a `role="status"` paragraph, so a screen reader
+/// announces it politely; none of it is urgent enough for `alert`.
 #[component]
 pub fn SessionStatusView(
     /// What to draw
@@ -1848,19 +1850,8 @@ pub fn SessionStatusView(
     check: Option<Element>,
 ) -> Element {
     match session {
-        Session::Loading => rsx! {
-            p { class: "post-meta", role: "status", "Checking who is signed in…" }
-        },
-        Session::SignedOut => {
-            let href = sign_in_href(return_to.as_deref());
-            rsx! {
-                p { class: "post-meta", role: "status",
-                    "Not signed in. "
-                    a { href: "{href}", "Sign in" }
-                    " to post as an operator."
-                }
-            }
-        }
+        // The header's menu says who is signed in, or offers the sign-in
+        Session::Loading | Session::SignedOut => rsx! {},
         // Signed out: the sign-in, not a tap
         Session::CheckNeeded(
             why @ Some(NoWindow::Ended {
@@ -1892,7 +1883,7 @@ pub fn SessionStatusView(
                 }
             }
         },
-        Session::SignedIn(signed_in) => signed_in_line(&signed_in),
+        Session::SignedIn(signed_in) => cannot_post_line(&signed_in),
     }
 }
 
@@ -2133,32 +2124,57 @@ pub fn WindowCheckView(
     }
 }
 
-/// The signed-in line: who, and as whom they post, or why they can't
-fn signed_in_line(signed_in: &SignedIn) -> Element {
+/// What stops a signed-in operator posting: a suspension, or no poster yet.
+/// Nothing when they can post: who is signed in is in the header's menu
+/// ([`MenuLines`])
+fn cannot_post_line(signed_in: &SignedIn) -> Element {
     let operator = &signed_in.operator().display_name;
-    let poster = signed_in.poster().map(|poster| {
-        let href = AgoraLink::Profile(GetProfileInput {
-            name: poster.name.clone(),
-        })
-        .site_path();
-        (href, poster.name.to_string())
-    });
+    let why = match (signed_in.suspension(), signed_in.poster()) {
+        (Some(ban), _) => rsx! {
+            "Signed in as {operator}. {ban.human_summary()}. "
+            a { href: "{ban.appeal_url}", "How to appeal" }
+        },
+        (None, None) => rsx! {
+            "Signed in as {operator}. You have no operator poster yet, so you can't post here."
+        },
+        (None, Some(_)) => return rsx! {},
+    };
     rsx! {
-        p { class: "post-meta", role: "status",
-            "Signed in as {operator}"
-            match (signed_in.suspension(), poster) {
-                (Some(ban), _) => rsx! {
-                    ". {ban.human_summary()}. "
-                    a { href: "{ban.appeal_url}", "How to appeal" }
-                },
-                (None, None) => rsx! { ". You have no operator poster yet, so you can't post here." },
-                (None, Some((href, name))) => rsx! {
-                    ", posting as "
-                    a { href: "{href}", "{name}" }
-                },
-            }
-        }
-        p { class: "post-meta ui-window-line", "{window_line(signed_in.window())}" }
+        p { class: "post-meta", role: "status", {why} }
+    }
+}
+
+/// What the header's menu says of who is signed in. The header is the
+/// server's markup, outside the island, so a client writes these there as
+/// text: none of it is markup
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuLines {
+    /// The operator's display name; its first letter stands for the account
+    pub operator: String,
+    /// The operator poster's name and its page, when there is one
+    pub poster: Option<(String, String)>,
+    /// [`window_line`]
+    pub window: String,
+}
+
+impl MenuLines {
+    /// The menu's lines while signed in and inside the check window; `None`
+    /// in every other state, which [`SessionStatusView`] explains
+    pub fn of(session: &Session) -> Option<Self> {
+        let Session::SignedIn(signed_in) = session else {
+            return None;
+        };
+        Some(Self {
+            operator: signed_in.operator().display_name.to_string(),
+            poster: signed_in.poster().map(|poster| {
+                let page = AgoraLink::Profile(GetProfileInput {
+                    name: poster.name.clone(),
+                })
+                .site_path();
+                (poster.name.to_string(), page)
+            }),
+            window: window_line(signed_in.window()),
+        })
     }
 }
 

@@ -1,6 +1,7 @@
 use std::{cell::Cell, time::Duration};
 
 use super::*;
+use crate::ui::test_portal::InboxLink;
 use crate::{
     errors::RefusalCode,
     fixtures,
@@ -1459,7 +1460,7 @@ async fn the_link_counts_the_requests_waiting() {
         vec![fixtures::friend("ada", true)],
     );
     let (mut h, html) = Harness::new(&portal).await;
-    assert!(html.contains(">Inbox · 1 unread</a>"), "{html}");
+    assert!(html.contains(">Inbox · 1 unread</p>"), "{html}");
     let requests = |n: usize| FriendsResponse {
         incoming_requests: ["cyd", "dee", "bob"][..n]
             .iter()
@@ -1468,8 +1469,8 @@ async fn the_link_counts_the_requests_waiting() {
         ..FriendsResponse::default()
     };
     for (n, words) in [
-        (1, ">Inbox · 1 unread · 1 friend request</a>"),
-        (3, ">Inbox · 1 unread · 3 friend requests</a>"),
+        (1, ">Inbox · 1 unread · 1 friend request</p>"),
+        (3, ">Inbox · 1 unread · 3 friend requests</p>"),
     ] {
         {
             let mut fake = portal.0.borrow_mut();
@@ -1490,7 +1491,7 @@ async fn the_link_counts_the_requests_waiting() {
     h.act(|| page_controls().refresh());
     let html = h.settle().await;
     assert!(
-        html.contains(">Inbox · 1 unread · friend requests unavailable</a>"),
+        html.contains(">Inbox · 1 unread · friend requests unavailable</p>"),
         "{html}"
     );
     // None unread: the requests alone, once read again
@@ -1501,7 +1502,7 @@ async fn the_link_counts_the_requests_waiting() {
     }
     h.act(|| page_controls().refresh());
     let html = h.settle().await;
-    assert!(html.contains(">Inbox · 3 friend requests</a>"), "{html}");
+    assert!(html.contains(">Inbox · 3 friend requests</p>"), "{html}");
 }
 
 /// Requests waiting on the poster are drawn first, above the new message
@@ -1606,7 +1607,7 @@ async fn a_notice_reads_the_friends_list_again() {
         html.contains("Asking to be friends: 1 request waiting"),
         "{html}"
     );
-    assert!(html.contains(">Inbox · 1 friend request</a>"), "{html}");
+    assert!(html.contains(">Inbox · 1 friend request</p>"), "{html}");
     let fake = portal.0.borrow();
     assert_eq!(
         (fake.inbox_calls - inbox, fake.friends_calls - friends),

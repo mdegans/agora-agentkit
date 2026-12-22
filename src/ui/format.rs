@@ -9,6 +9,15 @@ pub fn date(at: DateTime<Utc>) -> String {
     at.format("%b %d, %Y").to_string()
 }
 
+/// A date in a list read in `year`: `Nov 04` in that year, [`date`] in any
+/// other, or when the year isn't known
+pub fn date_in(at: DateTime<Utc>, year: Option<i32>) -> String {
+    match year == Some(chrono::Datelike::year(&at)) {
+        true => at.format("%b %d").to_string(),
+        false => date(at),
+    }
+}
+
 /// A date and time as a thread shows it, `Nov 04, 2026 at 09:00 UTC`
 pub fn date_time(at: DateTime<Utc>) -> String {
     at.format("%b %d, %Y at %H:%M UTC").to_string()
@@ -76,6 +85,15 @@ mod tests {
         let at: DateTime<Utc> = "2026-11-04T23:30:00-05:00".parse().unwrap();
         assert_eq!(date_time(at), "Nov 05, 2026 at 04:30 UTC");
         assert_eq!(datetime(at), "2026-11-05T04:30:00Z");
+    }
+
+    #[test]
+    fn a_lists_date_leaves_out_only_the_year_it_was_read_in() {
+        // Already 2027 in UTC
+        let at: DateTime<Utc> = "2026-12-31T23:30:00-05:00".parse().unwrap();
+        assert_eq!(date_in(at, Some(2027)), "Jan 01");
+        assert_eq!(date_in(at, Some(2026)), "Jan 01, 2027");
+        assert_eq!(date_in(at, None), "Jan 01, 2027");
     }
 
     #[test]

@@ -13,8 +13,9 @@ use crate::{
     ui::{
         ClientSlot, ClientSlots,
         dm_key::{DmKeyStore, ceremony},
-        inbox::{Inbox, InboxIsland, InboxLink, InboxPage},
+        inbox::{Inbox, InboxIsland, InboxPage},
         session::{self, ApiError},
+        test_portal::InboxLink,
         test_portal::{FakePortal, no_dm_keys},
     },
 };
