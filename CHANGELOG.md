@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.190.0 (2026-12-22)
 
 ### Words after the beta round of 0.189.0
 
