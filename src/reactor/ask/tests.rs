@@ -1183,4 +1183,80 @@ async fn a_context_window_clip_is_left_out_and_bounded() {
     );
     let request = serde_json::to_string(&host.prompt).unwrap();
     assert!(!request.contains("srvtoolu_1"), "{request}");
+    // The spent question is closed in words: the last attempt is not
+    // seated, so what is asked next joins this turn
+    let note = last_text(&host);
+    assert!(
+        note.ends_with(&format!(
+            "(stop reason `model_context_window_exceeded`). Nothing in it \
+             was kept. {QUESTION_DROPPED}\"}}]}}"
+        )),
+        "{note}"
+    );
+    assert_eq!(note.matches("Respond again").count(), attempts as usize - 1);
+}
+
+/// A spent question's closing note comes before the next question, in the
+/// same user turn, and the next question's mark is after it
+#[tokio::test]
+async fn a_dropped_question_is_said_before_the_next_one() {
+    let mut host = host();
+    asked(&mut host, [NoteAsk::optional(), NoteAsk::optional()]).await;
+    let before = host.prompt.messages.len();
+    for _ in 0..NoteAsk::optional().attempts() {
+        let discarded = reply(
+            serde_json::json!([{"type": "text", "text": "{\"note\": \"x\"}"}]),
+            "schema_enforcement_failed",
+        );
+        let control = handle(&mut host, discarded).await.unwrap();
+        assert_eq!(control, Control::Continue);
+    }
+    assert!(host.answers.is_empty());
+    assert_eq!(host.unanswered.len(), 1);
+    assert!(host.asks.is_active(), "the second question is seated");
+    assert_eq!(host.prompt.messages.len(), before, "in the same user turn");
+    let turn = last_text(&host);
+    let dropped = turn.find(QUESTION_DROPPED).expect("said");
+    let next = turn.rfind("Say a note").expect("asked again");
+    assert!(dropped < next, "{turn}");
+    assert_eq!(turn.matches(QUESTION_DROPPED).count(), 1, "{turn}");
+    // The second question is answered as usual
+    let control = handle(&mut host, text(r#"{"note": "two"}"#)).await.unwrap();
+    assert_eq!(control, Control::Done(Outcome::Complete));
+    assert_eq!(host.answers, [Some(Note { note: "two".into() })]);
+}
+
+/// A required question's discarded reply is never parsed (each of these
+/// would parse) and stalls: the reactor's cap is its bound. No tool call
+/// was in the reply, so none is spoken of
+#[tokio::test]
+async fn a_required_questions_discarded_replies_stall_unparsed() {
+    let mut host = host();
+    asked(&mut host, [NoteAsk::required()]).await;
+    let before = host.prompt.messages.len();
+    for (i, stop) in [
+        "schema_enforcement_failed",
+        "model_context_window_exceeded",
+        "schema_enforcement_failed",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(i < MAX_STALLS);
+        let discarded = reply(
+            serde_json::json!([{"type": "text", "text": "{\"note\": \"x\"}"}]),
+            stop,
+        );
+        let control = handle(&mut host, discarded).await.unwrap();
+        assert_eq!(control, Control::Stalled, "{stop}");
+        assert!(host.answers.is_empty(), "{stop}: taken as the answer");
+        assert!(host.unanswered.is_empty(), "{stop}: a required one stays");
+        assert!(host.asks.is_active(), "{stop}");
+        assert_eq!(host.prompt.messages.len(), before, "{stop}: seated");
+        let note = last_text(&host);
+        assert!(note.contains(&format!("(stop reason `{stop}`)")), "{note}");
+        assert!(!note.contains("No tool call"), "{note}");
+    }
+    let reason = host.asks.stall_reason().expect("a reason");
+    assert!(reason.contains("failed 3 times in a row"), "{reason}");
 }

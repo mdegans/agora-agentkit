@@ -90,6 +90,11 @@ pub const NOT_RUN_CLIPPED: &str =
 pub const NOT_RUN_NOW: &str =
     "Not run: no tools can be used in this turn. Nothing was done.";
 
+/// Said after the last attempt at an optional question, when that attempt
+/// was not seated ([`Unused`]): the question is over
+pub const QUESTION_DROPPED: &str = "That was the last attempt at the \
+question above: it is left unanswered, and nothing more is asked about it.";
+
 /// Said after a reply to a question that called a tool
 pub const NO_TOOLS_NOW: &str = "Do NOT use tools right now. Respond in JSON \
 only, per the instructions above.";
@@ -616,9 +621,9 @@ enum Standing {
     Fresh,
     /// Already in the transcript (an answer the host rejected)
     Seated,
-    /// Never to be seated ([`Unused`]): left out whatever the room, with
-    /// any paused partial turn it continued
-    Discarded,
+    /// Never to be seated, for this reason: left out whatever the room,
+    /// with any paused partial turn it continued
+    Discarded(Unused),
 }
 
 /// A queued [`Ask`] and its attempt state
@@ -836,7 +841,7 @@ impl<A: Ask> AskTurn<A> {
         standing: Standing,
     ) -> Result<Taken<H>, H::Error> {
         let seated = standing == Standing::Seated;
-        let discarded = standing == Standing::Discarded;
+        let discarded = matches!(standing, Standing::Discarded(_));
         let who = Who::of(host);
         self.push_attempt(reply, note, kind);
         // The reply's words, for debugging, at DEBUG only: never at INFO or
@@ -884,9 +889,19 @@ impl<A: Ask> AskTurn<A> {
             }
         }
         if self.spent() {
-            if standing == Standing::Fresh {
-                let (_, prompt) = host.parts();
-                seat_unused_reply(prompt, reply, not_run).map_err(error)?;
+            let (_, prompt) = host.parts();
+            match standing {
+                Standing::Fresh => {
+                    seat_unused_reply(prompt, reply, not_run).map_err(error)?;
+                }
+                Standing::Seated => {}
+                // Nothing of it is seated, so whatever is asked next joins
+                // this question's own turn: say that this one is over
+                Standing::Discarded(why) => {
+                    let what = why.what(reply);
+                    seat_user(prompt, format!("{what} {QUESTION_DROPPED}"))
+                        .map_err(error)?;
+                }
             }
             let why = Unanswered::Missed(failure);
             return self.settle(host, why).await.map(Taken::Done);
@@ -1115,7 +1130,7 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
                         &note,
                         "schema",
                         NOT_RUN_NOW,
-                        Standing::Discarded,
+                        Standing::Discarded(Unused::SchemaEnforcementFailed),
                     )
                     .await;
             }
@@ -1130,7 +1145,7 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
                         &note,
                         "context_window",
                         NOT_RUN_NOW,
-                        Standing::Discarded,
+                        Standing::Discarded(Unused::ContextWindow),
                     )
                     .await;
             }

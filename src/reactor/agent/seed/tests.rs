@@ -14641,6 +14641,14 @@ async fn a_call_in_a_turn_that_cant_be_used_is_not_run_or_charged() {
         );
         assert!(told.contains(said), "{stop}: {told}");
         assert!(told.contains("No tool call in it was run"), "{stop}");
+        assert!(
+            told.ends_with(
+                "After 3 unusable replies in a row (this was number 1), the \
+                 session ends: the memory you had stays, and nothing from \
+                 this session is added."
+            ),
+            "{stop}: {told}"
+        );
         assert_eq!(
             agent.context_gauge().get(),
             10_000,
@@ -14656,6 +14664,7 @@ async fn unused_turns_stall_out_the_acting_phase() {
     let server = MockServer::start();
     let mut agent = agent(&server, quiet_config());
     seat_start(&mut agent);
+    let memory_before = agent.state.memory.content.clone();
     for _ in 0..crate::reactor::MAX_STALLS {
         let control = agent
             .handle(tool_use_stopped(
@@ -14668,6 +14677,15 @@ async fn unused_turns_stall_out_the_acting_phase() {
             .unwrap();
         assert_eq!(control, Control::Stalled);
     }
+    // What the notes said would happen: the count, then the end, with the
+    // memory as it was
+    let told = transcript(&agent);
+    for nth in 1..=crate::reactor::MAX_STALLS {
+        assert!(told.contains(&format!("(this was number {nth})")), "{told}");
+    }
+    assert_eq!(crate::reactor::MAX_STALLS, 3, "the notes say 3");
+    assert_eq!(agent.state.memory.content, memory_before);
+    assert!(!agent.state.completed);
     agent.on_teardown().await.unwrap();
     assert_eq!(
         agent.failure(),
@@ -14718,4 +14736,111 @@ async fn a_context_window_clip_ends_acting_and_asks_the_memory_rewrite() {
     );
     assert!(!told.contains("Respond again"), "{told}");
     assert!(told.contains("update your `## Your Memory`"), "{told}");
+}
+
+/// With no room left after a turn the context window cut (the gauge holds
+/// the turn's whole input, which a server tool's results are part of), the
+/// memory rewrite is not asked: the session ends failed for want of room,
+/// the memory as it was, and the failure is kept for the agent's notice
+/// next session.
+#[tokio::test]
+async fn a_context_window_clip_with_no_room_ends_the_session_memory_unchanged()
+{
+    let server = MockServer::start();
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    let memory_before = agent.state.memory.content.clone();
+    let seated = agent.prompt().messages.len();
+
+    let control = agent
+        .handle(tool_use_stopped(
+            "get_feed",
+            serde_json::json!({}),
+            "model_context_window_exceeded",
+            (127_800, 200),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(control, Control::Done(Outcome::Failed));
+    assert_eq!(
+        agent.asks.seated(),
+        None,
+        "the memory question is not asked"
+    );
+    assert_eq!(agent.context_gauge().get(), 127_800, "the input stays held");
+    assert_eq!(agent.state.memory.content, memory_before);
+    assert!(!agent.state.completed);
+    assert_eq!(agent.prompt().messages.len(), seated, "nothing was seated");
+    agent.on_teardown().await.unwrap();
+    assert_eq!(
+        agent.failure(),
+        Some(&SessionFailure::NoRoom {
+            during: "memory".into()
+        })
+    );
+}
+
+/// `text_message` ended by `stop` (its wire name)
+fn text_stopped(text: &str, stop: &str) -> response::Message {
+    let mut message = text_message(text, StopReason::EndTurn);
+    message.stop_reason =
+        Some(serde_json::from_value(serde_json::json!(stop)).unwrap());
+    message
+}
+
+/// The memory rewrite (a required question) answered by replies that are
+/// discarded or cut by the context window: none is parsed, though each
+/// holds a whole, valid memory; each stalls; and at the cap the session has
+/// failed as stalled in the memory question, the memory as it was.
+#[tokio::test]
+async fn discarded_memory_rewrites_are_never_taken_and_stall_out() {
+    let server = MockServer::start();
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    let memory_before = agent.state.memory.content.clone();
+    let control = agent
+        .handle(text_message("done", StopReason::EndTurn))
+        .await
+        .unwrap();
+    assert_eq!(control, Control::Continue);
+    assert_eq!(agent.asks.seated(), Some("memory"));
+    let seated = agent.prompt().messages.len();
+
+    let stops = [
+        "schema_enforcement_failed",
+        "model_context_window_exceeded",
+        "schema_enforcement_failed",
+    ];
+    assert_eq!(stops.len(), crate::reactor::MAX_STALLS);
+    for stop in stops {
+        let control = agent.handle(text_stopped(MEMORY, stop)).await.unwrap();
+        assert_eq!(control, Control::Stalled, "{stop}");
+        assert_eq!(agent.state.memory.content, memory_before, "{stop}");
+        assert_eq!(agent.asks.seated(), Some("memory"), "{stop}");
+        assert_eq!(agent.prompt().messages.len(), seated, "{stop}: seated");
+        let told = transcript(&agent);
+        assert!(told.contains(&format!("(stop reason `{stop}`)")), "{told}");
+        assert!(!told.contains("No tool call"), "{stop}: {told}");
+    }
+    assert!(!agent.state.completed);
+    agent.on_teardown().await.unwrap();
+    assert_eq!(
+        agent.failure(),
+        Some(&SessionFailure::Stalled {
+            during: "memory".into()
+        })
+    );
+    // The same reply, used: the test's memory does parse and land
+    let mut agent = self::agent(&server, quiet_config());
+    seat_start(&mut agent);
+    agent
+        .handle(text_message("done", StopReason::EndTurn))
+        .await
+        .unwrap();
+    agent
+        .handle(text_message(MEMORY, StopReason::EndTurn))
+        .await
+        .unwrap();
+    assert_ne!(agent.state.memory.content, memory_before);
 }

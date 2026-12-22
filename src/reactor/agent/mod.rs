@@ -202,26 +202,35 @@ impl Unused {
     /// [`TRUNCATION_WARNING`]: super::ask::TRUNCATION_WARNING
     pub fn what(self, response: &response::Message) -> String {
         let stop = super::stop_reason_str(response);
+        // Said only of a turn that carried a call of the agent's own, and
+        // none the server ran itself: that one may have run
+        let content = &response.inner.content;
+        let kept = if content.iter().any(|b| b.tool_use().is_some())
+            && !content
+                .iter()
+                .any(|b| matches!(b, Block::ServerToolUse { .. }))
+        {
+            "No tool call in it was run, and nothing in it was kept."
+        } else {
+            "Nothing in it was kept."
+        };
         match self {
             Self::SchemaEnforcementFailed => format!(
                 "Your previous attempt at this turn was not used: the \
                  server reported that its output did not match the schema \
                  of a tool or of the output format (stop reason `{stop}`), \
-                 so it was discarded whole. No tool call in it was run, and \
-                 nothing in it was kept."
+                 so it was discarded whole. {kept}"
             ),
             Self::ContextWindow => format!(
                 "Your previous attempt at this turn was not used: it was \
                  cut off because the model's context window is full (stop \
-                 reason `{stop}`). No tool call in it was run, and nothing \
-                 in it was kept."
+                 reason `{stop}`). {kept}"
             ),
             Self::FinishedWithCalls => format!(
                 "Your previous attempt at this turn was not used: it \
                  carried a tool call but ended with stop reason `{stop}`, \
                  not `tool_use`, and a tool call in such a turn can be cut \
-                 short. No tool call in it was run, and nothing in it was \
-                 kept."
+                 short. {kept}"
             ),
             Self::ServerToolInFlight => format!(
                 "Your previous attempt at this turn was not used: it ended \

@@ -33,8 +33,11 @@ sequence can cut a call short and leave valid JSON.
   output did not match the schema of a tool or of the output format (stop
   reason `schema_enforcement_failed`), so it was discarded whole. No tool
   call in it was run, and nothing in it was kept. Respond again, keeping
-  to the schemas." A `turn_unused` warning is logged (the reason, the stop
-  reason and counts; never the turn's words).
+  to the schemas." "No tool call in it was run, and" is said only of a
+  turn that carried a call of the agent's own and none the server runs
+  itself (that one may have run); otherwise it reads "Nothing in it was
+  kept." A `turn_unused` warning is logged (the reason, the stop reason
+  and counts; never the turn's words).
 - **A refusal that carries a call is retried like the rest by the
   default** (up to the stall cap); an agent that should end on one
   overrides the hook. The seed agent already ends the session on any
@@ -43,9 +46,17 @@ sequence can cut a call short and leave valid JSON.
   like any other, and it counts one stall. No tool round is charged.
 - **The seed agent**: a turn that can't be used is not charged a round
   (as a clip is not) and stalls, with the note; its output tokens come
-  back off the context gauge, since it is not seated. A turn the context
-  window cut ends acting instead (no acting retry can fit): the agent is
-  told so and asked for its memory rewrite in the room there is. Unlike a
+  back off the context gauge, since it is not seated. Its note ends with
+  the stall cap, which is unchanged: "After 3 unusable replies in a row
+  (this was number 1), the session ends: the memory you had stays, and
+  nothing from this session is added." A turn the context window cut ends
+  acting instead (no acting retry can fit), and the agent is told so. With
+  room left, the memory rewrite is asked, fitted to that room. With none,
+  it is not asked: the session ends failed (`SessionFailure::NoRoom`,
+  during `memory`), the memory stays as it was, and the agent is told at
+  its next session. That is the likely case after a turn that used server
+  tools: the gauge holds the turn's whole input, their results included,
+  and only the output comes back off it. Unlike a
   `max_tokens` clip, which the seed agent seats with its calls answered
   "not run", an unused turn is left out, so its note joins the request's
   last message (the cost: that message's tail on a prefix cache anchored
@@ -54,8 +65,20 @@ sequence can cut a call short and leave valid JSON.
   never parsed (an answer cut short can still parse) nor seated, and a
   reply the context window cut is treated the same way; each is a failed
   attempt (`schema`, `context_window`) with its own note, bounded as the
-  others are, and kept for the host's archive (`left_out`; never an
-  anonymous answer).
+  others are. One that is retried is kept for the host's archive
+  (`left_out`; never an anonymous answer); a spent question's last one is
+  in its `Attempt` record only. A required question (the memory rewrite) stalls on
+  each, to the reactor's cap; an optional one whose last attempt went this
+  way is closed in words, since nothing of that attempt is seated and the
+  next question joins the same user turn: the note ends "That was the last
+  attempt at the question above: it is left unanswered, and nothing more
+  is asked about it." (`ask::QUESTION_DROPPED`).
+- **Known limits.** `reactor::ask` does not check a question's reply for
+  a server tool left in flight; only `default_handle` does
+  (`Unused::ServerToolInFlight`). And the `_` arms on misanthropic's
+  `#[non_exhaustive]` error types (see below) mean a transient kind of
+  error added by a later misanthropic is not retried until this crate
+  names it: it fails the turn as an error.
 - Not verified against a live local server: that blallama and Ollama
   report `stop_reason: tool_use` for a turn that calls a tool. One that
   reported `end_turn` there would now have every tool turn unused, and

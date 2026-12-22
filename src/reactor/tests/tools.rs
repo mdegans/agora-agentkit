@@ -387,3 +387,67 @@ async fn a_finished_turn_with_a_server_tool_in_flight_is_dropped_whole() {
         "{told}"
     );
 }
+
+/// After a tool round the note joins the user turn that holds the round's
+/// results, after them: the results still lead their turn, every pair of
+/// neighbours is a legal turn order, and the next good round seats as usual.
+#[tokio::test]
+async fn the_note_follows_a_tool_result_turn_in_a_valid_order() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (mut a, route) = tool_agent(calls.clone(), false);
+    let call = |id: &str, stop| {
+        tool_use_message(id, &route, serde_json::json!({ "text": "hi" }), stop)
+    };
+    let control = a
+        .handle(call("toolu_1", StopReason::ToolUse))
+        .await
+        .unwrap();
+    assert_eq!(control, Control::Continue);
+    let seated = a.prompt.messages.len();
+
+    let control = a
+        .handle(call("toolu_2", StopReason::EndTurn))
+        .await
+        .unwrap();
+
+    assert_eq!(control, Control::Stalled);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "only the first call ran");
+    assert_eq!(
+        a.prompt.messages.len(),
+        seated,
+        "the note joined the results"
+    );
+    let last = a.prompt.messages.last().unwrap();
+    assert_eq!(last.role, Role::User);
+    assert!(
+        matches!(last.content.first(), Some(Block::ToolResult { .. })),
+        "the result leads its turn"
+    );
+    assert!(
+        matches!(last.content.last(), Some(Block::Text { text, .. })
+            if text.starts_with("Your previous attempt at this turn was not used")),
+        "the note is last"
+    );
+    let valid = |a: &TestAgent| {
+        for pair in a.prompt.messages.windows(2) {
+            pair[0].may_precede(&pair[1]).expect("a legal turn order");
+        }
+        assert_eq!(a.prompt.messages.last().unwrap().role, Role::User);
+    };
+    valid(&a);
+    let request = serde_json::to_string(&a.prompt).unwrap();
+    assert!(!request.contains("toolu_2"), "{request}");
+    assert_eq!(
+        request.matches("toolu_1").count(),
+        2,
+        "a call and its result"
+    );
+
+    let control = a
+        .handle(call("toolu_3", StopReason::ToolUse))
+        .await
+        .unwrap();
+    assert_eq!(control, Control::Continue);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    valid(&a);
+}

@@ -592,6 +592,18 @@ const ACTING_ENDS_FULL: &str = "This session's acting ends here. Note in \
 your memory what you were about to do and where each thread you are in \
 stands, so you can pick it up next session.";
 
+/// Said with an unused acting turn's note: what the reactor's stall cap
+/// does, and how far along this reply (the `nth` in a row) is. In the
+/// memory question's words ([`output::memory_rewrite_message`])
+fn stall_cap(nth: usize) -> String {
+    let max = crate::reactor::MAX_STALLS;
+    format!(
+        "After {max} unusable replies in a row (this was number {nth}), the \
+         session ends: the memory you had stays, and nothing from this \
+         session is added."
+    )
+}
+
 /// One round left after this one
 pub(crate) const ONE_ROUND_LEFT: &str =
     "You have up to one round left this session.";
@@ -1620,7 +1632,8 @@ impl Agent for SeedAgent {
         let note = if ends {
             format!("{} {ACTING_ENDS_FULL}", why.what(response))
         } else {
-            why.note(response)
+            // `handle` counts this stall after the hook returns
+            format!("{} {}", why.note(response), stall_cap(self.stalls + 1))
         };
         seat_unused_note(&mut self.state.prompt, note)
             .map_err(|e| SeedError::Prompt(e.to_string()))?;
