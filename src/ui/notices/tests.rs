@@ -9,9 +9,10 @@ use crate::{
     sse::{GapNotice, MessageNotice, OperatorMessageNotice},
     ui::{
         ClientSlot, ClientSlots,
-        inbox::{Inbox, InboxIsland, InboxLink, InboxPage},
+        inbox::{Inbox, InboxIsland, InboxPage},
         session,
         test_portal::FakePortal,
+        test_portal::InboxLink,
     },
 };
 
@@ -448,7 +449,7 @@ async fn a_stream_that_ends_asks_the_session_and_waits() {
         Some(Err(session::ApiError::SignedOut("signed out".into())));
     portal.stream().ended();
     let html = h.settle().await;
-    assert!(html.contains("Not signed in."), "{html}");
+    assert!(!html.contains("<p>Inbox"), "signed out: {html}");
     let wait = portal
         .0
         .borrow()

@@ -25,7 +25,7 @@
 //! - an event addressed to any agent but the poster: nothing (the server
 //!   never sends one; the page doesn't take its word for it either).
 //!
-//! **Reading the inbox again** updates [`InboxLink`](super::inbox::InboxLink)'s
+//! **Reading the inbox again** updates [`use_waiting`](super::inbox::use_waiting)'s
 //! unread count and the inbox page when it is drawn
 //! ([`InboxStore::notice_arrived`]): the count is always the server's,
 //! never one the page added up.
