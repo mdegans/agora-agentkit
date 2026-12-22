@@ -593,14 +593,17 @@ your memory what you were about to do and where each thread you are in \
 stands, so you can pick it up next session.";
 
 /// Said with an unused acting turn's note: what the reactor's stall cap
-/// does, and how far along this reply (the `nth` in a row) is. In the
-/// memory question's words ([`output::memory_rewrite_message`])
+/// does, and how far along this reply (the `nth` in a row) is. It names
+/// both kinds of reply `self.stalls` counts while acting: one that couldn't
+/// be used (unused, or clipped), and a round with no successful call, so
+/// "number 2" after a round whose calls all failed is true (review of
+/// 0.190: "unusable replies" counted those rounds without saying so)
 fn stall_cap(nth: usize) -> String {
     let max = crate::reactor::MAX_STALLS;
     format!(
-        "After {max} unusable replies in a row (this was number {nth}), the \
-         session ends: the memory you had stays, and nothing from this \
-         session is added."
+        "After {max} replies in a row that couldn't be used or had no \
+         successful call (this was number {nth}), the session ends: the \
+         memory you had stays, and nothing from this session is added."
     )
 }
 

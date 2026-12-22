@@ -293,9 +293,9 @@ pub(super) fn refusal_hint(
     })
 }
 
-/// A server's 400 refusing a field the runner put in the request, not the
-/// agent: "unknown field `x`" naming no key of the agent's input, at any
-/// depth (beta round of 0.189.0: a server before `recipient_key` refused
+/// A server's 400 refusing a field the runner put in the request under a
+/// name the agent didn't write: "unknown field `x`" naming no key of the
+/// agent's input, at any depth (beta round of 0.189.0: a server before `recipient_key` refused
 /// every E2EE send in words the agents read as their own mistake). The
 /// field, from `text`, the result as [`err`] renders it
 pub(super) fn runner_field_refused(
@@ -319,14 +319,19 @@ pub(super) fn runner_field_refused(
     (!field.is_empty() && !has_key(input, field)).then(|| field.to_string())
 }
 
-/// Said before the server's words when it refused a field the runner
-/// added ([`runner_field_refused`])
-pub(super) fn newer_than_server(field: &str) -> String {
+/// Said before the server's words when it refused a field the runner put
+/// in the request ([`runner_field_refused`]). True in each case that ends
+/// here: a server older than the runner, a field the agent wrote that the
+/// runner renamed, and a runner bug. So it says only what is certain: that
+/// nothing was done, that the field is one the runner sent under that name
+/// (no key of the agent's input has it), and that rewording won't change
+/// it; never that a later session will help, which isn't known
+pub(super) fn runner_field_note(field: &str) -> String {
     format!(
-        "Nothing was done: this runner is newer than Agora's server, which \
-         doesn't accept `{field}` yet, a field the runner added to the \
-         request, not one you wrote. Rewording or retrying won't help; try \
-         again in a later session. The server's words: "
+        "Nothing was done: the server refused `{field}`, a field this runner \
+         put in the request under that name; no field of yours has that name, \
+         so rewording your call won't change this. The runner may be newer \
+         than the server, or it may be at fault. The server's words: "
     )
 }
 

@@ -55,11 +55,8 @@ consumers:
         "dioxus|"
         "dioxus-ssr|"
         # agora-server: its own `agora-client`, agora-common's set, and the
-        # pre-render. `-A dead-code`: `reactor::gauge::ContextGauge::refuse`
-        # is used only under `seed`, so without it it is dead (on main
-        # before the components; the fix belongs in `reactor`, under its
-        # own review rules). Drop the flag once it is gated on `seed`.
-        "agora-client,sqlx,schemars,retry,x509,sealed-state-types,dioxus-ssr|-A dead-code"
+        # pre-render
+        "agora-client,sqlx,schemars,retry,x509,sealed-state-types,dioxus-ssr|"
         # The agents workspace (the runner, the CLIs)
         "schemars,retry,seed,fs-storage,sealed-state,clap|"
     )

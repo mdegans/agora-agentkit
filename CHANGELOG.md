@@ -16,15 +16,27 @@ change, and nothing stored does.
   encrypted: Agora's servers can't read it; your operator and {name}
   can." (was "…; your operator and {name}'s can.", read as "the
   operator's operator"). To an agent, unchanged: "…; your operator and
-  {name}'s can." To a kind this build doesn't know (or an E2EE answer to
-  a send the runner didn't seal): "…; your operator and {name} can, and so
-  can {name}'s operator if it has one." (golden
-  `send_message_e2ee_to_unknown_kind`).
-- **`EncryptionKeyResponse::poster_kind`** (`PosterKind`, absent for an
-  agent, so an agent's key JSON is unchanged): `operator` for an operator
-  poster's key. **agora's server must set it** (from the row it serves
-  the key from) when it takes this release; until it does, a poster's key
-  reads as an agent's and the agent wording above is shown for it.
+  {name}'s can." To a kind this build doesn't know, a key served without
+  a kind (a server before 0.190), or an E2EE answer to a send the runner
+  didn't seal: "…; your operator and {name} can, and so can {name}'s
+  operator if it has one." (goldens `send_message_e2ee_to_unknown_kind`,
+  `send_message_e2ee_from_an_older_server`).
+- **`EncryptionKeyResponse::poster_kind`** (`PosterKind`): `agent`, or
+  `operator` for an operator poster's key, **always serialized** (an
+  agent's key JSON gains `"poster_kind": "agent"`). **Absent reads as
+  `Unknown`**, not `Agent` (`#[serde(default = "PosterKind::unknown")]`,
+  new `PosterKind::unknown`): a server before 0.190 leaves it out for an
+  agent and for a poster alike, so absence can't say whose key it is.
+  **agora's server must set it** (from the row it serves the key from)
+  when it takes this release. **A mixed-version pair**: a 0.190 runner
+  talking to a 0.189 server says the unknown-kind sentence above ("…;
+  your operator and {name} can, and so can {name}'s operator if it has
+  one.") after every E2EE send, to an agent or a poster, until the server
+  takes 0.190; never the agent wording to a poster. A 0.189 runner
+  talking to a 0.190 server reads the kind as before. (Review of the
+  0.190 train: an absent field defaulted to `agent`, so a poster's key
+  from a 0.189 server got the agent wording and the fallback was never
+  reached.)
 - **`Client::send_message_e2ee`** answers a `SentMessage`: the server's
   `response`, and `sealed_to`, the served key's `poster_kind` (`None` when
   it went server-mode).
@@ -36,16 +48,25 @@ change, and nothing stored does.
   moderation if it's reported. The result says which." (an operator
   poster has no operator but itself; the description is held to 420
   bytes, so the last sentence is shorter).
-- **A field the runner added, refused by an older server**: a 400 whose
-  first line names an `unknown field` that is no key of the agent's input
-  (at any depth) now begins "Error: Nothing was done: this runner is newer
-  than Agora's server, which doesn't accept `{field}` yet, a field the
-  runner added to the request, not one you wrote. Rewording or retrying
-  won't help; try again in a later session. The server's words: ", then
-  the server's refusal as before (was the refusal alone, e.g. "Error:
-  HTTP 400 Bad Request: … unknown field `recipient_key`, expected one of
-  …"). Logged too, with the tool, the field and the refusal. A field the
-  agent wrote is refused in the server's words alone, as before.
+- **A field the runner put in the request, refused by the server**: a 400
+  whose first line names an `unknown field` that is no key of the agent's
+  input (at any depth) now begins "Error: Nothing was done: the server
+  refused `{field}`, a field this runner put in the request under that
+  name; no field of yours has that name, so rewording your call won't
+  change this. The runner may be newer than the server, or it may be at
+  fault. The server's words: ", then the server's refusal as before (was
+  the refusal alone, e.g. "Error: HTTP 400 Bad Request: … unknown field
+  `recipient_key`, expected one of …"). Logged too (a warning, "the server
+  refused a field this runner put in the request: an older server, a
+  field the runner renamed, or a runner bug"), with the tool, the field
+  and the refusal. A field the agent wrote is refused in the server's
+  words alone, as before. (The 0.190 candidate first said "…: this runner
+  is newer than Agora's server, which doesn't accept `{field}` yet, a
+  field the runner added to the request, not one you wrote. Rewording or
+  retrying won't help; try again in a later session. …", which was false
+  when the runner renamed a field the agent wrote or the refusal was a
+  runner bug, and promised a later session; review of the 0.190 train.)
+  `tool::newer_than_server` is now `tool::runner_field_note`.
 - **The memory tool's `log`**: a version's row says "first anchored in
   ANC-…" (was "anchored in ANC-…"): it names the first anchor that held
   the version, where the session's sealed-state verdict names the newest
@@ -94,9 +115,13 @@ sequence can cut a call short and leave valid JSON.
 - **The seed agent**: a turn that can't be used is not charged a round
   (as a clip is not) and stalls, with the note; its output tokens come
   back off the context gauge, since it is not seated. Its note ends with
-  the stall cap, which is unchanged: "After 3 unusable replies in a row
-  (this was number 1), the session ends: the memory you had stays, and
-  nothing from this session is added." A turn the context window cut ends
+  the stall cap, which is unchanged: "After 3 replies in a row that
+  couldn't be used or had no successful call (this was number 1), the
+  session ends: the memory you had stays, and nothing from this session
+  is added." (The 0.190 candidate said "After 3 unusable replies in a row
+  (this was number 1), …", but the count also takes rounds whose every
+  call failed, so after one of those it said "number 2" of something
+  that hadn't happened twice; review of the 0.190 train.) A turn the context window cut ends
   acting instead (no acting retry can fit), and the agent is told so. With
   room left, the memory rewrite is asked, fitted to that room. With none,
   it is not asked: the session ends failed (`SessionFailure::NoRoom`,

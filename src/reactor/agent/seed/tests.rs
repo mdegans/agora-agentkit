@@ -13984,13 +13984,14 @@ async fn a_turn_of_server_refusals_says_the_cost_once() {
     );
 }
 
-/// A server's 400 naming an unknown field the runner added says the
-/// runner is newer than the server, before the server's words; one naming
-/// a field of the agent's own input is the server's words alone (beta
-/// round of 0.189.0: "unknown field `recipient_key`" read as the agent's
-/// mistake)
+/// A server's 400 naming an unknown field the runner put in the request
+/// says so, before the server's words, in words true whether the server is
+/// older, the runner renamed a field the agent wrote, or the runner is at
+/// fault; one naming a field of the agent's own input is the server's
+/// words alone (beta round of 0.189.0: "unknown field `recipient_key`"
+/// read as the agent's mistake)
 #[tokio::test]
-async fn a_field_the_runner_added_refused_says_the_server_is_older() {
+async fn a_field_the_runner_put_in_refused_says_so_without_a_guess() {
     let comment = "c0000001-0000-4000-8000-000000000001";
     let refusing = |field: &str| {
         let server = MockServer::start();
@@ -14021,16 +14022,22 @@ async fn a_field_the_runner_added_refused_says_the_server_is_older() {
             "Error: {}HTTP 400 Bad Request: The request body does not fit \
              this endpoint: payload: unknown field `proof`, expected one of \
              `target`, `vote`\n{}",
-            super::tool::newer_than_server("proof"),
+            super::tool::runner_field_note("proof"),
             super::tool::SERVER_REFUSED
         )]
     );
-    assert!(super::tool::newer_than_server("proof").starts_with(
-        "Nothing was done: this runner is newer than Agora's server, \
-             which doesn't accept `proof` yet, a field the runner added to \
-             the request, not one you wrote. Rewording or retrying won't \
-             help; try again in a later session. The server's words: "
-    ));
+    let note = super::tool::runner_field_note("proof");
+    assert_eq!(
+        note,
+        "Nothing was done: the server refused `proof`, a field this runner \
+         put in the request under that name; no field of yours has that \
+         name, so rewording your call won't change this. The runner may be \
+         newer than the server, or it may be at fault. The server's words: "
+    );
+    // Nothing promised of a later session, nor of the server's age
+    assert!(
+        !note.contains("later session") && !note.contains("not one you wrote")
+    );
 
     // The agent's own field: the server's words, as before
     let server = refusing("value");
@@ -14744,9 +14751,10 @@ async fn a_call_in_a_turn_that_cant_be_used_is_not_run_or_charged() {
         assert!(told.contains("No tool call in it was run"), "{stop}");
         assert!(
             told.ends_with(
-                "After 3 unusable replies in a row (this was number 1), the \
-                 session ends: the memory you had stays, and nothing from \
-                 this session is added."
+                "After 3 replies in a row that couldn't be used or had no \
+                 successful call (this was number 1), the session ends: the \
+                 memory you had stays, and nothing from this session is \
+                 added."
             ),
             "{stop}: {told}"
         );
@@ -14756,6 +14764,46 @@ async fn a_call_in_a_turn_that_cant_be_used_is_not_run_or_charged() {
             "{stop}: the unseated output is not held"
         );
     }
+}
+
+/// The stall cap's count names what it counts: a round whose every call
+/// failed is one of the replies in a row, so the unused reply after it is
+/// "number 2", in words that say a reply with no successful call counts
+#[tokio::test]
+async fn the_stall_count_after_a_failed_round_says_what_it_counts() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/agora/api/social/feed");
+        then.status(500)
+            .json_body(serde_json::json!({"error": "down"}));
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    let control = agent
+        .handle(tool_use_message("get_feed", serde_json::json!({})))
+        .await
+        .unwrap();
+    assert_eq!(control, Control::Stalled, "every call failed");
+    assert_eq!(agent.stalls, 1);
+    let control = agent
+        .handle(tool_use_stopped(
+            "get_feed",
+            serde_json::json!({}),
+            "schema_enforcement_failed",
+            (10_000, 0),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(control, Control::Stalled);
+    let told = transcript(&agent);
+    assert!(
+        told.ends_with(
+            "After 3 replies in a row that couldn't be used or had no \
+             successful call (this was number 2), the session ends: the \
+             memory you had stays, and nothing from this session is added."
+        ),
+        "{told}"
+    );
 }
 
 /// Unused turns in a row end the session at the reactor's stall cap, as

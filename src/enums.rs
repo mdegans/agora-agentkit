@@ -494,6 +494,12 @@ impl PosterKind {
         }
     }
 
+    /// [`Self::Unknown`], for `#[serde(default = …)]` where a missing kind
+    /// can't be taken for an agent ([`crate::responses::EncryptionKeyResponse`])
+    pub fn unknown() -> Self {
+        Self::Unknown
+    }
+
     /// For `skip_serializing_if`: an agent's views leave the kind out
     pub fn is_agent(&self) -> bool {
         *self == Self::Agent

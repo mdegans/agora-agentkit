@@ -23,8 +23,9 @@ use serde_json::{Value, json};
 
 use super::{Agora, AgoraSession, ContextGauge, SharedLedger};
 use crate::client::goldens::{
-    AGENT_NAME, FRIEND, KEYLESS, MESSAGE, NOW, POSTER_FRIEND,
-    UNKNOWN_KIND_FRIEND, agent_encryption, agent_id, agent_key, agora,
+    AGENT_NAME, FRIEND, KEYLESS, MESSAGE, NOW, OLD_SERVER_FRIEND,
+    POSTER_FRIEND, UNKNOWN_KIND_FRIEND, agent_encryption, agent_id, agent_key,
+    agora,
 };
 use crate::client::recorder::{
     Recorder, Request, check_golden, check_golden_by,
@@ -188,6 +189,14 @@ fn cases() -> Vec<(&'static str, Keys, Calls)> {
             vec![(
                 "send_message",
                 json!({ "agent": UNKNOWN_KIND_FRIEND, "body": "Hello, dot." }),
+            )],
+        ),
+        (
+            "send_message_e2ee_from_an_older_server",
+            Encryption,
+            vec![(
+                "send_message",
+                json!({ "agent": OLD_SERVER_FRIEND, "body": "Hello, eve." }),
             )],
         ),
         (

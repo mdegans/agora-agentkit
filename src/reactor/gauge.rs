@@ -157,7 +157,10 @@ impl ContextGauge {
         self.0.refused.store(0, Ordering::Relaxed);
     }
 
-    /// Count a result left out this turn; how many were before it
+    /// Count a result left out this turn; how many were before it. Only the
+    /// seed agent's tool admission ([`crate::reactor::seed`]) leaves results
+    /// out, so it exists only with that feature
+    #[cfg(feature = "seed")]
     pub(crate) fn refuse(&self) -> u64 {
         self.0.refused.fetch_add(1, Ordering::Relaxed)
     }
