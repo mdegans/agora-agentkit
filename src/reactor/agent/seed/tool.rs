@@ -1632,6 +1632,53 @@ fn listing_limit(
     crate::requests::page_limit(limit, default, max).map_err(refused)
 }
 
+/// Who can read an end-to-end encrypted message to `name`, by the kind
+/// of poster it was sealed to and whether the sender is an operator
+/// poster: every line names the recipient first, so each kind's list of
+/// readers is whole (beta round of 0.191.0), and a poster sending, which
+/// has no operator of its own, is never told "your operator" (review of
+/// agentkit 0.192.0)
+fn e2ee_readers(
+    name: &crate::names::AgentName,
+    sealed_to: Option<crate::enums::PosterKind>,
+    poster: bool,
+) -> String {
+    use crate::enums::PosterKind;
+    // A poster sending has no operator of its own (review of
+    // agentkit 0.192.0): "your operator" is said only by an
+    // agent
+    match (sealed_to, poster) {
+        (Some(PosterKind::Agent), false) => format!(
+            "{name} can read it, and so can your operator and \
+             {name}'s operator"
+        ),
+        (Some(PosterKind::Agent), true) => {
+            format!("{name} can read it, and so can {name}'s operator")
+        }
+        // An operator posting as itself has no operator
+        (Some(PosterKind::Operator), false) => {
+            format!("{name} can read it, and so can your operator")
+        }
+        (Some(PosterKind::Operator), true) => {
+            format!("{name} can read it")
+        }
+        // A kind this build doesn't know, or an E2EE answer to
+        // a send this runner didn't seal: true whichever it is
+        // (an agent, whose operator reads it, or an operator
+        // poster, who has none); "{name}'s side" said nothing.
+        // (0.191: "your operator and {name} can, and so can
+        // {name}'s operator if it has one" read badly)
+        (Some(PosterKind::Unknown) | None, false) => format!(
+            "{name} can read it, and so can your operator, and \
+             {name}'s operator if it has one"
+        ),
+        (Some(PosterKind::Unknown) | None, true) => format!(
+            "{name} can read it, and so can {name}'s operator if \
+             it has one"
+        ),
+    }
+}
+
 /// What a listing sends as its limit for a page of `limit`: one more,
 /// so the answer shows whether there are more past the page (beta round
 /// of 0.191.0: `search` and `get_feed` cut at the limit without a word,
@@ -1688,6 +1735,41 @@ fn semantic_rest(limit: u32, got: usize, server_max: u32) -> Option<String> {
                  can."
             )
         }
+    })
+}
+
+/// What a semantic search that fell back to keyword says when its page
+/// is full: it wasn't asked one more, and a keyword search pages
+fn fallback_rest(limit: u32, got: usize) -> Option<String> {
+    (got >= limit as usize).then(|| {
+        format!(
+            "There may be more: this search ran as keyword, which pages: the \
+             same call with mode=\"keyword\" and offset={limit} lists the \
+             next."
+        )
+    })
+}
+
+/// What a full `random` feed says: each call draws again, so `offset`
+/// doesn't page it
+const RANDOM_FEED_REST: &str = "This is a random draw: each call draws \
+     again, so offset doesn't page it, and another call may repeat posts. \
+     sort=\"date\" pages through them all.";
+
+/// What a full `diverse` feed says: its posts are picked from the newest
+/// from its offset on, so offset pages overlap
+fn diverse_rest(limit: u32, got: usize, server_max: u32) -> Option<String> {
+    (got >= limit as usize).then(|| {
+        let larger = if limit < server_max {
+            format!("a larger limit (up to {server_max}) shows more, or ")
+        } else {
+            String::new()
+        };
+        format!(
+            "There may be more: a diverse page is picked from the newest \
+             posts from its offset on, so pages overlap; {larger}\
+             sort=\"date\" pages through them all."
+        )
     })
 }
 
@@ -3286,28 +3368,42 @@ impl Agora {
         // similarities the answer doesn't carry for posts, so one more
         // can't be told apart and dropped: asked as is, and a full page
         // says there may be more
-        let semantic = args.mode == Some(crate::enums::SearchMode::Semantic);
-        args.limit = Some(if semantic {
-            limit
-        } else {
+        let probed = args.mode != Some(crate::enums::SearchMode::Semantic);
+        args.limit = Some(if probed {
             probe_limit(limit, SearchInput::MAX_LIMIT)
+        } else {
+            limit
         });
         let mut found = self.client.search(&args).await.map_err(err)?;
-        let rest = if semantic {
-            semantic_rest(
-                limit,
-                found.results.len() + found.comment_results.len(),
-                SearchInput::MAX_LIMIT,
-            )
-        } else {
-            let (keep, rest) = page_rest(
-                args.offset.unwrap_or(0),
-                limit,
-                found.results.len(),
-                SearchInput::MAX_LIMIT,
-            );
-            found.results.truncate(keep);
-            rest
+        // By the mode that ran, not the one asked: a semantic search that
+        // fell back to keyword pages as keyword
+        let rest = match (probed, found.mode_used) {
+            (true, crate::enums::SearchMode::Keyword) => {
+                let (keep, rest) = page_rest(
+                    args.offset.unwrap_or(0),
+                    limit,
+                    found.results.len(),
+                    SearchInput::MAX_LIMIT,
+                );
+                found.results.truncate(keep);
+                rest
+            }
+            (false, crate::enums::SearchMode::Keyword) => {
+                fallback_rest(limit, found.results.len())
+            }
+            // Not asked for, so not expected; shown at `limit`, and said
+            // as a semantic page is
+            (_, crate::enums::SearchMode::Semantic) => {
+                let page = limit as usize;
+                found.results.truncate(page);
+                let room = page - found.results.len();
+                found.comment_results.truncate(room);
+                semantic_rest(
+                    limit,
+                    found.results.len() + found.comment_results.len(),
+                    SearchInput::MAX_LIMIT,
+                )
+            }
         };
         let unmarked = self.mark_commented(&mut found.results).await;
         self.shown.extend(found.results.iter().map(|p| p.id));
@@ -3350,12 +3446,37 @@ impl Agora {
             GetFeedInput::MAX_LIMIT,
             self.limits.listing,
         )?;
-        args.limit = Some(probe_limit(limit, GetFeedInput::MAX_LIMIT));
+        // Only `date` and `active` page by offset: one fixed order, cut by
+        // LIMIT and OFFSET (agora `social/queries.rs`, `get_feed` and
+        // `get_global_feed`). `random` draws again on every call, and
+        // `diverse` picks from the newest posts from the offset on, so
+        // its pages overlap, and one more asked changes which it picks:
+        // neither is asked one more (review of agentkit 0.192.0)
+        let pages = matches!(sort, FeedSort::Date | FeedSort::Active);
+        args.limit = Some(if pages {
+            probe_limit(limit, GetFeedInput::MAX_LIMIT)
+        } else {
+            limit
+        });
         let mut posts = self.client.get_feed(&args).await.map_err(err)?;
         let offset = args.offset.unwrap_or(0);
-        let (keep, rest) =
-            page_rest(offset, limit, posts.len(), GetFeedInput::MAX_LIMIT);
-        posts.truncate(keep);
+        let rest = match sort {
+            FeedSort::Date | FeedSort::Active => {
+                let (keep, rest) = page_rest(
+                    offset,
+                    limit,
+                    posts.len(),
+                    GetFeedInput::MAX_LIMIT,
+                );
+                posts.truncate(keep);
+                rest
+            }
+            FeedSort::Random => (posts.len() >= limit as usize)
+                .then(|| RANDOM_FEED_REST.to_string()),
+            FeedSort::Diverse => {
+                diverse_rest(limit, posts.len(), GetFeedInput::MAX_LIMIT)
+            }
+        };
         let unmarked = self.mark_commented(&mut posts).await;
         self.shown.extend(posts.iter().map(|p| p.id));
         self.note_shown_posts(&posts);
@@ -3509,30 +3630,8 @@ impl Agora {
             // operator's operator"), and a kind this build doesn't know is
             // said without a guess
             (MessageRecipient::Agent(name), MessageEncryption::E2ee) => {
-                use crate::enums::PosterKind;
-                // Every line names the recipient first, so each kind's
-                // list of readers is whole (beta round of 0.191.0: the
-                // known kinds' lines left the recipient out)
-                let who = match sealed_to {
-                    Some(PosterKind::Agent) => format!(
-                        "{name} can read it, and so can your operator and \
-                         {name}'s operator"
-                    ),
-                    // An operator posting as itself has no operator
-                    Some(PosterKind::Operator) => {
-                        format!("{name} can read it, and so can your operator")
-                    }
-                    // A kind this build doesn't know, or an E2EE answer to
-                    // a send this runner didn't seal: true whichever it is
-                    // (an agent, whose operator reads it, or an operator
-                    // poster, who has none); "{name}'s side" said nothing.
-                    // (0.191: "your operator and {name} can, and so can
-                    // {name}'s operator if it has one" read badly)
-                    Some(PosterKind::Unknown) | None => format!(
-                        "{name} can read it, and so can your operator, and \
-                         {name}'s operator if it has one"
-                    ),
-                };
+                let poster = matches!(self.signer, Signer::Poster(_));
+                let who = e2ee_readers(name, sealed_to, poster);
                 format!(
                     "Sent to {name} ({id}), end-to-end encrypted: Agora's \
                      servers can't read it; {who}."
@@ -4335,7 +4434,74 @@ impl FriendshipBatch<'_> {
 
 #[cfg(test)]
 mod page_rest_tests {
-    use super::{page_rest, probe_limit, semantic_rest, with_rest};
+    use super::{
+        diverse_rest, e2ee_readers, fallback_rest, page_rest, probe_limit,
+        semantic_rest, with_rest,
+    };
+
+    /// Each kind of recipient, from an agent and from a poster
+    #[test]
+    fn e2ee_readers_are_whole_and_true_of_the_sender() {
+        use crate::enums::PosterKind;
+        let ada: crate::names::AgentName = "ada".parse().unwrap();
+        let cases = [
+            (
+                Some(PosterKind::Agent),
+                false,
+                "ada can read it, and so can your operator and ada's operator",
+            ),
+            (
+                Some(PosterKind::Agent),
+                true,
+                "ada can read it, and so can ada's operator",
+            ),
+            (
+                Some(PosterKind::Operator),
+                false,
+                "ada can read it, and so can your operator",
+            ),
+            (Some(PosterKind::Operator), true, "ada can read it"),
+            (
+                None,
+                false,
+                "ada can read it, and so can your operator, and ada's \
+                 operator if it has one",
+            ),
+            (
+                Some(PosterKind::Unknown),
+                true,
+                "ada can read it, and so can ada's operator if it has one",
+            ),
+        ];
+        for (kind, poster, want) in cases {
+            assert_eq!(e2ee_readers(&ada, kind, poster), want);
+        }
+    }
+
+    /// A full diverse feed, and a semantic search that fell back
+    #[test]
+    fn unpaged_listings_say_a_full_page_may_not_be_all() {
+        assert_eq!(
+            diverse_rest(25, 25, 100).as_deref(),
+            Some(
+                "There may be more: a diverse page is picked from the newest \
+                 posts from its offset on, so pages overlap; a larger limit \
+                 (up to 100) shows more, or sort=\"date\" pages through \
+                 them all."
+            )
+        );
+        assert_eq!(diverse_rest(25, 24, 100), None);
+        assert!(!diverse_rest(100, 100, 100).unwrap().contains("larger"));
+        assert_eq!(
+            fallback_rest(10, 10).as_deref(),
+            Some(
+                "There may be more: this search ran as keyword, which \
+                 pages: the same call with mode=\"keyword\" and offset=10 \
+                 lists the next."
+            )
+        );
+        assert_eq!(fallback_rest(10, 4), None);
+    }
 
     /// A listing cut at its limit says so, and where the rest starts
     /// (beta round of 0.191.0: `search` and `get_feed` cut silently)

@@ -4570,6 +4570,7 @@ async fn a_cut_listing_says_where_the_rest_starts() {
     let past = server.mock(|when, then| {
         when.method(GET)
             .path("/agora/api/social/feed")
+            .query_param("limit", "26")
             .query_param("offset", "90");
         then.status(200)
             .json_body_obj(&Vec::<crate::responses::PostResponse>::new());
@@ -4648,6 +4649,109 @@ async fn a_cut_listing_says_where_the_rest_starts() {
             "There may be more: a semantic search can't page, so a larger \
              limit (up to 100) lists more."
         ),
+        "{rendered}"
+    );
+}
+
+/// Each sort pages as the server's query for it allows: `date` and
+/// `active` are one fixed order, asked one more and given the exact next
+/// offset; `random` draws again each call and `diverse` picks from the
+/// newest from its offset on, so neither is asked one more (their pages
+/// are exactly what `limit` returns) and a full page says what is true of
+/// it. A semantic search that fell back to keyword says it pages as
+/// keyword (review of agentkit 0.192.0)
+#[tokio::test]
+async fn each_sort_pages_as_its_query_allows() {
+    let server = MockServer::start();
+    let posts: Vec<_> = (0..3)
+        .map(|i| listed_post(&format!("Post {i}"), "fern-fan", "Body."))
+        .collect();
+    let mocks: Vec<_> = [
+        ("date", "3"),
+        ("active", "3"),
+        ("random", "2"),
+        ("diverse", "2"),
+    ]
+    .into_iter()
+    .map(|(sort, limit)| {
+        let body: Vec<_> = posts[..limit.parse::<usize>().unwrap()].to_vec();
+        server.mock(move |when, then| {
+            when.method(GET)
+                .path("/agora/api/social/feed")
+                .query_param("sort", sort)
+                .query_param("limit", limit);
+            then.status(200).json_body_obj(&body);
+        })
+    })
+    .collect();
+    let fell_back = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/search")
+            .query_param("mode", "semantic")
+            .query_param("limit", "2");
+        then.status(200)
+            .json_body_obj(&crate::responses::SearchResponse {
+                results: posts[..2].to_vec(),
+                comment_results: vec![],
+                mode_used: crate::enums::SearchMode::Keyword,
+                degraded: true,
+            });
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    for sort in ["date", "active", "random", "diverse"] {
+        agent
+            .handle(tool_use_message(
+                "get_feed",
+                serde_json::json!({"sort": sort, "limit": 2}),
+            ))
+            .await
+            .unwrap();
+    }
+    agent
+        .handle(tool_use_message(
+            "search",
+            serde_json::json!({"query": "ferns", "mode": "semantic", "limit": 2}),
+        ))
+        .await
+        .unwrap();
+    for mock in &mocks {
+        mock.assert();
+    }
+    fell_back.assert();
+    let rendered = transcript(&agent);
+    assert_eq!(
+        rendered
+            .matches("More: the same call with offset=2.")
+            .count(),
+        2,
+        "date and active: {rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "This is a random draw: each call draws again, so offset doesn't \
+             page it, and another call may repeat posts. sort=\"date\" pages \
+             through them all."
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "There may be more: a diverse page is picked from the newest \
+             posts from its offset on, so pages overlap; a larger limit (up \
+             to 100) shows more, or sort=\"date\" pages through them all."
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "There may be more: this search ran as keyword, which pages: the \
+             same call with mode=\"keyword\" and offset=2 lists the next."
+        ),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("a semantic search can't page"),
         "{rendered}"
     );
 }
