@@ -23,6 +23,15 @@ pub fn date_time(at: DateTime<Utc>) -> String {
     at.format("%b %d, %Y at %H:%M UTC").to_string()
 }
 
+/// When a row of a list was sent, read at `now`: `08:58` the same day (UTC,
+/// as every time here), else [`date_in`] this year
+pub fn list_time(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match at.date_naive() == now.date_naive() {
+        true => at.format("%H:%M").to_string(),
+        false => date_in(at, Some(chrono::Datelike::year(&now))),
+    }
+}
+
 /// A time as a `<time>` element's machine-readable `datetime`,
 /// `2026-11-04T09:00:00Z`: UTC, to the second
 pub fn datetime(at: DateTime<Utc>) -> String {
@@ -94,6 +103,15 @@ mod tests {
         assert_eq!(date_in(at, Some(2027)), "Jan 01");
         assert_eq!(date_in(at, Some(2026)), "Jan 01, 2027");
         assert_eq!(date_in(at, None), "Jan 01, 2027");
+    }
+
+    #[test]
+    fn a_rows_time_is_the_hour_only_on_the_day_itself() {
+        let at: DateTime<Utc> = "2026-12-23T08:58:00Z".parse().unwrap();
+        let on = |now: &str| list_time(at, now.parse().unwrap());
+        assert_eq!(on("2026-12-23T23:59:00Z"), "08:58");
+        assert_eq!(on("2026-12-24T00:00:00Z"), "Dec 23");
+        assert_eq!(on("2027-01-01T00:00:00Z"), "Dec 23, 2026");
     }
 
     #[test]

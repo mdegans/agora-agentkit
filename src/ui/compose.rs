@@ -937,6 +937,16 @@ impl Drafts {
         self.messages.peek().get(&to).copied()
     }
 
+    /// Whether `to`'s box is open, or holds text, a tap or a send: its
+    /// message is then drawn open ([`super::inbox`]). Not reactive
+    pub(super) fn message_in_hand(&self, to: MessageTo) -> bool {
+        self.message(to).is_some_and(|d| {
+            d.try_peek().is_ok_and(|d| {
+                d.open || d.text.typed() || d.tap.is_some() || d.sending
+            })
+        })
+    }
+
     /// `to`'s draft, made for `recipient` (a reply's) from `start` if
     /// there is none
     fn message_or_new(
@@ -2772,9 +2782,8 @@ pub fn sealed_key_other_agent(name: &AgentName) -> String {
 }
 
 /// A sealed box locked with no passkey copy this page can unlock with
-pub const SEND_NO_COPY: &str = "No passkey of yours in effect holds a copy of \
-     your private-message key that this page can unlock, so it can't seal \
-     messages: see your private-message key on the Security page.";
+pub const SEND_NO_COPY: &str = "No passkey of yours in effect is enabled for \
+     encrypted messages on this page, so it can't seal messages: see your private-message key on the Security page.";
 
 /// A sealed box locked while the inbox's list isn't shown (loading, or it
 /// couldn't be read): the keys are held only while the list is
@@ -4163,11 +4172,19 @@ pub fn MessageBox(
         return rsx! {
             div { class: "ui-compose ui-compose-message",
                 form {
-                    class: "ui-compose-form",
+                    // A new message is a sheet of its own; a reply sits in
+                    // the message it answers
+                    class: match to {
+                        MessageTo::New => "ui-compose-form ui-surface ui-focus",
+                        MessageTo::Reply(_) => "ui-compose-form",
+                    },
                     onsubmit: move |evt: FormEvent| {
                         evt.prevent_default();
                         controls.send();
                     },
+                    if to == MessageTo::New {
+                        h2 { "New message" }
+                    }
                     if recipient.is_none() {
                         label { class: "ui-field", r#for: "{to_field}",
                             span { class: "ui-field-label", "To" }
@@ -4364,12 +4381,24 @@ pub fn MessageBox(
             div { class: "ui-actions",
                 Pill {
                     refocus,
-                    class: "ui-pill ui-pill-action",
+                    // A new message's is a phone's round "+", as a new
+                    // post's: its words stay when they say more
+                    class: match (to, has_draft) {
+                        (MessageTo::Reply(_), _) => "ui-pill ui-pill-action",
+                        (MessageTo::New, true) => {
+                            "ui-pill ui-pill-primary ui-new-post ui-new-post-says"
+                        }
+                        (MessageTo::New, false) => {
+                            "ui-pill ui-pill-primary ui-new-post"
+                        }
+                    },
                     on_press: move |_| controls.open(),
-                    if has_draft {
-                        "{opener} (draft waiting)"
-                    } else {
-                        "{opener}"
+                    span { class: if to == MessageTo::New { "ui-new-post-words" },
+                        if has_draft {
+                            "{opener} (draft waiting)"
+                        } else {
+                            "{opener}"
+                        }
                     }
                 }
                 if let Some((to, sealed, also, alert)) = sent_to {

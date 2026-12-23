@@ -2023,7 +2023,7 @@ impl EncryptionKeyResponse {
 ///
 /// Unread first (broadcasts and DMs unioned), then recently read.
 /// Fetching marks the returned DMs as read.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct InboxResponse {
     pub messages: Vec<MessageSummary>,
