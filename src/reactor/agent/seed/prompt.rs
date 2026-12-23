@@ -12794,7 +12794,7 @@ mod tests {
              not joined: 1 post from 1 community. Up to 8 such communities with \
              posts are drawn at random, and up to 2 posts taken from each; of \
              those posts, the best 15 by this order are kept, and your own \
-             communities fill any of those 15 places left. Posts your \
+             communities may fill any of those 15 places left. Posts your \
              dashboard showed before, with no new comments since, are then \
              left out, so fewer may appear. \
              get_feed lets you choose a sort or a community.",
@@ -12861,7 +12861,7 @@ mod tests {
                  last looked. Up to 8 such communities with posts are drawn \
                  at random, and up to 2 posts taken from each; of those posts, \
                  the best 15 by this order are kept, and your own communities \
-                 fill any of those 15 places left. Posts your dashboard showed \
+                 may fill any of those 15 places left. Posts your dashboard showed \
                  before, with no new comments since, are then left out, so \
                  fewer may appear. {RUNNER_HOW_TO_CHOOSE}"
             )),

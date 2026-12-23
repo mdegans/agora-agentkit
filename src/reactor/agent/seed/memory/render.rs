@@ -728,25 +728,38 @@ fn covered_mark(
         );
     }
     // Dated before the sealed history began: sealed that day, with the
-    // batch, so no anchor of its own day could hold it; said as that, not
-    // as anchors that couldn't be checked (beta round of 0.192.0). A row
-    // dated on that day keeps the evidence test below: batch or live, it
-    // was sealed no earlier than its own day, so an anchor from that day
-    // on is the only one that could hold it
-    if let (Some(began), Some(at)) = (facts.began, v.at)
-        && at.date_naive() < began
-    {
-        return format!(
-            "sealed on {began}, so no anchor of its own day could hold it; \
-             {anchor}, a later version's anchor, covers it through the chain"
-        );
-    }
-    let all_known = match (record, v.at) {
-        (Some(record), Some(at)) => {
-            !record.unknown_between(at, record.day_of(anchor), true)
+    // batch, so no anchor before it could hold it; said as that, not as
+    // anchors that couldn't be checked (beta round of 0.192.0). Whether an
+    // anchor from that day on holds it (the batch's newest may be that
+    // day's leaf) is still the evidence test, run from that day (review of
+    // 0.192.1: the reason alone read as "not anchored itself"). A row
+    // dated on that day keeps the test from its own day: batch or live, it
+    // was sealed no earlier than that
+    let sealed_on = facts
+        .began
+        .filter(|b| v.at.is_some_and(|at| at.date_naive() < *b));
+    let from = match sealed_on {
+        Some(began) => began.and_hms_opt(12, 0, 0).map(|t| t.and_utc()),
+        None => v.at,
+    };
+    let all_known = match (record, from) {
+        (Some(record), Some(from)) => {
+            !record.unknown_between(from, record.day_of(anchor), true)
         }
         _ => false,
     };
+    if let Some(began) = sealed_on {
+        let itself = if all_known {
+            "it is not anchored itself"
+        } else {
+            "no anchor your runner could check holds it itself"
+        };
+        return format!(
+            "sealed on {began}, so no anchor before then could hold it, and \
+             {itself}; {anchor}, a later version's anchor, covers it through \
+             the chain"
+        );
+    }
     if all_known {
         format!(
             "not anchored itself; {anchor}, a later version's anchor, covers \
@@ -1657,12 +1670,13 @@ mod tests {
         // After the beginning, and on its day: the evidence holds either way
         assert!(rows[1].ends_with(strong), "{}", rows[1]);
         assert!(rows[2].ends_with(strong), "{}", rows[2]);
-        // Before it: sealed that day
+        // Before it: sealed that day, and the anchors from that day on
+        // checked
         assert!(
             rows[3].ends_with(
-                "sealed on 2026-11-10, so no anchor of its own day could hold \
-                 it; ANC-2026-0012, a later version's anchor, covers it \
-                 through the chain"
+                "sealed on 2026-11-10, so no anchor before then could hold it, \
+                 and it is not anchored itself; ANC-2026-0012, a later \
+                 version's anchor, covers it through the chain"
             ),
             "{}",
             rows[3]
@@ -1687,6 +1701,18 @@ mod tests {
             ),
             "{}",
             rows[2]
+        );
+        // ...and the row before it says so too: the batch's newest may be
+        // that day's leaf
+        assert!(
+            rows[3].ends_with(
+                "sealed on 2026-11-10, so no anchor before then could hold it, \
+                 and no anchor your runner could check holds it itself; \
+                 ANC-2026-0012, a later version's anchor, covers it through \
+                 the chain"
+            ),
+            "{}",
+            rows[3]
         );
     }
 

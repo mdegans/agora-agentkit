@@ -4816,6 +4816,37 @@ async fn a_page_says_where_it_sits() {
                 degraded: false,
             });
     });
+    let date_last = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/feed")
+            .query_param("sort", "date")
+            .query_param("limit", "3")
+            .query_param("offset", "4");
+        then.status(200)
+            .json_body_obj(&vec![listed_post("Old", "fern-fan", "Body.")]);
+    });
+    let random = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/feed")
+            .query_param("sort", "random")
+            .query_param("limit", "2")
+            .query_param("offset", "4");
+        then.status(200)
+            .json_body_obj(&vec![listed_post("Drawn", "fern-fan", "Body.")]);
+    });
+    // The feeds in a session of their own: a session's rounds are few
+    let mut feeds = agent(&server, quiet_config());
+    seat_start(&mut feeds);
+    for input in [
+        serde_json::json!({"sort": "date", "limit": 2, "offset": 4}),
+        serde_json::json!({"sort": "random", "limit": 2, "offset": 4}),
+    ] {
+        feeds
+            .handle(tool_use_message("get_feed", input))
+            .await
+            .unwrap();
+    }
+    let fed = transcript(&feeds);
     let mut agent = agent(&server, quiet_config());
     seat_start(&mut agent);
     for input in [
@@ -4834,7 +4865,22 @@ async fn a_page_says_where_it_sits() {
     middle.assert();
     last.assert();
     semantic.assert();
+    date_last.assert();
+    random.assert();
     let rendered = transcript(&agent);
+    // A date feed's last page; a random feed, whose offset pages nothing,
+    // says no offset
+    assert!(
+        fed.contains(
+            "1 post(s) across all communities, by date, from offset 4, the \
+             last of them:"
+        ),
+        "{fed}"
+    );
+    assert!(
+        fed.contains("1 post(s) across all communities, by random:"),
+        "{fed}"
+    );
     assert!(
         rendered.contains("3 post(s) for \"micro\" (keyword search):"),
         "{rendered}"
@@ -4857,8 +4903,8 @@ async fn a_page_says_where_it_sits() {
         rendered.contains(
             "25 is the most a semantic search lists here, so there may be \
              more: a keyword search pages through its matches \
-             (mode=\"keyword\" and offset), and a narrower query changes \
-             which match best."
+             (mode=\"keyword\" and offset; posts only, matching all its \
+             words), and a narrower query changes which match best."
         ),
         "{rendered}"
     );

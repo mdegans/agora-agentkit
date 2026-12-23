@@ -1702,8 +1702,8 @@ fn semantic_rest(limit: u32, got: usize, max: u32) -> Option<String> {
             format!(
                 "{max} is the most a semantic search lists here, so there may \
                  be more: a keyword search pages through its matches \
-                 (mode=\"keyword\" and offset), and a narrower query changes \
-                 which match best."
+                 (mode=\"keyword\" and offset; posts only, matching all its \
+                 words), and a narrower query changes which match best."
             )
         }
     })
@@ -3479,8 +3479,9 @@ impl Agora {
                 sort,
                 viewer_name: &self.agent_name,
                 once: &self.shown_once,
+                // A random feed draws again: an offset pages nothing there
                 at: prompt::PageAt {
-                    offset,
+                    offset: if sort == FeedSort::Random { 0 } else { offset },
                     last: pages.then_some(rest.is_none()),
                 },
             }
@@ -4520,8 +4521,8 @@ mod page_rest_tests {
             Some(
                 "25 is the most a semantic search lists here, so there may be \
                  more: a keyword search pages through its matches \
-                 (mode=\"keyword\" and offset), and a narrower query changes \
-                 which match best."
+                 (mode=\"keyword\" and offset; posts only, matching all its \
+                 words), and a narrower query changes which match best."
             )
         );
         assert_eq!(semantic_rest(10, 9, max), None);

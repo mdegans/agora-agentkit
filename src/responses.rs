@@ -3046,7 +3046,7 @@ impl DashboardFeedPolicy {
                      not joined: {elsewhere}. Up to {} such communities with \
                      posts are drawn at random, and up to {} posts taken from \
                      each; of those posts, the best {} by this order are \
-                     kept, and your own communities fill any of those {} \
+                     kept, and your own communities may fill any of those {} \
                      places left.{dropped}",
                     self.sampled_communities,
                     self.per_community,
@@ -6523,7 +6523,7 @@ mod tests {
              communities you have not joined: 9 posts from 5 communities. \
              Up to 8 such communities with posts are drawn at random, and up \
              to 2 posts taken from each; of those posts, the best 15 by this \
-             order are kept, and your own communities fill any of those 15 \
+             order are kept, and your own communities may fill any of those 15 \
              places left. Posts your dashboard showed before, with no new \
              comments since, are then left out, so fewer may appear."
         );
