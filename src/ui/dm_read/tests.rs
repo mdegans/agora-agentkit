@@ -231,6 +231,9 @@ impl Harness {
         session::provide(&dom, portal.clone());
         dom.rebuild_in_place();
         let mut h = Self { dom };
+        h.settle().await;
+        // Every row pressed open: what they show is what is tested here
+        crate::ui::inbox::tests::open_all(&h.dom);
         let html = h.settle().await;
         (h, html)
     }
@@ -330,7 +333,7 @@ async fn one_tap_unlocks_and_the_text_is_drawn_as_markdown() {
     let portal = portal(vec![message], listing_with(1, &[&g]));
     let (mut h, html) = Harness::new(&portal).await;
     assert!(html.contains(&sealed_count(1)), "{html}");
-    assert!(html.contains(ROW_LOCKED), "{html}");
+    assert!(html.contains(UNLOCK), "{html}");
     assert!(html.contains(LOCKED_LEDE), "{html}");
     assert!(html.contains(UNLOCK), "{html}");
     assert!(
@@ -343,7 +346,7 @@ async fn one_tap_unlocks_and_the_text_is_drawn_as_markdown() {
     assert!(html.contains("<strong>there</strong>"), "{html}");
     assert!(!html.contains("<script>"), "{html}");
     assert!(html.contains(SENDER_CAVEAT), "{html}");
-    assert!(!html.contains(ROW_LOCKED), "{html}");
+    assert!(!html.contains(UNLOCK), "{html}");
 
     let fake = portal.0.borrow();
     let options = &fake.prompts[0];
@@ -707,7 +710,7 @@ async fn lock_drops_the_keys_and_the_texts() {
     let html = h.settle().await;
     assert!(html.contains(LOCKED_BY_YOU), "{html}");
     assert!(!html.contains("secret words"), "{html}");
-    assert!(html.contains(ROW_LOCKED), "{html}");
+    assert!(html.contains(UNLOCK), "{html}");
     assert_eq!(handles_kept(&portal), 0);
 }
 
@@ -1017,7 +1020,6 @@ async fn a_row_naming_no_key_says_the_earlier_key_while_locked() {
     let (_h, html) = Harness::new(&portal).await;
     assert!(html.contains(&openable_count(1)), "{html}");
     assert!(html.contains(UNLOCK), "{html}");
-    assert!(html.contains(ROW_LOCKED), "{html}");
 }
 
 /// A sealed message's date is its sender's clock and decides nothing: one
@@ -1052,7 +1054,6 @@ async fn the_senders_clock_never_takes_unlock_away() {
         let portal = portal(vec![message], listing_with(1, &[&new, &old]));
         let (mut h, html) = Harness::new(&portal).await;
         assert!(html.contains(UNLOCK), "{text}: {html}");
-        assert!(html.contains(ROW_LOCKED), "{text}: {html}");
         let html = h.unlock(&portal, tap(1)).await;
         assert!(html.contains(text), "{text}: {html}");
         let agreements: usize = portal
@@ -1396,11 +1397,11 @@ async fn the_badge_is_on_the_top_line() {
     let message = sealed_to(1, &sender(), public_of(&g), "the text");
     let portal = portal(vec![message], listing_with(1, &[&g]));
     let (mut h, html) = Harness::new(&portal).await;
-    let meta = &html[html.find("ui-meta").unwrap()..];
+    let meta = &html[html.find("\"ui-meta\"").unwrap()..];
     let meta = &meta[..meta.find("</div>").unwrap()];
     assert!(meta.contains(BADGE), "{meta}");
     let html = h.unlock(&portal, tap(1)).await;
-    let meta = &html[html.find("ui-meta").unwrap()..];
+    let meta = &html[html.find("\"ui-meta\"").unwrap()..];
     let meta = &meta[..meta.find("</div>").unwrap()];
     assert!(meta.contains(BADGE_OPENED), "{meta}");
     // The caveat once, visibly, in the panel; the badge stays short
@@ -1411,6 +1412,34 @@ async fn the_badge_is_on_the_top_line() {
         !body[..body.find("</div>").unwrap()].contains(BADGE),
         "{html}"
     );
+}
+
+/// A press on a locked message asks for the passkey where it may open it:
+/// not once unlocked, and not for a key no passkey of the operator's holds
+#[tokio::test]
+async fn a_press_on_a_locked_message_unlocks() {
+    let g = generation(fixtures::at() - day());
+    let other = generation(fixtures::at() - day());
+    let message = sealed_to(1, &sender(), public_of(&g), "the text");
+    let key = message.sealed_to;
+    let portal = portal(vec![message], listing_with(1, &[&g]));
+    let (mut h, html) = Harness::new(&portal).await;
+    assert_eq!(html.matches(UNLOCK).count(), 1, "in its row: {html}");
+    assert!(html.contains(UNLOCKING), "{html}");
+    let offer = |h: &Harness, key| {
+        h.dom.in_scope(ScopeId::ROOT, || {
+            offered(store(), consume_context::<DmKeyStore>(), key)
+        })
+    };
+    assert!(offer(&h, Some(other.listed.id)).is_none());
+    let listing = offer(&h, key).expect("offered");
+    portal.0.borrow_mut().passkey_answers.push_back(Ok(tap(1)));
+    let handle = h.handle();
+    h.dom
+        .in_scope(ScopeId::ROOT, || store().unlock(handle, listing));
+    let html = h.settle().await;
+    assert!(html.contains("the text"), "{html}");
+    assert!(offer(&h, key).is_none(), "unlocked already");
 }
 
 /// The list's sealed rows going away (a refresh with none) keeps the keys:
@@ -1469,7 +1498,7 @@ async fn an_older_held_key_still_offers_the_try() {
     let portal = portal(vec![cached], listing.clone());
     let (mut h, html) = Harness::new(&portal).await;
     assert!(html.contains(&openable_count(1)), "{html}");
-    assert!(html.contains(ROW_LOCKED), "{html}");
+    assert!(html.contains(UNLOCK), "{html}");
     let html = h.unlock(&portal, tap(1)).await;
     assert!(html.contains("cached words"), "{html}");
 

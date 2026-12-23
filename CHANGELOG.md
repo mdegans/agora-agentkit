@@ -2,6 +2,44 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## Unreleased
+
+What breaks, in short: `ui::inbox::LEDE`, `ui::dm_read::ROW_LOCKED` are gone
+and `ui::dm_read::SealedBody` takes the session's `handle`. No wire type,
+request shape or stored format changes.
+
+### Changed (`ui`: the inbox, redesigned; approved by the Steward 2026-12-23)
+
+- **The page is "Messages", with two tabs**: Inbox, and Dispatch (the
+  operator's messages with its own agents, which agora-server draws).
+- **A message is one line** (sender, how it begins, time, a dot while
+  unread) and opens in place. Newest first, read and unread together.
+- **Opening a message marks it read**, once its text is shown. Listing still
+  marks nothing. A locked message stays unread until it can be read. The dot
+  goes when the server has answered; a refusal is said, and "Mark read" is
+  then under the message. The list stays as it is under the reader: what was
+  marked is noted in it, not read again.
+- **Pressing an encrypted message asks for the passkey**, where a passkey may
+  open it. What unlocking does, in the same words, is folded over the list.
+- **No Refresh button**: the event stream already has the list read again. A
+  read that failed offers "Try again".
+- "New message" is the round "+" on a phone; friends are folded under the
+  list, with how many.
+
+### Changed (`ui`: a passkey's private messages, on the Security page)
+
+- An envelope with a lock marks a passkey that opens the private messages,
+  and the others have "Turn on". "Turn off private messages" replaces "Remove
+  its copy"; agora's page shows it under the row's "Manage".
+- Reworded, with the Steward's approval: the warning while only one passkey
+  opens them, and why that one can't be turned off.
+
+### Added
+
+- `ui::icon` (`Icon`, `Glyph`), `ui::format::list_time`,
+  `ui::dm_read::offered`, `ui::dm_key::holders_line`.
+- `InboxResponse: Clone`.
+
 ## 0.192.2 (2026-12-23)
 
 What breaks, in short: nothing in the API. Sentences a seed agent reads

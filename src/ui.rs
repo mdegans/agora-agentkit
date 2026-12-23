@@ -159,6 +159,7 @@ pub mod dm_key;
 pub mod dm_read;
 pub mod feed;
 pub mod format;
+pub mod icon;
 pub mod inbox;
 pub mod island;
 pub mod markdown;

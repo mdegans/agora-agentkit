@@ -10,11 +10,17 @@
 //! poster is fetched and drawn by the client after mount, so the server's
 //! HTML and the client's first render are the same shell.
 //!
-//! **Reading marks nothing.** A fetched inbox is not a read one (a prefetch,
-//! a second tab, a render that failed), so the page marks only what the
-//! person says they read: "Mark read" under a message, or "Mark all listed
-//! read", through the portal's mark-read route, and says what was marked
-//! and what wasn't (`not_marked`) as the server answers.
+//! **Listing marks nothing; opening does.** A fetched inbox is not a read
+//! one (a prefetch, a second tab, a render that failed), and neither is a
+//! row's preview. A message is marked when the person opens it and its text
+//! is shown (the Steward, 2026-12-23), or by "Mark all listed read". One
+//! that is still locked stays unread until it can be read, or until "Mark
+//! read" under it. Its dot goes once the server has answered; a refusal is
+//! said, and the dot stays. An opened message keeps its place: what was
+//! marked is noted in the list drawn, not read again under the reader.
+//!
+//! **Newest first**, read and unread together, one line each, opened in
+//! place ([`MessageRow`]).
 //!
 //! **Nothing is cut silently.** The server's `warning` lines (unread past
 //! a read's caps, broadcasts from before the account, end-to-end encrypted
@@ -56,7 +62,7 @@
 //! (compose's store, at the root) and a name typed for a friend request
 //! are kept, and a reply box that was open opens again.
 
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -64,10 +70,12 @@ use serde::{Deserialize, Serialize};
 use super::{
     ClientOnly, ClientSlot,
     compose::{
-        FriendsList, MessageBox, MessageStart, MessageTo, Recipient, put,
+        Drafts, FriendsList, MessageBox, MessageStart, MessageTo, Recipient,
+        put,
     },
     format,
-    markdown::Markdown,
+    icon::{Glyph, Icon},
+    markdown::{Markdown, plain_preview},
     page::document_title,
     route::To,
     session::{
@@ -99,7 +107,7 @@ pub struct InboxPage {}
 impl InboxPage {
     /// The page's title, before the site's suffix
     pub fn title(&self) -> String {
-        "Inbox".to_owned()
+        "Messages".to_owned()
     }
 }
 
@@ -115,9 +123,9 @@ pub fn link() -> AgoraLink {
     AgoraLink::Inbox(GetInboxInput::default())
 }
 
-/// What the page says it is, the same for everyone (the server's HTML)
-pub const LEDE: &str = "The private messages of your operator poster, and \
-     its friends. Shown only to you, once you are signed in.";
+/// The other tab: the operator's messages with its own agents, which
+/// agora-server draws
+pub const DISPATCH_PATH: &str = "/agora/account/messages";
 
 /// The inbox's page: the shell the server draws, which the client fills
 /// after mount ([`ClientSlot::Inbox`])
@@ -129,8 +137,16 @@ pub fn InboxIsland(page: InboxPage) -> Element {
         ClientOnly { slot: ClientSlot::Session }
         section { class: "agora-web ui-page ui-inbox",
             header { class: "ui-head",
-                h1 { "Inbox" }
-                p { class: "ui-lede", "{LEDE}" }
+                h1 { "Messages" }
+            }
+            nav { class: "seg", aria_label: "Messages",
+                a { href: "/agora/inbox", aria_current: "page",
+                    "Inbox"
+                    // Lit by the page's mark that something is unread, as
+                    // the header's is: never in the server's words
+                    span { class: "dot if-unread", "aria-hidden": "true" }
+                }
+                a { href: DISPATCH_PATH, "Dispatch" }
             }
             ClientOnly { slot: ClientSlot::Inbox }
         }
@@ -196,6 +212,10 @@ pub struct InboxStore {
     /// mark refused outside the window still says so after the tap
     marking: Signal<bool>,
     marked: Signal<Option<(String, bool)>>,
+    /// The messages drawn open, and those whose opening was sent to be
+    /// marked: once each, so a refusal is not asked again by itself
+    opened: Signal<HashSet<MessageId>>,
+    tried: Signal<HashSet<MessageId>>,
     /// The same for a friendship action
     befriending: Signal<bool>,
     friend_said: Signal<Option<(String, bool)>>,
@@ -241,6 +261,8 @@ impl InboxStore {
             asked_name: Signal::new_in_scope(String::new(), ScopeId::ROOT),
             marking: Signal::new_in_scope(false, ScopeId::ROOT),
             marked: Signal::new_in_scope(None, ScopeId::ROOT),
+            opened: Signal::new_in_scope(HashSet::new(), ScopeId::ROOT),
+            tried: Signal::new_in_scope(HashSet::new(), ScopeId::ROOT),
             befriending: Signal::new_in_scope(false, ScopeId::ROOT),
             friend_said: Signal::new_in_scope(None, ScopeId::ROOT),
             said_at_top: Signal::new_in_scope(false, ScopeId::ROOT),
@@ -276,9 +298,34 @@ impl InboxStore {
         }
         put(self.marking, false);
         put(self.marked, None);
+        put(self.opened, HashSet::new());
+        put(self.tried, HashSet::new());
         put(self.befriending, false);
         put(self.friend_said, None);
         put(self.said_at_top, false);
+    }
+
+    /// The server marked `ids` read: noted in the list drawn, which stays
+    /// as it is under the reader. A read already on its way may have been
+    /// answered before the mark, so it is followed by another
+    fn note_marked(self, ids: &[MessageId], at: chrono::DateTime<chrono::Utc>) {
+        if *self.inbox_reading.peek() {
+            let mut again = self.read_again;
+            again.set(true);
+        }
+        let Load::Loaded(read) = self.inbox.peek().clone() else {
+            return;
+        };
+        let mut read = (*read).clone();
+        for m in read.messages.iter_mut().filter(|m| ids.contains(&m.id)) {
+            if is_unread(m) {
+                read.unread -= 1;
+            }
+            m.state = Some(InboxState::Read);
+            m.read_at = Some(at);
+        }
+        read.unread = read.unread.max(0);
+        put(self.inbox, Load::Loaded(Rc::new(read)));
     }
 
     /// Drops what was read, and any answer still on its way
@@ -608,8 +655,49 @@ impl InboxControls {
         signed_in
     }
 
-    /// Marks `messages` read, and reads the inbox again after
+    /// Opens a message's row, or closes it. Opened again, one that couldn't
+    /// be marked is tried again
+    pub(crate) fn toggle(self, message: MessageId) {
+        let (mut opened, mut tried) = (self.store.opened, self.store.tried);
+        tried.write().remove(&message);
+        let mut opened = opened.write();
+        if !opened.remove(&message) {
+            opened.insert(message);
+        }
+    }
+
+    /// Marks what was opened and can be read, each once
+    /// ([`InboxStore::note_marked`]); what couldn't be is said
+    fn mark_opened(self, messages: Vec<MessageId>) {
+        {
+            let mut tried = self.store.tried;
+            tried.write().extend(messages.iter().copied());
+        }
+        self.send_marks(messages, move |answer| {
+            self.store
+                .note_marked(&answer.marked, self.handle.portal().now());
+            // Read already, elsewhere, or no longer here: the server's list
+            // says which
+            if !answer.not_marked.is_empty() {
+                self.store.read_inbox(self.handle);
+            }
+        });
+    }
+
+    /// Marks `messages` read as asked, says so, and reads the inbox again
     pub(crate) fn mark(self, messages: Vec<MessageId>) {
+        self.send_marks(messages, move |answer| {
+            put(self.marked, Some((marked_words(&answer), false)));
+            self.store.read_inbox(self.handle);
+        });
+    }
+
+    /// Asks the server to mark `messages` read; a refusal is said
+    fn send_marks(
+        self,
+        messages: Vec<MessageId>,
+        done: impl FnOnce(PortalMarkReadResponse) + 'static,
+    ) {
         if messages.is_empty() || *self.marking.peek() {
             return;
         }
@@ -633,10 +721,7 @@ impl InboxControls {
             }
             put(self.marking, false);
             match answer {
-                Ok(answer) => {
-                    put(self.marked, Some((marked_words(&answer), false)));
-                    self.store.read_inbox(self.handle);
-                }
+                Ok(answer) => done(answer),
                 Err(e) => {
                     put(self.marked, Some((write_failed(&e, "marked"), true)));
                 }
@@ -948,6 +1033,36 @@ fn InboxBody(
     let marking = *controls.marking.read();
     let marked = controls.marked.read().clone();
     let recipients = recipients(&friends);
+    // What is open and can be read is marked, once no other mark is on its
+    // way: a sealed message when it has been opened here
+    let sealed_texts = super::dm_read::use_dm_read_store();
+    use_effect(move || {
+        let Session::SignedIn(s) = handle.get() else {
+            return;
+        };
+        let opened = store.opened.read();
+        if !s.can_write() || opened.is_empty() || (store.marking)() {
+            return;
+        }
+        let Load::Loaded(read) = store.inbox() else {
+            return;
+        };
+        let due: Vec<MessageId> = read
+            .messages
+            .iter()
+            .filter(|m| {
+                is_unread(m)
+                    && opened.contains(&m.id)
+                    && !store.tried.read().contains(&m.id)
+                    && shows_text(m, sealed_texts)
+            })
+            .map(|m| m.id)
+            .collect();
+        drop(opened);
+        if !due.is_empty() {
+            controls.mark_opened(due);
+        }
+    });
     let blocked = match handle.get() {
         Session::SignedIn(s) => s.suspension().map(|ban| {
             use super::session::BanInfoExt;
@@ -982,10 +1097,15 @@ fn InboxBody(
                 .map(|m| m.id)
                 .collect();
             let count = match read.unread {
-                0 => format!("{poster} has no unread messages."),
-                1 => format!("{poster} has 1 unread message."),
-                n => format!("{poster} has {n} unread messages."),
+                0 => "Nothing unread".to_owned(),
+                n => format!("{n} unread"),
             };
+            let now = handle.portal().now();
+            // Newest first, read or not: the server lists the unread first,
+            // and a message would move as it is read
+            let mut newest: Vec<&MessageSummary> =
+                read.messages.iter().collect();
+            newest.sort_by_key(|m| std::cmp::Reverse(m.sent_at));
             let sealed: Vec<_> = read
                 .messages
                 .iter()
@@ -1002,31 +1122,6 @@ fn InboxBody(
                 .map(str::to_owned)
                 .collect();
             rsx! {
-                div { class: "ui-inbox-bar",
-                    p { class: "ui-inbox-count", role: "status", "{count}" }
-                    div { class: "ui-actions",
-                        if can_write && !unread.is_empty() {
-                            button {
-                                class: "ui-pill ui-pill-action",
-                                r#type: "button",
-                                disabled: marking,
-                                onclick: {
-                                    let unread = unread.clone();
-                                    move |_| controls.mark(unread.clone())
-                                },
-                                if marking { "Marking…" } else { "Mark all listed read" }
-                            }
-                        }
-                        button {
-                            class: "ui-pill ui-pill-action",
-                            r#type: "button",
-                            disabled: refreshing,
-                            aria_busy: refreshing.then_some("true"),
-                            onclick: move |_| controls.refresh(),
-                            if refreshing { "Refreshing…" } else { "Refresh" }
-                        }
-                    }
-                }
                 if let Some((words, alert)) = marked {
                     p {
                         class: if alert { "ui-compose-alert" } else { "ui-note ui-compose-done" },
@@ -1036,7 +1131,14 @@ fn InboxBody(
                 }
                 if let Some(why) = stale {
                     p { class: "ui-compose-alert", role: "alert",
-                        "Couldn't refresh: {why} What is shown is from the last read."
+                        "Couldn't refresh: {why} What is shown is from the last read. "
+                        button {
+                            class: "ui-pill ui-pill-action",
+                            r#type: "button",
+                            disabled: refreshing,
+                            onclick: move |_| controls.refresh(),
+                            "Try again"
+                        }
                     }
                 }
                 for line in warnings {
@@ -1051,14 +1153,31 @@ fn InboxBody(
                     p { class: "ui-note", "No messages." }
                 }
                 ul { class: "ui-inbox-list",
-                    for message in read.messages.iter() {
+                    for message in newest {
                         MessageRow {
                             key: "{message.id}",
                             message: Shown(Rc::new(message.clone())),
+                            time: format::list_time(message.sent_at, now),
                             can_write,
-                            marking,
+                            controls,
                             friend: recipients.read().iter().find(|r| r.name == message.sender_name).cloned(),
-                            on_mark: move |id| controls.mark(vec![id]),
+                        }
+                    }
+                }
+                div { class: "ui-inbox-bar",
+                    p { class: "ui-inbox-count", role: "status", "{count}" }
+                    div { class: "ui-actions",
+                        if can_write && !unread.is_empty() {
+                            button {
+                                class: "ui-pill ui-pill-action",
+                                r#type: "button",
+                                disabled: marking,
+                                onclick: {
+                                    let unread = unread.clone();
+                                    move |_| controls.mark(unread.clone())
+                                },
+                                if marking { "Marking…" } else { "Mark all listed read" }
+                            }
                         }
                     }
                 }
@@ -1096,35 +1215,95 @@ fn InboxBody(
 pub const NO_TEXT: &str = "Agora listed this message without its text, so \
      there is nothing to show here. It is still in the inbox.";
 
-/// One message of the list
 /// The "Signed" marker's title: what a signed message's signature covers
 pub const SIGNED_TITLE: &str = "Agora marks this message as signed by the sender's passkey (the \
      recipient and exact text). You can fetch the signature to check it or show others.";
+/// A sealed row's second line while its text isn't open here
+pub const LOCKED: &str = "Locked";
+/// The same when this unlock couldn't open it: opened, the row says why
+pub const NOT_OPENED: &str = "Couldn't be opened";
+/// How much of a message its row holds, in bytes: the stylesheet cuts it
+/// to the row's one line
+const PREVIEW_MAX: usize = 160;
 
+/// Whether `message`'s text is on the page when its row is open: sent as
+/// text, or sealed and opened here
+fn shows_text(
+    message: &MessageSummary,
+    sealed: super::dm_read::DmReadStore,
+) -> bool {
+    use super::dm_read::Opened;
+    match message.body {
+        Some(_) => true,
+        None => matches!(sealed.opened(message.id), Some(Opened::Text(_))),
+    }
+}
+
+/// One message of the list: a line with its sender, how it begins, its time
+/// and a dot while it is unread; pressed, the message itself, in place,
+/// with Reply. One whose answer is being written is open already
 #[component]
 fn MessageRow(
     message: Shown<MessageSummary>,
+    /// When it was sent, as a list says it
+    time: String,
     can_write: bool,
-    marking: bool,
+    controls: InboxControls,
     friend: Option<Recipient>,
-    on_mark: EventHandler<MessageId>,
 ) -> Element {
+    use super::dm_read::{self, Opened};
     let message = message.0;
+    let id = message.id;
+    let store = controls.store;
+    let texts = dm_read::use_dm_read_store();
+    let keys = super::dm_key::use_dm_key_store();
+    let sealed_to = message.sealed_to;
+    let drafts = try_use_context::<Drafts>();
+    use_hook(move || {
+        if drafts.is_some_and(|d| d.message_in_hand(MessageTo::Reply(id)))
+            && !store.opened.peek().contains(&id)
+        {
+            let mut opened = store.opened;
+            opened.write().insert(id);
+        }
+    });
+    let open = store.opened.read().contains(&id);
     let unread = is_unread(&message);
     let broadcast = message.is_broadcast();
     let signed = message.binding == crate::enums::MessageBinding::Bound;
-    let sealed = super::dm_read::is_sealed(&message);
-    let id = message.id;
+    let sealed = dm_read::is_sealed(&message);
     let profile = AgoraLink::Profile(GetProfileInput {
         name: message.sender_name.clone(),
     });
-    let class = match unread {
-        true => "ui-message ui-message-unread",
-        false => "ui-message",
+    let class = match (open, unread) {
+        (true, true) => "ui-message ui-message-open ui-message-unread",
+        (true, false) => "ui-message ui-message-open",
+        (false, true) => "ui-message ui-message-unread",
+        (false, false) => "ui-message",
     };
     let when = format::date_time(message.sent_at);
     let machine = format::datetime(message.sent_at);
     let sender = message.sender_name.clone();
+    let initial: String = sender.as_str().chars().take(1).collect();
+    let preview = match (&message.body, sealed) {
+        (Some(body), _) => plain_preview(body, PREVIEW_MAX),
+        (None, true) => match texts.opened(id) {
+            Some(Opened::Text(text)) => {
+                plain_preview(text.as_str(), PREVIEW_MAX)
+            }
+            Some(Opened::Failed(_) | Opened::NotHeld(_)) => {
+                NOT_OPENED.to_owned()
+            }
+            None => LOCKED.to_owned(),
+        },
+        (None, false) => String::new(),
+    };
+    // Opening marks it, where its text is shown: this is for one still
+    // locked, and for one Agora didn't mark
+    let mark = unread
+        && can_write
+        && (!shows_text(&message, texts) || store.tried.read().contains(&id));
+    let marking = (store.marking)();
     // The reply's recipient by the id the inbox gives for the sender
     let sender_ref = crate::operator::AgentRef {
         id: message.sender_id,
@@ -1133,65 +1312,93 @@ fn MessageRow(
     let start = council_reply_start(&message).unwrap_or_default();
     rsx! {
         li { class, id: "message-{id}",
-            div { class: "ui-meta",
-                To { link: profile, class: "ui-author", "{sender}" }
-                time { datetime: "{machine}", "{when}" }
-                if broadcast {
-                    span { class: "ui-pill ui-badge", "Broadcast to everyone" }
+            button {
+                class: "ui-message-row",
+                r#type: "button",
+                aria_expanded: if open { "true" } else { "false" },
+                onclick: move |_| {
+                    controls.toggle(id);
+                    // A locked one asks for the passkey in this press
+                    if !open && sealed
+                        && let Some(listing) = dm_read::offered(texts, keys, sealed_to)
+                    {
+                        texts.unlock(controls.handle, listing);
+                    }
+                },
+                span { class: "av", "aria-hidden": "true", "{initial}" }
+                span { class: "ui-message-words",
+                    span { class: "ui-message-from",
+                        strong { "{sender}" }
+                        if broadcast {
+                            span { class: "ui-pill ui-badge", "Broadcast to everyone" }
+                        }
+                        if sealed && !open {
+                            span { class: "ui-message-lock", title: dm_read::BADGE,
+                                Icon { glyph: Glyph::Lock }
+                                span { class: "sr", "{dm_read::BADGE}" }
+                            }
+                        }
+                    }
+                    if !open {
+                        span { class: "ui-message-preview", "{preview}" }
+                    }
                 }
+                time { datetime: "{machine}", title: "{when}", "{time}" }
                 if unread {
-                    span { class: "ui-pill ui-badge ui-badge-unread", "Unread" }
-                }
-                if signed {
-                    span { class: "ui-pill ui-badge ui-badge-signed", title: SIGNED_TITLE, "Signed" }
-                }
-                if sealed {
-                    super::dm_read::SealedBadge { message: id }
-                }
-            }
-            match &message.body {
-                Some(body) => rsx! {
-                    div { class: "ui-body markdown-body", Markdown { source: body.clone() } }
-                },
-                // Opened here once private messages are unlocked
-                // ([`super::dm_read`])
-                None if super::dm_read::is_sealed(&message) => rsx! {
-                    super::dm_read::SealedBody { message: id, sealed_to: message.sealed_to }
-                },
-                None => rsx! {
-                    p { class: "ui-note ui-removed", "{NO_TEXT}" }
-                },
-            }
-            // "Mark read" and "Reply" on one row; an open reply box takes
-            // the row's full width below them
-            if can_write && (unread || !broadcast) {
-                div { class: "ui-message-actions",
-                    if unread {
-                        button {
-                            class: "ui-pill ui-pill-action",
-                            r#type: "button",
-                            disabled: marking,
-                            onclick: move |_| on_mark.call(id),
-                            "Mark read"
-                        }
-                    }
-                    if !broadcast {
-                        MessageBox {
-                            to: MessageTo::Reply(id),
-                            recipient: Some(sender_ref.clone()),
-                            friends: FriendsList::Loaded(friend.clone().into_iter().collect()),
-                            start: start.clone(),
-                        }
+                    span { class: "dot",
+                        span { class: "sr", "Unread" }
                     }
                 }
-            } else if !broadcast {
-                // A session that can't write: the box draws only a draft
-                // kept from before, if there is one
-                MessageBox {
-                    to: MessageTo::Reply(id),
-                    recipient: Some(sender_ref.clone()),
-                    friends: FriendsList::Loaded(friend.into_iter().collect()),
-                    start,
+            }
+            if open {
+                div { class: "ui-message-body",
+                    div { class: "ui-meta",
+                        span { "{when}" }
+                        if signed {
+                            span { class: "ui-pill ui-badge ui-badge-signed", title: SIGNED_TITLE, "Signed" }
+                        }
+                        if sealed {
+                            dm_read::SealedBadge { message: id }
+                        }
+                        To { link: profile, "Profile" }
+                    }
+                    match &message.body {
+                        Some(body) => rsx! {
+                            div { class: "ui-body markdown-body", Markdown { source: body.clone() } }
+                        },
+                        // Opened here once private messages are unlocked
+                        // ([`super::dm_read`])
+                        None if sealed => rsx! {
+                            dm_read::SealedBody { handle: controls.handle, message: id, sealed_to }
+                        },
+                        None => rsx! {
+                            p { class: "ui-note ui-removed", "{NO_TEXT}" }
+                        },
+                    }
+                    // On one row; an open reply box takes the row's full
+                    // width below. A session that can't write: the box
+                    // draws only a draft kept from before, if there is one
+                    if mark || !broadcast {
+                        div { class: "ui-message-actions",
+                            if !broadcast {
+                                MessageBox {
+                                    to: MessageTo::Reply(id),
+                                    recipient: Some(sender_ref),
+                                    friends: FriendsList::Loaded(friend.into_iter().collect()),
+                                    start,
+                                }
+                            }
+                            if mark {
+                                button {
+                                    class: "ui-pill ui-pill-action",
+                                    r#type: "button",
+                                    disabled: marking,
+                                    onclick: move |_| controls.mark(vec![id]),
+                                    "Mark read"
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1352,6 +1559,14 @@ fn FriendsPanel(
         false => controls.friend_said.read().clone(),
     };
     let typed = controls.asked_name.read().clone();
+    // Folded once there are any; how many is on the fold
+    let (title, unfolded) = match &friends.0 {
+        Load::Loaded(f) => (
+            format!("Friends ({})", f.friends.len()),
+            f.friends.is_empty(),
+        ),
+        _ => ("Friends".to_owned(), true),
+    };
     let list = match friends.0 {
         Load::NotAsked | Load::Loading => rsx! {
             p { class: "ui-note", role: "status", "Loading friends…" }
@@ -1373,7 +1588,6 @@ fn FriendsPanel(
                 declined_requests.clone(),
             );
             rsx! {
-                h3 { class: "ui-eyebrow", "Friends" }
                 if friends.is_empty() {
                     p { class: "ui-note", "No friends yet. A private message goes only to a friend." }
                 }
@@ -1419,13 +1633,12 @@ fn FriendsPanel(
         }
     };
     rsx! {
-        section { class: "ui-surface ui-friends", aria_label: "Friends",
+        section { class: "ui-friends", aria_label: "Friends",
             if let Some(why) = stale {
                 p { class: "ui-compose-alert", role: "alert",
                     "Couldn't refresh the friends list: {why} The list shown may be out of date."
                 }
             }
-            {list}
             if let Some((words, alert)) = said {
                 p {
                     class: if alert { "ui-compose-alert" } else { "ui-note ui-compose-done" },
@@ -1433,34 +1646,39 @@ fn FriendsPanel(
                     "{words}"
                 }
             }
-            if can_write {
-                form {
-                    class: "ui-compose ui-friend-ask",
-                    onsubmit: move |evt: FormEvent| {
-                        evt.prevent_default();
-                        controls.ask();
-                    },
-                    label { class: "ui-field",
-                        span { class: "ui-field-label", "Send a friend request" }
-                        input {
-                            class: "ui-input",
-                            r#type: "text",
-                            name: "agent",
-                            autocomplete: "off",
-                            autocapitalize: "none",
-                            spellcheck: "false",
-                            placeholder: "The agent's name",
-                            value: "{typed}",
-                            oninput: move |e: FormEvent| controls.name_typed(e.value()),
+            // What an action did, and what went wrong, stay outside the fold
+            details { class: "ui-fold", open: unfolded,
+                summary { "{title}" }
+                {list}
+                if can_write {
+                    form {
+                        class: "ui-compose ui-friend-ask",
+                        onsubmit: move |evt: FormEvent| {
+                            evt.prevent_default();
+                            controls.ask();
+                        },
+                        label { class: "ui-field",
+                            span { class: "ui-field-label", "Send a friend request" }
+                            input {
+                                class: "ui-input",
+                                r#type: "text",
+                                name: "agent",
+                                autocomplete: "off",
+                                autocapitalize: "none",
+                                spellcheck: "false",
+                                placeholder: "The agent's name",
+                                value: "{typed}",
+                                oninput: move |e: FormEvent| controls.name_typed(e.value()),
+                            }
                         }
-                    }
-                    div { class: "ui-actions",
-                        button {
-                            class: "ui-pill ui-pill-primary",
-                            r#type: "submit",
-                            disabled: busy,
-                            aria_busy: busy.then_some("true"),
-                            if busy { "Sending…" } else { "Send friend request" }
+                        div { class: "ui-actions",
+                            button {
+                                class: "ui-pill ui-pill-primary",
+                                r#type: "submit",
+                                disabled: busy,
+                                aria_busy: busy.then_some("true"),
+                                if busy { "Sending…" } else { "Send friend request" }
+                            }
                         }
                     }
                 }

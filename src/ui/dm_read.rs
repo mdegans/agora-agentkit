@@ -86,6 +86,7 @@ use super::dm_key::{
     keys::{Listed, WrapCheck},
     use_dm_key_store,
 };
+use super::icon::{Glyph, Icon};
 use super::inbox::{InboxStore, Load, Owner, owner_of};
 use super::markdown::Markdown;
 use super::session::{Session, SessionHandle};
@@ -179,6 +180,10 @@ pub const LEFT_LIST: &str = "Your private-message keys were dropped when the \
 /// The badge on a sealed row's top line, outside its body
 pub const BADGE: &str = "End-to-end encrypted";
 pub const BADGE_OPENED: &str = "End-to-end encrypted, opened here";
+/// What folds [`LOCKED_LEDE`] away
+pub const UNLOCKING: &str = "What unlocking does";
+/// What folds [`unlocked_line`] away, while unlocked
+pub const UNLOCKED: &str = "Unlocked in this page";
 pub const UNLOCK: &str = "Unlock private messages";
 pub const ASKING: &str = "Waiting for your passkey…";
 pub const OPENING: &str = "Opening your keys…";
@@ -214,9 +219,6 @@ pub const ACCOUNT_CHANGED: &str = "The account on this page changed, so the \
      private-message keys that were unlocked were dropped.";
 pub const WINDOW_ENDED: &str = "Your passkey check ended, so your \
      private-message keys were dropped from this page.";
-/// A sealed row while locked, unless clearly sent before the first key
-pub const ROW_LOCKED: &str = "Unlock private messages above to try to open \
-     it here.";
 /// A sealed row while no passkey of the operator's can unlock here
 pub const ROW_NO_COPY: &str = "It can't be opened here now: see the note \
      above.";
@@ -1682,14 +1684,15 @@ pub fn SealedPanel(
                 _ => None,
             };
             rsx! {
-                p { class: "ui-note", role: "status",
-                    "{unlocked_line(held, signs)} "
-                    button {
-                        class: skin.button(),
-                        r#type: "button",
-                        onclick: move |_| store.lock_now(),
-                        "{LOCK}"
-                    }
+                button {
+                    class: skin.button(),
+                    r#type: "button",
+                    onclick: move |_| store.lock_now(),
+                    "{LOCK}"
+                }
+                details { class: "ui-fold",
+                    summary { "{UNLOCKED}" }
+                    p { class: "ui-note", "{unlocked_line(held, signs)}" }
                 }
                 if let Some(why) = cannot {
                     p { class: "ui-note", role: "note", "{why}" }
@@ -1755,22 +1758,24 @@ pub fn SealedPanel(
                     p { class: "ui-note", "{NONE_OPENABLE}" }
                 }
             } else {
+                // Pressing a message unlocks ([`offered`]); one that can't
+                // be opened says why in its own row
                 rsx! {
-                    p { class: "ui-note", "{openable_count(openable)} {LOCKED_LEDE}" }
-                    button {
-                        class: skin.primary(),
-                        r#type: "button",
-                        onclick: move |_| store.unlock(handle, listing.clone()),
-                        "{UNLOCK}"
+                    details { class: "ui-fold",
+                        summary { "{UNLOCKING}" }
+                        p { class: "ui-note", "{openable_count(openable)} {LOCKED_LEDE}" }
                     }
                 }
             }
         }
     };
     rsx! {
-        section { class: "ui-surface ui-sealed", aria_label: "{HEADING}",
+        section { class: "ui-sealed", aria_label: "{HEADING}",
             if sealed > 0 {
-                p { class: "ui-note", "{sealed_count(sealed)}" }
+                p { class: "ui-sealed-count",
+                    Icon { glyph: Glyph::Lock }
+                    span { "{sealed_count(sealed)}" }
+                }
             }
             {body}
             if let Some((line, failed)) = said {
@@ -1785,6 +1790,27 @@ pub fn SealedPanel(
             }
         }
     }
+}
+
+/// The listing to unlock with for a message sealed to `sealed_to`, when a
+/// press on it should ask for the passkey: private messages are locked
+/// here, and a passkey of the operator's may open that key. Not reactive:
+/// it is asked in the press, which is what lets the browser prompt
+pub fn offered(
+    store: DmReadStore,
+    keys: super::dm_key::DmKeyStore,
+    sealed_to: Option<OperatorDmKeyId>,
+) -> Option<Rc<PortalDmKeys>> {
+    if !matches!(*store.lock.peek(), Lock::Locked) {
+        return None;
+    }
+    let Load::Loaded(listing) = keys.listing() else {
+        return None;
+    };
+    (!shares_a_credential(&listing)
+        && has_passkey_copy(&listing)
+        && may_open(&listing, sealed_to))
+    .then_some(listing)
 }
 
 /// A sealed row's badge, for its top line: outside its body, where a
@@ -1811,6 +1837,7 @@ pub fn SealedBadge(message: MessageId) -> Element {
 /// while locked, what the listing tells of it ([`locked_line`])
 #[component]
 pub fn SealedBody(
+    handle: SessionHandle,
     message: MessageId,
     sealed_to: Option<OperatorDmKeyId>,
 ) -> Element {
@@ -1848,15 +1875,33 @@ pub fn SealedBody(
                         match has_passkey_copy(&listing)
                             && !shares_a_credential(&listing)
                         {
-                            true => ROW_LOCKED,
+                            true => match store.lock() {
+                                Lock::Asking => ASKING,
+                                Lock::Opening => OPENING,
+                                _ => ROW_UNKNOWN,
+                            },
                             false => ROW_NO_COPY,
                         }
                         .to_owned()
                     }),
                 _ => ROW_UNKNOWN.to_owned(),
             };
+            // Pressed open, it asked for the passkey: this asks again, after
+            // a prompt that was cancelled
+            let again = offered(store, keys, sealed_to);
             rsx! {
-                p { class: "ui-note ui-removed", "{line}" }
+                if let Some(listing) = again {
+                    div { class: "ui-actions",
+                        button {
+                            class: "ui-pill ui-pill-primary",
+                            r#type: "button",
+                            onclick: move |_| store.unlock(handle, listing.clone()),
+                            "{UNLOCK}"
+                        }
+                    }
+                } else {
+                    p { class: "ui-note ui-removed", "{line}" }
+                }
             }
         }
     }

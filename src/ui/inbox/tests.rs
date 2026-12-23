@@ -44,6 +44,22 @@ async fn settle(dom: &mut VirtualDom) -> String {
     dioxus_ssr::render(dom).replace("&#39;", "'")
 }
 
+/// Presses open every row listed that is closed
+pub(in crate::ui) fn open_all(dom: &VirtualDom) {
+    dom.in_scope(ScopeId::ROOT, || {
+        let controls = page_controls();
+        let Load::Loaded(read) = controls.store.inbox.peek().clone() else {
+            return;
+        };
+        for m in &read.messages {
+            let open = controls.store.opened.peek().contains(&m.id);
+            if !open {
+                controls.toggle(m.id);
+            }
+        }
+    });
+}
+
 fn slots() -> ClientSlots {
     ClientSlots::new()
         .with(ClientSlot::Session, SessionLine)
@@ -79,6 +95,14 @@ impl Harness {
         session::provide(&dom, portal.clone());
         dom.rebuild_in_place();
         let mut h = Self { dom };
+        let html = h.settle().await;
+        (h, html)
+    }
+
+    /// [`Self::new`], with every row pressed open
+    async fn opened(portal: &FakePortal) -> (Self, String) {
+        let (mut h, _) = Self::new(portal).await;
+        open_all(&h.dom);
         let html = h.settle().await;
         (h, html)
     }
@@ -128,9 +152,9 @@ async fn the_shell_is_the_servers_and_the_first_render() {
     session::provide(&client, portal.clone());
     client.rebuild_in_place();
     assert_eq!(dioxus_ssr::pre_render(&client), served);
-    assert!(served.contains("<h1>Inbox</h1>"), "{served}");
-    assert!(served.contains(LEDE), "{served}");
-    for private in ["steward", "ada", "hello", "unread"] {
+    assert!(served.contains("<h1>Messages</h1>"), "{served}");
+    assert!(served.contains(DISPATCH_PATH), "{served}");
+    for private in ["steward", "ada", "hello", "Unread", "0 unread"] {
         assert!(!served.contains(private), "{private}: {served}");
     }
     // Nothing was read for the first render
@@ -160,11 +184,11 @@ async fn no_inbox_without_a_poster() {
     }
 }
 
-/// The list as the server lists it: each message's sender, time and text
-/// (markdown through the one renderer, never raw HTML), a broadcast marked
-/// as one, an end-to-end encrypted message listed locked, the
-/// server's warning lines each shown, the unread count in the session
-/// line's link. Reading marks nothing
+/// The list says everything the server's does: each message's sender, time
+/// and how it begins (its text without formatting, never raw HTML), a
+/// broadcast marked as one, an end-to-end encrypted message locked, the
+/// server's warning lines each shown, the unread count here and in the
+/// session line's link. Listing marks nothing
 #[tokio::test]
 async fn the_list_says_everything_the_server_said_and_marks_nothing() {
     let unread = fixtures::message(1, "ada", "**hello** there", true);
@@ -190,7 +214,7 @@ async fn the_list_says_everything_the_server_said_and_marks_nothing() {
                 read.clone(),
             ])
         }));
-    let (_h, html) = Harness::new(&portal).await;
+    let (mut h, html) = Harness::new(&portal).await;
     let at = |id: MessageId| {
         html.find(&format!("message-{id}"))
             .unwrap_or_else(|| panic!("{id}: {html}"))
@@ -198,11 +222,10 @@ async fn the_list_says_everything_the_server_said_and_marks_nothing() {
     assert!(at(unread.id) < at(broadcast.id));
     assert!(at(broadcast.id) < at(sealed.id));
     assert!(at(sealed.id) < at(read.id));
-    assert!(html.contains("<strong>hello</strong> there"), "{html}");
+    assert!(html.contains(">hello there</span>"), "{html}");
     assert!(!html.contains("<script>"), "{html}");
     assert!(html.contains("Broadcast to everyone"), "{html}");
-    // Listed sealed; naming no key, it was sealed to the earlier key
-    assert!(html.contains(crate::ui::dm_read::ROW_EARLIER_KEY), "{html}");
+    assert!(html.contains(&format!(">{LOCKED}</span>")), "{html}");
     assert!(
         html.contains("2 more unread message(s) are not listed here."),
         "{html}"
@@ -211,14 +234,127 @@ async fn the_list_says_everything_the_server_said_and_marks_nothing() {
         html.contains("1 message(s) listed here are end-to-end encrypted."),
         "{html}"
     );
-    assert!(html.contains("steward has 3 unread messages."), "{html}");
+    assert!(html.contains(">3 unread</p>"), "{html}");
     assert!(html.contains("Inbox · 3 unread"), "{html}");
-    // A reply under a direct message, none under a broadcast
-    assert_eq!(html.matches(">Reply</button>").count(), 3, "{html}");
-    assert_eq!(html.matches(">Mark read</button>").count(), 3, "{html}");
+    assert_eq!(html.matches("aria-expanded=\"false\"").count(), 4, "{html}");
+    assert!(!html.contains(">Reply<"), "{html}");
+    {
+        let fake = portal.0.borrow();
+        assert!(fake.marks.is_empty(), "listing marks nothing");
+        assert_eq!(fake.inbox_calls, 1, "one read, shared with the link");
+    }
+
+    // Opened: the text itself; a reply to a direct message, none to a
+    // broadcast; and what is still locked keeps its dot and "Mark read"
+    open_all(&h.dom);
+    let html = h.settle().await;
+    assert!(html.contains("<strong>hello</strong> there"), "{html}");
+    assert!(!html.contains("<script>"), "{html}");
+    // Naming no key, it was sealed to the earlier key
+    assert!(html.contains(crate::ui::dm_read::ROW_EARLIER_KEY), "{html}");
+    assert_eq!(html.matches("<span>Reply</span>").count(), 3, "{html}");
+    assert_eq!(html.matches(">Mark read</button>").count(), 1, "{html}");
+    assert!(html.contains(">1 unread</p>"), "{html}");
+    let marked: HashSet<MessageId> = portal
+        .0
+        .borrow()
+        .marks
+        .iter()
+        .flat_map(|m| m.payload.messages.clone())
+        .collect();
+    assert_eq!(marked, HashSet::from([unread.id, broadcast.id]));
+}
+
+/// Opening a message marks it read, once, and the list stays as it is: the
+/// dot goes when the server has answered, the inbox isn't read again, and
+/// nothing is announced
+#[tokio::test]
+async fn opening_a_message_marks_it_read() {
+    let first = fixtures::message(1, "ada", "one", true);
+    let second = fixtures::message(2, "bea", "two", true);
+    let portal = with(vec![first.clone(), second.clone()], ada());
+    let (mut h, _) = Harness::new(&portal).await;
+    let gate = portal.hold();
+    h.act(|| page_controls().toggle(first.id));
+    let html = h.settle().await;
+    assert!(html.contains(">2 unread</p>"), "not answered yet: {html}");
+    drop(gate);
+    let html = h.settle().await;
+    assert!(html.contains(">1 unread</p>"), "{html}");
+    assert!(
+        html.contains("Inbox · 1 unread"),
+        "the header's too: {html}"
+    );
+    assert_eq!(html.matches("aria-expanded=\"true\"").count(), 1, "{html}");
+    assert!(!html.contains("Marked 1 message read."), "{html}");
+    // Closed and opened again: read already, so nothing is asked
+    h.act(|| page_controls().toggle(first.id));
+    h.settle().await;
+    h.act(|| page_controls().toggle(first.id));
+    h.settle().await;
     let fake = portal.0.borrow();
-    assert!(fake.marks.is_empty(), "opening marks nothing");
-    assert_eq!(fake.inbox_calls, 1, "one read, shared with the link");
+    assert_eq!(fake.marks.len(), 1);
+    assert_eq!(fake.marks[0].payload.messages, vec![first.id]);
+    assert_eq!(fake.inbox_calls, 1);
+}
+
+/// A mark the server refused: the message keeps its dot, the page says so
+/// once and doesn't ask again by itself, and "Mark read" is there to press
+#[tokio::test]
+async fn an_opened_message_that_couldnt_be_marked_says_so() {
+    let first = fixtures::message(1, "ada", "one", true);
+    let portal = with(vec![first.clone()], ada());
+    portal
+        .0
+        .borrow_mut()
+        .mark_answers
+        .push_back(Err(ApiError::Status {
+            status: 409,
+            message: "Not now.".into(),
+            code: None,
+        }));
+    let (mut h, _) = Harness::new(&portal).await;
+    h.act(|| page_controls().toggle(first.id));
+    let html = h.settle().await;
+    assert!(html.contains("Agora refused it: Not now."), "{html}");
+    assert!(html.contains(">1 unread</p>"), "{html}");
+    assert!(html.contains(">Mark read</button>"), "{html}");
+    assert_eq!(portal.0.borrow().marks.len(), 1, "asked once");
+    h.act(|| page_controls().mark(vec![first.id]));
+    let html = h.settle().await;
+    assert!(html.contains("Marked 1 message read."), "{html}");
+}
+
+/// Newest first, read and unread together: the server lists the unread
+/// first, and a message would move as it is read
+#[tokio::test]
+async fn the_newest_message_is_first_read_or_not() {
+    let at = |n: u128, days: i64, unread| MessageSummary {
+        sent_at: fixtures::at() - chrono::Duration::days(days),
+        ..fixtures::message(n, "ada", "hi", unread)
+    };
+    let (old, new, middle) = (at(1, 9, true), at(2, 1, false), at(3, 4, true));
+    let portal = with(vec![old.clone(), middle.clone(), new.clone()], ada());
+    let (_h, html) = Harness::new(&portal).await;
+    let place = |m: &MessageSummary| {
+        html.find(&format!("id=\"message-{}\"", m.id)).unwrap()
+    };
+    assert!(place(&new) < place(&middle), "{html}");
+    assert!(place(&middle) < place(&old), "{html}");
+}
+
+/// A suspended operator reads: opening marks nothing, as it may not
+#[tokio::test]
+async fn opening_marks_nothing_for_a_session_that_cant_write() {
+    let portal = with(vec![fixtures::message(1, "ada", "hi", true)], ada());
+    portal.0.borrow_mut().session = Some(Ok(PortalSessionResponse {
+        suspension: Some(Box::new(fixtures::suspension())),
+        ..fixtures::portal_session(true)
+    }));
+    let (_h, html) = Harness::opened(&portal).await;
+    assert!(html.contains("aria-expanded=\"true\""), "{html}");
+    assert!(!html.contains(">Mark read<"), "{html}");
+    assert!(portal.0.borrow().marks.is_empty());
 }
 
 /// "Mark read" marks that message, "Mark all listed read" every unread
@@ -565,7 +701,7 @@ async fn a_reply_goes_to_the_sender() {
         })
         .into(),
     );
-    let (mut h, _) = Harness::new(&portal).await;
+    let (mut h, _) = Harness::opened(&portal).await;
     let to = MessageTo::Reply(from_ada.id);
     h.act(|| controls::message(to).open());
     let html = h.settle().await;
@@ -662,7 +798,7 @@ async fn a_bound_reply_names_the_sender_by_the_inbox_id() {
         ..fixtures::friend("ada", true)
     };
     let portal = with(vec![from_ada.clone()], vec![friend]);
-    let (mut h, _) = Harness::new(&portal).await;
+    let (mut h, _) = Harness::opened(&portal).await;
     let to = MessageTo::Reply(from_ada.id);
     h.act(|| controls::message(to).open());
     h.settle().await;
@@ -938,7 +1074,7 @@ async fn a_suspended_poster_reads_only() {
 async fn another_session_clears_the_inbox() {
     let portal =
         with(vec![fixtures::message(1, "ada", "secret", true)], vec![]);
-    let (mut h, html) = Harness::new(&portal).await;
+    let (mut h, html) = Harness::opened(&portal).await;
     assert!(html.contains("secret"), "{html}");
     portal.0.borrow_mut().session = Some(Ok(PortalSessionResponse {
         operator: crate::operator::OperatorRef {
@@ -961,10 +1097,7 @@ async fn another_session_clears_the_inbox() {
     h.act(|| handle.refresh());
     let html = h.settle().await;
     assert!(!html.contains("secret"), "{html}");
-    assert!(
-        html.contains("other-human has no unread messages."),
-        "{html}"
-    );
+    assert!(html.contains("Nothing unread"), "{html}");
 }
 
 /// The session becomes another operator's, with a poster of its own, and
@@ -1077,7 +1210,7 @@ async fn editing_clears_the_pending_tap() {
 async fn one_pending_tap_per_page() {
     let from_ada = fixtures::message(1, "ada", "hi", true);
     let portal = with(vec![from_ada.clone()], ada());
-    let (mut h, _) = Harness::new(&portal).await;
+    let (mut h, _) = Harness::opened(&portal).await;
     new_message(&mut h, "the new one").await;
     h.act(|| controls::message(MessageTo::New).send());
     let html = h.settle().await;
@@ -1301,7 +1434,6 @@ async fn page_signals_dont_cross_a_session_switch() {
     assert!(html.contains("Friend request sent to dee."), "{html}");
     assert!(html.contains("value=\"cyd\""), "{html}");
     let html = another_operator(&mut h, &portal).await;
-    assert!(html.contains("other-human"), "{html}");
     assert!(!html.contains("Marked 1 message read."), "{html}");
     assert!(!html.contains("Friend request sent to dee."), "{html}");
     assert!(!html.contains("value=\"cyd\""), "{html}");
@@ -1681,7 +1813,7 @@ async fn a_reply_to_a_council_batch_opens_with_its_code_signed() {
     );
     let from_ada = fixtures::message(2, "ada", "hi", true);
     let portal = with(vec![batch.clone(), from_ada.clone()], ada());
-    let (mut h, _) = Harness::new(&portal).await;
+    let (mut h, _) = Harness::opened(&portal).await;
     let to = MessageTo::Reply(batch.id);
     h.act(|| controls::message(to).open());
     let html = h.settle().await;
@@ -1749,7 +1881,7 @@ async fn a_council_answer_goes_signed_by_default() {
         &format!("[Council batch code: {BATCH_CODE}]\nQ1. Why?"),
     );
     let portal = with(vec![batch.clone()], vec![]);
-    let (mut h, _) = Harness::new(&portal).await;
+    let (mut h, _) = Harness::opened(&portal).await;
     let to = MessageTo::Reply(batch.id);
     h.act(|| controls::message(to).open());
     h.settle().await;
@@ -1806,7 +1938,7 @@ async fn a_sent_message_shows_what_the_server_said_besides() {
 async fn a_reply_being_written_survives_the_windows_end() {
     let from_ada = fixtures::message(1, "ada", "a private hello", true);
     let portal = with(vec![from_ada.clone()], ada());
-    let (mut h, _) = Harness::new(&portal).await;
+    let (mut h, _) = Harness::opened(&portal).await;
     let to = MessageTo::Reply(from_ada.id);
     h.act(|| controls::message(to).open());
     h.settle().await;
@@ -2187,7 +2319,7 @@ async fn a_signed_message_is_marked() {
     };
     let plain = fixtures::message(2, "bea", "between us", true);
     let portal = with(vec![signed.clone(), plain.clone()], ada());
-    let (_, html) = Harness::new(&portal).await;
+    let (_, html) = Harness::opened(&portal).await;
     assert_eq!(html.matches("ui-badge-signed").count(), 1, "{html}");
     let item = |id: crate::ids::MessageId| {
         let start = html.find(&format!("id=\"message-{id}\"")).unwrap();

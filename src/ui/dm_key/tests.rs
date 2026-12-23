@@ -286,16 +286,10 @@ async fn set_up_makes_the_key_and_sends_a_checked_wrap() {
     assert!(html.contains(&one_copy_warning("yubikey")), "{html}");
     // Each passkey's copy on its own row
     let (one, two) = (h.row(0), h.row(1));
-    assert!(
-        one.contains("Was given a copy of the private-message key."),
-        "{one}"
-    );
+    assert!(one.contains(OPENS), "{one}");
     assert!(one.contains(REMOVE), "{one}");
-    assert!(
-        two.contains("Not given a copy of the private-message key."),
-        "{two}"
-    );
-    assert!(two.contains("Give it a copy"), "{two}");
+    assert!(!two.contains(OPENS), "{two}");
+    assert!(two.contains(TURN_ON_TITLE), "{two}");
 }
 
 /// Adding: the new passkey's own tap, then a holder's approval, sent as
@@ -372,11 +366,7 @@ async fn the_add_after_registration_can_be_skipped() {
     h.dom.in_scope(ScopeId::ROOT, || store().skip());
     let html = h.settle().await;
     assert!(!html.contains("Let this passkey"), "{html}");
-    assert!(
-        html.contains("Not given a copy of the private-message key."),
-        "{html}"
-    );
-    assert!(html.contains("Give it a copy"), "{html}");
+    assert!(html.contains(TURN_ON_TITLE), "{html}");
 }
 
 /// Rotation: one tap by a holder, the new key wrapped to every copy (each
@@ -442,8 +432,7 @@ async fn a_fill_gives_a_copy_the_keys_it_lacks() {
     let html = h.settle().await;
     assert!(
         html.contains(
-            "Was given a copy of the private-message key, without 1 key \
-             another passkey's copy has."
+            "Opens your private messages, without 1 key another passkey has."
         ),
         "{html}"
     );
@@ -672,7 +661,7 @@ async fn an_unverified_or_prf_less_tap_sends_nothing() {
     let html = h.press(&portal, tap_without_prf(2)).await;
     assert!(html.contains(NO_PRF), "{html}");
     assert!(html.contains(NO_PRF_ROW), "{html}");
-    assert!(html.contains("Give it a copy"), "the action stays: {html}");
+    assert!(html.contains(TURN_ON_TITLE), "the action stays: {html}");
     assert_eq!(portal.0.borrow().dm_writes.len(), 1, "only the set-up");
     assert!(!store().holds_keys());
 }
@@ -718,8 +707,7 @@ async fn rows_and_the_reset_follow_the_servers_facts() {
     // copies, in these words
     assert_eq!(h.rows.len(), 1);
     assert!(
-        h.row(0)
-            .contains("Not given a copy of the private-message key."),
+        h.row(0).contains("Doesn't open your private messages."),
         "{html}"
     );
     assert!(!html.contains("withheld"), "{html}");
@@ -1266,8 +1254,7 @@ async fn the_rows_pre_render_the_servers_reading() {
         "only passkeys in effect"
     );
     assert!(
-        rows[&passkey_id(1)]
-            .contains("Was given a copy of the private-message key."),
+        rows[&passkey_id(1)].contains(OPENS),
         "{}",
         rows[&passkey_id(1)]
     );
@@ -1292,7 +1279,8 @@ async fn the_rows_pre_render_the_servers_reading() {
     assert_eq!(
         rows[&passkey_id(1)],
         "<div class=\"ui-dm-key-row\" data-node-hydration=\"0\">\
-         <!--placeholder1--><!--placeholder2--><!--placeholder3--></div>"
+         <!--placeholder1--><!--placeholder2--><!--placeholder3-->\
+         <!--placeholder4--></div>"
     );
     assert_eq!(
         row_id(passkey_id(1)),
@@ -1339,12 +1327,7 @@ async fn rows_offer_nothing_while_the_session_cannot_show_the_keys() {
     h.dom.in_scope(ScopeId::ROOT, || handle.refresh());
     let html = h.settle().await;
     assert!(html.contains(CHECK_LINE), "{html}");
-    assert!(
-        h.row(0)
-            .contains("Was given a copy of the private-message key."),
-        "{}",
-        h.row(0)
-    );
+    assert!(h.row(0).contains(OPENS), "{}", h.row(0));
     assert!(!h.row(0).contains("button"), "{}", h.row(0));
     assert!(!h.row(1).contains("button"), "{}", h.row(1));
     // Signed out: the server's reading, which said nothing without a key
@@ -1374,12 +1357,7 @@ async fn a_failed_reread_keeps_the_rows_and_the_outcome() {
     let html = h.settle().await;
     assert!(html.contains("couldn't be read"), "{html}");
     assert!(html.contains("iphone was given a copy of 1 key."), "{html}");
-    assert!(
-        h.row(1)
-            .contains("Was given a copy of the private-message key."),
-        "{}",
-        h.row(1)
-    );
+    assert!(h.row(1).contains(OPENS), "{}", h.row(1));
 }
 
 /// A page drawn for another account than the session's draws none of the
@@ -1870,15 +1848,15 @@ async fn the_panel_draws_the_security_pages_classes() {
     let html = h.press(&portal, tap(1)).await;
     assert!(
         html.contains(
-            "<p class=\"op-warning\" role=\"status\">Only one passkey, \
-             yubikey, was given a copy."
+            "<p class=\"op-warning\" role=\"status\">Only yubikey opens \
+             your private messages."
         ),
         "{html}"
     );
     assert!(
         html.contains(
-            "<button class=\"op-btn-small\" type=\"button\">Give it a \
-             copy</button>"
+            "<button class=\"op-btn-small\" type=\"button\" title=\"Turn on \
+             private messages\""
         ),
         "{html}"
     );
@@ -1933,7 +1911,7 @@ async fn a_failed_reread_leaves_no_row_action_and_says_why() {
     .await;
     set_up(&mut h, &portal).await;
     give(&mut h, &portal, 2, 1).await;
-    assert!(h.row(2).contains("Give it a copy"), "{}", h.row(2));
+    assert!(h.row(2).contains(TURN_ON_TITLE), "{}", h.row(2));
     assert!(h.row(1).contains(REMOVE), "{}", h.row(1));
     portal
         .0
@@ -1949,12 +1927,7 @@ async fn a_failed_reread_leaves_no_row_action_and_says_why() {
         assert!(row.contains(ROW_UNREAD), "{row}");
         assert!(row.contains(&format!("href=\"#{ROOT_ID}\"")), "{row}");
     }
-    assert!(
-        h.row(1)
-            .contains("Was given a copy of the private-message key."),
-        "{}",
-        h.row(1)
-    );
+    assert!(h.row(1).contains(OPENS), "{}", h.row(1));
     let starts = portal.0.borrow().dm_starts.len();
     h.in_row(2, |store, handle| {
         store.begin(handle, DmKeyAction::Give(passkey_id(3)))
@@ -1966,7 +1939,7 @@ async fn a_failed_reread_leaves_no_row_action_and_says_why() {
     assert!(!store().holds_keys());
     h.in_row(0, |store, handle| store.read(handle));
     h.settle().await;
-    assert!(h.row(2).contains("Give it a copy"), "{}", h.row(2));
+    assert!(h.row(2).contains(TURN_ON_TITLE), "{}", h.row(2));
     assert!(!h.row(2).contains(ROW_UNREAD), "{}", h.row(2));
 }
 
@@ -1981,7 +1954,7 @@ fn answer_limits(portal: &FakePortal) -> usize {
         .count()
 }
 
-/// A change started from a row's own runtime (its "Give it a copy"), its
+/// A change started from a row's own runtime (its TURN_ON_TITLE), its
 /// taps in the key block: the row says it is in progress, the others
 /// wait, and every row's buttons return after it completes, and after an
 /// ask that times out
