@@ -138,8 +138,8 @@ pub const HEADING: &str = "End-to-end encrypted messages";
 pub const LOADING: &str = "Reading your private-message keys…";
 pub const NO_KEY: &str = "Private messages aren't set up for your poster, so \
      no key of yours can open these here.";
-pub const NO_COPY: &str = "No passkey of yours in effect holds a copy of your \
-     private-message key, so these can't be opened here.";
+pub const NO_COPY: &str = "No passkey of yours in effect is enabled for \
+     encrypted messages, so these can't be opened here.";
 pub const SECURITY_LINK: &str =
     "Your private-message key, on the Security page";
 /// The Security page, where the key is set up and copies are given
@@ -195,8 +195,8 @@ pub const NOT_VERIFIED: &str = "Your passkey didn't verify you (a PIN or \
 pub const NO_PRF: &str = "That passkey gave no PRF output in this browser, so \
      it can't open your private messages here. Nothing was unlocked. Try \
      another passkey of yours, or another browser.";
-pub const NOT_A_HOLDER: &str = "The passkey you tapped holds no copy of your \
-     private-message key listed here. Nothing was unlocked.";
+pub const NOT_A_HOLDER: &str = "The passkey you tapped isn't enabled for \
+     encrypted messages. Nothing was unlocked.";
 pub const COPY_DIFFERS: &str = "Your passkey's answer doesn't give the copy key \
      Agora lists for it, so nothing could be opened. Nothing was unlocked.";
 pub const NONE_OPENED: &str = "None of your passkey's copies of your keys \

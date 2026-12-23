@@ -89,6 +89,8 @@ fn portal_with(keys: PortalDmKeys) -> FakePortal {
 /// the key block's store and session ([`row_dom`])
 struct Harness {
     dom: VirtualDom,
+    /// The page's top ([`DmKeyAttention`])
+    top: Option<VirtualDom>,
     rows: Vec<VirtualDom>,
 }
 
@@ -102,9 +104,10 @@ impl Harness {
             .into_iter()
             .map(|row| row_dom(&dom, row))
             .collect();
-        let mut h = Self { dom, rows };
+        let top = Some(attention_dom(&dom, page));
+        let mut h = Self { dom, top, rows };
         h.dom.rebuild_in_place();
-        for row in &mut h.rows {
+        for row in h.top.iter_mut().chain(&mut h.rows) {
             row.rebuild_in_place();
         }
         let html = h.settle().await;
@@ -116,15 +119,19 @@ impl Harness {
     fn alone(dom: VirtualDom) -> Self {
         Self {
             dom,
+            top: None,
             rows: Vec::new(),
         }
     }
 
-    /// Every root's markup after the work there is: the key block's, then
-    /// each row's
+    /// Every root's markup after the work there is: the key block's, the
+    /// page's top, then each row's
     async fn settle(&mut self) -> String {
         for _ in 0..8 {
-            for dom in std::iter::once(&mut self.dom).chain(&mut self.rows) {
+            for dom in std::iter::once(&mut self.dom)
+                .chain(&mut self.top)
+                .chain(&mut self.rows)
+            {
                 // A timeout is the expected end of a wait with no work left
                 let _ = tokio::time::timeout(
                     Duration::from_millis(5),
@@ -135,6 +142,7 @@ impl Harness {
             }
         }
         std::iter::once(&self.dom)
+            .chain(&self.top)
             .chain(&self.rows)
             .map(|dom| {
                 dioxus_ssr::render(dom)
@@ -257,9 +265,7 @@ async fn set_up_makes_the_key_and_sends_a_checked_wrap() {
     assert!(public.binding_verifies());
     let html = h.press(&portal, tap(1)).await;
     assert!(
-        html.contains(
-            "Private messages are set up: yubikey was given a copy of the key."
-        ),
+        html.contains("Private messages are set up: yubikey opens them."),
         "{html}"
     );
     let prompts = portal.0.borrow().prompts.clone();
@@ -283,13 +289,13 @@ async fn set_up_makes_the_key_and_sends_a_checked_wrap() {
         )
     );
     assert!(!store().holds_keys());
-    assert!(html.contains(&one_copy_warning("yubikey")), "{html}");
+    assert!(html.contains(&one_copy_warning("yubikey", true)), "{html}");
     // Each passkey's copy on its own row
     let (one, two) = (h.row(0), h.row(1));
     assert!(one.contains(OPENS), "{one}");
     assert!(one.contains(REMOVE), "{one}");
     assert!(!two.contains(OPENS), "{two}");
-    assert!(two.contains(TURN_ON_TITLE), "{two}");
+    assert!(two.contains(ENABLE), "{two}");
 }
 
 /// Adding: the new passkey's own tap, then a holder's approval, sent as
@@ -317,11 +323,14 @@ async fn giving_a_copy_takes_its_own_tap_and_a_holders() {
         panic!("an approval");
     };
     assert!(
-        html.contains("Tap yubikey to approve giving iphone a copy"),
+        html.contains("Tap yubikey to approve enabling iphone"),
         "{html}"
     );
     let html = h.press(&portal, tap(1)).await;
-    assert!(html.contains("iphone was given a copy of 1 key."), "{html}");
+    assert!(
+        html.contains("iphone is enabled for encrypted messages, with 1 key."),
+        "{html}"
+    );
     let DmKeyWrite::AddCopy(sent) = portal.0.borrow().dm_writes[1].clone()
     else {
         panic!("an add");
@@ -366,7 +375,7 @@ async fn the_add_after_registration_can_be_skipped() {
     h.dom.in_scope(ScopeId::ROOT, || store().skip());
     let html = h.settle().await;
     assert!(!html.contains("Let this passkey"), "{html}");
-    assert!(html.contains(TURN_ON_TITLE), "{html}");
+    assert!(html.contains(ENABLE), "{html}");
 }
 
 /// Rotation: one tap by a holder, the new key wrapped to every copy (each
@@ -384,8 +393,8 @@ async fn rotation_wraps_the_new_key_to_every_copy() {
     let html = h.press(&portal, tap_without_prf(2)).await;
     assert!(
         html.contains(
-            "The key was replaced: the passkeys listed were given the new \
-             key. None of the new copies could be checked here."
+            "The key was replaced, for the passkeys listed. None of them \
+             could be checked here."
         ),
         "{html}"
     );
@@ -628,15 +637,21 @@ async fn a_copy_is_removed_by_its_own_tap() {
         .unwrap()
         .id;
     let html = h.begin(DmKeyAction::Remove(copy2)).await;
-    assert!(html.contains("Tap iphone to remove its copy"), "{html}");
+    assert!(
+        html.contains("Tap iphone to disable it for encrypted messages"),
+        "{html}"
+    );
     let html = h.press(&portal, tap_without_prf(2)).await;
-    assert!(html.contains("iphone's copy was removed."), "{html}");
+    assert!(
+        html.contains("iphone is disabled for encrypted messages."),
+        "{html}"
+    );
     let writes = portal.0.borrow().dm_writes.clone();
     let DmKeyWrite::Remove(sent) = writes.last().unwrap() else {
         panic!("a removal");
     };
     assert_eq!(sent.copy, copy2);
-    assert!(html.contains(&one_copy_warning("yubikey")), "{html}");
+    assert!(html.contains(&one_copy_warning("yubikey", true)), "{html}");
 }
 
 /// A tap whose UV flag is clear, or that gives no PRF output where one is
@@ -661,7 +676,7 @@ async fn an_unverified_or_prf_less_tap_sends_nothing() {
     let html = h.press(&portal, tap_without_prf(2)).await;
     assert!(html.contains(NO_PRF), "{html}");
     assert!(html.contains(NO_PRF_ROW), "{html}");
-    assert!(html.contains(TURN_ON_TITLE), "the action stays: {html}");
+    assert!(html.contains(ENABLE), "the action stays: {html}");
     assert_eq!(portal.0.borrow().dm_writes.len(), 1, "only the set-up");
     assert!(!store().holds_keys());
 }
@@ -741,8 +756,8 @@ async fn rows_and_the_reset_follow_the_servers_facts() {
     let html = h.press(&portal, tap(1)).await;
     assert!(
         html.contains(
-            "The key was reset: a new key for new messages, and yubikey was \
-             given a copy."
+            "The key was reset: a new key for new messages, which yubikey \
+             opens."
         ),
         "{html}"
     );
@@ -994,14 +1009,15 @@ async fn a_salted_rotation_checks_the_holders_own_copy() {
     // unchecked and says so
     let html = h.press(&portal, tap_without_prf(1)).await;
     assert!(
-        html.contains("None of the new copies could be checked here."),
+        html.contains("None of them could be checked here."),
         "{html}"
     );
     h.begin(DmKeyAction::Rotate).await;
     let html = h.press(&portal, tap(1)).await;
     assert!(
         html.contains(
-            "yubikey's new copy was checked here; the others' can't be."
+            "yubikey was checked here and opens it; the others can't be \
+             checked."
         ),
         "{html}"
     );
@@ -1270,6 +1286,20 @@ async fn the_rows_pre_render_the_servers_reading() {
         client.rebuild_in_place();
         assert_eq!(dioxus_ssr::pre_render(&client), rows[&id]);
     }
+    // So is the top's, which says from the server's reading that one
+    // passkey alone opens them
+    let top = render_attention(&page);
+    let mut client = attention_dom(&key, page.clone());
+    client.rebuild_in_place();
+    assert_eq!(dioxus_ssr::pre_render(&client), top);
+    assert!(top.contains("Only yubikey opens"), "{top}");
+    assert!(top.contains("under its Manage"), "{top}");
+    let alone = DmKeysPage {
+        passkeys: vec![in_effect(1)],
+        ..page.clone()
+    };
+    let top = render_attention(&alone);
+    assert!(top.contains("Add another passkey, then"), "{top}");
     let block = render(page).unwrap().html.replace("&#39;", "'");
     assert!(block.contains(PENDING), "{block}");
     // No key: rows say nothing of copies
@@ -1309,7 +1339,7 @@ async fn the_row_a_change_started_from_points_to_the_key_block() {
     assert!(html.contains("Cancelled. Nothing was changed."), "{html}");
     // A key-wide change points from no row
     let html = h.begin(DmKeyAction::Rotate).await;
-    assert!(html.contains("Tap a passkey that holds a copy"), "{html}");
+    assert!(html.contains("Tap an enabled passkey"), "{html}");
     assert!(!html.contains(CONTINUES_BELOW), "{html}");
 }
 
@@ -1356,7 +1386,10 @@ async fn a_failed_reread_keeps_the_rows_and_the_outcome() {
     h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
     let html = h.settle().await;
     assert!(html.contains("couldn't be read"), "{html}");
-    assert!(html.contains("iphone was given a copy of 1 key."), "{html}");
+    assert!(
+        html.contains("iphone is enabled for encrypted messages, with 1 key."),
+        "{html}"
+    );
     assert!(h.row(1).contains(OPENS), "{}", h.row(1));
 }
 
@@ -1650,10 +1683,10 @@ async fn an_adds_first_ask_timer_leaves_the_approval_alone() {
         .count();
     h.begin(DmKeyAction::Give(passkey_id(2))).await;
     let html = h.press(&portal, tap(2)).await;
-    assert!(html.contains("to approve giving iphone a copy"), "{html}");
+    assert!(html.contains("to approve enabling iphone"), "{html}");
     portal.fire(answer_limit(&portal, before));
     let html = h.settle().await;
-    assert!(html.contains("to approve giving iphone a copy"), "{html}");
+    assert!(html.contains("to approve enabling iphone"), "{html}");
     assert!(store().holds_keys());
     // The tap step's own timer ends it
     let tap_timer = portal
@@ -1848,22 +1881,22 @@ async fn the_panel_draws_the_security_pages_classes() {
     let html = h.press(&portal, tap(1)).await;
     assert!(
         html.contains(
-            "<p class=\"op-warning\" role=\"status\">Only yubikey opens \
-             your private messages."
+            "<div class=\"ui-attention\"><p role=\"status\">Only yubikey \
+             opens your private messages."
         ),
         "{html}"
     );
     assert!(
         html.contains(
-            "<button class=\"op-btn-small\" type=\"button\" title=\"Turn on \
-             private messages\""
+            "<button class=\"op-btn-small\" type=\"button\">Enable for \
+             encrypted messages</button>"
         ),
         "{html}"
     );
     assert!(
         html.contains(
-            "<p class=\"op-notice\">Private messages are set up: yubikey was \
-             given a copy of the key.</p>"
+            "<p class=\"op-notice\">Private messages are set up: yubikey \
+             opens them.</p>"
         ),
         "{html}"
     );
@@ -1911,7 +1944,7 @@ async fn a_failed_reread_leaves_no_row_action_and_says_why() {
     .await;
     set_up(&mut h, &portal).await;
     give(&mut h, &portal, 2, 1).await;
-    assert!(h.row(2).contains(TURN_ON_TITLE), "{}", h.row(2));
+    assert!(h.row(2).contains(ENABLE), "{}", h.row(2));
     assert!(h.row(1).contains(REMOVE), "{}", h.row(1));
     portal
         .0
@@ -1939,7 +1972,7 @@ async fn a_failed_reread_leaves_no_row_action_and_says_why() {
     assert!(!store().holds_keys());
     h.in_row(0, |store, handle| store.read(handle));
     h.settle().await;
-    assert!(h.row(2).contains(TURN_ON_TITLE), "{}", h.row(2));
+    assert!(h.row(2).contains(ENABLE), "{}", h.row(2));
     assert!(!h.row(2).contains(ROW_UNREAD), "{}", h.row(2));
 }
 
@@ -1954,7 +1987,7 @@ fn answer_limits(portal: &FakePortal) -> usize {
         .count()
 }
 
-/// A change started from a row's own runtime (its TURN_ON_TITLE), its
+/// A change started from a row's own runtime (its ENABLE), its
 /// taps in the key block: the row says it is in progress, the others
 /// wait, and every row's buttons return after it completes, and after an
 /// ask that times out
@@ -1988,7 +2021,10 @@ async fn a_change_started_from_a_row_runs_and_every_row_returns() {
     assert!(h.row(2).contains("disabled=true"), "{}", h.row(2));
     h.press(&portal, tap(2)).await;
     let html = h.press(&portal, tap(1)).await;
-    assert!(html.contains("iphone was given a copy of 1 key."), "{html}");
+    assert!(
+        html.contains("iphone is enabled for encrypted messages, with 1 key."),
+        "{html}"
+    );
     idle(&h);
     // Timed out: pressed on laptop's row, Agora never answers the ask
     let before = answer_limits(&portal);

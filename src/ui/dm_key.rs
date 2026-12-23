@@ -123,6 +123,8 @@ pub const ROOT_ID: &str = "agora-dm-keys";
 /// ([`DmKeysPage::rows`])
 pub const DATA_ID: &str = "agora-dm-keys-data";
 
+/// The element at the top of the page that [`DmKeyAttention`] goes in
+pub const ATTENTION_ID: &str = "agora-dm-key-attention";
 /// What a passkey row's element id starts with ([`row_id`])
 pub const ROW_ID_PREFIX: &str = "agora-dm-key-row-";
 
@@ -143,6 +145,13 @@ pub fn render(
         DmKeysIsland,
         super::island::Own::of_the_reader(page),
     )
+}
+
+/// [`DmKeyAttention`] pre-rendered, for inside the element
+/// [`ATTENTION_ID`] names. It has no data block of its own, as a row has none
+#[cfg(feature = "dioxus-ssr")]
+pub fn render_attention(page: &DmKeysPage) -> String {
+    super::ssr::pre_render(DmKeyAttention, page.clone())
 }
 
 /// Each row's [`DmKeyRow`] pre-rendered ([`DmKeysPage::rows`]), by
@@ -174,7 +183,16 @@ pub fn provide_store(dom: &VirtualDom, page: &DmKeysPage) -> DmKeyStore {
 /// client provided one): one store and one session for the whole page,
 /// whose bootstrap only the key block starts
 pub fn row_dom(key: &VirtualDom, row: DmKeyRowProps) -> VirtualDom {
-    let dom = VirtualDom::new_with_props(DmKeyRow, row);
+    share(key, VirtualDom::new_with_props(DmKeyRow, row))
+}
+
+/// The page's [`DmKeyAttention`] as its own `VirtualDom`, as [`row_dom`]
+pub fn attention_dom(key: &VirtualDom, page: DmKeysPage) -> VirtualDom {
+    share(key, VirtualDom::new_with_props(DmKeyAttention, page))
+}
+
+/// `dom`, given `key`'s store and session
+fn share(key: &VirtualDom, dom: VirtualDom) -> VirtualDom {
     let (store, session) = key.in_scope(ScopeId::ROOT, || {
         (
             try_consume_context::<DmKeyStore>(),
@@ -512,23 +530,22 @@ pub const OTHER_ACCOUNT: &str = "This page was drawn for another account \
      than the one signed in now, so it shows no private-message key \
      actions. Reload the page.";
 pub const SET_UP_LEDE: &str = "Private messages aren't set up. Setting them up \
-     makes a key in this browser and gives a copy to the passkey you tap.";
+     makes a key in this browser, which the passkey you tap opens.";
 pub const SET_UP: &str = "Set up private messages";
 /// A passkey row's button for removing its copy
-pub const REMOVE: &str = "Turn off private messages";
-/// Its button for giving it a copy, beside the envelope and lock that say
-/// of what ([`TURN_ON_TITLE`] says it in words)
-pub const TURN_ON: &str = "Turn on";
-pub const TURN_ON_TITLE: &str = "Turn on private messages";
-/// The mark of a passkey that opens the private messages, lit
-pub const OPENS: &str = "Private messages";
+pub const REMOVE: &str = "Disable for encrypted messages";
+/// Its button for giving it a copy
+pub const ENABLE: &str = "Enable for encrypted messages";
+/// What the lit envelope and lock on a passkey's row mean, for a screen
+/// reader and a pointer: under the row's "Manage", [`state_line`] says it
+pub const OPENS: &str = "Opens your private messages";
 /// Why the last copy's Remove is disabled, beside it and as its title
 pub const LAST_COPY: &str = "This is the only passkey that opens your private \
-     messages, so it can't be turned off. Turn on another one first.";
+     messages, so it can't be disabled for them. Enable another one first.";
 /// The same when other copies are listed, none held by a passkey in effect
-pub const LAST_IN_EFFECT: &str = "This is the only copy a passkey of yours \
-     in effect holds, so it can't be removed. Give another passkey a copy \
-     first.";
+pub const LAST_IN_EFFECT: &str = "This is the only passkey of yours in effect that \
+     opens your private messages, so it can't be disabled for them. Enable \
+     another one first.";
 /// The id of the [`LAST_COPY`] line, which describes the button, on
 /// `passkey`'s row: one per page, as only one row can hold the last copy
 fn last_copy_id(passkey: OperatorPasskeyId) -> String {
@@ -537,14 +554,14 @@ fn last_copy_id(passkey: OperatorPasskeyId) -> String {
 pub const HOLDS_NOTHING: &str = "Keys made or opened on this page are used \
      for the change in hand, then dropped; no key is stored in this browser.";
 pub const NOT_VERIFIED: &str = "Your passkey didn't verify you (a PIN or \
-     biometric), so its answer can't make or open a copy. Nothing was \
-     changed.";
+     biometric), so its answer can't be used for encrypted messages. \
+     Nothing was changed.";
 pub const NO_PRF: &str = "That passkey gave no PRF output, so it can't be \
-     given a copy in this browser. Nothing was changed.";
+     enabled for encrypted messages in this browser. Nothing was changed.";
 pub const NO_PRF_ROW: &str = "Its last tap here gave no PRF output, so it \
-     couldn't be given a copy in this browser.";
-pub const NOT_A_HOLDER_HERE: &str = "The passkey you tapped doesn't hold a \
-     copy listed here. Nothing was changed.";
+     couldn't be enabled for encrypted messages in this browser.";
+pub const NOT_A_HOLDER_HERE: &str = "The passkey you tapped isn't enabled for \
+     encrypted messages. Nothing was changed.";
 pub const LISTED_COPY_DIFFERS: &str = "This passkey's answer doesn't give the \
      copy key Agora lists for it, so the page sent nothing to it. Nothing \
      was changed.";
@@ -556,10 +573,10 @@ pub const ACCOUNT_CHANGED: &str = "The account on this page changed, so the \
 pub const COPY_MAY_NOT_OPEN: &str = "Agora lists the copy just made with \
      another key or PRF salt than this page used: the copy just made may not \
      open; do not rely on it.";
-pub const ROTATE_SAYS: &str = "Replace the key: a new key for new messages, \
-     given to every passkey that holds a copy. Old messages stay readable. \
-     One tap by a passkey that holds a copy. The page can't check the other \
-     passkeys' new copies.";
+pub const ROTATE_SAYS: &str = "Replace the key: a new key for new messages, which \
+     every passkey enabled for encrypted messages opens. Old messages stay \
+     readable. One tap by an enabled passkey. The page can't check that the \
+     others open the new key.";
 pub const ROTATE_UNSHOWN: &str = "Agora lists a copy of the key held by a \
      passkey that isn't on this page, so the page won't replace the key: the \
      new key would be given to it too. Don't replace the key. Reload the \
@@ -626,19 +643,28 @@ pub fn rotate_refusal_words(refusal: keys::RotateRefusal) -> &'static str {
         keys::RotateRefusal::Words => ROTATE_WORDS,
     }
 }
-pub const RESET_SAYS: &str = "Reset the key: no passkey in effect holds a \
-     copy. A new key for new messages, held by the passkey you tap. Messages \
-     sealed to the old key stay unreadable.";
-pub const DUE: &str = "The key must be replaced: a copy of it was removed, or \
-     its passkey was suspended or revoked. Replace it below.";
+pub const RESET_SAYS: &str = "Reset the key: no passkey in effect opens your \
+     private messages. A new key for new messages, which the passkey you tap \
+     opens. Messages sealed to the old key stay unreadable.";
+pub const DUE: &str = "The private-message key must be replaced: a passkey that \
+     opened it was disabled for encrypted messages, suspended or revoked. \
+     Replace it below.";
 pub const UNSHOWN_PASSKEY: &str = "A copy held by a passkey not listed here.";
 
 /// While only `holder` holds a usable copy
-pub fn one_copy_warning(holder: &str) -> String {
+///
+/// `others`: whether the account has another passkey to enable
+pub fn one_copy_warning(holder: &str, others: bool) -> String {
+    let next = match others {
+        true => {
+            "Enable another passkey for encrypted messages, under its Manage."
+        }
+        false => "Add another passkey, then enable it for encrypted messages.",
+    };
     format!(
         "Only {holder} opens your private messages. If you lose it, the \
          encrypted messages you already have are unreadable for good; a reset \
-         gives a new key for new messages only. Turn on another passkey."
+         gives a new key for new messages only. {next}"
     )
 }
 
@@ -1265,13 +1291,13 @@ impl DmKeyStore {
         match stage {
             Stage::New { .. } => (
                 "Tap a passkey to make the key".into(),
-                "The passkey you tap is given the first copy.".into(),
+                "The passkey you tap opens it.".into(),
                 Vec::new(),
             ),
             Stage::Rotate { .. } => (
-                "Tap a passkey that holds a copy".into(),
-                "The new key will be given to these, and the page can't \
-                 check the other passkeys' new copies:"
+                "Tap an enabled passkey".into(),
+                "These will open the new key, and the page can check only \
+                 the one you tap:"
                     .into(),
                 listing
                     .as_ref()
@@ -1279,22 +1305,21 @@ impl DmKeyStore {
                     .unwrap_or_default(),
             ),
             Stage::Remove { copy } => (
-                format!("Tap {} to remove its copy", name_of(*copy)),
-                "Only a passkey's own tap removes its copy.".into(),
+                format!(
+                    "Tap {} to disable it for encrypted messages",
+                    name_of(*copy)
+                ),
+                "Only a passkey's own tap disables it.".into(),
                 Vec::new(),
             ),
             Stage::GiveOwn { passkey } => (
                 format!("Tap {}", self.nickname(*passkey)),
-                "First its own tap, then a passkey that holds a copy \
-                 approves."
-                    .into(),
+                "First its own tap, then an enabled passkey approves.".into(),
                 Vec::new(),
             ),
             Stage::FillOwn { copy } => (
                 format!("Tap {}", name_of(*copy)),
-                "First its own tap, then a passkey that holds a copy \
-                 approves."
-                    .into(),
+                "First its own tap, then an enabled passkey approves.".into(),
                 Vec::new(),
             ),
             Stage::Approve(approval) => {
@@ -1315,14 +1340,14 @@ impl DmKeyStore {
                     .unwrap_or_default();
                 let holder = match holders.as_slice() {
                     [one] => one.clone(),
-                    _ => "a passkey that holds a copy".to_owned(),
+                    _ => "an enabled passkey".to_owned(),
                 };
                 (
                     format!(
-                        "Tap {holder} to approve giving {} a copy",
+                        "Tap {holder} to approve enabling {}",
                         approval.name
                     ),
-                    "Its tap approves, and opens the key to copy.".into(),
+                    "Its tap approves, and opens the key to share.".into(),
                     Vec::new(),
                 )
             }
@@ -1942,26 +1967,27 @@ impl Done {
         }
         let line = match self {
             Self::Created { made, reset: false } => format!(
-                "Private messages are set up: {} was given a copy of the key.",
+                "Private messages are set up: {} opens them.",
                 store.holder_name(keys, made.copy)
             ),
             Self::Created { made, reset: true } => format!(
-                "The key was reset: a new key for new messages, and {} was \
-                 given a copy.",
+                "The key was reset: a new key for new messages, which {} \
+                 opens.",
                 store.holder_name(keys, made.copy)
             ),
             Self::Rotated {
                 checked: Some(name),
             } => format!(
-                "The key was replaced: the passkeys listed were given the new \
-                 key. {name}'s new copy was checked here; the others' can't \
-                 be."
+                "The key was replaced, for the passkeys listed. {name} was \
+                 checked here and opens it; the others can't be checked."
             ),
-            Self::Rotated { checked: None } => "The key was replaced: the \
-                 passkeys listed were given the new key. None of the new \
-                 copies could be checked here."
+            Self::Rotated { checked: None } => "The key was replaced, \
+                 for the passkeys listed. None of them could be checked \
+                 here."
                 .to_owned(),
-            Self::Removed { name } => format!("{name}'s copy was removed."),
+            Self::Removed { name } => {
+                format!("{name} is disabled for encrypted messages.")
+            }
             Self::Given {
                 name,
                 add,
@@ -1971,7 +1997,8 @@ impl Done {
             } => {
                 let mut line = if *add {
                     format!(
-                        "{name} was given a copy of {given} {}.",
+                        "{name} is enabled for encrypted messages, with \
+                         {given} {}.",
                         keys_word(*given)
                     )
                 } else {
@@ -2123,11 +2150,14 @@ pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
         Some((listing, passkey)) => CopyState::of(passkey, listing),
         None => row.served.clone(),
     };
-    // Lit when it opens them all; otherwise what there is to say of it, in
-    // words
     let on = matches!(state, CopyState::Given { .. });
-    let line = state_line(&state)
-        .filter(|_| !matches!(state, CopyState::Given { missing: 0, .. }));
+    // The mark says the ordinary, and the words are under Manage; anything
+    // else is said on the row itself
+    let ordinary = matches!(
+        state,
+        CopyState::Given { missing: 0, .. } | CopyState::NotGiven
+    );
+    let mut line = state_line(&state);
     // Actions only for a session that shows the keys (signed in, with a
     // poster), and only on a listing read now: after a failed re-read the
     // row keeps the last status read, offers nothing, and says why
@@ -2148,21 +2178,23 @@ pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
         }
         _ => None,
     };
-    // Off, beside its "Turn on", the button says it
-    let line = line.filter(|_| {
-        !(state == CopyState::NotGiven
-            && acting.as_ref().is_some_and(|(l, _)| store.may_give(l)))
-    });
+    // Beside its button, the ordinary says nothing the button doesn't
+    if ordinary && acting.as_ref().is_some_and(|(l, _)| store.may_give(l)) {
+        line = None;
+    }
     rsx! {
         div { class: "ui-dm-key-row",
             if on {
-                span { class: "ui-dm-key-on",
+                span { class: "ui-dm-key-on", title: OPENS,
                     Icon { glyph: Glyph::MailLock }
-                    "{OPENS}"
+                    span { class: "sr", "{OPENS}" }
                 }
             }
             if let Some(line) = line {
-                span { class: "{skin.quiet()} ui-dm-key-state", "{line}" }
+                span {
+                    class: if ordinary { "ui-dm-key-manage" },
+                    span { class: skin.quiet(), "{line}" }
+                }
             }
             if let Some((listing, handle)) = acting {
                 RowActions { store, handle, listing, id, state }
@@ -2172,6 +2204,74 @@ pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
                 span { class: skin.quiet(), role: "status",
                     a { href: "#{ROOT_ID}", "{ROW_UNREAD}" }
                 }
+            }
+        }
+    }
+}
+
+/// What the operator should deal with, for the top of the page: one passkey
+/// alone opens the private messages, or the key must be replaced. Drawn from
+/// what the server read until the client has read the keys itself, as a row
+/// is ([`DmKeyRow`]), and empty when there is nothing
+#[allow(non_snake_case)]
+pub fn DmKeyAttention(page: DmKeysPage) -> Element {
+    let store = use_dm_key_store();
+    let mut mounted = use_signal(|| false);
+    use_effect(move || mounted.set(true));
+    let live = if mounted() {
+        store.kept_for_page()
+    } else {
+        None
+    };
+    let in_effect = |p: &PortalPasskey| {
+        p.standing == crate::operator::PasskeyStanding::InEffect
+    };
+    let lines: Vec<String> = match live {
+        Some(listing) => {
+            let passkeys = store.passkeys.read().clone();
+            let holders = store.holder_names(&listing);
+            let others = passkeys.iter().filter(|p| in_effect(p)).count() > 1;
+            let due = Listed(&listing)
+                .live()
+                .and_then(|g| g.rotation_due_at)
+                .is_some();
+            let may = keys::may_rotate(&listing)
+                || keys::may_reset(&listing, &passkeys);
+            let words = listing
+                .copies
+                .iter()
+                .any(|c| matches!(c.opener, DmCopyOpener::RecoveryWords));
+            let due = due.then_some(match (may, words) {
+                (true, _) => DUE,
+                (false, true) => DUE_WORDS,
+                (false, false) => DUE_WAITING,
+            });
+            due.map(str::to_owned)
+                .into_iter()
+                .chain(
+                    (holders.len() == 1)
+                        .then(|| one_copy_warning(&holders[0], others)),
+                )
+                .collect()
+        }
+        None => {
+            let shown: Vec<&PortalPasskey> =
+                page.passkeys.iter().filter(|p| in_effect(p)).collect();
+            let mut on = shown.iter().filter(|p| {
+                matches!(page.served.get(&p.id), Some(CopyState::Given { .. }))
+            });
+            match (on.next(), on.next()) {
+                (Some(only), None) => {
+                    vec![one_copy_warning(&only.nickname, shown.len() > 1)]
+                }
+                _ => Vec::new(),
+            }
+        }
+    };
+    rsx! {
+        div { class: "ui-attention",
+            for line in lines {
+                p { key: "{line}", role: "status", "{line}" }
             }
         }
     }
@@ -2261,8 +2361,8 @@ fn SessionLines(store: DmKeyStore, handle: SessionHandle) -> Element {
 /// A passkey row's button
 enum RowAction {
     Do(&'static str, DmKeyAction),
-    /// [`TURN_ON`]: give it a copy
-    TurnOn,
+    /// [`ENABLE`]: give it a copy
+    Enable,
     Remove(OperatorDmCopyKeyId),
     /// [`REMOVE`], disabled, and why ([`LAST_COPY`] or
     /// [`LAST_IN_EFFECT`]) beside it
@@ -2305,8 +2405,6 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
         handle.get(),
         Session::SignedIn(s) if s.can_write() && s.poster().is_some()
     );
-    let live = Listed(&listing).live().cloned();
-    let holders = store.holder_names(&listing);
     let words: Vec<String> = listing
         .copies
         .iter()
@@ -2335,7 +2433,6 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
         .map(|c| c.id.to_string())
         .collect();
     let refusal = keys::rotation_refusal(&listing, &passkeys);
-    let due = live.as_ref().and_then(|g| g.rotation_due_at).is_some();
     let rotate = keys::may_rotate(&listing);
     let reset = keys::may_reset(&listing, &passkeys);
     let unopened = store.unopened();
@@ -2357,19 +2454,8 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
                 }
             }
         }
-        if holders.len() == 1 {
-            p { class: skin.warning(), role: "status", "{one_copy_warning(&holders[0])}" }
-        }
         if on > 1 {
             p { class: skin.quiet(), "{holders_line(on, in_effect.len())}" }
-        }
-        if due && (rotate || reset) {
-            p { class: skin.warning(), role: "status", "{DUE}" }
-        }
-        if due && !rotate && !reset {
-            p { class: skin.warning(), role: "status",
-                if words.is_empty() { "{DUE_WAITING}" } else { "{DUE_WORDS}" }
-            }
         }
         for line in unopened {
             p { class: skin.error(), "{line}" }
@@ -2459,7 +2545,7 @@ fn RowActions(
         }
         CopyState::Given { copy, .. } => Some(RowAction::Remove(copy)),
         CopyState::NotGiven if may_give && !offer_now => {
-            Some(RowAction::TurnOn)
+            Some(RowAction::Enable)
         }
         _ => None,
     };
@@ -2479,6 +2565,8 @@ fn RowActions(
             " "
             span { class: skin.quiet(), "{NO_PRF_ROW}" }
         }
+        // The page shows what is in `ui-dm-key-manage` once the row's
+        // "Manage" is open
         match action {
             Some(RowAction::Do(label, action)) => rsx! {
                 " "
@@ -2490,15 +2578,15 @@ fn RowActions(
                     "{label}"
                 }
             },
-            Some(RowAction::TurnOn) => rsx! {
+            Some(RowAction::Enable) => rsx! {
                 " "
-                TurnOn { store, handle, id, disabled }
+                span { class: "ui-dm-key-manage",
+                    Enable { store, handle, id, disabled }
+                }
             },
-            // The page shows what is in `ui-dm-key-off` once the row's
-            // "Manage" is open
             Some(RowAction::Remove(copy)) => rsx! {
                 " "
-                span { class: "ui-dm-key-off",
+                span { class: "ui-dm-key-manage",
                     button {
                         class: skin.danger(),
                         r#type: "button",
@@ -2512,7 +2600,7 @@ fn RowActions(
             // gets no pointer events, so the title is its wrapper's
             Some(RowAction::LastCopy(why)) => rsx! {
                 " "
-                span { class: "ui-dm-key-off",
+                span { class: "ui-dm-key-manage",
                     span { class: "ui-dm-key-remove", title: why,
                         button {
                             class: skin.danger(),
@@ -2536,11 +2624,11 @@ fn RowActions(
             }
         }
         if offer_now {
-            div { class: "ui-dm-key-offer",
+            div { class: "ui-dm-key-manageer",
                 p {
-                    "Let this passkey open private messages? It takes its own tap, then one by a passkey that holds a copy."
+                    "Let this passkey open private messages? It takes its own tap, then one by an enabled passkey."
                 }
-                TurnOn { store, handle, id, disabled }
+                Enable { store, handle, id, disabled }
                 " "
                 button {
                     class: skin.button(),
@@ -2554,9 +2642,9 @@ fn RowActions(
     }
 }
 
-/// "Turn on": gives the passkey a copy of the key
+/// [`ENABLE`]: gives the passkey a copy of the key
 #[component]
-fn TurnOn(
+fn Enable(
     store: DmKeyStore,
     handle: SessionHandle,
     id: OperatorPasskeyId,
@@ -2567,12 +2655,9 @@ fn TurnOn(
         button {
             class: skin.button(),
             r#type: "button",
-            title: TURN_ON_TITLE,
-            aria_label: TURN_ON_TITLE,
             disabled,
             onclick: move |_| store.begin(handle, DmKeyAction::Give(id)),
-            Icon { glyph: Glyph::MailLock }
-            "{TURN_ON}"
+            "{ENABLE}"
         }
     }
 }

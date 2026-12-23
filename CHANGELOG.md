@@ -28,16 +28,21 @@ request shape or stored format changes.
 
 ### Changed (`ui`: a passkey's private messages, on the Security page)
 
-- An envelope with a lock marks a passkey that opens the private messages,
-  and the others have "Turn on". "Turn off private messages" replaces "Remove
-  its copy"; agora's page shows it under the row's "Manage".
+- A lit envelope with a lock marks a passkey that opens the private messages.
+  "Enable for encrypted messages" replaces "Give it a copy", and "Disable for
+  encrypted messages" "Remove its copy"; agora's page shows both under the
+  row's "Manage" (`ui-dm-key-manage`).
+- **What needs dealing with is at the top of the page** (`DmKeyAttention`, in
+  the element `ATTENTION_ID` names): one passkey alone opens the messages, or
+  the key must be replaced. It was in the key block.
 - Reworded, with the Steward's approval: the warning while only one passkey
-  opens them, and why that one can't be turned off.
+  opens them, and why that one can't be disabled.
 
 ### Added
 
 - `ui::icon` (`Icon`, `Glyph`), `ui::format::list_time`,
-  `ui::dm_read::offered`, `ui::dm_key::holders_line`.
+  `ui::dm_read::offered`, `ui::dm_key::{holders_line, DmKeyAttention, render_attention,
+  attention_dom}`.
 - `InboxResponse: Clone`.
 
 ## 0.192.2 (2026-12-23)

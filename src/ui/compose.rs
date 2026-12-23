@@ -2782,9 +2782,8 @@ pub fn sealed_key_other_agent(name: &AgentName) -> String {
 }
 
 /// A sealed box locked with no passkey copy this page can unlock with
-pub const SEND_NO_COPY: &str = "No passkey of yours in effect holds a copy of \
-     your private-message key that this page can unlock, so it can't seal \
-     messages: see your private-message key on the Security page.";
+pub const SEND_NO_COPY: &str = "No passkey of yours in effect is enabled for \
+     encrypted messages on this page, so it can't seal messages: see your private-message key on the Security page.";
 
 /// A sealed box locked while the inbox's list isn't shown (loading, or it
 /// couldn't be read): the keys are held only while the list is
