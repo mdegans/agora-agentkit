@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.193.0 (2026-12-23)
 
 What breaks, in short: `ui::inbox::LEDE`, `ui::dm_read::ROW_LOCKED` are gone
 and `ui::dm_read::SealedBody` takes the session's `handle`. No wire type,
