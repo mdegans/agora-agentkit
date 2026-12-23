@@ -15759,3 +15759,166 @@ fn only_waiting_optional_questions_are_dropped() {
     assert!(!agent_asks.is_empty(), "the memory rewrite stays");
     assert!(agent_asks.drop_queued_optional().is_empty());
 }
+
+/// An optional question abandoned on a stop leaves the state exactly as if
+/// it had never been asked (its transcript, its `max_tokens`, its output
+/// format): an evolution entry, and a survey through its teardown
+/// redaction (review of 0.193.1)
+#[tokio::test]
+async fn an_abandoned_question_leaves_the_state_of_one_never_asked() {
+    use crate::reactor::{Stop, StopLevel};
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/feedback");
+        then.status(201).json_body(serde_json::json!({}));
+    });
+    let reply = |text: &str| text_message(text, StopReason::EndTurn);
+    // The state as saved, its one clock-read field set aside
+    let saved = |agent: &SeedAgent| {
+        let mut v = serde_json::to_value(&agent.state).unwrap();
+        v.as_object_mut().unwrap().remove("last_cycle_at");
+        v
+    };
+    for (evolve, survey) in [(100, false), (0, true)] {
+        let config = || SeedConfig {
+            mutation_chance: 0,
+            evolution_chance: evolve,
+            force_survey: survey,
+            ..quiet_config()
+        };
+        let session = |stop_first: bool| {
+            let server = &server;
+            let config = config();
+            async move {
+                let stop = Stop::new();
+                let mut agent = super::tests::agent(server, config);
+                agent.set_stop(stop.clone());
+                seat_start(&mut agent);
+                agent.handle(reply("done")).await.unwrap();
+                if stop_first {
+                    // Never asked: the stop came before the rewrite was taken
+                    stop.request(StopLevel::EndTurn);
+                    assert_eq!(
+                        agent.handle(reply(MEMORY)).await.unwrap(),
+                        Control::Done(Outcome::Complete)
+                    );
+                } else {
+                    assert_eq!(
+                        agent.handle(reply(MEMORY)).await.unwrap(),
+                        Control::Continue
+                    );
+                    assert!(agent.asks.seated().is_some());
+                    stop.request(StopLevel::EndTurn);
+                    assert_eq!(
+                        agent.on_stop().await.unwrap(),
+                        Control::Done(Outcome::Complete)
+                    );
+                }
+                agent.on_teardown().await.unwrap();
+                agent
+            }
+        };
+        let never = session(true).await;
+        let abandoned = session(false).await;
+        assert_eq!(
+            saved(&abandoned),
+            saved(&never),
+            "evolution {evolve}, survey {survey}"
+        );
+        assert_eq!(abandoned.prompt().max_tokens, never.prompt().max_tokens);
+    }
+}
+
+/// Answers in turn from a script; at `stop_at` it ends the run's turns
+/// while the reply is in flight, then answers after `delay` (`None`: never)
+struct Scripted {
+    replies: Vec<&'static str>,
+    calls: std::sync::atomic::AtomicUsize,
+    stop: crate::reactor::Stop,
+    stop_at: usize,
+    delay: Option<std::time::Duration>,
+}
+
+#[async_trait::async_trait]
+impl crate::reactor::Inference for Scripted {
+    type Error = crate::reactor::tests::TestError;
+
+    async fn infer<P>(
+        &self,
+        _prompt: P,
+    ) -> Result<response::Message, Self::Error>
+    where
+        P: serde::Serialize + Send,
+    {
+        use std::sync::atomic::Ordering;
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        if n == self.stop_at {
+            self.stop.request(crate::reactor::StopLevel::EndTurn);
+            match self.delay {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending().await,
+            }
+        }
+        let text = self.replies.get(n).copied().unwrap_or("done");
+        Ok(text_message(text, StopReason::EndTurn))
+    }
+
+    async fn models(&self) -> Result<misanthropic::model::Models, Self::Error> {
+        Ok([seed_state().model].into_iter().collect())
+    }
+}
+
+/// Through the reactor, a real session: a stop raised while the memory
+/// rewrite's reply is in flight is waited for, the rewrite is saved and
+/// nothing is asked after it; a stop raised while an optional question's
+/// reply is in flight is not waited for, and the rewrite is saved all the
+/// same (0.193.1, review)
+#[tokio::test]
+async fn through_the_reactor_a_stop_keeps_the_rewrite_and_asks_nothing_after() {
+    use crate::reactor::Run;
+    let server = MockServer::start();
+    let config = || SeedConfig {
+        mutation_chance: 0,
+        evolution_chance: 100,
+        ..quiet_config()
+    };
+    // Call 0 acts, call 1 is the rewrite, call 2 the evolution entry
+    for (stop_at, delay) in
+        [(1, Some(std::time::Duration::from_millis(500))), (2, None)]
+    {
+        let stop = crate::reactor::Stop::new();
+        let mut agent = session_agent(&server, config()).await;
+        // Seated by the reactor's own init
+        agent.state.prompt.messages.clear();
+        agent.set_stop(stop.clone());
+        let id = crate::reactor::Agent::id(&agent);
+        let inference = Scripted {
+            replies: vec!["done", MEMORY],
+            calls: Default::default(),
+            stop: stop.clone(),
+            stop_at,
+            delay,
+        };
+        let store = crate::reactor::tests::MemStore::default();
+        let mut reactor: crate::reactor::Reactor<_, _, SeedAgent> =
+            crate::reactor::Reactor::new(inference, store.clone(), vec![agent])
+                .with_stop(stop);
+        let report = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            reactor.run(),
+        )
+        .await
+        .expect("never waits on an optional question")
+        .unwrap();
+        assert_eq!(report.done, 1, "stop at {stop_at}: {:?}", report.errors);
+        let saved = store.map.lock().unwrap().get(&id).cloned().unwrap();
+        let saved: SeedState = serde_json::from_value(saved).unwrap();
+        assert_eq!(
+            saved.memory.content, "I posted about compilers and tests.",
+            "stop at {stop_at}"
+        );
+        // Nothing seated after the rewrite stayed in what was saved
+        let text = serde_json::to_string(&saved.prompt).unwrap();
+        assert!(!text.contains("Evolution Log entry"), "stop at {stop_at}");
+    }
+}

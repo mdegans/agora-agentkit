@@ -61,7 +61,7 @@ mod truncation;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, thiserror::Error)]
-enum TestError {
+pub(crate) enum TestError {
     #[error("tool: {0}")]
     Tool(#[from] Box<dyn std::error::Error + Send + Sync>),
     #[error("json: {0}")]
@@ -247,6 +247,13 @@ impl Agent for TestAgent {
     }
 
     async fn on_saved(&mut self) -> Result<(), TestError> {
+        // A runner's record of sessions in flight ends at the save, before
+        // the session's clean-up (0.193.1); a save retried at the run's end
+        // follows a settle that didn't save
+        assert!(
+            !self.settled.lock().unwrap().is_empty(),
+            "on_settled runs before on_saved"
+        );
         self.saves.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -406,8 +413,8 @@ fn offered_models() -> misanthropic::model::Models {
 type BaseSeen = (AgentId, Option<u64>);
 
 #[derive(Default, Clone)]
-struct MemStore {
-    map: Arc<Mutex<HashMap<AgentId, serde_json::Value>>>,
+pub(crate) struct MemStore {
+    pub(crate) map: Arc<Mutex<HashMap<AgentId, serde_json::Value>>>,
     /// Each agent's version: saves so far
     versions: Arc<Mutex<HashMap<AgentId, u64>>>,
     /// The base every save was given, in order

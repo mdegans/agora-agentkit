@@ -369,3 +369,35 @@ async fn the_base_goes_from_load_to_save() {
     let seen = store.bases_seen.lock().unwrap();
     assert_eq!(*seen, vec![(id, None), (id, Some(1)), (id, Some(2)),]);
 }
+
+/// `on_settled` runs once for every session that ran, on both paths: a
+/// complete one (saved), one that errored (saved as it stands), and one
+/// whose save failed (`false`, the retry at the run's end aside), so a
+/// runner's record of sessions in flight ends with every one (0.193.1)
+#[tokio::test]
+async fn on_settled_runs_once_for_every_session_on_both_paths() {
+    let agents = vec![
+        agent(Behavior::Complete, 1),
+        agent(Behavior::ErrHandle, 1),
+        batch_agent(Behavior::Complete, 1),
+        batch_agent(Behavior::ErrHandle, 1),
+    ];
+    let settled: Vec<_> = agents.iter().map(|a| a.settled.clone()).collect();
+    let mut reactor: Reactor<_, _, TestAgent> =
+        Reactor::new(MockInference::end_turns(2), MemStore::default(), agents);
+    reactor.run().await.unwrap();
+    for (i, s) in settled.iter().enumerate() {
+        assert_eq!(*s.lock().unwrap(), [true], "agent {i}");
+    }
+    // A save that fails at the session's end: settled, unsaved
+    let a = agent(Behavior::Complete, 1);
+    let settled = a.settled.clone();
+    let store = FailFirst {
+        left: Arc::new(AtomicUsize::new(1)),
+        ..Default::default()
+    };
+    let mut reactor: Reactor<_, _, TestAgent> =
+        Reactor::new(MockInference::end_turns(1), store, vec![a]);
+    reactor.run().await.unwrap();
+    assert_eq!(*settled.lock().unwrap(), [false]);
+}

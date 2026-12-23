@@ -740,7 +740,8 @@ pub trait Agent: Sized + Send {
 
     /// The session's state was saved (`saved`) or not, after its teardown,
     /// however it ended: called once for every agent whose session ran, on
-    /// both paths, after [`on_saved`](Agent::on_saved) when that runs. For
+    /// both paths, as soon as the save is settled and before
+    /// [`on_saved`](Agent::on_saved) when that runs. For
     /// bookkeeping that must end with the session whatever its outcome (a
     /// runner's record of sessions in flight, 0.193.1). An error is logged.
     /// The default does nothing

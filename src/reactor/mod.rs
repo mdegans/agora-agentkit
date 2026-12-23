@@ -668,17 +668,20 @@ impl<I: Inference, S: Storage, A: Agent> Reactor<I, S, A> {
             Err(_) => false,
         };
         let ending = Ending::of(result, stalled);
-        if saved && ending == Ending::Complete {
-            Self::saved(agent).await;
-        }
         // However it ended, saved or not: the session is over (a save that
-        // didn't commit is tried again at the run's end, and reported)
+        // didn't commit is tried again at the run's end, and reported).
+        // Before `on_saved`, so a runner's record of sessions in flight
+        // ends the moment the save commits, before the session's own
+        // clean-up (its journal) begins
         if let Err(e) = agent.on_settled(saved).await {
             tracing::warn!(
                 agent_id = %agent.id(),
                 error = %e,
                 "on_settled failed"
             );
+        }
+        if saved && ending == Ending::Complete {
+            Self::saved(agent).await;
         }
         let model = agent.prompt().model.to_string();
         let started_at = started.at.to_rfc3339();
@@ -869,10 +872,15 @@ impl<I: Inference, S: Storage, A: Agent> Reactor<I, S, A> {
                 }
             };
             let Some(response) = response else {
-                tracing::info!(
+                // No response, so no `log_usage`: said here, so a count of
+                // requests doesn't miss it
+                tracing::warn!(
                     event_type = "request_abandoned_for_stop",
                     agent_id = %agent.id(),
-                    "the run is stopping: an optional question's reply is not waited for"
+                    model = %agent.prompt().model,
+                    usage = "unknown",
+                    "the run is stopping: an optional question's reply is not waited for; its \
+                     usage is unknown, and the request may still be billed"
                 );
                 if !*stopped {
                     *stopped = true;

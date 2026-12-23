@@ -399,6 +399,9 @@ pub trait Turn<H>: Send {
     /// Where it was seated, if it was
     fn mark(&self) -> Option<Mark>;
 
+    /// The prompt's `max_tokens` before it was seated, if it was
+    fn prior_max_tokens(&self) -> Option<NonZeroU32>;
+
     /// Seat the question (constrained where cache-safe, fitted to the room
     /// left, its [`Mark`] taken).
     async fn seat(self: Box<Self>, host: &mut H) -> Result<Seated<H>, H::Error>
@@ -463,6 +466,7 @@ impl<H> Asks<H> {
             constrained: false,
             mark: None,
             model: None,
+            prior_max_tokens: None,
         }));
     }
 
@@ -511,6 +515,11 @@ impl<H> Asks<H> {
             mark.redact(prompt);
         }
         clear_format(prompt);
+        // As it was before the question was seated: the state saved is
+        // the one of a question never asked
+        if let Some(prior) = turn.prior_max_tokens() {
+            prompt.max_tokens = prior;
+        }
         Some(turn.name())
     }
 
@@ -694,6 +703,8 @@ struct AskTurn<A: Ask> {
     constrained: bool,
     mark: Option<Mark>,
     model: Option<String>,
+    /// The prompt's `max_tokens` before its first seating
+    prior_max_tokens: Option<NonZeroU32>,
 }
 
 impl<A: Ask> AskTurn<A> {
@@ -1040,6 +1051,10 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
         self.mark
     }
 
+    fn prior_max_tokens(&self) -> Option<NonZeroU32> {
+        self.prior_max_tokens
+    }
+
     async fn seat(
         mut self: Box<Self>,
         host: &mut H,
@@ -1074,6 +1089,7 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
             host.quirks().unwrap_or_default().output_config_cache_safe;
         let fits = {
             let (_, prompt) = host.parts();
+            self.prior_max_tokens.get_or_insert(prompt.max_tokens);
             prompt.max_tokens = NonZeroU32::new(budget).expect("max(1)");
             gauge.as_ref().is_none_or(|g| self.fit(&who, g, prompt))
         };

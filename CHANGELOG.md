@@ -7,7 +7,7 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 What breaks, in short: `SessionFailure` gains `Cut { during }`, a match on
 it must cover it; `Agent` gains `abandonable_on_stop`, `abandon_on_stop`
 and `on_settled` (all defaulted); the private `ask::Turn` trait gains
-`required` and `mark`. No wire type, request shape or stored format
+`required`, `mark` and `prior_max_tokens`. No wire type, request shape or stored format
 changes except that a session journal may now hold a `cut` failure line,
 which this release reads.
 
@@ -33,8 +33,20 @@ which this release reads.
   (`Asks::drop_queued_optional`). On 2026-12-23 a sealed-state offer
   seated after a 23-minute rewrite was cut by the stop's deadline, and the
   rewrite with it.
-- `Agent::on_settled(saved)`: called after every session's settle, saved
-  or not, on both paths, for bookkeeping that must end with the session.
+- `Agent::on_settled(saved)`: called once for every session that ran,
+  saved or not, on both paths, as soon as its save is settled and
+  **before** `on_saved`, so a runner's record of sessions in flight ends
+  before the session's journal is cleared (no window in which a cut could
+  be written for a session that saved).
+- The abandoned question leaves the state of one never asked: its
+  transcript from where it was seated, its output format, and now the
+  prompt's `max_tokens`, restored to what it was before the question was
+  seated (it had stayed at the question's budget).
+- `request_abandoned_for_stop` is a warning carrying the model and
+  `usage = "unknown"`: the request gets no `log_usage`, and may still be
+  billed.
+- A session journal's own ending outranks a runner's `cut` line for the
+  same session, in either order (the two can race at a stop's deadline).
 - `SeedAgent::closing_begun` and `rewrite_taken`: whether the closing
   rewrite has been asked, and taken, for a runner whose stop waits for a
   closing session.
