@@ -46,7 +46,7 @@ reads (and ranks below a session's own ending).
   seated after a 23-minute rewrite was cut by the stop's deadline, and the
   rewrite with it.
 - `Agent::on_settled(saved)`: called once for every session that ran,
-  saved or not, on both paths, as soon as its save is settled and
+  saved or not (a failed `on_init` included, unsaved), on both paths, as soon as its save is settled and
   **before** `on_saved`, so a runner's record of sessions in flight ends
   before the session's journal is cleared (no window in which a cut could
   be written for a session that saved).
