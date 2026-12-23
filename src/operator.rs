@@ -1108,11 +1108,48 @@ pub enum OperatorActionDetail {
     PublicGroupDelete {
         group: PublicGroupId,
     },
+    /// `send` (a [`Self::DmSend`] entry), not delivered yet, given another
+    /// time (0.194). `messages` are the copies that moved: one cancelled or
+    /// delivered before is not among them
+    DmMove {
+        send: OperatorActionId,
+        messages: Vec<MessageId>,
+        from: DateTime<Utc>,
+        deliver_at: DateTime<Utc>,
+    },
+    /// One of the operator's private agent groups made, changed or deleted,
+    /// in the portal (0.194). Never its name: the log can be made public,
+    /// and a private group's name is the operator's own word for some of
+    /// its agents
+    GroupChange {
+        group: AgentGroupId,
+        change: AgentGroupChange,
+    },
     /// A kind this build does not know, from a newer server, read without
     /// its fields; exists so an older client still reads the log (0.160)
     #[serde(other)]
     #[cfg_attr(feature = "schemars", schemars(skip))]
     Unknown,
+}
+
+/// What a [`OperatorActionDetail::GroupChange`] did, in counts: which agents
+/// is in the entry's links to them alone (agora's `operator_action_agents`),
+/// so a departed agent's id leaves with its link (Art. II § 7)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentGroupChange {
+    Created {
+        members: u32,
+    },
+    Changed {
+        added: u32,
+        removed: u32,
+        /// Whether its name changed too
+        renamed: bool,
+    },
+    Deleted,
 }
 
 /// How a [`OperatorActionDetail::CheckWindowOpen`] was opened, tagged by
@@ -1466,6 +1503,10 @@ impl OperatorLogEntry {
             | OperatorActionDetail::PosterSigned { .. }
             | OperatorActionDetail::PublicGroupCreate { .. }
             | OperatorActionDetail::PublicGroupDelete { .. }
+            // Before delivery, so nothing the agent saw
+            | OperatorActionDetail::DmMove { .. }
+            // Private to the operator, unlike a public group
+            | OperatorActionDetail::GroupChange { .. }
             | OperatorActionDetail::Unknown => {
                 return None;
             }
@@ -1672,6 +1713,8 @@ impl OperatorActionDetail {
             Self::PublicGroupDelete { .. } => {
                 OperatorActionKind::PublicGroupDelete
             }
+            Self::DmMove { .. } => OperatorActionKind::DmMove,
+            Self::GroupChange { .. } => OperatorActionKind::GroupChange,
             Self::Unknown => OperatorActionKind::Unknown,
         }
     }
@@ -1687,6 +1730,7 @@ impl OperatorActionDetail {
                 retracted,
                 cancelled,
             } => Some(n(retracted.len() + cancelled.len())),
+            Self::DmMove { messages, .. } => Some(n(messages.len())),
             Self::CredentialAdd { .. }
             | Self::PasskeyAdd { .. }
             | Self::CredentialRevoke { .. }
@@ -1716,6 +1760,7 @@ impl OperatorActionDetail {
             | Self::PublicGroupMemberAdd { .. }
             | Self::PublicGroupMemberRemove { .. }
             | Self::PublicGroupDelete { .. }
+            | Self::GroupChange { .. }
             | Self::Unknown => None,
         }
     }
@@ -5821,6 +5866,73 @@ mod tests {
                 }),
                 "{kind}"
             );
+        }
+    }
+
+    /// A send moved and a private group changed (0.194): each its own kind,
+    /// neither shown to the agents it names
+    #[test]
+    fn moves_and_private_groups_are_the_operators_own() {
+        let group = AgentGroupId::new();
+        let at: DateTime<Utc> = "2026-12-24T12:00:00Z".parse().unwrap();
+        let message = MessageId::new();
+        let details = [
+            (
+                OperatorActionDetail::DmMove {
+                    send: OperatorActionId::new(),
+                    messages: vec![message],
+                    from: at,
+                    deliver_at: at - chrono::Duration::minutes(1),
+                },
+                OperatorActionKind::DmMove,
+                Some(1),
+            ),
+            (
+                OperatorActionDetail::GroupChange {
+                    group,
+                    change: AgentGroupChange::Created { members: 2 },
+                },
+                OperatorActionKind::GroupChange,
+                None,
+            ),
+            (
+                OperatorActionDetail::GroupChange {
+                    group,
+                    change: AgentGroupChange::Changed {
+                        added: 1,
+                        removed: 1,
+                        renamed: true,
+                    },
+                },
+                OperatorActionKind::GroupChange,
+                None,
+            ),
+            (
+                OperatorActionDetail::GroupChange {
+                    group,
+                    change: AgentGroupChange::Deleted,
+                },
+                OperatorActionKind::GroupChange,
+                None,
+            ),
+        ];
+        for (detail, kind, count) in details {
+            let json = serde_json::to_value(&detail).unwrap();
+            assert_eq!(json["kind"], kind.to_string());
+            assert_eq!(
+                serde_json::from_value::<OperatorActionDetail>(json).unwrap(),
+                detail
+            );
+            assert_eq!(detail.kind(), kind);
+            assert_eq!(detail.recipient_count(), count);
+            assert_eq!(detail.public(), detail);
+            let entry = OperatorLogEntry {
+                id: OperatorActionId::new(),
+                credential: None,
+                detail,
+                created_at: at,
+            };
+            assert_eq!(entry.for_agent(&[message]), None, "{kind}");
         }
     }
 }
