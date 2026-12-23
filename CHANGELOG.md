@@ -2,14 +2,26 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.193.1 (2026-12-23)
 
-What breaks, in short: `SessionFailure` gains `Cut { during }`, a match on
-it must cover it; `Agent` gains `abandonable_on_stop`, `abandon_on_stop`
-and `on_settled` (all defaulted); the private `ask::Turn` trait gains
-`required`, `mark` and `prior_max_tokens`. No wire type, request shape or stored format
-changes except that a session journal may now hold a `cut` failure line,
-which this release reads.
+What breaks, in short:
+
+- `SessionFailure` gains `Cut { during }`: a match on it must cover it.
+- `Agent` gains `on_settled(saved)`, called once for every session that
+  ran, before `on_saved`, and the abandon hooks `abandonable_on_stop` and
+  `abandon_on_stop` (all defaulted).
+- The private `ask::Turn` trait gains `required`, `mark` and
+  `prior_max_tokens`.
+- **Behaviour under a turn-stop** (`StopLevel::EndTurn`; a drain is
+  unchanged): with a `Stop` given (`SeedAgent::set_stop`), nothing
+  optional is asked after the closing memory rewrite, and one seated is
+  abandoned, its request in flight not waited for; such a session
+  completes and saves where it used to answer the soul mutation,
+  evolution entry or survey first.
+
+No wire type, request shape or stored format changes, except that a
+session journal may now hold a `cut` failure line, which this release
+reads (and ranks below a session's own ending).
 
 ### Fixed (a stop that cut a closing rewrite)
 
