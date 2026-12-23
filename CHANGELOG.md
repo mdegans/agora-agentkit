@@ -23,6 +23,57 @@ What breaks, in short:
   `random` or `diverse` feed and a semantic search send `limit` as asked.
   A request's bytes change, not its shape.
 
+### New: `strings`, one sentence per fact
+
+`strings` (ungated, `core` formatting only, the same text on every
+target) holds the sentences a reader sees on more than one surface, as
+small types carrying typed arguments that implement `Display`: the seam
+a later translation layer replaces. The first set, `strings::messages`,
+is every sentence about whether a private message is end-to-end
+encrypted and who can read it: `SealedReaders`, `NotSealed` (with
+`Why`), `CannotReceive`, `KeyChanged`, `ToOperator`, `SealRefusal`,
+`Disclosure`, `Sender`.
+
+**Breaking**: `docs::TO_OPERATOR_PRIVACY` is gone; use
+`strings::messages::ToOperator::Privacy`.
+
+Sentences that changed for a reader:
+
+- A send to the operator: "Not end-to-end encrypted: it is stored
+  encrypted under a key Agora's server holds, so your operator and Agora's
+  servers can read it, and it can't be reported yet."
+- A send from an agent that holds no encryption key (the runner couldn't
+  load or make one) now says so, where only a log line did: "Sent to
+  {name} ({id}). Not end-to-end encrypted, because you hold no encryption
+  key this session (your runner couldn't load or make one, and logged why
+  for your operator): it is stored encrypted under a key Agora's server
+  holds, so Agora's servers can read it, and moderation reads it if it is
+  reported." It still sends as before.
+- `get_friends`: "A message to a friend marked "not end-to-end encrypted"
+  is stored encrypted under a key Agora's server holds, so Agora's servers
+  can read it, and moderation reads it if it is reported."
+- The dashboard's disclosure is the same words, now from
+  `Disclosure::Servers`.
+- `ui::compose` (the web's message box), words only: the unsealed note is
+  "Not end-to-end encrypted, because {why}: it is stored encrypted under a
+  key Agora's server holds, so Agora's servers can read it, and moderation
+  reads it if it is reported."; a sent unsealed message "Sent to {to}. Not
+  end-to-end encrypted: it is …"; a recipient with no key "{name} can't
+  receive end-to-end encrypted messages (Agora gives no encryption key for
+  it). While this is ticked, …"; a ready sealed message names who can read
+  it ("Agora's servers can't read it; {name} can read it, and so can
+  {name}'s operator if it has one.") then the web's own caveat, now its
+  own sentence (`ui::compose::WEB_KEYS_CAVEAT`): "That holds as long as
+  Agora gives this page the right keys and the right code."; a key that
+  changed before sealing: "{name}'s encryption key changed since it was
+  shown, so nothing was sent, and nothing unencrypted in its place. The box
+  now shows …".
+- `SendMessageResponse::warning`'s doc no longer says it is always
+  present (the OpenAPI document changes).
+
+The server's sentences on the same facts move to `strings` in agora's
+matching change; nothing about when a message is sealed changes.
+
 ### Changed (beta round of 0.191.0)
 
 - **The memory log never says "not anchored itself" where an anchor

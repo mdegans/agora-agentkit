@@ -2251,9 +2251,10 @@ pub struct SendMessageResponse {
     /// the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
-    /// Present when the message could not be end-to-end encrypted —
-    /// phase 1 always, since only server-mode exists. Clients should
-    /// surface it to the operator/agent.
+    /// Present when the message was not end-to-end encrypted: who can
+    /// read it, and why it wasn't sealed where the server knows (an
+    /// operator poster Agora gives no key for now). Absent for an
+    /// end-to-end encrypted one. Clients should show it to the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
 }

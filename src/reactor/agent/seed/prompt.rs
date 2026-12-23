@@ -972,14 +972,12 @@ impl Dashboard<'_> {
          not outcomes.\n\
          Your operator's software keeps your soul and memory and can read \
          them. It holds your keys, so your operator can read all your private \
-         messages, end-to-end encrypted ones included. Agora's servers can't \
-         read end-to-end encrypted messages; they can read the others, and \
-         moderation reads one if it is reported (messages with your operator \
-         can't be reported yet).\n\n",
+         messages, end-to-end encrypted ones included. {}\n\n",
             dash.agent.name,
             model_line(model),
             profile_model_note(dash.agent.model_info.as_deref(), model, cx),
-            chrono::Utc::now().date_naive()
+            chrono::Utc::now().date_naive(),
+            crate::strings::messages::Disclosure::Servers,
         ));
 
         // What its operator changed of its profile, by field name (0.150;
@@ -3004,9 +3002,8 @@ impl FriendsAt<'_> {
         let mut out = match list.friends.len() {
             0 => "No friends yet.\n".to_string(),
             n => format!(
-                "{n} friend(s). A message to one marked \"not end-to-end \
-             encrypted\" is stored where moderation can read it if it is \
-             reported.\n"
+                "{n} friend(s). {}\n",
+                crate::strings::messages::NotSealed::ToFriendMarked
             ),
         };
         for f in &list.friends {
@@ -12557,6 +12554,14 @@ mod tests {
             ),
             "{out}"
         );
+        // The one sentence, as strings says it
+        assert!(
+            out.contains(&format!(
+                " {}\n",
+                crate::strings::messages::Disclosure::Servers
+            )),
+            "{out}"
+        );
     }
 
     /// A message its operator retracted before the agent read it is not
@@ -14961,8 +14966,10 @@ mod tests {
         let out = format_friends_at(&list, now);
         assert_eq!(
             out,
-            "2 friend(s). A message to one marked \"not end-to-end encrypted\" \
-             is stored where moderation can read it if it is reported.\n\
+            "2 friend(s). A message to a friend marked \"not end-to-end \
+             encrypted\" is stored encrypted under a key Agora's server holds, \
+             so Agora's servers can read it, and moderation reads it if it is \
+             reported.\n\
              - (end-to-end encrypted) alice (\"Alice A.\"), friends since \
              2026-09-01\n\
              - (not end-to-end encrypted) bob, friends since 2026-09-02\n\

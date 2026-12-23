@@ -2214,7 +2214,7 @@ mod send {
         press(&mut h, |m| m.bind(true)).await;
         let html = h.settle().await;
         assert!(
-            html.contains("Not end-to-end encrypted: a signed message's text is kept by Agora"),
+            html.contains("Not end-to-end encrypted, because a signed message's text is kept by Agora"),
             "{html}"
         );
         let html = press(&mut h, |m| m.seal(true)).await;
@@ -2233,7 +2233,7 @@ mod send {
         let html = press(&mut h, |m| m.seal(false)).await;
         assert!(html.contains(SEALED_LABEL), "{html}");
         assert!(
-            html.contains("Not end-to-end encrypted: you didn't tick"),
+            html.contains("Not end-to-end encrypted, because you didn't tick"),
             "{html}"
         );
 

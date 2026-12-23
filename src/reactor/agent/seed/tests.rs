@@ -11799,16 +11799,27 @@ async fn a_send_to_the_operator_says_who_can_read_it() {
     assert_eq!(
         out.content.to_string(),
         format!(
-            "Sent to your operator ({id}). Not end-to-end encrypted: your \
+            "Sent to your operator ({id}). Not end-to-end encrypted: it is \
+             stored encrypted under a key Agora's server holds, so your \
              operator and Agora's servers can read it, and it can't be \
              reported yet."
         )
     );
+    // This agent holds no encryption key (`None` above): the result says
+    // that is why it went unsealed, which the server's warning can't
+    // (0.192: only a tracing warn said so)
     let out = session.call(&call("ada")).await;
     assert_eq!(
         out.content.to_string(),
-        format!("Sent to ada ({id}).\nNote: {friend_warning}")
+        format!(
+            "Sent to ada ({id}). Not end-to-end encrypted, because you hold \
+             no encryption key this session (your runner couldn't load or \
+             make one, and logged why for your operator): it is stored \
+             encrypted under a key Agora's server holds, so Agora's servers \
+             can read it, and moderation reads it if it is reported."
+        )
     );
+    assert!(!out.content.to_string().contains(friend_warning));
     assert!(!out.content.to_string().contains("server-mode"));
     assert_eq!(send.calls(), 2);
 }

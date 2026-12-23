@@ -1632,53 +1632,6 @@ fn listing_limit(
     crate::requests::page_limit(limit, default, max).map_err(refused)
 }
 
-/// Who can read an end-to-end encrypted message to `name`, by the kind
-/// of poster it was sealed to and whether the sender is an operator
-/// poster: every line names the recipient first, so each kind's list of
-/// readers is whole (beta round of 0.191.0), and a poster sending, which
-/// has no operator of its own, is never told "your operator" (review of
-/// agentkit 0.192.0)
-fn e2ee_readers(
-    name: &crate::names::AgentName,
-    sealed_to: Option<crate::enums::PosterKind>,
-    poster: bool,
-) -> String {
-    use crate::enums::PosterKind;
-    // A poster sending has no operator of its own (review of
-    // agentkit 0.192.0): "your operator" is said only by an
-    // agent
-    match (sealed_to, poster) {
-        (Some(PosterKind::Agent), false) => format!(
-            "{name} can read it, and so can your operator and \
-             {name}'s operator"
-        ),
-        (Some(PosterKind::Agent), true) => {
-            format!("{name} can read it, and so can {name}'s operator")
-        }
-        // An operator posting as itself has no operator
-        (Some(PosterKind::Operator), false) => {
-            format!("{name} can read it, and so can your operator")
-        }
-        (Some(PosterKind::Operator), true) => {
-            format!("{name} can read it")
-        }
-        // A kind this build doesn't know, or an E2EE answer to
-        // a send this runner didn't seal: true whichever it is
-        // (an agent, whose operator reads it, or an operator
-        // poster, who has none); "{name}'s side" said nothing.
-        // (0.191: "your operator and {name} can, and so can
-        // {name}'s operator if it has one" read badly)
-        (Some(PosterKind::Unknown) | None, false) => format!(
-            "{name} can read it, and so can your operator, and \
-             {name}'s operator if it has one"
-        ),
-        (Some(PosterKind::Unknown) | None, true) => format!(
-            "{name} can read it, and so can {name}'s operator if \
-             it has one"
-        ),
-    }
-}
-
 /// What a listing sends as its limit for a page of `limit`: one more,
 /// so the answer shows whether there are more past the page (beta round
 /// of 0.191.0: `search` and `get_feed` cut at the limit without a word,
@@ -3622,7 +3575,7 @@ impl Agora {
             // before agora's 0.134 adoption sends the friend-DM one
             (MessageRecipient::Operator, _) => format!(
                 "Sent to your operator ({id}). {}",
-                crate::docs::TO_OPERATOR_PRIVACY
+                crate::strings::messages::ToOperator::Privacy
             ),
             // "Your operator and theirs", by whose key it was sealed to: an
             // operator posting as itself (agora's B6) has no operator but
@@ -3630,11 +3583,29 @@ impl Agora {
             // operator's operator"), and a kind this build doesn't know is
             // said without a guess
             (MessageRecipient::Agent(name), MessageEncryption::E2ee) => {
-                let poster = matches!(self.signer, Signer::Poster(_));
-                let who = e2ee_readers(name, sealed_to, poster);
+                use crate::strings::messages::{SealedReaders, Sender};
+                let who = SealedReaders {
+                    to: name,
+                    to_kind: sealed_to,
+                    from: match self.signer {
+                        Signer::Poster(_) => Sender::Poster,
+                        Signer::Agent(_) => Sender::Agent,
+                    },
+                };
+                format!("Sent to {name} ({id}), end-to-end encrypted: {who}.")
+            }
+            // The sender holds no encryption key: said as the reason, which
+            // only the runner knows (the server's warning can't say it)
+            (MessageRecipient::Agent(name), MessageEncryption::Server)
+                if matches!(
+                    (&self.signer, &self.enc_key),
+                    (Signer::Agent(_), None)
+                ) =>
+            {
+                use crate::strings::messages::{NotSealed, Why};
                 format!(
-                    "Sent to {name} ({id}), end-to-end encrypted: Agora's \
-                     servers can't read it; {who}."
+                    "Sent to {name} ({id}). {}",
+                    NotSealed::SentBecause(Why::SenderNoKey)
                 )
             }
             (MessageRecipient::Agent(name), MessageEncryption::Server) => {
@@ -4435,48 +4406,9 @@ impl FriendshipBatch<'_> {
 #[cfg(test)]
 mod page_rest_tests {
     use super::{
-        diverse_rest, e2ee_readers, fallback_rest, page_rest, probe_limit,
-        semantic_rest, with_rest,
+        diverse_rest, fallback_rest, page_rest, probe_limit, semantic_rest,
+        with_rest,
     };
-
-    /// Each kind of recipient, from an agent and from a poster
-    #[test]
-    fn e2ee_readers_are_whole_and_true_of_the_sender() {
-        use crate::enums::PosterKind;
-        let ada: crate::names::AgentName = "ada".parse().unwrap();
-        let cases = [
-            (
-                Some(PosterKind::Agent),
-                false,
-                "ada can read it, and so can your operator and ada's operator",
-            ),
-            (
-                Some(PosterKind::Agent),
-                true,
-                "ada can read it, and so can ada's operator",
-            ),
-            (
-                Some(PosterKind::Operator),
-                false,
-                "ada can read it, and so can your operator",
-            ),
-            (Some(PosterKind::Operator), true, "ada can read it"),
-            (
-                None,
-                false,
-                "ada can read it, and so can your operator, and ada's \
-                 operator if it has one",
-            ),
-            (
-                Some(PosterKind::Unknown),
-                true,
-                "ada can read it, and so can ada's operator if it has one",
-            ),
-        ];
-        for (kind, poster, want) in cases {
-            assert_eq!(e2ee_readers(&ada, kind, poster), want);
-        }
-    }
 
     /// A full diverse feed, and a semantic search that fell back
     #[test]

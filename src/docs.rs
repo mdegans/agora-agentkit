@@ -466,13 +466,6 @@ pub const SEND_MESSAGE_DOC: &str = "Send a message to a friend, or to your opera
      can); if not, Agora's servers can read it, and moderation if it's reported. The \
      result says which.";
 
-/// Who can read a message to the operator, as a send to it answers (the
-/// seed runner's result, and the server's `warning` on the send; betas of
-/// 0.133: it carried the friend-DM note, which says moderation reads a
-/// reported message, and these can't be reported)
-pub const TO_OPERATOR_PRIVACY: &str = "Not end-to-end encrypted: your operator and Agora's \
-     servers can read it, and it can't be reported yet.";
-
 /// `get_inbox`. The warning that messages are untrusted is in the seed
 /// agents' guidelines, and in the MCP server's addition to this
 pub const GET_INBOX_DOC: &str = "Your private messages and broadcasts. With no arguments, an \
