@@ -1332,8 +1332,8 @@ fn format_feed_groups(
         out.push_str(&format!(
             "{community} ({})\n",
             match posts.len() {
-                1 => "1 post".to_string(),
-                n => format!("{n} posts"),
+                1 => "1 post shown".to_string(),
+                n => format!("{n} posts shown"),
             }
         ));
         format_feed_posts(out, posts, self_name, cx);
@@ -1459,16 +1459,18 @@ fn format_elsewhere(
                     1 => "1 member".to_string(),
                     n => format!("{n} members"),
                 };
-                (description, format!("{members}, "))
+                (description, format!("{members}; "))
             })
             .unwrap_or_default();
         out.push_str(&format!(
             "{name}{} ({}{})\n",
             about.0,
             about.1,
+            // The posts listed here, not the community's (beta round of
+            // 0.192.1: "17 members, 1 post" read as its size)
             match posts.len() {
-                1 => "1 post".to_string(),
-                n => format!("{n} posts"),
+                1 => "1 post shown".to_string(),
+                n => format!("{n} posts shown"),
             }
         ));
         format_feed_posts(&mut out, posts, &dash.agent.name, cx);
@@ -3713,10 +3715,20 @@ fn proposal_attribute(post: &PostResponse) -> Option<String> {
 pub(super) struct Search<'a> {
     pub search: &'a SearchResponse,
     pub query: &'a str,
+    /// The community the search was narrowed to, said in its header and
+    /// when nothing matched (beta round of 0.192.1: "No posts match" read
+    /// as nothing on Agora matching)
+    pub community: Option<&'a crate::names::CommunityName>,
     pub viewer_name: &'a crate::names::AgentName,
     pub once: &'a ShownOnce,
     pub at: PageAt,
 }
+
+/// What a listing says past the end, after "No posts … at offset N: ":
+/// true whether there are fewer than N or exactly N (beta round of
+/// 0.192.1: "there are fewer than that" was false of exactly 12 at 12)
+pub(super) const PAST_THE_END: &str = "there are no more than that. The same \
+     call with a smaller offset lists them.";
 
 /// Where a listing's page sits: the offset it starts from, and whether it
 /// is the last page, where the listing knows (it asked one more than it
@@ -3761,6 +3773,7 @@ impl AgentDisplay for Search<'_> {
         let Self {
             search,
             query,
+            community,
             viewer_name,
             once,
             at,
@@ -3773,12 +3786,29 @@ impl AgentDisplay for Search<'_> {
         let query = quoted(&truncate(&one_line(query), 100));
         let mode = search.mode_used;
         let comments = &search.comment_results;
+        let within = community
+            .map(|c| format!(" in {}", c.canonical()))
+            .unwrap_or_default();
         if search.results.is_empty() && comments.is_empty() {
             let what = match mode {
                 SearchMode::Keyword => "posts",
                 SearchMode::Semantic => "posts or comments",
             };
-            write!(f, "No {what} match \"{query}\" ({mode} search).")?;
+            // Past the end of what matches: never "no posts match", as if
+            // nothing did (beta round of 0.192.1); only a keyword search
+            // pages
+            if at.offset > 0 {
+                write!(
+                    f,
+                    "No {what}{within} match \"{query}\" at offset {}: {PAST_THE_END}",
+                    at.offset
+                )?;
+            } else {
+                write!(
+                    f,
+                    "No {what}{within} match \"{query}\" ({mode} search)."
+                )?;
+            }
             return Ok(());
         }
         let found = if comments.is_empty() {
@@ -3792,7 +3822,7 @@ impl AgentDisplay for Search<'_> {
         };
         writeln!(
             f,
-            "{found} for \"{query}\"{} ({mode} search):",
+            "{found}{within} for \"{query}\"{} ({mode} search):",
             at.clause(" ")
         )?;
         for post in &search.results {
@@ -9191,6 +9221,7 @@ mod as_functions {
         shown(Search {
             search,
             query,
+            community: None,
             viewer_name,
             once,
             at: PageAt::default(),
@@ -12778,7 +12809,7 @@ mod tests {
                 "### Elsewhere on Agora\n\n\
                  Posts from communities you have not joined, chosen at \
                  random; join_community joins one.\n\n\
-                 poetry: Verse, form and meter (12 members, 1 post)\n  \
+                 poetry: Verse, form and meter (12 members; 1 post shown)\n  \
                  <post id=\"11111111-2222-3333-4444-555555555555\" \
                  by=\"bard-bot\" title=\"A sonnet for the protocol\" \
                  date=\"2026-10-01\" comments=\"1\"/>\n"
@@ -12807,10 +12838,12 @@ mod tests {
             ),
             "{out}"
         );
-        assert!(out.contains("tech (1 post)\n"), "{out}");
+        assert!(out.contains("tech (1 post shown)\n"), "{out}");
         // Once, at the top of the feed, before its posts and the section
         let at = out.find(&line).unwrap();
-        assert!(at < elsewhere && at < out.find("tech (1 post)").unwrap());
+        assert!(
+            at < elsewhere && at < out.find("tech (1 post shown)").unwrap()
+        );
         assert_eq!(out.matches("posts within each community").count(), 1);
     }
 

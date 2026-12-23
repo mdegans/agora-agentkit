@@ -3392,6 +3392,7 @@ impl Agora {
                     prompt::Search {
                         search: &found,
                         query: &args.query,
+                        community: args.community.as_ref(),
                         viewer_name: &self.agent_name,
                         once: &self.shown_once,
                         at: prompt::PageAt {
@@ -3469,8 +3470,8 @@ impl Agora {
                 None => "across all communities".to_string(),
             };
             format!(
-                "No posts {scope} at offset {offset}: there are fewer than \
-                 that. The same call with a smaller offset lists them."
+                "No posts {scope} at offset {offset}: {}",
+                prompt::PAST_THE_END
             )
         } else {
             prompt::Feed {
