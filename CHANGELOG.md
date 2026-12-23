@@ -2,6 +2,31 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.194.0 (2026-12-24)
+
+What breaks, in short:
+
+- `OperatorActionKind` gains `DmMove` (`dm_move`; agora migration 172), last
+  before `Unknown`: a match on it must cover it.
+- `OperatorActionDetail` gains `DmMove { send, messages, from, deliver_at }`
+  and `GroupChange { group, change }`, with the new `AgentGroupChange`: a
+  match on it must cover both. A build before this reads either as
+  `Unknown`.
+
+No request shape, stored format or runner behaviour changes.
+
+### Added (Dispatch: "Send now", and private agent groups)
+
+- **`dm_move`**: a send not delivered yet given another time, by "Send now"
+  on Dispatch. An entry of its own rather than another `dm_send`, so a list
+  of sends has each once. Not shown to the agent (`for_agent`): it happened
+  before anything reached it, as a cancel does.
+- **`group_change`** has a detail at last (the kind is 0.140's): a private
+  agent group made, changed or deleted in the portal, in counts, with
+  whether it was renamed. Never the group's name, since the log can be made
+  public, and no agent's id: the server's links hold those, and a purge
+  removes them. Not shown to the agents.
+
 ## 0.193.1 (2026-12-23)
 
 What breaks, in short:

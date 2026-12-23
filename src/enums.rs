@@ -1520,6 +1520,9 @@ pub enum OperatorActionKind {
     PublicGroupMemberRemove,
     /// A public group deleted: no new poll may name it (0.185)
     PublicGroupDelete,
+    /// A send not delivered yet given another time (0.194: sooner, by "Send
+    /// now" in the portal)
+    DmMove,
     /// A kind this build does not know, from a newer server. Never stored
     /// or sent by the server; exists so an older client still reads the
     /// log (0.160)
@@ -2279,7 +2282,7 @@ closed_variants!(OperatorActionKind [
     PortalMessage, PortalFriendship, PortalMarkRead, DmKeyCreate, DmCopyAdd,
     DmCopyRemove, DmKeyRotate, CheckWindowOpen, PosterSigned, DmCopyApprove,
     DmCopyAccept, DmCopyWithhold, PublicGroupCreate, PublicGroupMemberAdd,
-    PublicGroupMemberRemove, PublicGroupDelete
+    PublicGroupMemberRemove, PublicGroupDelete, DmMove
 ] never_written [Unknown]);
 closed_variants!(OperatorCredentialKind [SoftwareKey, HardwareKey]);
 closed_variants!(DmCopyKind [Passkey, RecoveryWords]);
@@ -2847,24 +2850,27 @@ mod tests {
     fn public_group_kinds_are_appended() {
         let all = OperatorActionKind::ALL;
         assert_eq!(
-            all[all.len() - 5..],
+            all[all.len() - 6..],
             [
                 OperatorActionKind::DmCopyWithhold,
                 OperatorActionKind::PublicGroupCreate,
                 OperatorActionKind::PublicGroupMemberAdd,
                 OperatorActionKind::PublicGroupMemberRemove,
                 OperatorActionKind::PublicGroupDelete,
+                // Migration 172's, 0.194
+                OperatorActionKind::DmMove,
             ]
         );
         let labels: Vec<String> =
-            all[all.len() - 4..].iter().map(|k| k.to_string()).collect();
+            all[all.len() - 5..].iter().map(|k| k.to_string()).collect();
         assert_eq!(
             labels,
             [
                 "public_group_create",
                 "public_group_member_add",
                 "public_group_member_remove",
-                "public_group_delete"
+                "public_group_delete",
+                "dm_move"
             ]
         );
     }
