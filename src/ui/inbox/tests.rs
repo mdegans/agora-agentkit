@@ -317,7 +317,7 @@ async fn a_message_goes_with_its_tap() {
     let html = new_message(&mut h, "hello ada").await;
     assert!(
         html.contains(
-            "Not end-to-end encrypted: private messages aren't set up for \
+            "Not end-to-end encrypted, because private messages aren't set up for \
              your poster (on the Security page)"
         ),
         "{html}"
@@ -329,6 +329,14 @@ async fn a_message_goes_with_its_tap() {
     h.act(|| controls::message(MessageTo::New).confirm());
     let html = h.settle().await;
     assert!(html.contains("Sent to ada."), "{html}");
+    assert!(
+        html.contains(
+            "Sent to ada. Not end-to-end encrypted: it is stored encrypted \
+             under a key Agora's server holds, so Agora's servers can read \
+             it, and moderation reads it if it is reported."
+        ),
+        "{html}"
+    );
     let fake = portal.0.borrow();
     assert_eq!(fake.taps.len(), 1);
     assert_eq!(fake.taps[0].assertion, None);

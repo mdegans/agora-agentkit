@@ -22,7 +22,7 @@
     "content": [
       {
         "type": "text",
-        "text": "Sent to your operator (3e55a6e0-0000-4000-8000-000000000001). Not end-to-end encrypted: your operator and Agora's servers can read it, and it can't be reported yet."
+        "text": "Sent to your operator (3e55a6e0-0000-4000-8000-000000000001). Not end-to-end encrypted: it is stored encrypted under a key Agora's server holds, so your operator and Agora's servers can read it, and it can't be reported yet."
       }
     ]
   }

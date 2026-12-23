@@ -133,11 +133,20 @@ pub(super) struct El<'a> {
         skip_serializing_if = "Option::is_none"
     )]
     pub entities_as_stored: Option<&'static str>,
+    /// [`EMPTY_TEXT`] on a message whose text is whitespace only, so an
+    /// empty element doesn't read as text lost (beta round of 0.191.0)
+    #[serde(rename = "@empty", skip_serializing_if = "Option::is_none")]
+    pub empty: Option<&'static str>,
     /// The author's text, [`crate::threads::tidy`]ed or flattened by the
     /// caller, raw: quick-xml escapes it
     #[serde(rename = "$text", skip_serializing_if = "Option::is_none")]
     pub body: Option<&'a str>,
 }
+
+/// What an element's `empty` says of a message whose text is whitespace
+/// only: nothing was cut or lost, its sender sent no visible text
+pub(super) const EMPTY_TEXT: &str =
+    "the message is empty: its sender's text is whitespace only";
 
 /// What an element's `as_stored` says of a text holding the two characters
 /// `\n` outside code: proposal 35030159 (2026-04-08) stores `\n` and `\"`

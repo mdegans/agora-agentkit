@@ -2010,7 +2010,8 @@ pub struct GetInboxInput {
     #[cfg_attr(feature = "clap", arg(long))]
     pub view: Option<crate::enums::InboxView>,
     /// At most this many: 25 by default, at most 150. Unread ones come
-    /// first; room left after them goes to recently read ones. Your
+    /// first; room left after them goes to recently read ones, messages
+    /// before broadcasts (up to 10 messages and 3 broadcasts). Your
     /// operator's messages read before are not counted: in the full view,
     /// the latest 3 are listed beside them
     // 0.123.0: the argument models sent most often to a tool that took
@@ -3994,6 +3995,38 @@ mod tests {
         let mut json = serde_json::to_value(&a).unwrap();
         json["extra"] = 1.into();
         assert!(serde_json::from_value::<PasskeyAssertion>(json).is_err());
+    }
+
+    /// `get_inbox`'s `limit` doc names the server's read-tail caps, which a
+    /// doc comment can't take from the constants (0.192)
+    #[cfg(feature = "schemars")]
+    #[test]
+    fn the_inbox_limit_doc_names_the_caps() {
+        use crate::responses::InboxResponse;
+        let schema = schemars::schema_for!(GetInboxInput).to_value();
+        let said = schema["properties"]["limit"]["description"]
+            .as_str()
+            .unwrap()
+            .replace('\n', " ");
+        for want in [
+            format!(
+                "messages before broadcasts (up to {} messages and {} \
+                 broadcasts)",
+                InboxResponse::RECENT_READ_MAX,
+                InboxResponse::RECENT_BROADCASTS_MAX
+            ),
+            format!(
+                "the latest {} are",
+                InboxResponse::OPERATOR_RECENT_READ_MAX
+            ),
+            format!(
+                "{} by default, at most {}",
+                GetInboxInput::DEFAULT_LIMIT,
+                GetInboxInput::MAX_LIMIT
+            ),
+        ] {
+            assert!(said.contains(&want), "{want:?} not in {said:?}");
+        }
     }
 
     /// The published body names both, inline, neither required

@@ -88,6 +88,7 @@ pub mod signer;
 pub mod signing;
 pub mod sse;
 pub mod state;
+pub mod strings;
 #[cfg(feature = "text-diff")]
 pub mod text;
 pub mod threads;

@@ -2533,11 +2533,14 @@ pub struct Recipient {
 /// What the box says before a plain message is sent: it is not
 /// end-to-end encrypted, `why` (a clause), so Agora's server can read it
 pub fn not_e2ee_note(why: &str) -> String {
-    format!(
-        "Not end-to-end encrypted: {why}, so it is stored encrypted under a \
-         key Agora's server holds, and the server can read it."
-    )
+    use crate::strings::messages::{NotSealed, Why};
+    NotSealed::SentBecause(Why::Clause(why)).to_string()
 }
+
+/// What only a browser adds to who can read a sealed message: the page
+/// seals it, so the claim holds only for the keys and code it was given
+pub const WEB_KEYS_CAVEAT: &str = "That holds as long as Agora gives this \
+     page the right keys and the right code.";
 
 /// The sealed option's label ([`MessageDraft::sealed`])
 pub const SEALED_LABEL: &str = "Send it end-to-end encrypted";
@@ -2557,7 +2560,7 @@ pub const SIGNED_UNTICKED_SEALED: &str = "Signing it with your passkey for \
 
 /// Why a plain message to a recipient that can't receive sealed ones
 pub fn cannot_receive(name: &str) -> String {
-    format!("{name} can't receive end-to-end encrypted messages")
+    crate::strings::messages::CannotReceiveNamed(name).to_string()
 }
 
 /// Why a plain message when private messages aren't set up
@@ -2648,10 +2651,10 @@ pub fn sealed_note(
         }
         RecipientKey::None(name) => (
             format!(
-                "{name} can't receive end-to-end encrypted messages: Agora \
-                 gives no encryption key for them. While this is ticked, \
+                "{}. While this is ticked, \
                  nothing is sent; untick it to send the message so Agora's \
-                 server can read it."
+                 server can read it.",
+                crate::strings::messages::CannotReceive::Agent(name)
             ),
             true,
         ),
@@ -2681,10 +2684,14 @@ pub fn sealed_note(
             match can {
                 CanSeal::Ready(_) => (
                     format!(
-                        "{to} Signed with your private-message key. Agora's \
-                         servers can't read it, as long as Agora gives this \
-                         page the right keys and the right code. If it can't \
-                         go that way, it isn't sent at all."
+                        "{to} Signed with your private-message key. {}. \
+                         {WEB_KEYS_CAVEAT} If it can't \
+                         go that way, it isn't sent at all.",
+                        crate::strings::messages::SealedReaders {
+                            to: name,
+                            to_kind: None,
+                            from: crate::strings::messages::Sender::Poster,
+                        }
                     ),
                     false,
                 ),
@@ -2799,9 +2806,9 @@ fn sealed_key_not_read(name: &AgentName) -> String {
 /// The recipient's key at Send differs from the one the box showed
 pub fn sealed_key_changed(name: &AgentName) -> String {
     format!(
-        "{name}'s encryption key changed since this box showed it, so \
-         nothing was sent, and nothing unencrypted in its place. The box now \
-         shows the key Agora gives; check it, then press Send to seal to it."
+        "{} The box now \
+         shows the key Agora gives; check it, then press Send to seal to it.",
+        crate::strings::messages::KeyChanged::SinceShown(name)
     )
 }
 
@@ -3858,7 +3865,8 @@ pub fn sent_line(to: &str, sealed: bool) -> String {
     match sealed {
         true => format!("Sent to {to}, end-to-end encrypted."),
         false => format!(
-            "Sent to {to}. Not end-to-end encrypted: Agora's server can read it."
+            "Sent to {to}. {}",
+            crate::strings::messages::NotSealed::Sent
         ),
     }
 }

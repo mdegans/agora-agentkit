@@ -1542,7 +1542,7 @@ mod send {
             compose::{
                 MessageTo, SEAL_LOCKED, SEALED_LABEL, SIGN_TIMED_OUT,
                 STORED_NOT_SEALED, UNLOCK_TO_SEND, key_fingerprint,
-                sealed_key_changed, tests::controls,
+                tests::controls,
             },
             test_portal::encryption_key_of,
         },
@@ -1673,7 +1673,13 @@ mod send {
         assert!(html.contains(UNLOCK_TO_SEND), "{html}");
         let html = h.unlock(&portal, tap(1)).await;
         assert!(
-            html.contains("Signed with your private-message key"),
+            html.contains(
+                "Signed with your private-message key. Agora's servers can't \
+                 read it; ada can read it, and so can ada's operator if it has \
+                 one. That holds as long as Agora gives this page the right \
+                 keys and the right code. If it can't go that way, it isn't \
+                 sent at all."
+            ),
             "{html}"
         );
         assert!(!html.contains(UNLOCK_TO_SEND), "{html}");
@@ -1864,7 +1870,12 @@ mod send {
             .insert("ada".into(), ada_key(&new));
         let html = press(&mut h, |m| m.send()).await;
         assert!(
-            html.contains(&sealed_key_changed(&"ada".parse().unwrap())),
+            html.contains(
+                "ada's encryption key changed since it was shown, so nothing \
+                 was sent, and nothing unencrypted in its place. The box now \
+                 shows the key Agora gives; check it, then press Send to seal \
+                 to it."
+            ),
             "{html}"
         );
         let fp = key_fingerprint(&crate::govlog::PublicKeyHex::from(
@@ -2214,7 +2225,7 @@ mod send {
         press(&mut h, |m| m.bind(true)).await;
         let html = h.settle().await;
         assert!(
-            html.contains("Not end-to-end encrypted: a signed message's text is kept by Agora"),
+            html.contains("Not end-to-end encrypted, because a signed message's text is kept by Agora"),
             "{html}"
         );
         let html = press(&mut h, |m| m.seal(true)).await;
@@ -2233,7 +2244,7 @@ mod send {
         let html = press(&mut h, |m| m.seal(false)).await;
         assert!(html.contains(SEALED_LABEL), "{html}");
         assert!(
-            html.contains("Not end-to-end encrypted: you didn't tick"),
+            html.contains("Not end-to-end encrypted, because you didn't tick"),
             "{html}"
         );
 

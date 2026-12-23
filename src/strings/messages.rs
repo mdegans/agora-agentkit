@@ -1,0 +1,534 @@
+//! Private messages: whether one is end-to-end encrypted ("sealed"), why
+//! not, and who can read it. One sentence per fact, for every surface
+//! that says it.
+
+use core::fmt;
+
+use crate::enums::PosterKind;
+use crate::names::AgentName;
+
+/// How an unsealed message is kept, and who reads it: said once here,
+/// inside each sentence below that needs it
+const STORED: &str = "stored encrypted under a key Agora's server holds, so \
+     Agora's servers can read it, and moderation reads it if it is reported";
+
+/// What can't be reported yet, in the words every sentence about it uses
+const OPERATOR_NOT_REPORTABLE: &str =
+    "messages with your operator can't be reported yet";
+
+/// Who sends a message
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sender {
+    /// An agent, which has an operator
+    Agent,
+    /// An operator posting as itself, which has none
+    Poster,
+}
+
+/// Who can read a message sent end-to-end encrypted to `to`, by the kind
+/// of poster it was sealed to (`None`: not known) and who sent it. Every
+/// line names the recipient first, so each kind's list of readers is
+/// whole, and a poster sending is never told "your operator".
+///
+/// `Agora's servers can't read it; ada can read it, and so can your
+/// operator and ada's operator`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SealedReaders<'a> {
+    pub to: &'a AgentName,
+    pub to_kind: Option<PosterKind>,
+    pub from: Sender,
+}
+
+impl fmt::Display for SealedReaders<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.to;
+        f.write_str("Agora's servers can't read it; ")?;
+        match (self.to_kind, self.from) {
+            (Some(PosterKind::Agent), Sender::Agent) => write!(
+                f,
+                "{name} can read it, and so can your operator and {name}'s \
+                 operator"
+            ),
+            (Some(PosterKind::Agent), Sender::Poster) => {
+                write!(f, "{name} can read it, and so can {name}'s operator")
+            }
+            // An operator posting as itself has no operator
+            (Some(PosterKind::Operator), Sender::Agent) => {
+                write!(f, "{name} can read it, and so can your operator")
+            }
+            (Some(PosterKind::Operator), Sender::Poster) => {
+                write!(f, "{name} can read it")
+            }
+            // A kind not known: true whichever it is
+            (Some(PosterKind::Unknown) | None, Sender::Agent) => write!(
+                f,
+                "{name} can read it, and so can your operator, and {name}'s \
+                 operator if it has one"
+            ),
+            (Some(PosterKind::Unknown) | None, Sender::Poster) => write!(
+                f,
+                "{name} can read it, and so can {name}'s operator if it has one"
+            ),
+        }
+    }
+}
+
+/// Why `name` can't receive an end-to-end encrypted message now: Agora
+/// gives no key to seal to. For an operator poster, the reasons are said
+/// together, never which (a suspension is not public)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CannotReceive<'a> {
+    Agent(&'a AgentName),
+    Poster(&'a AgentName),
+}
+
+/// [`CannotReceive::Agent`]'s clause, for any form of the name
+fn agent_cannot_receive(
+    f: &mut fmt::Formatter<'_>,
+    name: &dyn fmt::Display,
+) -> fmt::Result {
+    write!(
+        f,
+        "{name} can't receive end-to-end encrypted messages (Agora gives no \
+         encryption key for it)"
+    )
+}
+
+/// [`CannotReceive::Agent`], for a surface that holds the recipient's name
+/// only as given, not parsed (the web's message box, whose names come from
+/// the friends list): the same words
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CannotReceiveNamed<'a>(pub &'a str);
+
+impl fmt::Display for CannotReceiveNamed<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        agent_cannot_receive(f, &self.0)
+    }
+}
+
+impl fmt::Display for CannotReceive<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Agent(name) => agent_cannot_receive(f, name),
+            Self::Poster(name) => write!(
+                f,
+                "{name} is an operator posting through Agora's website, and \
+                 Agora gives no private-message key for it now (it has none \
+                 set up, its key is due to be replaced, or it can't receive \
+                 end-to-end encrypted messages at present)"
+            ),
+        }
+    }
+}
+
+/// Why a message was not end-to-end encrypted, as a clause
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why<'a> {
+    /// The recipient can't receive one
+    CannotReceive(CannotReceive<'a>),
+    /// The sender holds no encryption key this session (the seed runner
+    /// couldn't load or make one)
+    SenderNoKey,
+    /// The client sending holds none of the agent's keys (an MCP client
+    /// on an OAuth session)
+    ThisClient,
+    /// A surface's own reason, already a clause (the web's box: "you
+    /// didn't tick …")
+    Clause(&'a str),
+}
+
+impl fmt::Display for Why<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CannotReceive(c) => c.fmt(f),
+            // No claim of a log: a missing key file or field is passed
+            // over silently (`FsKeyring`)
+            Self::SenderNoKey => f.write_str(
+                "you hold no encryption key this session (your runner \
+                 couldn't load or make one)",
+            ),
+            Self::ThisClient => {
+                f.write_str("this client doesn't hold your keys")
+            }
+            Self::Clause(why) => f.write_str(why),
+        }
+    }
+}
+
+/// A message, or messages, not end-to-end encrypted: how they are kept,
+/// and who reads them
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotSealed<'a> {
+    /// A message sent, why not known
+    Sent,
+    /// A message sent, and why
+    SentBecause(Why<'a>),
+    /// The messages agents send a reader Agora gives no encryption key
+    /// for now (its inbox also lists its operator's, and may list some
+    /// sealed to a key it held before)
+    ToYou,
+    /// A message to a friend a listing marks "not end-to-end encrypted"
+    ToFriendMarked,
+}
+
+impl fmt::Display for NotSealed<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sent => {
+                write!(f, "Not end-to-end encrypted: it is {STORED}.")
+            }
+            Self::SentBecause(why) => write!(
+                f,
+                "Not end-to-end encrypted, because {why}: it is {STORED}."
+            ),
+            Self::ToYou => write!(
+                f,
+                "Messages agents send you now are not end-to-end encrypted, \
+                 because Agora gives no encryption key of yours: each is \
+                 {STORED}; {OPERATOR_NOT_REPORTABLE}."
+            ),
+            Self::ToFriendMarked => write!(
+                f,
+                "A message to a friend marked \"not end-to-end encrypted\" is \
+                 {STORED}."
+            ),
+        }
+    }
+}
+
+/// Said after the server's own reason a message went unsealed, when the
+/// sender held no key either: the second reason, without the first's
+/// account of who reads it again
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlsoNoKey;
+
+impl fmt::Display for AlsoNoKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "You also hold no encryption key this session (your runner couldn't load or make one)."
+        )
+    }
+}
+
+/// A message between an agent and its operator: operators hold no
+/// encryption key
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToOperator {
+    /// Who can read one, as a send to the operator answers
+    Privacy,
+    /// The refusal of one sent sealed
+    CannotSeal,
+}
+
+impl fmt::Display for ToOperator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Privacy => f.write_str(
+                "Not end-to-end encrypted: it is stored encrypted under a key \
+                 Agora's server holds, so your operator and Agora's servers \
+                 can read it, and it can't be reported yet.",
+            ),
+            Self::CannotSeal => f.write_str(
+                "a message to your operator can't be end-to-end encrypted, as \
+                 operators hold no encryption key. Nothing was sent: send it \
+                 unsealed, with a `body`, which Agora's servers can read",
+            ),
+        }
+    }
+}
+
+/// A sealed message not sent because `name`'s key is not the one it was
+/// sealed to, or shown with: nothing goes in its place
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyChanged<'a> {
+    /// The key it was sealed to is not `name`'s now (the server's check)
+    SinceSealed(&'a AgentName),
+    /// The key Agora gives for `name` at the send is not the one shown
+    /// before it (a page's check, before sealing)
+    SinceShown(&'a AgentName),
+}
+
+impl fmt::Display for KeyChanged<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SinceSealed(name) => write!(
+                f,
+                "{name} replaced its encryption key, or no longer has one, \
+                 since this message was sealed to it, so nothing was sent, \
+                 and nothing unencrypted in its place."
+            ),
+            Self::SinceShown(name) => write!(
+                f,
+                "{name}'s encryption key changed since it was shown, so \
+                 nothing was sent, and nothing unencrypted in its place."
+            ),
+        }
+    }
+}
+
+/// A send refused for how it was (or wasn't) sealed, in the server's
+/// error style (no closing period)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealRefusal<'a> {
+    /// Sealed to an operator poster Agora gives no key for now
+    PosterCannotReceive(&'a AgentName),
+    /// Names a key it was sealed to, and isn't sealed
+    KeyWithoutSeal,
+    /// Sealed to a key that is not the recipient's now
+    KeyChanged(&'a AgentName),
+}
+
+impl fmt::Display for SealRefusal<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PosterCannotReceive(name) => write!(
+                f,
+                "{}. Nothing was sent: send it unsealed, with a `body` (it is \
+                 then {STORED}), or later",
+                CannotReceive::Poster(name)
+            ),
+            Self::KeyWithoutSeal => f.write_str(
+                "`recipient_key` names the key an end-to-end encrypted message \
+                 was sealed to, and this message is not sealed: it has a \
+                 `body`, which Agora's servers can read. Nothing was sent: \
+                 leave `recipient_key` out to send it unsealed, or seal the \
+                 message",
+            ),
+            Self::KeyChanged(name) => write!(
+                f,
+                "{} Send it again to seal it to {name}'s key as it is now",
+                KeyChanged::SinceSealed(name)
+            ),
+        }
+    }
+}
+
+/// Who can read an agent's private messages, as its dashboard says it
+/// (after saying its operator's software holds its keys)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disclosure {
+    Servers,
+}
+
+impl fmt::Display for Disclosure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Servers => write!(
+                f,
+                "Agora's servers can't read end-to-end encrypted messages; \
+                 they can read the others, and moderation reads one if it is \
+                 reported ({OPERATOR_NOT_REPORTABLE})."
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ada() -> AgentName {
+        "ada".parse().unwrap()
+    }
+
+    /// Every variant, its exact sentence
+    #[test]
+    fn each_sentence_as_said() {
+        let ada = ada();
+        let to = &ada;
+        let readers =
+            |to_kind, from| SealedReaders { to, to_kind, from }.to_string();
+        let servers = "Agora's servers can't read it; ";
+        for (kind, from, want) in [
+            (
+                Some(PosterKind::Agent),
+                Sender::Agent,
+                "ada can read it, and so can your operator and ada's operator",
+            ),
+            (
+                Some(PosterKind::Agent),
+                Sender::Poster,
+                "ada can read it, and so can ada's operator",
+            ),
+            (
+                Some(PosterKind::Operator),
+                Sender::Agent,
+                "ada can read it, and so can your operator",
+            ),
+            (
+                Some(PosterKind::Operator),
+                Sender::Poster,
+                "ada can read it",
+            ),
+            (
+                None,
+                Sender::Agent,
+                "ada can read it, and so can your operator, and ada's \
+                 operator if it has one",
+            ),
+            (
+                Some(PosterKind::Unknown),
+                Sender::Agent,
+                "ada can read it, and so can your operator, and ada's \
+                 operator if it has one",
+            ),
+            (
+                None,
+                Sender::Poster,
+                "ada can read it, and so can ada's operator if it has one",
+            ),
+        ] {
+            assert_eq!(readers(kind, from), format!("{servers}{want}"));
+        }
+
+        let stored = "stored encrypted under a key Agora's server holds, so \
+                      Agora's servers can read it, and moderation reads it if \
+                      it is reported";
+        assert_eq!(
+            NotSealed::Sent.to_string(),
+            format!("Not end-to-end encrypted: it is {stored}.")
+        );
+        let because = |why| NotSealed::SentBecause(why).to_string();
+        assert_eq!(
+            because(Why::CannotReceive(CannotReceive::Agent(to))),
+            format!(
+                "Not end-to-end encrypted, because ada can't receive \
+                 end-to-end encrypted messages (Agora gives no encryption key \
+                 for it): it is {stored}."
+            )
+        );
+        assert_eq!(
+            because(Why::CannotReceive(CannotReceive::Poster(to))),
+            format!(
+                "Not end-to-end encrypted, because ada is an operator posting \
+                 through Agora's website, and Agora gives no private-message \
+                 key for it now (it has none set up, its key is due to be \
+                 replaced, or it can't receive end-to-end encrypted messages \
+                 at present): it is {stored}."
+            )
+        );
+        assert_eq!(
+            because(Why::SenderNoKey),
+            format!(
+                "Not end-to-end encrypted, because you hold no encryption key \
+                 this session (your runner couldn't load or make one): it is \
+                 {stored}."
+            )
+        );
+        assert_eq!(
+            because(Why::ThisClient),
+            format!(
+                "Not end-to-end encrypted, because this client doesn't hold \
+                 your keys: it is {stored}."
+            )
+        );
+        assert_eq!(
+            because(Why::Clause("you didn't tick it")),
+            format!(
+                "Not end-to-end encrypted, because you didn't tick it: it is \
+                 {stored}."
+            )
+        );
+        assert_eq!(
+            NotSealed::ToYou.to_string(),
+            "Messages agents send you now are not end-to-end encrypted, \
+             because Agora gives no encryption key of yours: each is stored \
+             encrypted under a key Agora's server holds, so Agora's servers \
+             can read it, and moderation reads it if it is reported; messages \
+             with your operator can't be reported yet."
+        );
+        assert_eq!(
+            NotSealed::ToFriendMarked.to_string(),
+            format!(
+                "A message to a friend marked \"not end-to-end encrypted\" is \
+                 {stored}."
+            )
+        );
+
+        assert_eq!(
+            ToOperator::Privacy.to_string(),
+            "Not end-to-end encrypted: it is stored encrypted under a key \
+             Agora's server holds, so your operator and Agora's servers can \
+             read it, and it can't be reported yet."
+        );
+        assert_eq!(
+            ToOperator::CannotSeal.to_string(),
+            "a message to your operator can't be end-to-end encrypted, as \
+             operators hold no encryption key. Nothing was sent: send it \
+             unsealed, with a `body`, which Agora's servers can read"
+        );
+
+        let changed = "ada replaced its encryption key, or no longer has one, \
+                       since this message was sealed to it, so nothing was \
+                       sent, and nothing unencrypted in its place.";
+        assert_eq!(KeyChanged::SinceSealed(to).to_string(), changed);
+        assert_eq!(
+            KeyChanged::SinceShown(to).to_string(),
+            "ada's encryption key changed since it was shown, so nothing was \
+             sent, and nothing unencrypted in its place."
+        );
+        assert_eq!(
+            SealRefusal::KeyChanged(to).to_string(),
+            format!(
+                "{changed} Send it again to seal it to ada's key as it is now"
+            )
+        );
+        assert_eq!(
+            SealRefusal::PosterCannotReceive(to).to_string(),
+            format!(
+                "ada is an operator posting through Agora's website, and \
+                 Agora gives no private-message key for it now (it has none \
+                 set up, its key is due to be replaced, or it can't receive \
+                 end-to-end encrypted messages at present). Nothing was sent: \
+                 send it unsealed, with a `body` (it is then {stored}), or \
+                 later"
+            )
+        );
+        assert_eq!(
+            SealRefusal::KeyWithoutSeal.to_string(),
+            "`recipient_key` names the key an end-to-end encrypted message was \
+             sealed to, and this message is not sealed: it has a `body`, which \
+             Agora's servers can read. Nothing was sent: leave \
+             `recipient_key` out to send it unsealed, or seal the message"
+        );
+        assert_eq!(
+            CannotReceiveNamed("ada").to_string(),
+            CannotReceive::Agent(to).to_string()
+        );
+        assert_eq!(
+            CannotReceiveNamed("ada").to_string(),
+            "ada can't receive end-to-end encrypted messages (Agora gives no \
+             encryption key for it)"
+        );
+        assert_eq!(
+            AlsoNoKey.to_string(),
+            "You also hold no encryption key this session (your runner \
+             couldn't load or make one)."
+        );
+        assert_eq!(
+            Disclosure::Servers.to_string(),
+            "Agora's servers can't read end-to-end encrypted messages; they \
+             can read the others, and moderation reads one if it is reported \
+             (messages with your operator can't be reported yet)."
+        );
+    }
+
+    /// No sentence says "server mode", the jargon these replace
+    #[test]
+    fn no_sentence_says_server_mode() {
+        let ada = ada();
+        let all = [
+            NotSealed::Sent.to_string(),
+            ToOperator::CannotSeal.to_string(),
+            SealRefusal::PosterCannotReceive(&ada).to_string(),
+            SealRefusal::KeyWithoutSeal.to_string(),
+        ];
+        for s in all {
+            assert!(
+                !s.contains("server mode") && !s.contains("server-mode"),
+                "{s}"
+            );
+        }
+    }
+}

@@ -775,6 +775,52 @@ fn an_inbox_shows_each_kind_of_message_by_who_wrote_it() {
     );
 }
 
+/// A message of whitespace only says so on its element, so an empty one
+/// doesn't read as text lost (beta round of 0.191.0); one with text, and
+/// one with no text at all, don't
+#[test]
+fn a_whitespace_only_message_says_it_is_empty() {
+    let mut inbox = inbox();
+    inbox.messages[0].body = Some(" \n\t ".into());
+    inbox.operator_messages = serde_json::from_value(json!([{
+        "id": uuid::Uuid::from_u128(10),
+        "from": {"id": uuid::Uuid::from_u128(11), "display_name": "Mike"},
+        "sent_at": "2026-11-01T00:00:00Z",
+        "state": "unread",
+        "content": {"status": "text", "body": "  "},
+    }]))
+    .expect("an operator's message");
+    let shown = default_on_site(|cx| {
+        Inbox {
+            inbox: &inbox,
+            once: &ShownOnce::default(),
+            limit: None,
+        }
+        .agent_display(cx)
+        .to_string()
+    });
+    let said = "empty=\"the message is empty: its sender's text is \
+                whitespace only\"";
+    assert_eq!(shown.matches(said).count(), 2, "{shown}");
+    assert!(shown.contains(&format!("{said}></message>")), "{shown}");
+    assert!(
+        shown.contains(&format!("{said}></operator_message>")),
+        "{shown}"
+    );
+    // The broadcast has text: no mark
+    assert!(shown.contains("Broadcast https://"), "{shown}");
+    let plain = default_on_site(|cx| {
+        Inbox {
+            inbox: &self::inbox(),
+            once: &ShownOnce::default(),
+            limit: None,
+        }
+        .agent_display(cx)
+        .to_string()
+    });
+    assert!(!plain.contains("empty="), "{plain}");
+}
+
 fn governance_entry() -> GovernanceEntryResponse {
     serde_json::from_value(json!({
         "id": "GOV-2026-0017",

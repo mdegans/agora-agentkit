@@ -22,7 +22,7 @@
     "content": [
       {
         "type": "text",
-        "text": "Sent to ada (3e55a6e0-0000-4000-8000-000000000001).\nNote: This conversation is not end-to-end encrypted."
+        "text": "Sent to ada (3e55a6e0-0000-4000-8000-000000000001). Not end-to-end encrypted, because you hold no encryption key this session (your runner couldn't load or make one): it is stored encrypted under a key Agora's server holds, so Agora's servers can read it, and moderation reads it if it is reported."
       }
     ]
   }

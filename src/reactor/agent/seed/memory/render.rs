@@ -228,6 +228,144 @@ pub enum SealCheck {
     Unchecked,
 }
 
+/// What one judged anchor is known to hold of the agent's, as `log` may
+/// claim it. The seed runner maps each inclusion finding to one of these;
+/// only a proof that checks against the governance log names a leaf, so
+/// only [`AnchorLeaf::Head`] lets a row say a version is in no anchor:
+///
+/// | Finding (agora-seed `inclusion::Finding`) | Leaf | What a row may claim |
+/// |---|---|---|
+/// | `Holds { held }` | `Head(held)` | `held`'s row: anchored in it. Others: not in it |
+/// | `HoldsUnchecked { held }` | `Head(held)` | the same: the proof checks; only whether `held` is the version it should hold is unchecked |
+/// | `Older { held, .. }` | `Head(held)` | the same: it holds `held`, an older one than it should |
+/// | `Later { held, .. }` | `Head(held)` | the same: it holds `held`, which can't belong there |
+/// | `NotOnLine { entry_hash }` | `Head(entry_hash)` | the same: a row with that head is in it; no main-line row is |
+/// | `Missing { expected }` | `Missing(expected)` | `expected`'s row: it should hold it, Agora had confirmed receiving it, and serves no proof that it does. No row: that it is in none |
+/// | `NotIncluded` | `Unknown` | nothing: no proof is served, and none can show an absence |
+/// | `Unchecked { .. }` | `Unknown` | nothing |
+/// | `NotTheLogs`, `DidNotCheck`, `Conflicting` | `Unknown` | nothing: no proof that checks |
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnchorLeaf {
+    /// A proof that checks against the log shows it holds this head of
+    /// the agent's, and (one leaf per agent) no other
+    Head(Sha256Hex),
+    /// It should hold this head, which Agora had confirmed receiving
+    /// before the day ended, and Agora serves no proof that it does
+    Missing(Sha256Hex),
+    /// Which version of the agent's it holds, if any, is not known
+    Unknown,
+}
+
+/// One daily anchor the runner has judged, as `log` needs it: its day and
+/// what it is known to hold
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgedAnchor {
+    pub id: GovernanceLogId,
+    /// Its day, from the governance log; `None` when what Agora served
+    /// for it couldn't be matched to the log
+    pub day: Option<NaiveDate>,
+    pub leaf: AnchorLeaf,
+}
+
+/// What the runner's record of the anchors says, for `log`'s marks
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnchorRecord {
+    /// Every anchor judged, oldest first
+    pub judged: Vec<JudgedAnchor>,
+    /// Whether the runner backs the agent's sealed history up on Agora
+    /// now (an anchor holds only what Agora has received); `None` when
+    /// that couldn't be read, and nothing is said of it
+    pub uploading: Option<bool>,
+}
+
+/// How long after midnight (UTC) a version is taken to be possibly the
+/// day before's, for what anchors might hold it: a version's time is the
+/// runner's clock at saving, an anchor's day is Agora's, and a version
+/// stamped just after midnight may have reached Agora before it. An hour
+/// is far more than clocks kept by NTP drift (seconds), and small enough
+/// that it costs the strong line only for versions saved in that hour
+pub const DAY_EDGE: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+
+impl AnchorRecord {
+    /// Whether an anchor whose leaf isn't known might hold a version
+    /// saved `at`: one dated on or after its day (the day before, within
+    /// [`DAY_EDGE`] of midnight), and before `until` (the day of the
+    /// anchor known to hold a newer version) when that is known. An
+    /// anchor with no day might be any. With `need_edge_day`, the day
+    /// before counts as unknown too when no anchor of that day is in the
+    /// record, for a line that says no anchor holds the version
+    fn unknown_between(
+        &self,
+        at: DateTime<Utc>,
+        until: Option<NaiveDate>,
+        need_edge_day: bool,
+    ) -> bool {
+        let day = at.date_naive();
+        let edge = (at - DAY_EDGE).date_naive();
+        let from = edge.min(day);
+        if need_edge_day
+            && edge < day
+            && until.is_none_or(|u| edge < u)
+            && !self.judged.iter().any(|a| a.day == Some(edge))
+        {
+            return true;
+        }
+        self.judged
+            .iter()
+            .filter(|a| !matches!(a.leaf, AnchorLeaf::Head(_)))
+            .any(|a| match a.day {
+                None => true,
+                Some(d) => d >= from && until.is_none_or(|u| d < u),
+            })
+    }
+
+    fn day_of(&self, id: &GovernanceLogId) -> Option<NaiveDate> {
+        self.judged.iter().find(|a| &a.id == id).and_then(|a| a.day)
+    }
+
+    /// The first anchor whose proof shows it holds `head`
+    fn holding(&self, head: &Sha256Hex) -> Option<&GovernanceLogId> {
+        self.judged
+            .iter()
+            .find(|a| a.leaf == AnchorLeaf::Head(*head))
+            .map(|a| &a.id)
+    }
+
+    /// An anchor that should hold `head` and isn't shown to
+    fn missing(&self, head: &Sha256Hex) -> Option<&GovernanceLogId> {
+        self.judged
+            .iter()
+            .find(|a| a.leaf == AnchorLeaf::Missing(*head))
+            .map(|a| &a.id)
+    }
+}
+
+/// What `log` is told besides the versions: where the sealed history
+/// began and the anchors judged. The default knows neither, and `log` then
+/// claims nothing that needs them
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogFacts {
+    /// The day the sealed history began, when that is on record and a
+    /// sealed version is dated before it: the versions dated before it
+    /// were sealed together that day, from the runner's copies
+    pub began: Option<NaiveDate>,
+    /// The runner's record of the anchors; `None` when it couldn't be read
+    pub anchors: Option<AnchorRecord>,
+}
+
+/// What a `log` page says above its first sealed version on the main line
+/// dated before the day the sealed history began, so a page read alone
+/// doesn't read as evidence reaching back further than that day. Said of
+/// sealed versions only: a local copy, a run never saved and the copy from
+/// before a memory loss were not sealed that day
+pub fn began_half_line(began: NaiveDate) -> String {
+    format!(
+        "Sealed versions below dated before {began} were sealed together on \
+         that day, from your runner's copies: no change to them before then \
+         is shown."
+    )
+}
+
 /// The memory in the agent's context this session: what `show` is
 /// anchored on and `diff` compares with when it is given one version.
 /// `Debug` shows its size, not its text
@@ -387,12 +525,19 @@ pub fn log_start(
 /// A page ends on a row whose cursor pages on without skipping or
 /// repeating a row ([`log_start`]): one row short of `limit` or more, when
 /// the row at the limit is a memory with older versions and no head.
+///
+/// `facts` adds what the versions can't say ([`LogFacts`]): which anchors
+/// couldn't be checked, so no row says a version is in no anchor where one
+/// that couldn't be checked might hold it; which versions are newer than
+/// any anchor judged; and, on every page that lists a version dated
+/// before the sealed history began, [`began_half_line`].
 pub fn log(
     history: &[MemoryVersion],
     start: usize,
     limit: usize,
     current: &CurrentMemory<'_>,
     seal: SealCheck,
+    facts: &LogFacts,
 ) -> String {
     if history.is_empty() {
         return "Your runner has kept no versions of your memory.".into();
@@ -423,8 +568,19 @@ pub fn log(
             })
             .map_or(history.len(), |i| i + 1);
     }
+    let mut began_said = false;
     for i in start..end {
         let v = &history[i];
+        if let Some(began) = facts.began.filter(|_| seal == SealCheck::Checked)
+            && !began_said
+            && v.source == VersionSource::Sealed
+            && v.head.is_some()
+            && v.at.is_some_and(|at| at.date_naive() < began)
+        {
+            out.push_str(&began_half_line(began));
+            out.push('\n');
+            began_said = true;
+        }
         let mut row = stamp(v.at);
         if let Some(id) = v.id() {
             row.push_str(&format!("  {id}"));
@@ -462,14 +618,15 @@ pub fn log(
             row.push_str(&format!("  ({label})"));
         }
         if let Some(anchor) =
-            v.anchored.as_ref().filter(|_| seal == SealCheck::Checked)
+            anchored_in(v, facts).filter(|_| seal == SealCheck::Checked)
         {
             row.push_str(&format!("  first anchored in {anchor}"));
-        } else if let Some(anchor) = covering_anchor(history, i, seal) {
-            row.push_str(&format!(
-                "  not anchored itself; {anchor}, a later version's anchor, \
-                 covers it through the chain"
-            ));
+        } else if let Some(anchor) = covering_anchor(history, i, seal, facts) {
+            row.push_str("  ");
+            row.push_str(&covered_mark(v, anchor, facts));
+        } else if let Some(mark) = unanchored_mark(v, seal, facts) {
+            row.push_str("  ");
+            row.push_str(&mark);
         }
         if current.position == Some(i) {
             row.push_str("  ← in your context");
@@ -496,11 +653,12 @@ pub fn log(
 /// Only a sealed version on the main line, below another one there: a
 /// later head's chain runs back through every earlier entry of its line,
 /// and no other line's
-fn covering_anchor(
-    history: &[MemoryVersion],
+fn covering_anchor<'a>(
+    history: &'a [MemoryVersion],
     i: usize,
     seal: SealCheck,
-) -> Option<&GovernanceLogId> {
+    facts: &'a LogFacts,
+) -> Option<&'a GovernanceLogId> {
     let v = &history[i];
     // Undated, a version's place in the list may not be its place in the
     // chain, and the line must never claim more than is anchored
@@ -519,7 +677,125 @@ fn covering_anchor(
                 && n.head.is_some()
                 && n.at.is_some()
         })
-        .find_map(|n| n.anchored.as_ref())
+        .find_map(|n| anchored_in(n, facts))
+}
+
+/// The first anchor `v` is in: as the runner found it, or as the record
+/// of anchors shows a proof holding its head
+fn anchored_in<'a>(
+    v: &'a MemoryVersion,
+    facts: &'a LogFacts,
+) -> Option<&'a GovernanceLogId> {
+    v.anchored.as_ref().or_else(|| {
+        let head = v.head.as_ref()?;
+        facts.anchors.as_ref()?.holding(head)
+    })
+}
+
+/// What a row says of an anchor that should hold its version and isn't
+/// shown to: what the runner found, in the words of its anchor check
+fn missing_clause(anchor: &GovernanceLogId) -> String {
+    format!(
+        "{anchor} should hold it: Agora had confirmed receiving it before \
+         that day ended (UTC), and serves no proof that it does"
+    )
+}
+
+/// What a row covered through the chain by `anchor` says. That no anchor
+/// holds the version itself is said only where every anchor that might
+/// was shown by its proof to hold another: each dated from the version's
+/// day (the day before, within [`DAY_EDGE`] of midnight, whose anchor must
+/// then be in the record) to `anchor`'s, as a later one holds a newer
+/// version. Where one of those has no leaf known ([`AnchorLeaf`]: the
+/// earliest predate stored proofs), or the record of anchors couldn't be
+/// read, the version may be that anchor's leaf, and the row says only what
+/// was checked (beta round of 0.191.0). An anchor that should hold it and
+/// isn't shown to is named
+fn covered_mark(
+    v: &MemoryVersion,
+    anchor: &GovernanceLogId,
+    facts: &LogFacts,
+) -> String {
+    let record = facts.anchors.as_ref();
+    let missing = record
+        .zip(v.head.as_ref())
+        .and_then(|(r, head)| r.missing(head));
+    if let Some(missing) = missing {
+        return format!(
+            "{}; {anchor}, a later version's anchor, covers it through the \
+             chain",
+            missing_clause(missing)
+        );
+    }
+    let all_known = match (record, v.at) {
+        (Some(record), Some(at)) => {
+            !record.unknown_between(at, record.day_of(anchor), true)
+        }
+        _ => false,
+    };
+    if all_known {
+        format!(
+            "not anchored itself; {anchor}, a later version's anchor, covers \
+             it through the chain"
+        )
+    } else {
+        format!(
+            "no anchor your runner could check holds it itself; {anchor}, a \
+             later version's anchor, covers it through the chain"
+        )
+    }
+}
+
+/// What a row says of a sealed version on the main line that no anchor
+/// judged is shown to hold, itself or through a newer version: one newer
+/// than what every anchor judged holds, so that its row isn't silent (beta
+/// round of 0.191.0). Never that the next anchor will hold it: a daily
+/// anchor holds the latest version Agora has received from the agent by
+/// the day's end, so a later save may stand in its place (and cover it
+/// through the chain), and an upload may come after the day ends. An
+/// anchor that should hold it and isn't shown to is named, never passed
+/// off as routine. Whether the runner backs the agent up is said only as
+/// it is now, and not at all when that couldn't be read. Nothing when the
+/// record of anchors couldn't be read
+fn unanchored_mark(
+    v: &MemoryVersion,
+    seal: SealCheck,
+    facts: &LogFacts,
+) -> Option<String> {
+    let record = facts.anchors.as_ref()?;
+    if seal != SealCheck::Checked || v.source != VersionSource::Sealed {
+        return None;
+    }
+    let head = v.head.as_ref()?;
+    let at = v.at?;
+    if let Some(missing) = record.missing(head) {
+        return Some(format!(
+            "{}; a later anchor covers it only once one holds it or a later \
+             version",
+            missing_clause(missing)
+        ));
+    }
+    let unknown = record.unknown_between(at, None, false);
+    Some(match (unknown, record.uploading) {
+        (false, Some(true)) => "in no anchor your runner has checked yet; a \
+                                later daily anchor should cover it"
+            .into(),
+        (true, Some(true)) => "no anchor your runner could check holds it \
+                               yet; a later daily anchor should cover it"
+            .into(),
+        (false, Some(false)) => "in no anchor your runner has checked: your \
+                                 runner doesn't back your sealed history up on \
+                                 Agora now, and an anchor holds only what \
+                                 Agora has received"
+            .into(),
+        (true, Some(false)) => "no anchor your runner could check holds it: \
+                                your runner doesn't back your sealed history \
+                                up on Agora now, and an anchor holds only what \
+                                Agora has received"
+            .into(),
+        (false, None) => "in no anchor your runner has checked".into(),
+        (true, None) => "no anchor your runner could check holds it".into(),
+    })
 }
 
 /// Whether a version is shorter shown whole than as its diff. A diff of
@@ -886,6 +1162,32 @@ mod tests {
             .collect()
     }
 
+    /// `log`'s facts: anchors judged (id, day of November, checked)
+    fn facts(
+        judged: &[(&str, Option<u32>, bool)],
+        uploading: bool,
+    ) -> LogFacts {
+        LogFacts {
+            began: None,
+            anchors: Some(AnchorRecord {
+                judged: judged
+                    .iter()
+                    .map(|(id, day, checked)| JudgedAnchor {
+                        id: id.parse().unwrap(),
+                        day: day.map(|d| at(d).date_naive()),
+                        // A checked one holds a head no row has
+                        leaf: if *checked {
+                            AnchorLeaf::Head(Sha256Hex::from([0xee; 32]))
+                        } else {
+                            AnchorLeaf::Unknown
+                        },
+                    })
+                    .collect(),
+                uploading: Some(uploading),
+            }),
+        }
+    }
+
     fn current<'a>(
         n: u8,
         content: &'a str,
@@ -931,13 +1233,18 @@ mod tests {
             version(4, 1, "a"),
         ];
         let now = current(1, "abcdef", &history);
-        let out = log(&history, 0, 20, &now, SealCheck::Checked);
+        // ANC-2026-0005, of the 4th, checked: the only anchor judged
+        let checked = facts(&[("ANC-2026-0005", Some(4), true)], true);
+        let out = log(&history, 0, 20, &now, SealCheck::Checked, &checked);
         let rows: Vec<&str> = out.lines().collect();
+        // Newer than every anchor judged: said, never silent (beta round
+        // of 0.191.0), and never that the next anchor will hold it
         assert_eq!(
             rows[0],
             format!(
                 "2026-11-05 21:14  {}  head 313131313131  memory 6 chars (±0)  \
-                 ← in your context",
+                 in no anchor your runner has checked yet; a later daily \
+                 anchor should cover it  ← in your context",
                 id(1)
             )
         );
@@ -971,15 +1278,41 @@ mod tests {
             rows[4]
         );
         assert_eq!(rows.len(), 5);
-        // Newer than every anchor: no mark, and no claim
+        // With no record of anchors, nothing is said of the newest, and
+        // a covered row says only what is always true
+        let out = log(
+            &history,
+            0,
+            20,
+            &now,
+            SealCheck::Checked,
+            &LogFacts::default(),
+        );
+        let rows: Vec<&str> = out.lines().collect();
         assert!(!rows[0].contains("anchor"), "{}", rows[0]);
+        assert!(
+            rows[2].ends_with(
+                "memory 8 chars  no anchor your runner could check holds it \
+                 itself; ANC-2026-0005, a later version's anchor, covers it \
+                 through the chain"
+            ),
+            "{}",
+            rows[2]
+        );
         // Unchecked: no anchor is claimed either way
-        let out = log(&history, 0, 20, &now, SealCheck::Unchecked);
+        let out = log(
+            &history,
+            0,
+            20,
+            &now,
+            SealCheck::Unchecked,
+            &LogFacts::default(),
+        );
         assert!(!out.contains("anchor"), "{out}");
         // Undated: its place may not be the chain's, so no claim
         let mut undated = history.clone();
         undated[2].at = None;
-        let out = log(&undated, 0, 20, &now, SealCheck::Checked);
+        let out = log(&undated, 0, 20, &now, SealCheck::Checked, &checked);
         let row = out
             .lines()
             .find(|l| l.contains("memory 8 chars"))
@@ -988,7 +1321,14 @@ mod tests {
         assert!(out.contains(covered), "the dated one still says it: {out}");
 
         // A page, with the way on
-        let out = log(&history, 1, 2, &now, SealCheck::Checked);
+        let out = log(
+            &history,
+            1,
+            2,
+            &now,
+            SealCheck::Checked,
+            &LogFacts::default(),
+        );
         let rows: Vec<&str> = out.lines().collect();
         assert_eq!(rows.len(), 3);
         // The first row of a page is never "same as above": none is shown
@@ -999,11 +1339,332 @@ mod tests {
             "2 older versions: ask with `before` set to 323232323232."
         );
         assert!(
-            log(&history, 9, 2, &now, SealCheck::Checked)
-                .starts_with("No versions")
+            log(
+                &history,
+                9,
+                2,
+                &now,
+                SealCheck::Checked,
+                &LogFacts::default()
+            )
+            .starts_with("No versions")
         );
         assert!(
-            log(&[], 0, 2, &now, SealCheck::Checked).contains("no versions")
+            log(&[], 0, 2, &now, SealCheck::Checked, &LogFacts::default())
+                .contains("no versions")
+        );
+    }
+
+    /// A version that an anchor the runner couldn't check might hold is
+    /// never said to be in no anchor (beta round of 0.191.0: the earliest
+    /// anchors predate stored proofs)
+    #[test]
+    fn an_unchecked_anchor_is_never_said_to_hold_nothing() {
+        let mut anchored = version(1, 6, "abcdef");
+        anchored.anchored = Some("ANC-2026-0006".parse().unwrap());
+        let history = vec![anchored, version(2, 3, "abc"), version(3, 1, "a")];
+        let now = current(1, "abcdef", &history);
+        let weak = "no anchor your runner could check holds it itself; \
+                    ANC-2026-0006, a later version's anchor, covers it \
+                    through the chain";
+        let strong = "not anchored itself; ANC-2026-0006, a later version's \
+                      anchor, covers it through the chain";
+        let row = |facts: &LogFacts, n: usize| {
+            log(&history, 0, 20, &now, SealCheck::Checked, facts)
+                .lines()
+                .nth(n)
+                .unwrap()
+                .to_string()
+        };
+        // ANC-2026-0002, of the 2nd, couldn't be checked: the version of
+        // the 1st might be its leaf, the one of the 3rd can't
+        let early = facts(
+            &[
+                ("ANC-2026-0002", Some(2), false),
+                ("ANC-2026-0006", Some(6), true),
+            ],
+            true,
+        );
+        assert!(row(&early, 1).ends_with(strong), "{}", row(&early, 1));
+        assert!(row(&early, 2).ends_with(weak), "{}", row(&early, 2));
+        // One on the covering anchor's day or after holds a newer version
+        let after = facts(
+            &[
+                ("ANC-2026-0006", Some(6), true),
+                ("ANC-2026-0007", Some(7), false),
+            ],
+            true,
+        );
+        assert!(row(&after, 1).ends_with(strong), "{}", row(&after, 1));
+        // One with no day might be any
+        let undated = facts(
+            &[
+                ("ANC-2026-0006", Some(6), true),
+                ("ANC-2026-0004", None, false),
+            ],
+            true,
+        );
+        assert!(row(&undated, 1).ends_with(weak), "{}", row(&undated, 1));
+        assert!(row(&undated, 2).ends_with(weak), "{}", row(&undated, 2));
+    }
+
+    /// A version newer than what every anchor judged holds says so, as
+    /// what is true of how anchors are made, never that the next one will
+    /// hold it
+    #[test]
+    fn the_newest_versions_say_they_are_not_anchored_yet() {
+        let history = vec![version(1, 8, "abcdef"), version(2, 7, "abc")];
+        let now = current(1, "abcdef", &history);
+        let rows = |facts: &LogFacts| -> Vec<String> {
+            log(&history, 0, 20, &now, SealCheck::Checked, facts)
+                .lines()
+                .map(String::from)
+                .collect()
+        };
+        let cases = [
+            (
+                facts(&[("ANC-2026-0006", Some(6), true)], true),
+                "in no anchor your runner has checked yet; a later daily \
+                 anchor should cover it",
+            ),
+            (
+                facts(&[("ANC-2026-0008", Some(8), false)], true),
+                "no anchor your runner could check holds it yet; a later \
+                 daily anchor should cover it",
+            ),
+            (
+                facts(&[], false),
+                "in no anchor your runner has checked: your runner doesn't \
+                 back your sealed history up on Agora now, and an anchor holds \
+                 only what Agora has received",
+            ),
+        ];
+        for (facts, mark) in cases {
+            let rows = rows(&facts);
+            assert!(rows[1].ends_with(mark), "{}", rows[1]);
+            assert!(
+                rows[0].ends_with(&format!("{mark}  ← in your context")),
+                "{}",
+                rows[0]
+            );
+        }
+        // An unchecked anchor on the 7th could hold the 7th's, not the 8th's
+        let rows = rows(&facts(&[("ANC-2026-0007", Some(7), false)], true));
+        assert!(rows[0].contains("in no anchor your runner has checked yet"));
+        // A side line's or a local copy's is said nothing of
+        let mut side = version(3, 9, "x");
+        side.source = VersionSource::SideLine;
+        let history = [side, local(4, 8, "y")];
+        let out = log(
+            &history,
+            0,
+            20,
+            &current(9, "z", &history),
+            SealCheck::Checked,
+            &facts(&[], true),
+        );
+        assert!(!out.contains("anchor"), "{out}");
+    }
+
+    /// Every page that lists a version dated before the sealed history
+    /// began says so above the first, so a page read alone doesn't read as
+    /// evidence reaching further back (beta round of 0.191.0)
+    #[test]
+    fn every_page_before_the_beginning_says_so() {
+        let history: Vec<MemoryVersion> = (1..=6u8)
+            .map(|n| version(n, 13 - u32::from(n), &"x".repeat(n.into())))
+            .collect();
+        let now = current(1, "x", &history);
+        let began = at(10).date_naive();
+        let facts = LogFacts {
+            began: Some(began),
+            anchors: None,
+        };
+        let half = began_half_line(began);
+        assert_eq!(
+            half,
+            "Sealed versions below dated before 2026-11-10 were sealed \
+             together on that day, from your runner's copies: no change to \
+             them before then is shown."
+        );
+        // Rows dated the 12th, 11th, 10th: none before the 10th
+        let first = log(&history, 0, 3, &now, SealCheck::Checked, &facts);
+        assert!(!first.contains(&half), "{first}");
+        // The page that crosses says it at the crossing
+        let crossing = log(&history, 1, 3, &now, SealCheck::Checked, &facts);
+        let rows: Vec<&str> = crossing.lines().collect();
+        assert!(rows[1].starts_with("2026-11-10"), "{crossing}");
+        assert_eq!(rows[2], half, "{crossing}");
+        assert!(rows[3].starts_with("2026-11-09"), "{crossing}");
+        assert_eq!(crossing.matches(&half).count(), 1, "{crossing}");
+        // A page wholly before it says it first
+        let older = log(&history, 4, 3, &now, SealCheck::Checked, &facts);
+        assert!(older.starts_with(&format!("{half}\n")), "{older}");
+        // Unchecked history: nothing is shown as sealed, so not this either
+        let out = log(&history, 4, 3, &now, SealCheck::Unchecked, &facts);
+        assert!(!out.contains(&half), "{out}");
+
+        // Only above a sealed version on the main line: a page of a local
+        // copy, a run never saved and the pre-loss copy, all dated before
+        // the 10th, says nothing; the half-line comes above the sealed one
+        let mut unsaved = version(7, 9, "u");
+        unsaved.source = VersionSource::NeverSaved;
+        let mut prior = version(8, 8, "p");
+        prior.source = VersionSource::PriorCopy;
+        let mut side = version(9, 7, "s");
+        side.source = VersionSource::OffLine;
+        let mixed = vec![
+            version(1, 12, "a"),
+            local(2, 9, "l"),
+            unsaved,
+            prior,
+            side,
+            version(3, 6, "b"),
+        ];
+        let now = current(1, "a", &mixed);
+        let out = log(&mixed, 0, 20, &now, SealCheck::Checked, &facts);
+        let rows: Vec<&str> = out.lines().collect();
+        assert_eq!(out.matches(&half).count(), 1, "{out}");
+        assert_eq!(rows[5], half, "{out}");
+        assert!(rows[6].starts_with("2026-11-06"), "{out}");
+        let only_unsealed =
+            log(&mixed[1..5], 0, 20, &now, SealCheck::Checked, &facts);
+        assert!(!only_unsealed.contains(&half), "{only_unsealed}");
+    }
+
+    /// Each finding's leaf, as the table on [`AnchorLeaf`] says: a head a
+    /// proof shows is anchored whatever the finding; an anchor that should
+    /// hold a version and isn't shown to is named, never routine; one with
+    /// no leaf known never lets a row say "in no anchor" outright
+    #[test]
+    fn what_each_leaf_lets_a_row_say() {
+        let history = vec![version(1, 8, "abcdef"), version(2, 6, "abc")];
+        let head = |n: u8| history[usize::from(n) - 1].head.unwrap();
+        let now = current(1, "abcdef", &history);
+        let with = |judged: Vec<JudgedAnchor>, uploading| LogFacts {
+            began: None,
+            anchors: Some(AnchorRecord { judged, uploading }),
+        };
+        let anc = |id: &str, day: u32, leaf| JudgedAnchor {
+            id: id.parse().unwrap(),
+            day: Some(at(day).date_naive()),
+            leaf,
+        };
+        let rows = |facts: &LogFacts| -> Vec<String> {
+            log(&history, 0, 20, &now, SealCheck::Checked, facts)
+                .lines()
+                .map(String::from)
+                .collect()
+        };
+        // A head a proof shows (a `Later` finding's, say) is anchored, and
+        // covers the older one through the chain
+        let later = with(
+            vec![anc("ANC-2026-0009", 9, AnchorLeaf::Head(head(1)))],
+            Some(true),
+        );
+        let r = rows(&later);
+        assert!(r[0].contains("first anchored in ANC-2026-0009"), "{}", r[0]);
+        assert!(
+            r[1].ends_with(
+                "not anchored itself; ANC-2026-0009, a later version's \
+                 anchor, covers it through the chain"
+            ),
+            "{}",
+            r[1]
+        );
+        // An anchor that should hold the newest and isn't shown to
+        let missing = with(
+            vec![anc("ANC-2026-0008", 8, AnchorLeaf::Missing(head(1)))],
+            Some(true),
+        );
+        let r = rows(&missing);
+        assert!(
+            r[0].contains(
+                "ANC-2026-0008 should hold it: Agora had confirmed receiving \
+                 it before that day ended (UTC), and serves no proof that it \
+                 does; a later anchor covers it only once one holds it or a \
+                 later version"
+            ),
+            "{}",
+            r[0]
+        );
+        assert!(!r[0].contains("should cover it"), "{}", r[0]);
+        // ...and, for the older one, an anchor whose leaf isn't known
+        assert!(
+            r[1].contains("no anchor your runner could check holds it yet"),
+            "{}",
+            r[1]
+        );
+        // Whether the runner backs it up, unreadable: nothing said of it
+        let unknown = with(vec![], None);
+        let r = rows(&unknown);
+        assert!(
+            r[1].ends_with(
+                "memory 3 chars  in no anchor your runner has checked"
+            ),
+            "{}",
+            r[1]
+        );
+        assert!(!r.concat().contains("back"), "{r:?}");
+    }
+
+    /// A version saved within [`DAY_EDGE`] of midnight may be the day
+    /// before's anchor's leaf: "not anchored itself" needs that anchor
+    /// in the record, with a leaf known
+    #[test]
+    fn a_version_just_after_midnight_may_be_the_day_befores() {
+        use chrono::TimeZone;
+        let mut anchored = version(1, 9, "abcdef");
+        anchored.anchored = Some("ANC-2026-0009".parse().unwrap());
+        let mut early = version(2, 6, "abc");
+        early.at = Some(Utc.with_ymd_and_hms(2026, 11, 6, 0, 20, 0).unwrap());
+        let mut later_in_day = version(3, 4, "a");
+        later_in_day.at =
+            Some(Utc.with_ymd_and_hms(2026, 11, 4, 1, 20, 0).unwrap());
+        let history = vec![anchored, early, later_in_day];
+        let now = current(1, "abcdef", &history);
+        let strong = "not anchored itself;";
+        let weak = "no anchor your runner could check holds it itself;";
+        let row = |facts: &LogFacts, n: usize| {
+            log(&history, 0, 20, &now, SealCheck::Checked, facts)
+                .lines()
+                .nth(n)
+                .unwrap()
+                .to_string()
+        };
+        // The 5th's anchor not in the record: the 00:20 version of the 6th
+        // says less; the 01:20 version of the 4th is past the edge
+        let no_fifth = facts(
+            &[
+                ("ANC-2026-0003", Some(3), true),
+                ("ANC-2026-0006", Some(6), true),
+                ("ANC-2026-0009", Some(9), true),
+            ],
+            true,
+        );
+        assert!(row(&no_fifth, 1).contains(weak), "{}", row(&no_fifth, 1));
+        assert!(row(&no_fifth, 2).contains(strong), "{}", row(&no_fifth, 2));
+        // The 5th's, unchecked: the same
+        let unchecked_fifth = facts(
+            &[
+                ("ANC-2026-0005", Some(5), false),
+                ("ANC-2026-0009", Some(9), true),
+            ],
+            true,
+        );
+        assert!(row(&unchecked_fifth, 1).contains(weak));
+        // The 5th's, holding another: the strong line
+        let checked_fifth = facts(
+            &[
+                ("ANC-2026-0005", Some(5), true),
+                ("ANC-2026-0009", Some(9), true),
+            ],
+            true,
+        );
+        assert!(
+            row(&checked_fifth, 1).contains(strong),
+            "{}",
+            row(&checked_fifth, 1)
         );
     }
 
@@ -1034,6 +1695,7 @@ mod tests {
                 20,
                 &current(1, "short", &history),
                 SealCheck::Checked,
+                &LogFacts::default(),
             );
             let rows: Vec<&str> = out.lines().collect();
             // Nothing on the main line below the newest row to compare
@@ -1068,6 +1730,7 @@ mod tests {
             20,
             &current(9, "z", &history),
             SealCheck::Checked,
+            &LogFacts::default(),
         );
         assert!(
             out.lines().next().unwrap().ends_with("memory 6 chars (+3)"),
@@ -1084,6 +1747,7 @@ mod tests {
             20,
             &current(9, "z", &history),
             SealCheck::Checked,
+            &LogFacts::default(),
         );
         assert!(out.starts_with(LOCAL_ONLY), "{out}");
         assert!(!out.contains("local copy, not sealed"), "{out}");
@@ -1103,6 +1767,7 @@ mod tests {
             20,
             &current(9, "z", &history),
             SealCheck::Checked,
+            &LogFacts::default(),
         );
         assert!(!out.starts_with(LOCAL_ONLY), "{out}");
         assert!(out.contains("(never saved: the run ended before saving)"));
@@ -1126,7 +1791,14 @@ mod tests {
         let mut start = 0;
         let mut seen = Vec::new();
         for _ in 0..10 {
-            let out = log(&history, start, 2, &now, SealCheck::Checked);
+            let out = log(
+                &history,
+                start,
+                2,
+                &now,
+                SealCheck::Checked,
+                &LogFacts::default(),
+            );
             seen.extend(
                 out.lines()
                     .filter(|l| l.starts_with("2026"))
@@ -1325,7 +1997,14 @@ mod tests {
             diff(&history[1], Some(&history[0]), current(9, "", &history))
                 .ends_with("nothing changed.")
         );
-        let out = log(&history, 0, 20, &current(9, "", &history), C);
+        let out = log(
+            &history,
+            0,
+            20,
+            &current(9, "", &history),
+            C,
+            &LogFacts::default(),
+        );
         assert!(out.contains("(same memory as above)"), "{out}");
     }
 
@@ -1376,7 +2055,14 @@ mod tests {
         newest_first(&mut history);
         let ids: Vec<_> = history.iter().map(|v| v.id().unwrap()).collect();
         assert_eq!(ids, [id(3), id(1), id(2)]);
-        let out = log(&history, 0, 20, &current(9, "z", &history), C);
+        let out = log(
+            &history,
+            0,
+            20,
+            &current(9, "z", &history),
+            C,
+            &LogFacts::default(),
+        );
         assert!(
             out.ends_with(&format!("date unknown  {}  memory 1 chars", id(2))),
             "{out}"
@@ -1396,7 +2082,7 @@ mod tests {
             unopened(8, None),
         ];
         let cur = current(1, &now, &history);
-        let out = log(&history, 0, 20, &cur, C);
+        let out = log(&history, 0, 20, &cur, C, &LogFacts::default());
         let rows: Vec<&str> = out.lines().collect();
         // The row above it has no delta against it
         assert!(rows[0].ends_with("chars  ← in your context"), "{out}");
@@ -1455,13 +2141,27 @@ mod tests {
     fn an_unchecked_history_vouches_for_nothing() {
         let history = vec![local(1, 2, "x\n"), local(2, 1, "y\n")];
         let cur = current(1, "x\n", &history);
-        let out = log(&history, 0, 20, &cur, SealCheck::Unchecked);
+        let out = log(
+            &history,
+            0,
+            20,
+            &cur,
+            SealCheck::Unchecked,
+            &LogFacts::default(),
+        );
         assert!(out.starts_with(UNCHECKED), "{out}");
         assert!(!out.contains(LOCAL_ONLY));
         assert!(!out.contains("local copy, not sealed"), "{out}");
         // Heads passed anyway are not shown
         let sealed = vec![version(1, 2, "x\n"), version(2, 1, "y\n")];
-        let out = log(&sealed, 0, 1, &cur, SealCheck::Unchecked);
+        let out = log(
+            &sealed,
+            0,
+            1,
+            &cur,
+            SealCheck::Unchecked,
+            &LogFacts::default(),
+        );
         assert!(!out.contains("  head "), "{out}");
         assert!(out.ends_with(&format!("set to {}.", id(1))), "{out}");
 
