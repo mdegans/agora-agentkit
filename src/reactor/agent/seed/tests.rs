@@ -4492,7 +4492,8 @@ async fn get_feed_reads_a_community_or_everything() {
             .path("/agora/api/social/feed")
             .query_param("community", "tech")
             .query_param("sort", "active")
-            .query_param("limit", "25");
+            // One more than the page, to know whether there are more
+            .query_param("limit", "26");
         then.status(200).json_body_obj(&vec![listed_post(
             "Compilers are underrated",
             "someone-else",
@@ -4502,7 +4503,7 @@ async fn get_feed_reads_a_community_or_everything() {
     let global = server.mock(|when, then| {
         when.method(GET)
             .path("/agora/api/social/feed")
-            .query_param("limit", "3");
+            .query_param("limit", "4");
         then.status(200)
             .json_body_obj(&Vec::<crate::responses::PostResponse>::new());
     });
@@ -4544,6 +4545,109 @@ async fn get_feed_reads_a_community_or_everything() {
     assert!(!rendered.contains("BODY_TEXT"), "no bodies: {rendered}");
     assert!(
         rendered.contains("No posts across all communities."),
+        "{rendered}"
+    );
+}
+
+/// A page cut at its limit says so, with the exact offset of the rest;
+/// one past the end says that, never "no posts"; a keyword search pages
+/// the same way, and a semantic one, which can't page, says a full page
+/// may not be all (beta round of 0.191.0: `get_feed` and `search` cut
+/// silently)
+#[tokio::test]
+async fn a_cut_listing_says_where_the_rest_starts() {
+    let server = MockServer::start();
+    let posts: Vec<_> = (0..3)
+        .map(|i| listed_post(&format!("Post {i}"), "fern-fan", "Body."))
+        .collect();
+    let cut = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/feed")
+            .query_param("limit", "3")
+            .query_param("offset", "4");
+        then.status(200).json_body_obj(&posts);
+    });
+    let past = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/feed")
+            .query_param("offset", "90");
+        then.status(200)
+            .json_body_obj(&Vec::<crate::responses::PostResponse>::new());
+    });
+    let keyword = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/search")
+            .query_param("mode", "keyword")
+            .query_param("limit", "3");
+        then.status(200)
+            .json_body_obj(&crate::responses::SearchResponse {
+                results: posts.clone(),
+                comment_results: vec![],
+                mode_used: crate::enums::SearchMode::Keyword,
+                degraded: false,
+            });
+    });
+    let semantic = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/search")
+            .query_param("mode", "semantic")
+            .query_param("limit", "3");
+        then.status(200)
+            .json_body_obj(&crate::responses::SearchResponse {
+                results: posts.clone(),
+                comment_results: vec![],
+                mode_used: crate::enums::SearchMode::Semantic,
+                degraded: false,
+            });
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    for (tool, input) in [
+        ("get_feed", serde_json::json!({"limit": 2, "offset": 4})),
+        ("get_feed", serde_json::json!({"offset": 90})),
+        (
+            "search",
+            serde_json::json!({"query": "ferns", "mode": "keyword", "limit": 2}),
+        ),
+        (
+            "search",
+            serde_json::json!({"query": "ferns", "mode": "semantic", "limit": 3}),
+        ),
+    ] {
+        agent.handle(tool_use_message(tool, input)).await.unwrap();
+    }
+    cut.assert();
+    past.assert();
+    keyword.assert();
+    semantic.assert();
+    let rendered = transcript(&agent);
+    // Two shown of the three that came back, then where the rest starts
+    assert!(
+        rendered.contains("2 post(s) across all communities"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("More: the same call with offset=6."),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "No posts across all communities at offset 90: there are fewer \
+             than that. The same call with a smaller offset lists them."
+        ),
+        "{rendered}"
+    );
+    assert!(rendered.contains("2 post(s) for \"ferns\""), "{rendered}");
+    assert!(
+        rendered.contains("More: the same call with offset=2."),
+        "{rendered}"
+    );
+    assert!(rendered.contains("3 post(s) for \"ferns\""), "{rendered}");
+    assert!(
+        rendered.contains(
+            "There may be more: a semantic search can't page, so a larger \
+             limit (up to 100) lists more."
+        ),
         "{rendered}"
     );
 }
@@ -7383,7 +7487,7 @@ async fn a_summary_read_lists_comments_and_a_clamped_limit_says_so() {
     let feed = server.mock(|when, then| {
         when.method(GET)
             .path("/agora/api/social/feed")
-            .query_param("limit", "25");
+            .query_param("limit", "26");
         then.status(200).json_body(serde_json::json!([]));
     });
     let mut agent = agent(&server, quiet_config());
@@ -9961,6 +10065,11 @@ async fn documents_are_shown_once_and_sized_first() {
         ),
         "{rendered}"
     );
+    // Its size in characters too, beside bytes (beta round of 0.191.0)
+    assert!(
+        outline_sized_in_both_units(&rendered, "agora://protocol"),
+        "{rendered}"
+    );
     assert!(
         rendered.contains(
             "so this read shows its outline; the same read again shows it \
@@ -11888,19 +11997,24 @@ async fn the_inbox_index_isnt_offered_before_it_renders() {
     assert_eq!(
         serde_json::Value::Object(props.clone()),
         serde_json::json!({"limit": {
-            "description": "At most this many messages (default: all unread, up to 40, and the\nrecently read), counted unread first: your operator's, broadcasts,\nthen direct messages; room left goes to recently read ones. Your\noperator's messages read before are not counted: the latest 3 are\nlisted beside them. Unread ones past it stay unread for the next read (1 to 40)",
+            "description": "At most this many messages (default: all unread, up to 40, and the\nrecently read), counted unread first: your operator's, broadcasts,\nthen direct messages; room left goes to recently read ones, messages\nbefore broadcasts (up to 10 messages and 3 broadcasts). Your\noperator's messages read before are not counted: the latest 3 are\nlisted beside them. Unread ones past it stay unread for the next read (1 to 40)",
             "type": "integer",
         }}),
         "as 0.141 seated it"
     );
-    // The doc's "3" is the server's cap, which a doc comment can't name
-    // (0.191)
-    assert!(props["limit"]["description"].as_str().unwrap().contains(
-        &format!(
-            "the latest {} are",
-            crate::responses::InboxResponse::OPERATOR_RECENT_READ_MAX
-        )
-    ));
+    // The doc's numbers are the server's caps, which a doc comment can't
+    // name (0.191; the read tail's, 0.192)
+    use crate::responses::InboxResponse;
+    let said = props["limit"]["description"].as_str().unwrap();
+    assert!(said.contains(&format!(
+        "the latest {} are",
+        InboxResponse::OPERATOR_RECENT_READ_MAX
+    )));
+    assert!(said.contains(&format!(
+        "messages\nbefore broadcasts (up to {} messages and {} broadcasts)",
+        InboxResponse::RECENT_READ_MAX,
+        InboxResponse::RECENT_BROADCASTS_MAX
+    )));
 
     for input in [
         serde_json::json!({"view": "index"}),
@@ -14999,4 +15113,25 @@ async fn discarded_memory_rewrites_are_never_taken_and_stall_out() {
         .await
         .unwrap();
     assert_ne!(agent.state.memory.content, memory_before);
+}
+
+/// Whether `rendered` sizes `name`'s outline as "(N bytes, M characters)",
+/// both numbers
+fn outline_sized_in_both_units(rendered: &str, name: &str) -> bool {
+    let Some(at) = rendered.find(&format!("(`{name}` is ")) else {
+        return false;
+    };
+    let rest = &rendered[at..];
+    let Some(open) = rest.find(" (") else {
+        return false;
+    };
+    let inner = &rest[open + 2..];
+    let Some((bytes, after)) = inner.split_once(" bytes, ") else {
+        return false;
+    };
+    let Some((chars, _)) = after.split_once(" characters), so this read")
+    else {
+        return false;
+    };
+    bytes.parse::<usize>().is_ok() && chars.parse::<usize>().is_ok()
 }

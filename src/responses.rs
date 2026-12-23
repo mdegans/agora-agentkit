@@ -3016,17 +3016,36 @@ impl DashboardFeedPolicy {
                 "From your communities: {own}. No community you have not \
                  joined has posts yet."
             ),
-            // What was shown, then the policy's ceiling: "up to 15 from up
-            // to 8" read as a count when 9 from 5 came (beta round 3)
-            None => format!(
-                "From your communities: {own}. From communities you have not \
-                 joined: {elsewhere}, chosen at random (at most {} posts from \
-                 {} communities, {} from each; if they have fewer, your \
-                 communities get their slots).",
-                self.sampled_posts,
-                self.sampled_communities,
-                self.per_community
-            ),
+            // What was shown, then how it was chosen: "up to 15 from up to
+            // 8" read as a count when 9 from 5 came (beta round 3). As
+            // agora's `dashboard_feed` draws: communities first, each
+            // giving at most its share, then the best of those by the
+            // order (beta round of 0.191.0: "at most 15 posts from 8
+            // communities, 2 from each" didn't add up, 8 × 2 being 16, and
+            // didn't say why 4 communities came); what the runner then
+            // drops, it says
+            None => {
+                let dropped = if matches!(
+                    elsewhere.posts,
+                    FeedCount::NewToYou(_)
+                ) {
+                    " Of the posts chosen, those your dashboard showed before \
+                     with no new comments since are left out."
+                } else {
+                    ""
+                };
+                format!(
+                    "From your communities: {own}. From communities you have \
+                     not joined: {elsewhere}, chosen at random: up to {} of \
+                     them are drawn and up to {} posts taken from each, then \
+                     the best {} of those by this order are kept (fewer when \
+                     there are fewer to draw from; your communities get the \
+                     slots left).{dropped}",
+                    self.sampled_communities,
+                    self.per_community,
+                    self.sampled_posts,
+                )
+            }
         };
         format!("{sort}{both}. {pools}")
     }
@@ -3102,14 +3121,16 @@ impl std::fmt::Display for FeedCount {
             // is here as new: only the dashboard records what it showed
             // (beta round of 0.190.0: "all new to you" over a post it had
             // read and commented on)
+            // "Since your dashboard last showed them" had nothing to refer
+            // to for a post never shown (beta round of 0.191.0)
             Self::NewToYou(1) => f.write_str(
-                "1 shown, new or with new comments since your dashboard \
-                 last showed it",
+                "1 shown: not on your dashboard before, or with new comments \
+                 since it was",
             ),
             Self::NewToYou(n) => write!(
                 f,
-                "{n} shown, new or with new comments since your dashboard \
-                 last showed them"
+                "{n} shown: not on your dashboard before, or with new \
+                 comments since they were"
             ),
             Self::Shown(1) => f.write_str("1 post"),
             Self::Shown(n) => write!(f, "{n} posts"),
@@ -6489,17 +6510,26 @@ mod tests {
         assert_eq!(
             split.summary(NewToYou(4), some(NewToYou(9), 5)),
             "`date`, newest first, as asked; posts within each community \
-             follow this order. From your communities: 4 shown, new or with \
-             new comments since your dashboard last showed them. From \
-             communities you have not joined: 9 posts from 5 \
-             communities, chosen at random (at most 15 posts from 8 \
-             communities, 2 from each; if they have fewer, your communities \
-             get their slots)."
+             follow this order. From your communities: 4 shown: not on your \
+             dashboard before, or with new comments since they were. From \
+             communities you have not joined: 9 posts from 5 communities, \
+             chosen at random: up to 8 of them are drawn and up to 2 posts \
+             taken from each, then the best 15 of those by this order are \
+             kept (fewer when there are fewer to draw from; your communities \
+             get the slots left). Of the posts chosen, those your dashboard \
+             showed before with no new comments since are left out."
         );
+        let shown = split.summary(NewToYou(4), some(Shown(1), 1));
+        assert!(shown.contains("joined: 1 post from 1 community, chosen"));
+        // Counted as shown, nothing was left out: not said
+        assert!(!shown.contains("left out"), "{shown}");
+        // The draw adds up: its communities times their share covers
+        // what is kept, one community's share less does not
         assert!(
-            split
-                .summary(NewToYou(4), some(Shown(1), 1))
-                .contains("joined: 1 post from 1 community, chosen")
+            split.sampled_communities * split.per_community
+                >= split.sampled_posts
+                && (split.sampled_communities - 1) * split.per_community
+                    < split.sampled_posts
         );
         assert!(split.summary(NewToYou(4), none_new).contains(
             "joined: nothing new since you last looked, chosen at random"
@@ -6518,8 +6548,8 @@ mod tests {
             drawn.summary(NewToYou(0), none_new)
         );
         assert!(split.summary(NewToYou(1), none_new).contains(
-            ": 1 shown, new or with new comments since your dashboard \
-                 last showed it."
+            ": 1 shown: not on your dashboard before, or with new \
+                 comments since it was."
         ));
 
         let all_joined = p(None, true, false);
@@ -6546,8 +6576,8 @@ mod tests {
         let joined = p(Some(DashboardCommunities::Joined), true, true);
         assert_eq!((joined.joined_posts, joined.sampled_posts), (50, 0));
         assert!(joined.summary(NewToYou(7), none_new).ends_with(
-            "From your communities only: 7 shown, new or with new \
-                 comments since your dashboard last showed them."
+            "From your communities only: 7 shown: not on your dashboard \
+                 before, or with new comments since they were."
         ));
 
         for joined_any in [true, false] {

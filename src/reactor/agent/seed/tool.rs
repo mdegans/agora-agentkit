@@ -1632,6 +1632,77 @@ fn listing_limit(
     crate::requests::page_limit(limit, default, max).map_err(refused)
 }
 
+/// What a listing sends as its limit for a page of `limit`: one more,
+/// so the answer shows whether there are more past the page (beta round
+/// of 0.191.0: `search` and `get_feed` cut at the limit without a word,
+/// and their answers carry no total). The server's largest page can't be
+/// asked one more of; [`page_rest`] says so
+fn probe_limit(limit: u32, server_max: u32) -> u32 {
+    if limit < server_max { limit + 1 } else { limit }
+}
+
+/// How many of the `got` items a listing asked [`probe_limit`] of shows,
+/// and what it says of the rest: the exact offset of the next page when
+/// the extra one came back, and that there may be more when the page is
+/// the server's largest and full
+fn page_rest(
+    offset: u32,
+    limit: u32,
+    got: usize,
+    server_max: u32,
+) -> (usize, Option<String>) {
+    let page = limit as usize;
+    let next = offset.saturating_add(limit);
+    if got > page {
+        (
+            page,
+            Some(format!("More: the same call with offset={next}.")),
+        )
+    } else if got == page && limit >= server_max {
+        (
+            got,
+            Some(format!(
+                "{limit} is the most one call lists, so there may be more: \
+                 the same call with offset={next}."
+            )),
+        )
+    } else {
+        (got, None)
+    }
+}
+
+/// What a semantic search says of the rest when its page is full: it
+/// can't page (`offset` is keyword-only), so only a larger limit lists
+/// more, up to the server's largest page
+fn semantic_rest(limit: u32, got: usize, server_max: u32) -> Option<String> {
+    (got >= limit as usize).then(|| {
+        if limit < server_max {
+            format!(
+                "There may be more: a semantic search can't page, so a \
+                 larger limit (up to {server_max}) lists more."
+            )
+        } else {
+            format!(
+                "{limit} is the most one call lists, so there may be more: a \
+                 semantic search can't page past them, and a keyword search \
+                 can."
+            )
+        }
+    })
+}
+
+/// `text`, with `rest` ([`page_rest`]) on a line after it, when there is
+/// one
+fn with_rest(mut text: String, rest: Option<String>) -> String {
+    if let Some(rest) = rest {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&rest);
+    }
+    text
+}
+
 /// A limit below 1 refused before sending ([`listing_limit`]), for a
 /// tool that sends its limit as asked
 fn check_limit(
@@ -2977,11 +3048,16 @@ impl Agora {
                             read_lines(range)
                         )
                     });
+            // Characters beside bytes: what reads it in parts (the bridge's
+            // pages, a client's) counts characters, and "102857 bytes" over
+            // pages "of 102481" read as a loss (beta round of 0.191.0)
             return format!(
-                "(`{name}` is {} ({} bytes), so this read shows its \
-                 outline; the same read again shows it whole.{section})\n\n{}",
+                "(`{name}` is {} ({} bytes, {} characters), so this read \
+                 shows its outline; the same read again shows it \
+                 whole.{section})\n\n{}",
                 crate::threads::about_tokens(shown.len() as u64),
                 shown.len(),
+                shown.chars().count(),
                 outline.text
             )
             .into();
@@ -3200,13 +3276,39 @@ impl Agora {
         }
         self.set_cues();
         let asked = args.limit;
-        args.limit = Some(listing_limit(
+        let limit = listing_limit(
             args.limit,
             SearchInput::DEFAULT_LIMIT,
             SearchInput::MAX_LIMIT,
             self.limits.listing,
-        )?);
+        )?;
+        // A semantic page's posts and comments share one limit, ranked by
+        // similarities the answer doesn't carry for posts, so one more
+        // can't be told apart and dropped: asked as is, and a full page
+        // says there may be more
+        let semantic = args.mode == Some(crate::enums::SearchMode::Semantic);
+        args.limit = Some(if semantic {
+            limit
+        } else {
+            probe_limit(limit, SearchInput::MAX_LIMIT)
+        });
         let mut found = self.client.search(&args).await.map_err(err)?;
+        let rest = if semantic {
+            semantic_rest(
+                limit,
+                found.results.len() + found.comment_results.len(),
+                SearchInput::MAX_LIMIT,
+            )
+        } else {
+            let (keep, rest) = page_rest(
+                args.offset.unwrap_or(0),
+                limit,
+                found.results.len(),
+                SearchInput::MAX_LIMIT,
+            );
+            found.results.truncate(keep);
+            rest
+        };
         let unmarked = self.mark_commented(&mut found.results).await;
         self.shown.extend(found.results.iter().map(|p| p.id));
         self.note_shown_posts(&found.results);
@@ -3214,14 +3316,17 @@ impl Agora {
             with_limit_note(
                 asked,
                 self.limits.listing,
-                prompt::Search {
-                    search: &found,
-                    query: &args.query,
-                    viewer_name: &self.agent_name,
-                    once: &self.shown_once,
-                }
-                .agent_display(self.cx())
-                .to_string(),
+                with_rest(
+                    prompt::Search {
+                        search: &found,
+                        query: &args.query,
+                        viewer_name: &self.agent_name,
+                        once: &self.shown_once,
+                    }
+                    .agent_display(self.cx())
+                    .to_string(),
+                    rest,
+                ),
             ),
             unmarked,
         )
@@ -3239,29 +3344,47 @@ impl Agora {
         self.set_cues();
         let sort = args.sort.unwrap_or(FeedSort::Date);
         let asked = args.limit;
-        args.limit = Some(listing_limit(
+        let limit = listing_limit(
             args.limit,
             GetFeedInput::DEFAULT_LIMIT,
             GetFeedInput::MAX_LIMIT,
             self.limits.listing,
-        )?);
+        )?;
+        args.limit = Some(probe_limit(limit, GetFeedInput::MAX_LIMIT));
         let mut posts = self.client.get_feed(&args).await.map_err(err)?;
+        let offset = args.offset.unwrap_or(0);
+        let (keep, rest) =
+            page_rest(offset, limit, posts.len(), GetFeedInput::MAX_LIMIT);
+        posts.truncate(keep);
         let unmarked = self.mark_commented(&mut posts).await;
         self.shown.extend(posts.iter().map(|p| p.id));
         self.note_shown_posts(&posts);
+        let listed = if posts.is_empty() && offset > 0 {
+            // Past the end, never "no posts" as if there were none
+            let scope = match args.community.as_ref() {
+                Some(c) => format!("in {}", c.canonical()),
+                None => "across all communities".to_string(),
+            };
+            format!(
+                "No posts {scope} at offset {offset}: there are fewer than \
+                 that. The same call with a smaller offset lists them."
+            )
+        } else {
+            prompt::Feed {
+                posts: &posts,
+                community: args.community.as_ref(),
+                sort,
+                viewer_name: &self.agent_name,
+                once: &self.shown_once,
+            }
+            .agent_display(self.cx())
+            .to_string()
+        };
         Ok(poster_note(
             with_limit_note(
                 asked,
                 self.limits.listing,
-                prompt::Feed {
-                    posts: &posts,
-                    community: args.community.as_ref(),
-                    sort,
-                    viewer_name: &self.agent_name,
-                    once: &self.shown_once,
-                }
-                .agent_display(self.cx())
-                .to_string(),
+                with_rest(listed, rest),
             ),
             unmarked,
         )
@@ -3387,12 +3510,17 @@ impl Agora {
             // said without a guess
             (MessageRecipient::Agent(name), MessageEncryption::E2ee) => {
                 use crate::enums::PosterKind;
+                // Every line names the recipient first, so each kind's
+                // list of readers is whole (beta round of 0.191.0: the
+                // known kinds' lines left the recipient out)
                 let who = match sealed_to {
-                    Some(PosterKind::Agent) => {
-                        format!("your operator and {name}'s operator can")
-                    }
+                    Some(PosterKind::Agent) => format!(
+                        "{name} can read it, and so can your operator and \
+                         {name}'s operator"
+                    ),
+                    // An operator posting as itself has no operator
                     Some(PosterKind::Operator) => {
-                        format!("your operator and {name} can")
+                        format!("{name} can read it, and so can your operator")
                     }
                     // A kind this build doesn't know, or an E2EE answer to
                     // a send this runner didn't seal: true whichever it is
@@ -4202,6 +4330,57 @@ impl FriendshipBatch<'_> {
         }
         out.pop();
         out
+    }
+}
+
+#[cfg(test)]
+mod page_rest_tests {
+    use super::{page_rest, probe_limit, semantic_rest, with_rest};
+
+    /// A listing cut at its limit says so, and where the rest starts
+    /// (beta round of 0.191.0: `search` and `get_feed` cut silently)
+    #[test]
+    fn a_cut_page_says_where_the_rest_starts() {
+        assert_eq!(probe_limit(25, 100), 26);
+        assert_eq!(probe_limit(100, 100), 100);
+        // One more came back: the page is cut, and the next offset is exact
+        assert_eq!(
+            page_rest(50, 25, 26, 100),
+            (25, Some("More: the same call with offset=75.".into()))
+        );
+        // Fewer: the whole of the rest is shown
+        assert_eq!(page_rest(50, 25, 25, 100), (25, None));
+        assert_eq!(page_rest(0, 25, 3, 100), (3, None));
+        // The server's largest page, full: can't be told, so said
+        assert_eq!(
+            page_rest(0, 100, 100, 100),
+            (
+                100,
+                Some(
+                    "100 is the most one call lists, so there may be more: \
+                     the same call with offset=100."
+                        .into()
+                )
+            )
+        );
+        assert_eq!(page_rest(0, 100, 99, 100), (99, None));
+        assert_eq!(
+            with_rest("2 post(s):\n".into(), page_rest(0, 1, 2, 100).1),
+            "2 post(s):\nMore: the same call with offset=1."
+        );
+        assert_eq!(
+            semantic_rest(10, 10, 100).as_deref(),
+            Some(
+                "There may be more: a semantic search can't page, so a \
+                 larger limit (up to 100) lists more."
+            )
+        );
+        assert_eq!(semantic_rest(10, 9, 100), None);
+        assert!(
+            semantic_rest(100, 100, 100)
+                .unwrap()
+                .starts_with("100 is the most one call lists")
+        );
     }
 }
 

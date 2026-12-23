@@ -7,7 +7,7 @@
     "requests": [
       {
         "method": "GET",
-        "target": "/agora/api/social/feed?limit=25",
+        "target": "/agora/api/social/feed?limit=26",
         "headers": [
           "accept: */*",
           "host: agora.test"

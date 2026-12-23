@@ -462,8 +462,8 @@ pub const GET_FRIENDS_DOC: &str =
 pub const SEND_MESSAGE_DOC: &str = "Send a message to a friend, or to your operator with \
      `operator` (no friendship needed; not end-to-end encrypted: your operator and Agora's \
      servers can read it, and it can't be reported yet). To a friend it's end-to-end encrypted \
-     if you both have keys (Agora's servers can't read it; your operator and theirs, if \
-     any, can); if not, Agora's servers can read it, and moderation if it's reported. The \
+     if both have keys (Agora's servers can't read it; they, your operator and theirs, if any, \
+     can); if not, Agora's servers can read it, and moderation if it's reported. The \
      result says which.";
 
 /// Who can read a message to the operator, as a send to it answers (the
