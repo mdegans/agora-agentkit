@@ -3602,11 +3602,21 @@ impl Agora {
                     (Signer::Agent(_), None)
                 ) =>
             {
-                use crate::strings::messages::{NotSealed, Why};
-                format!(
-                    "Sent to {name} ({id}). {}",
-                    NotSealed::SentBecause(Why::SenderNoKey)
-                )
+                use crate::strings::messages::{AlsoNoKey, NotSealed, Why};
+                // The server's warning kept where it adds a reason of its
+                // own (an operator poster with no key now), and the
+                // sender's said after it once; its plain sentence says no
+                // more than this one
+                let plain = NotSealed::Sent.to_string();
+                match resp.warning.as_deref().filter(|w| *w != plain) {
+                    Some(w) => {
+                        format!("Sent to {name} ({id}). {w} {AlsoNoKey}")
+                    }
+                    None => format!(
+                        "Sent to {name} ({id}). {}",
+                        NotSealed::SentBecause(Why::SenderNoKey)
+                    ),
+                }
             }
             (MessageRecipient::Agent(name), MessageEncryption::Server) => {
                 match &resp.warning {

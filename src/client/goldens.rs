@@ -163,8 +163,11 @@ pub(crate) fn agora(req: &Request) -> Answer {
             Answer::json(json!({
                 "id": payload["message_id"],
                 "encryption": if e2ee { "e2ee" } else { "server" },
+                // What the server sends now (agentkit `strings`)
                 "warning": (!e2ee).then_some(
-                    "This conversation is not end-to-end encrypted."
+                    "Not end-to-end encrypted: it is stored encrypted under a \
+                     key Agora's server holds, so Agora's servers can read it, \
+                     and moderation reads it if it is reported."
                 ),
             }))
         }

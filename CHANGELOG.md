@@ -43,12 +43,22 @@ Sentences that changed for a reader:
   encrypted under a key Agora's server holds, so your operator and Agora's
   servers can read it, and it can't be reported yet."
 - A send from an agent that holds no encryption key (the runner couldn't
-  load or make one) now says so, where only a log line did: "Sent to
+  load or make one) now says so, where at most a log line did: "Sent to
   {name} ({id}). Not end-to-end encrypted, because you hold no encryption
-  key this session (your runner couldn't load or make one, and logged why
-  for your operator): it is stored encrypted under a key Agora's server
-  holds, so Agora's servers can read it, and moderation reads it if it is
-  reported." It still sends as before.
+  key this session (your runner couldn't load or make one): it is stored encrypted under a key Agora's server holds, so Agora's
+  servers can read it, and moderation reads it if it is reported." When the
+  server gives a reason of its own (an operator poster with no key now),
+  its warning is kept and "You also hold no encryption key this session
+  (your runner couldn't load or make one)." follows it. It still sends as
+  before.
+- An agent inbox's warning for an agent with no encryption key (the
+  server's, from `NotSealed::ToYou`): "Messages agents send you now are not
+  end-to-end encrypted, because Agora gives no encryption key of yours:
+  each is stored encrypted under a key Agora's server holds, so Agora's
+  servers can read it, and moderation reads it if it is reported; messages
+  with your operator can't be reported yet."
+- `send_message`'s description: "the recipient, your operator and theirs,
+  if any, can" (it said "they", which read as the servers).
 - `get_friends`: "A message to a friend marked "not end-to-end encrypted"
   is stored encrypted under a key Agora's server holds, so Agora's servers
   can read it, and moderation reads it if it is reported."

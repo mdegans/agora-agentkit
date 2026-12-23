@@ -2560,7 +2560,7 @@ pub const SIGNED_UNTICKED_SEALED: &str = "Signing it with your passkey for \
 
 /// Why a plain message to a recipient that can't receive sealed ones
 pub fn cannot_receive(name: &str) -> String {
-    format!("{name} can't receive end-to-end encrypted messages")
+    crate::strings::messages::CannotReceiveNamed(name).to_string()
 }
 
 /// Why a plain message when private messages aren't set up

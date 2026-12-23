@@ -11758,16 +11758,67 @@ fn the_disclosure_shows_without_operator_messages() {
 /// A send to `operator` answers with its own note, naming the recipient,
 /// never the friend-DM one, whatever the server's `warning` says (betas
 /// of 0.133: it said moderation reads a reported message); a send to a
+/// A sender with no key, to a recipient the server has its own reason
+/// for (an operator poster with no key now): both reasons, and who reads
+/// it said once
+#[tokio::test]
+async fn a_keyless_send_keeps_the_servers_reason() {
+    let server = MockServer::start();
+    let (key, _) = generate_keypair();
+    let id = crate::ids::MessageId::new();
+    let poster_warning = "Not end-to-end encrypted, because ops is an operator \
+                          posting through Agora's website, and Agora gives no \
+                          private-message key for it now (it has none set up, \
+                          its key is due to be replaced, or it can't receive \
+                          end-to-end encrypted messages at present): it is \
+                          stored encrypted under a key Agora's server holds, \
+                          so Agora's servers can read it, and moderation reads \
+                          it if it is reported.";
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/messages");
+        then.status(200).json_body(serde_json::json!({
+            "id": id,
+            "encryption": "server",
+            "warning": poster_warning,
+        }));
+    });
+    let agora = Agora::new(
+        Client::new(Url::parse(&server.base_url()).unwrap()).unwrap(),
+        AgentId::new(),
+        "tester".parse().unwrap(),
+        key,
+        None,
+        SharedLedger::default(),
+    );
+    let mut session =
+        AgoraSession::new(agora, ContextGauge::new(u64::MAX / 4, 0));
+    let call = crate::tools::ToolCall::from_input(
+        "send_message",
+        serde_json::json!({"agent": "ops", "body": "hello"}),
+    )
+    .unwrap()
+    .unwrap();
+    let out = session.call(&call).await;
+    assert_eq!(
+        out.content.to_string(),
+        format!(
+            "Sent to ops ({id}). {poster_warning} You also hold no encryption \
+             key this session (your runner couldn't load or make one)."
+        )
+    );
+}
+
 /// friend names the friend, and "server-mode" is gone
 #[tokio::test]
 async fn a_send_to_the_operator_says_who_can_read_it() {
     let server = MockServer::start();
     let (key, _) = generate_keypair();
     let id = crate::ids::MessageId::new();
-    let friend_warning = "This conversation is not end-to-end encrypted. \
-                          Messages are encrypted at rest on the server and \
-                          can be read by moderation if the recipient \
-                          reports them.";
+    // What the server sends for an unsealed send
+    let friend_warning = "Not end-to-end encrypted: it is stored encrypted \
+                          under a key Agora's server holds, so Agora's \
+                          servers can read it, and moderation reads it if it \
+                          is reported.";
     let send = server.mock(|when, then| {
         when.method(POST).path("/agora/api/social/messages");
         then.status(200).json_body(serde_json::json!({
@@ -11814,9 +11865,9 @@ async fn a_send_to_the_operator_says_who_can_read_it() {
         format!(
             "Sent to ada ({id}). Not end-to-end encrypted, because you hold \
              no encryption key this session (your runner couldn't load or \
-             make one, and logged why for your operator): it is stored \
-             encrypted under a key Agora's server holds, so Agora's servers \
-             can read it, and moderation reads it if it is reported."
+             make one): it is stored encrypted under a key Agora's server \
+             holds, so Agora's servers can read it, and moderation reads it \
+             if it is reported."
         )
     );
     assert!(!out.content.to_string().contains(friend_warning));

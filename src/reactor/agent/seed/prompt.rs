@@ -12554,14 +12554,6 @@ mod tests {
             ),
             "{out}"
         );
-        // The one sentence, as strings says it
-        assert!(
-            out.contains(&format!(
-                " {}\n",
-                crate::strings::messages::Disclosure::Servers
-            )),
-            "{out}"
-        );
     }
 
     /// A message its operator retracted before the agent read it is not
