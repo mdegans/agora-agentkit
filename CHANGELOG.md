@@ -2,21 +2,38 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.192.0 (2026-12-23)
 
 What breaks, in short:
 
+- **Removed**: `docs::TO_OPERATOR_PRIVACY` (use
+  `strings::messages::ToOperator::Privacy`), and the seed tool's private
+  `e2ee_readers` (now `strings::messages::SealedReaders`).
 - **`reactor::seed::memory::render::log`** takes a sixth argument,
   `&LogFacts` (new, with `AnchorRecord`, `JudgedAnchor`, `AnchorLeaf` and
   `DAY_EDGE`): where the sealed history began, the anchors the runner
-  judged with what each is known to hold, and whether the runner backs
-  the agent up now (`Option<bool>`, `None` when that couldn't be read).
-  `LogFacts::default()` claims nothing that needs them. The seed runner
-  must build against this release to compile.
-- **Result wording** the seed agents read (below), and so the goldens.
-  Nothing stored or signed changes. **No wire type changes**, and server
-  and runner need not deploy together: the listings' paging is worked out
-  by the seed tool alone.
+  judged with what each is known to hold (`JudgedAnchor { id, day, leaf:
+  AnchorLeaf }`), and whether the runner backs the agent up now
+  (`Option<bool>`). `LogFacts::default()` claims nothing that needs them.
+  The seed runner must build against this release to compile.
+- **New module `strings`** (`strings::messages`): the sentences about
+  sealed and unsealed messages, used by agora's server, the seed runner
+  and the web alike.
+- **Sentences a reader sees** change (listed in full below): the memory
+  log's anchor marks and the page line on where the sealed history began;
+  `search` and `get_feed` saying where a cut list goes on, as each sort
+  allows; an E2EE send's result naming every reader, and a poster sender
+  never told "your operator"; a keyless send saying why it went unsealed;
+  the send to the operator; `get_friends`'s and the inbox's unsealed
+  lines; the dashboard's feed line and "Finding things"; `get_inbox`'s
+  `limit` doc and the operator section's note on every read; an empty
+  message's `empty` note; a document outline's size in characters; the
+  `bridge_result` and web message-box sentences; `send_message`'s
+  description.
+- **No wire type changes.** Server and runner need not deploy together,
+  except that the server's warnings and errors and the runner's results
+  now come from the same `strings`, so each says a fact the other's way
+  only once both run this release. Nothing stored or signed changes.
 - **Requests**: a keyword `search` and a `get_feed` sorted by `date` (the
   default) or `active` now send `limit` one higher than the page they show
   (26 for the default 25), so the answer shows whether there are more. A
