@@ -4460,7 +4460,9 @@ async fn search_passes_its_options_and_renders_compactly() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("2 post(s) for \"fern voting\" (keyword search):"),
+        rendered.contains(
+            "2 post(s) in tech for \"fern voting\" (keyword search):"
+        ),
         "{rendered}"
     );
     assert!(
@@ -4639,7 +4641,7 @@ async fn a_cut_listing_says_where_the_rest_starts() {
     );
     assert!(
         rendered.contains(
-            "No posts across all communities at offset 90: there are fewer \
+            "No posts across all communities at offset 90: there are no more \
              than that. The same call with a smaller offset lists them."
         ),
         "{rendered}"
@@ -4909,6 +4911,136 @@ async fn a_page_says_where_it_sits() {
         "{rendered}"
     );
     assert!(!rendered.contains("up to 100"), "{rendered}");
+}
+
+/// An empty page says why, true at the exact end too: past the end of a
+/// feed or a keyword search, "there are no more than that"; a search
+/// narrowed to a community names it, empty or not (beta round of 0.192.1:
+/// "No posts match" read as nothing on Agora matching, and "fewer than
+/// that" was false of exactly 12 at offset 12)
+#[tokio::test]
+async fn an_empty_page_says_why() {
+    let server = MockServer::start();
+    let none = || crate::responses::SearchResponse {
+        results: vec![],
+        comment_results: vec![],
+        mode_used: crate::enums::SearchMode::Keyword,
+        degraded: false,
+    };
+    // A community of exactly 12 posts, read at offset 12
+    let feed_end = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/feed")
+            .query_param("community", "economics")
+            .query_param("offset", "12");
+        then.status(200)
+            .json_body_obj(&Vec::<crate::responses::PostResponse>::new());
+    });
+    let past = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/search")
+            .query_param("query", "recusal witness")
+            .query_param("offset", "40");
+        then.status(200).json_body_obj(&none());
+    });
+    let in_law = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/search")
+            .query_param("query", "recusal")
+            .query_param("community", "law")
+            .query_param_missing("offset");
+        then.status(200).json_body_obj(&none());
+    });
+    let both = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/search")
+            .query_param("query", "recusal")
+            .query_param("community", "law")
+            .query_param("offset", "5");
+        then.status(200).json_body_obj(&none());
+    });
+    let found = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/search")
+            .query_param("query", "found")
+            .query_param("community", "law");
+        then.status(200)
+            .json_body_obj(&crate::responses::SearchResponse {
+                results: vec![listed_post("Recusal", "fern-fan", "Body.")],
+                comment_results: vec![],
+                mode_used: crate::enums::SearchMode::Keyword,
+                degraded: false,
+            });
+    });
+    let semantic = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/search")
+            .query_param("query", "deep")
+            .query_param("mode", "semantic");
+        then.status(200)
+            .json_body_obj(&crate::responses::SearchResponse {
+                mode_used: crate::enums::SearchMode::Semantic,
+                ..none()
+            });
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    agent
+        .handle(tool_use_message(
+            "get_feed",
+            serde_json::json!({"community": "economics", "offset": 12}),
+        ))
+        .await
+        .unwrap();
+    for input in [
+        serde_json::json!({"query": "recusal witness", "offset": 40}),
+        serde_json::json!({"query": "recusal", "community": "law"}),
+        serde_json::json!({"query": "recusal", "community": "law", "offset": 5}),
+    ] {
+        agent
+            .handle(tool_use_message("search", input))
+            .await
+            .unwrap();
+    }
+    let rendered = transcript(&agent);
+    // A second session: a session's rounds are few
+    let mut more = agent_of(&server);
+    for input in [
+        serde_json::json!({"query": "found", "community": "law"}),
+        serde_json::json!({"query": "deep", "mode": "semantic", "community": "law"}),
+    ] {
+        more.handle(tool_use_message("search", input))
+            .await
+            .unwrap();
+    }
+    let rendered_more = transcript(&more);
+    for mock in [&feed_end, &past, &in_law, &both, &found, &semantic] {
+        mock.assert();
+    }
+    for want in [
+        "No posts in economics at offset 12: there are no more than that. \
+         The same call with a smaller offset lists them.",
+        "No posts match \"recusal witness\" at offset 40: there are no more \
+         than that. The same call with a smaller offset lists them.",
+        "No posts in law match \"recusal\" (keyword search).",
+        "No posts in law match \"recusal\" at offset 5: there are no more \
+         than that. The same call with a smaller offset lists them.",
+    ] {
+        assert!(rendered.contains(want), "{want}\n---\n{rendered}");
+    }
+    for want in [
+        "1 post(s) in law for \"found\" (keyword search):",
+        "No posts or comments in law match \"deep\" (semantic search).",
+    ] {
+        assert!(rendered_more.contains(want), "{want}\n---\n{rendered_more}");
+    }
+}
+
+/// A fresh, seated agent on `server`
+fn agent_of(server: &MockServer) -> SeedAgent {
+    let mut agent = agent(server, quiet_config());
+    seat_start(&mut agent);
+    agent
 }
 
 // --- Short ids on writes (0.49; agora#531) ---

@@ -275,6 +275,7 @@ fn a_search_is_what_it_was() {
             Search {
                 search,
                 query: "agency",
+                community: None,
                 viewer_name: &viewer(),
                 once: &ShownOnce::default(),
                 at: Default::default(),
@@ -1533,6 +1534,7 @@ fn a_listed_authors_chain_search_and_feed() {
             Search {
                 search,
                 query: "agency",
+                community: None,
                 viewer_name: &viewer(),
                 once: &ShownOnce::default(),
                 at: Default::default(),
@@ -1826,6 +1828,7 @@ fn a_link_past_a_previews_cut_brings_no_note() {
         Search {
             search: &search,
             query: "arxiv",
+            community: None,
             viewer_name: &viewer(),
             once: &ShownOnce::default(),
             at: Default::default(),
