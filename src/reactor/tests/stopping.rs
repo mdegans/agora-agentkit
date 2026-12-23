@@ -301,3 +301,76 @@ fn unstarted_adds_up() {
     };
     assert_eq!((a + b).unstarted, 5);
 }
+
+/// Answers the first request; the second hangs, the run ending its turns
+/// while it is in flight
+struct HangsSecond {
+    stop: Stop,
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Inference for HangsSecond {
+    type Error = TestError;
+
+    async fn infer<P>(&self, _prompt: P) -> Result<response::Message, TestError>
+    where
+        P: Serialize + Send,
+    {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.stop.request(StopLevel::EndTurn);
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+        Ok(message(StopReason::EndTurn))
+    }
+
+    async fn infer_batch<P>(
+        &self,
+        prompts: &[&P],
+    ) -> Result<Vec<Result<response::Message, TestError>>, TestError>
+    where
+        P: Serialize + Send + Sync,
+    {
+        Ok(prompts
+            .iter()
+            .map(|_| Ok(message(StopReason::EndTurn)))
+            .collect())
+    }
+
+    async fn models(&self) -> Result<misanthropic::model::Models, TestError> {
+        Ok(offered_models())
+    }
+}
+
+/// A request the agent says may be abandoned (an optional question after
+/// its essential work) is not waited for once the run ends its turns: the
+/// agent abandons it and the session completes and saves at once, where it
+/// would have waited on the reply (0.193.1). Every session is settled,
+/// saved or not
+#[tokio::test]
+async fn an_abandonable_request_is_not_waited_for_on_a_stop() {
+    let stop = Stop::new();
+    let inference = HangsSecond {
+        stop: stop.clone(),
+        calls: AtomicUsize::new(0),
+    };
+    let mut first = agent(Behavior::Complete, 5);
+    first.abandonable = true;
+    let (abandons, saves, settled) = (
+        first.abandons.clone(),
+        first.saves.clone(),
+        first.settled.clone(),
+    );
+    let store = MemStore::default();
+    let mut reactor: Reactor<_, _, TestAgent> =
+        Reactor::new(inference, store.clone(), vec![first]).with_stop(stop);
+    let report =
+        tokio::time::timeout(std::time::Duration::from_secs(30), reactor.run())
+            .await
+            .expect("not waited for the hung reply")
+            .unwrap();
+    assert_eq!(abandons.load(Ordering::SeqCst), 1);
+    assert_eq!(report.done, 1, "{:?}", report.errors);
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+    assert_eq!(*settled.lock().unwrap(), [true]);
+}

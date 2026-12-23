@@ -15665,8 +15665,10 @@ async fn a_stop_asks_nothing_after_the_memory_rewrite() {
         "I posted about compilers and tests."
     );
 
-    // After it: the evolution entry is seated when the stop comes; it runs
-    // to its end, and the survey queued behind it is not asked
+    // After it: the evolution entry is seated when the stop comes, its
+    // request not yet sent (a turn boundary): it is abandoned, taken out
+    // of the transcript, the survey queued behind it with it, and the
+    // session completes at once, the rewrite kept; nothing is recorded
     let stop = Stop::new();
     let mut agent = super::tests::agent(&server, all_due(0));
     agent.set_stop(stop.clone());
@@ -15677,17 +15679,53 @@ async fn a_stop_asks_nothing_after_the_memory_rewrite() {
         Control::Continue
     );
     assert_eq!(agent.asks.seated(), Some("evolution"));
+    assert!(agent.abandonable_on_stop(), "its request may be abandoned");
+    let soul = agent.state.soul.clone();
     stop.request(StopLevel::EndTurn);
-    assert_eq!(agent.on_stop().await.unwrap(), Control::Continue);
-    assert_eq!(agent.asks.seated(), Some("evolution"), "never abandoned");
     assert_eq!(
-        agent.handle(reply("null")).await.unwrap(),
+        agent.on_stop().await.unwrap(),
         Control::Done(Outcome::Complete)
     );
+    assert_eq!(agent.asks.seated(), None);
+    assert!(agent.asks.is_empty(), "the survey went with it");
+    assert!(
+        !transcript(&agent).contains("Evolution Log entry"),
+        "the question is taken out"
+    );
+    assert!(
+        agent
+            .prompt()
+            .output_config
+            .as_ref()
+            .is_none_or(|c| c.format.is_none())
+    );
+    assert_eq!(
+        serde_json::to_value(&agent.state.soul).unwrap(),
+        serde_json::to_value(&soul).unwrap(),
+        "nothing half-applied"
+    );
+    assert_eq!(
+        agent.state.memory.content,
+        "I posted about compilers and tests."
+    );
+    assert!(agent.state.completed);
     assert!(
         agent.unanswered_asks().is_empty(),
-        "skipping records nothing"
+        "abandoning records nothing"
     );
+    // The same as the reactor's in-flight path calls it
+    let stop = Stop::new();
+    let mut agent = super::tests::agent(&server, all_due(0));
+    agent.set_stop(stop.clone());
+    seat_start(&mut agent);
+    agent.handle(reply("done")).await.unwrap();
+    agent.handle(reply(MEMORY)).await.unwrap();
+    stop.request(StopLevel::EndTurn);
+    assert_eq!(
+        agent.abandon_on_stop().await.unwrap(),
+        Control::Done(Outcome::Complete)
+    );
+    assert!(agent.state.completed);
 
     // A drain lets the tail run as before
     let stop = Stop::new();

@@ -396,6 +396,9 @@ pub trait Turn<H>: Send {
     /// [`Ask::required`].
     fn required(&self) -> bool;
 
+    /// Where it was seated, if it was
+    fn mark(&self) -> Option<Mark>;
+
     /// Seat the question (constrained where cache-safe, fitted to the room
     /// left, its [`Mark`] taken).
     async fn seat(self: Box<Self>, host: &mut H) -> Result<Seated<H>, H::Error>
@@ -480,6 +483,35 @@ impl<H> Asks<H> {
     /// The seated question's name, if one is seated.
     pub fn seated(&self) -> Option<&'static str> {
         self.active
+    }
+
+    /// Whether the question seated is an optional one
+    pub fn seated_optional(&self) -> bool {
+        self.active.is_some()
+            && self.queue.front().is_some_and(|turn| !turn.required())
+    }
+
+    /// Abandon the seated question if it is optional, for a run that is
+    /// stopping (0.193.1): taken out of `prompt` from where it was seated
+    /// (a receipt before it in the same turn stays), its output format
+    /// dropped, its reply never taken, and nothing recorded of it
+    /// ([`Answer::unanswered`] is not called), so a question asked when
+    /// due is due again. Returns its name; `None` (nothing changed) when
+    /// none is seated or the seated one is required
+    pub fn abandon_seated(
+        &mut self,
+        prompt: &mut Prompt,
+    ) -> Option<&'static str> {
+        if !self.seated_optional() {
+            return None;
+        }
+        let turn = self.queue.pop_front().expect("seated implies a head");
+        self.active = None;
+        if let Some(mark) = turn.mark() {
+            mark.redact(prompt);
+        }
+        clear_format(prompt);
+        Some(turn.name())
     }
 
     /// Take out every optional question still waiting to be seated,
@@ -1002,6 +1034,10 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
 
     fn required(&self) -> bool {
         self.ask.required()
+    }
+
+    fn mark(&self) -> Option<Mark> {
+        self.mark
     }
 
     async fn seat(

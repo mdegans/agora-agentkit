@@ -163,6 +163,12 @@ struct TestAgent {
     /// Raised to `EndTurn` in `on_init`: the signal arriving while the
     /// session is being set up.
     stop_on_init: Option<Stop>,
+    /// Its requests may be abandoned on a stop (`abandonable_on_stop`)
+    abandonable: bool,
+    /// Times `abandon_on_stop` ran
+    abandons: Arc<AtomicUsize>,
+    /// Each `on_settled`'s `saved`
+    settled: Arc<Mutex<Vec<bool>>>,
 }
 
 impl TestAgent {
@@ -198,6 +204,9 @@ impl Agent for TestAgent {
             stops: Arc::new(AtomicUsize::new(0)),
             closes: false,
             stop_on_init: None,
+            abandonable: false,
+            abandons: Arc::default(),
+            settled: Arc::default(),
         };
         // Establish the "ends in a user turn" invariant.
         agent.push_user("start")?;
@@ -240,6 +249,20 @@ impl Agent for TestAgent {
     async fn on_saved(&mut self) -> Result<(), TestError> {
         self.saves.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    async fn on_settled(&mut self, saved: bool) -> Result<(), TestError> {
+        self.settled.lock().unwrap().push(saved);
+        Ok(())
+    }
+
+    fn abandonable_on_stop(&self) -> bool {
+        self.abandonable
+    }
+
+    async fn abandon_on_stop(&mut self) -> Result<Control, TestError> {
+        self.abandons.fetch_add(1, Ordering::SeqCst);
+        Ok(Control::Done(Outcome::Complete))
     }
 
     async fn on_init(&mut self) -> Result<(), TestError> {

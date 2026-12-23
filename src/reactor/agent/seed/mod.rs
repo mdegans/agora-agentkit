@@ -482,6 +482,8 @@ pub struct SeedAgent {
     /// The closing memory rewrite has been asked: from then until the
     /// state is saved, the session is closing
     reflect_begun: bool,
+    /// The closing memory rewrite was taken: what follows it is optional
+    rewrite_taken: bool,
     /// Server-tool pauses resumed this session — bounded by [`MAX_PAUSES`].
     pauses: usize,
     /// Tokens in context as of the last response, shared with the tool
@@ -905,6 +907,7 @@ impl SeedAgent {
     /// evolution-log entry, then (unless held for [`Epilogue`]) the survey.
     /// Each is asked only if it fits ([`ask::seat_next`])
     fn queue_after_memory(&mut self) {
+        self.rewrite_taken = true;
         // A run ending its turns asks nothing after the memory rewrite, so
         // the session saves at once (0.193.1: a sealed-state offer seated
         // after a 23-minute rewrite was cut by the stop's deadline, and the
@@ -985,6 +988,31 @@ impl SeedAgent {
     /// lets a closing session finish
     pub fn closing_begun(&self) -> bool {
         self.reflect_begun
+    }
+
+    /// Whether the closing memory rewrite was taken: from then on nothing
+    /// the session asks is required, and a stop may abandon it
+    pub fn rewrite_taken(&self) -> bool {
+        self.rewrite_taken
+    }
+
+    /// Abandon the optional question seated after the rewrite, and those
+    /// queued, and go on to the session's end (0.193.1). Nothing is
+    /// recorded of any: a soul mutation or evolution entry applies only
+    /// when answered, so none is half-applied; a survey's mark is kept for
+    /// its redaction at teardown, though its question is already gone
+    async fn abandon_after_rewrite(&mut self) -> Result<Control, SeedError> {
+        let seated = self.asks.abandon_seated(&mut self.state.prompt);
+        let queued = self.asks.drop_queued_optional();
+        tracing::info!(
+            event_type = "closing_asks_abandoned_for_stop",
+            agent = %self.state.soul.name,
+            agent_id = %self.id,
+            seated,
+            queued = %queued.join(", "),
+            "the run is stopping: the question after the memory rewrite is abandoned"
+        );
+        ask::seat_next(self, None).await
     }
 
     /// The session ran to a clean end: stamp the snapshot and stop.
@@ -1557,6 +1585,7 @@ impl Agent for SeedAgent {
             hold_survey: false,
             stop: None,
             reflect_begun: false,
+            rewrite_taken: false,
             pauses: 0,
             refused_streak: 0,
             context,
@@ -1948,9 +1977,14 @@ impl Agent for SeedAgent {
     /// close, and it goes on.
     async fn on_stop(&mut self) -> Result<Control, SeedError> {
         let Phase::Acting { rounds_left } = self.phase else {
-            // Closing already: the question seated (the memory rewrite
-            // above all) runs to its end, and nothing optional after it
-            // is asked (0.193.1)
+            // Closing already. After the rewrite, the optional question
+            // seated (not yet sent: this is a turn boundary) is abandoned,
+            // so the session saves at once (0.193.1)
+            if self.rewrite_taken && self.asks.seated_optional() {
+                return self.abandon_after_rewrite().await;
+            }
+            // The question seated (the memory rewrite above all) runs to
+            // its end, and nothing optional after it is asked
             let dropped = self.asks.drop_queued_optional();
             if !dropped.is_empty() {
                 tracing::info!(
@@ -1976,6 +2010,14 @@ impl Agent for SeedAgent {
         seat_user(&mut self.state.prompt, runner_stopping(self.stalls))
             .map_err(|e| SeedError::Prompt(e.to_string()))?;
         self.begin_reflect().await
+    }
+
+    fn abandonable_on_stop(&self) -> bool {
+        self.rewrite_taken && self.asks.seated_optional()
+    }
+
+    async fn abandon_on_stop(&mut self) -> Result<Control, SeedError> {
+        self.abandon_after_rewrite().await
     }
 
     /// Redact an anonymous survey, tear tools down, archive the session

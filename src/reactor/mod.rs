@@ -671,6 +671,15 @@ impl<I: Inference, S: Storage, A: Agent> Reactor<I, S, A> {
         if saved && ending == Ending::Complete {
             Self::saved(agent).await;
         }
+        // However it ended, saved or not: the session is over (a save that
+        // didn't commit is tried again at the run's end, and reported)
+        if let Err(e) = agent.on_settled(saved).await {
+            tracing::warn!(
+                agent_id = %agent.id(),
+                error = %e,
+                "on_settled failed"
+            );
+        }
         let model = agent.prompt().model.to_string();
         let started_at = started.at.to_rfc3339();
         let duration_secs = started.instant.elapsed().as_secs_f64();
@@ -779,8 +788,27 @@ impl<I: Inference, S: Storage, A: Agent> Reactor<I, S, A> {
             // is waited out without spending the budget.
             let mut attempt: u32 = 0;
             let mut held: u32 = 0;
+            // A request the agent may abandon on a stop (an optional
+            // question after its essential work): not waited for once the
+            // run ends its turns (0.193.1)
+            let abandonable = agent.abandonable_on_stop();
             let response = loop {
-                match inference.infer(agent.prompt()).await {
+                let answer = if abandonable {
+                    let infer = std::pin::pin!(inference.infer(agent.prompt()));
+                    let ending = std::pin::pin!(stop.until_ending_turns());
+                    match futures::future::select(infer, ending).await {
+                        futures::future::Either::Left((answer, _)) => {
+                            Some(answer)
+                        }
+                        futures::future::Either::Right(((), _)) => None,
+                    }
+                } else {
+                    Some(inference.infer(agent.prompt()).await)
+                };
+                let Some(answer) = answer else {
+                    break None;
+                };
+                match answer {
                     Ok(response) => {
                         if held > 0 {
                             tracing::info!(
@@ -790,7 +818,7 @@ impl<I: Inference, S: Storage, A: Agent> Reactor<I, S, A> {
                                 "endpoint back; the session resumes"
                             );
                         }
-                        break response;
+                        break Some(response);
                     }
                     // A run stopping after the turn doesn't wait for the
                     // endpoint: the error goes on as it would unheld.
@@ -838,6 +866,32 @@ impl<I: Inference, S: Storage, A: Agent> Reactor<I, S, A> {
                             return Err(ReactorError::InferenceError(e));
                         }
                     },
+                }
+            };
+            let Some(response) = response else {
+                tracing::info!(
+                    event_type = "request_abandoned_for_stop",
+                    agent_id = %agent.id(),
+                    "the run is stopping: an optional question's reply is not waited for"
+                );
+                if !*stopped {
+                    *stopped = true;
+                    log_stopping(agent.id());
+                }
+                match agent
+                    .abandon_on_stop()
+                    .await
+                    .map_err(ReactorError::AgentError)?
+                {
+                    Control::Done(outcome) => break Ok(Some(outcome)),
+                    Control::Continue => continue,
+                    Control::Stalled => {
+                        stalls += 1;
+                        if stalls >= Self::MAX_STALLS {
+                            break Ok(None);
+                        }
+                        continue;
+                    }
                 }
             };
             log_usage(agent.id(), &response, agent.prompt());
