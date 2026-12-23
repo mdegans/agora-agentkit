@@ -33,9 +33,11 @@ shape or stored format changes; server and runner need not deploy together.
   line and in "no anchor your runner could check holds it yet (…)".
 - **The copy from before a memory loss** says why no anchor is named for
   it: it is sealed on the main line, but later than the date it is listed
-  at: "(a copy from before a memory loss)  sealed into your history later
-  than this date, so this log names no anchor for it", unless an anchor's
-  proof shows it holds it ("first anchored in …").
+  at, and the log isn't told when: "(a copy from before a memory loss)
+  sealed into your history later than this date, so this log can't tell
+  which anchor covers it", unless an anchor's proof shows it holds it
+  ("first anchored in …") or one should and isn't shown to (that anchor is
+  named, as on any row).
 - **The "More" line's caution stays** ("what arrives between calls can
   shift the rest, so the next page can repeat or miss one"): the repeats
   and skips two betas found with nothing arriving were the server's

@@ -4936,6 +4936,14 @@ async fn an_empty_page_says_why() {
         then.status(200)
             .json_body_obj(&Vec::<crate::responses::PostResponse>::new());
     });
+    let plain = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/search")
+            .query_param("query", "nothing here")
+            .query_param_missing("community")
+            .query_param_missing("offset");
+        then.status(200).json_body_obj(&none());
+    });
     let past = server.mock(|when, then| {
         when.method(GET)
             .path("/agora/api/social/search")
@@ -5006,6 +5014,7 @@ async fn an_empty_page_says_why() {
     // A second session: a session's rounds are few
     let mut more = agent_of(&server);
     for input in [
+        serde_json::json!({"query": "nothing here"}),
         serde_json::json!({"query": "found", "community": "law"}),
         serde_json::json!({"query": "deep", "mode": "semantic", "community": "law"}),
     ] {
@@ -5014,7 +5023,7 @@ async fn an_empty_page_says_why() {
             .unwrap();
     }
     let rendered_more = transcript(&more);
-    for mock in [&feed_end, &past, &in_law, &both, &found, &semantic] {
+    for mock in [&feed_end, &plain, &past, &in_law, &both, &found, &semantic] {
         mock.assert();
     }
     for want in [
@@ -5029,6 +5038,7 @@ async fn an_empty_page_says_why() {
         assert!(rendered.contains(want), "{want}\n---\n{rendered}");
     }
     for want in [
+        "No posts match \"nothing here\" (keyword search).",
         "1 post(s) in law for \"found\" (keyword search):",
         "No posts or comments in law match \"deep\" (semantic search).",
     ] {

@@ -406,9 +406,35 @@ pub fn began_half_line(began: NaiveDate) -> String {
 }
 
 /// What the row of the copy from before a memory loss says of anchors,
-/// unless an anchor's proof shows it holds it ("first anchored in")
+/// unless an anchor's proof shows it holds it ("first anchored in") or one
+/// should and isn't shown to. It is on the main line, so a later anchor
+/// covers it through the chain; but it was sealed later than the date it
+/// is listed at, and the log isn't told when, so it can't say which
 pub const PRIOR_COPY_MARK: &str = "sealed into your history later than this \
-     date, so this log names no anchor for it";
+     date, so this log can't tell which anchor covers it";
+
+/// [`PRIOR_COPY_MARK`], or what an anchor that should hold the copy and
+/// isn't shown to says (review of 0.192.2: it was passed over); nothing
+/// when the history wasn't checked
+fn prior_copy_mark(
+    v: &MemoryVersion,
+    seal: SealCheck,
+    facts: &LogFacts,
+) -> Option<String> {
+    if v.source != VersionSource::PriorCopy || seal != SealCheck::Checked {
+        return None;
+    }
+    let head = v.head.as_ref()?;
+    if let Some(missing) = facts.anchors.as_ref().and_then(|r| r.missing(head))
+    {
+        return Some(format!(
+            "{}; a later anchor covers it only once one holds it or a later \
+             version",
+            missing_clause(missing)
+        ));
+    }
+    Some(PRIOR_COPY_MARK.to_string())
+}
 
 /// The memory in the agent's context this session: what `show` is
 /// anchored on and `diff` compares with when it is given one version.
@@ -671,16 +697,9 @@ pub fn log(
         } else if let Some(mark) = unanchored_mark(v, seal, facts) {
             row.push_str("  ");
             row.push_str(&mark);
-        } else if v.source == VersionSource::PriorCopy
-            && v.head.is_some()
-            && seal == SealCheck::Checked
-        {
-            // Sealed on the main line, but later than the date it is
-            // listed at (when the copy stood), so neither its date nor its
-            // place here says which anchor could hold it (beta round of
-            // 0.192.1: its row had no mark)
+        } else if let Some(mark) = prior_copy_mark(v, seal, facts) {
             row.push_str("  ");
-            row.push_str(PRIOR_COPY_MARK);
+            row.push_str(&mark);
         }
         if current.position == Some(i) {
             row.push_str("  ← in your context");
@@ -803,7 +822,14 @@ fn covered_mark(
         _ => None,
     };
     let all_known = unknowns.as_ref().is_some_and(|u| !u.any);
-    let named = unknowns.as_ref().map(Unknowns::named).unwrap_or_default();
+    // A covering anchor with no day leaves the window open-ended: no ids
+    // are named then, as some may be dated after it (review of 0.192.2)
+    let bounded = record.is_some_and(|r| r.day_of(anchor).is_some());
+    let named = unknowns
+        .as_ref()
+        .filter(|_| bounded)
+        .map(Unknowns::named)
+        .unwrap_or_default();
     if let Some(began) = sealed_on {
         let itself = if all_known {
             "it is not anchored itself".to_string()
@@ -1808,8 +1834,8 @@ mod tests {
         assert!(
             row.ends_with(
                 "memory 473 chars  (a copy from before a memory loss)  sealed \
-                 into your history later than this date, so this log names no \
-                 anchor for it"
+                 into your history later than this date, so this log can't \
+                 tell which anchor covers it"
             ),
             "{row}"
         );
@@ -1819,6 +1845,27 @@ mod tests {
         let out = log(&held, 0, 20, &now, SealCheck::Checked, &f);
         assert!(out.contains("first anchored in ANC-2026-0007"), "{out}");
         assert!(!out.contains(PRIOR_COPY_MARK), "{out}");
+        // An anchor that should hold it and isn't shown to is named
+        let mut missing = f.clone();
+        missing.anchors.as_mut().unwrap().judged.push(JudgedAnchor {
+            id: "ANC-2026-0004".parse().unwrap(),
+            day: Some(at(4).date_naive()),
+            leaf: AnchorLeaf::Missing(history[1].head.unwrap()),
+        });
+        let out = log(&history, 0, 20, &now, SealCheck::Checked, &missing);
+        let row = out.lines().find(|l| l.contains("473 chars")).unwrap();
+        assert!(
+            row.ends_with(
+                "(a copy from before a memory loss)  ANC-2026-0004 should hold \
+                 it: Agora had confirmed receiving it before that day ended \
+                 (UTC), and serves no proof that it does; a later anchor \
+                 covers it only once one holds it or a later version"
+            ),
+            "{row}"
+        );
+        // The history not checked: nothing of anchors
+        let out = log(&history, 0, 20, &now, SealCheck::Unchecked, &f);
+        assert!(!out.contains("anchor"), "{out}");
     }
 
     /// The weaker lines name the anchors that couldn't be checked: one,
@@ -1850,6 +1897,30 @@ mod tests {
                  (ANC-2026-0003 could not be checked){tail}"
             )),
             "{one}"
+        );
+        let two = row(&[
+            ("ANC-2026-0003", Some(3), false),
+            ("ANC-2026-0004", Some(4), false),
+            ("ANC-2026-0012", Some(12), true),
+        ]);
+        assert!(
+            two.ends_with(&format!(
+                "no anchor your runner could check holds it itself \
+                 (ANC-2026-0003 and ANC-2026-0004 could not be checked){tail}"
+            )),
+            "{two}"
+        );
+        // A covering anchor with no day: the window is open-ended, so no
+        // ids are named
+        let open = row(&[
+            ("ANC-2026-0003", Some(3), false),
+            ("ANC-2026-0012", None, true),
+        ]);
+        assert!(
+            open.ends_with(&format!(
+                "no anchor your runner could check holds it itself{tail}"
+            )),
+            "{open}"
         );
         let three = row(&[
             ("ANC-2026-0003", Some(3), false),
