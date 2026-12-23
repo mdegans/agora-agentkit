@@ -1628,8 +1628,17 @@ fn listing_limit(
     server_max: u32,
     max: Option<u32>,
 ) -> Result<u32, Content> {
-    let max = max.map_or(server_max, |max| max.min(server_max));
-    crate::requests::page_limit(limit, default, max).map_err(refused)
+    crate::requests::page_limit(limit, default, listing_max(max, server_max))
+        .map_err(refused)
+}
+
+/// The largest page this tool lists: the runner's cap ([`Limits::listing`],
+/// [`MAX_LISTING`] for a seed agent, which its schema states) within the
+/// server's. The one number the clamp ([`listing_limit`]) and every
+/// sentence that names a maximum use (0.192.1: a cut list advised "a
+/// larger limit (up to 100)" to an agent whose tool clamps at 25)
+fn listing_max(max: Option<u32>, server_max: u32) -> u32 {
+    max.map_or(server_max, |max| max.min(server_max))
 }
 
 /// What a listing sends as its limit for a page of `limit`: one more,
@@ -1656,14 +1665,16 @@ fn page_rest(
     if got > page {
         (
             page,
-            Some(format!("More: the same call with offset={next}.")),
+            Some(format!(
+                "More: the same call with offset={next} ({PAGE_SHIFT})."
+            )),
         )
     } else if got == page && limit >= server_max {
         (
             got,
             Some(format!(
                 "{limit} is the most one call lists, so there may be more: \
-                 the same call with offset={next}."
+                 the same call with offset={next} ({PAGE_SHIFT})."
             )),
         )
     } else {
@@ -1671,21 +1682,28 @@ fn page_rest(
     }
 }
 
+/// The caution on an offset that pages (beta round of 0.192.0): the order
+/// is the server's at each call, as `get_proposals`' `offset` doc warns
+const PAGE_SHIFT: &str = "what arrives between calls can shift the rest, so \
+     the next page can repeat or miss one";
+
 /// What a semantic search says of the rest when its page is full: it
 /// can't page (`offset` is keyword-only), so only a larger limit lists
-/// more, up to the server's largest page
-fn semantic_rest(limit: u32, got: usize, server_max: u32) -> Option<String> {
+/// more, up to the largest page this tool lists ([`listing_max`]); at
+/// that, what does reach the rest
+fn semantic_rest(limit: u32, got: usize, max: u32) -> Option<String> {
     (got >= limit as usize).then(|| {
-        if limit < server_max {
+        if limit < max {
             format!(
                 "There may be more: a semantic search can't page, so a \
-                 larger limit (up to {server_max}) lists more."
+                 larger limit (up to {max}) lists more."
             )
         } else {
             format!(
-                "{limit} is the most one call lists, so there may be more: a \
-                 semantic search can't page past them, and a keyword search \
-                 can."
+                "{max} is the most a semantic search lists here, so there may \
+                 be more: a keyword search pages through its matches \
+                 (mode=\"keyword\" and offset), and a narrower query changes \
+                 which match best."
             )
         }
     })
@@ -1710,11 +1728,12 @@ const RANDOM_FEED_REST: &str = "This is a random draw: each call draws \
      sort=\"date\" pages through them all.";
 
 /// What a full `diverse` feed says: its posts are picked from the newest
-/// from its offset on, so offset pages overlap
-fn diverse_rest(limit: u32, got: usize, server_max: u32) -> Option<String> {
+/// from its offset on, so offset pages overlap; a larger limit only below
+/// the largest page this tool lists ([`listing_max`])
+fn diverse_rest(limit: u32, got: usize, max: u32) -> Option<String> {
     (got >= limit as usize).then(|| {
-        let larger = if limit < server_max {
-            format!("a larger limit (up to {server_max}) shows more, or ")
+        let larger = if limit < max {
+            format!("a larger limit (up to {max}) shows more, or ")
         } else {
             String::new()
         };
@@ -3354,10 +3373,14 @@ impl Agora {
                 semantic_rest(
                     limit,
                     found.results.len() + found.comment_results.len(),
-                    SearchInput::MAX_LIMIT,
+                    listing_max(self.limits.listing, SearchInput::MAX_LIMIT),
                 )
             }
         };
+        // Known only of a page asked one more (a keyword one)
+        let last = (probed
+            && found.mode_used == crate::enums::SearchMode::Keyword)
+            .then_some(rest.is_none());
         let unmarked = self.mark_commented(&mut found.results).await;
         self.shown.extend(found.results.iter().map(|p| p.id));
         self.note_shown_posts(&found.results);
@@ -3371,6 +3394,10 @@ impl Agora {
                         query: &args.query,
                         viewer_name: &self.agent_name,
                         once: &self.shown_once,
+                        at: prompt::PageAt {
+                            offset: args.offset.unwrap_or(0),
+                            last,
+                        },
                     }
                     .agent_display(self.cx())
                     .to_string(),
@@ -3426,9 +3453,11 @@ impl Agora {
             }
             FeedSort::Random => (posts.len() >= limit as usize)
                 .then(|| RANDOM_FEED_REST.to_string()),
-            FeedSort::Diverse => {
-                diverse_rest(limit, posts.len(), GetFeedInput::MAX_LIMIT)
-            }
+            FeedSort::Diverse => diverse_rest(
+                limit,
+                posts.len(),
+                listing_max(self.limits.listing, GetFeedInput::MAX_LIMIT),
+            ),
         };
         let unmarked = self.mark_commented(&mut posts).await;
         self.shown.extend(posts.iter().map(|p| p.id));
@@ -3450,6 +3479,10 @@ impl Agora {
                 sort,
                 viewer_name: &self.agent_name,
                 once: &self.shown_once,
+                at: prompt::PageAt {
+                    offset,
+                    last: pages.then_some(rest.is_none()),
+                },
             }
             .agent_display(self.cx())
             .to_string()
@@ -4416,24 +4449,82 @@ impl FriendshipBatch<'_> {
 #[cfg(test)]
 mod page_rest_tests {
     use super::{
-        diverse_rest, fallback_rest, page_rest, probe_limit, semantic_rest,
-        with_rest,
+        Limits, MAX_LISTING, diverse_rest, fallback_rest, listing_max,
+        page_rest, probe_limit, semantic_rest, with_rest,
     };
+    use crate::requests::{GetFeedInput, SearchInput};
 
-    /// A full diverse feed, and a semantic search that fell back
+    const SHIFT: &str = "what arrives between calls can shift the rest, so \
+                         the next page can repeat or miss one";
+
+    /// The largest page a seed agent's tool lists is the one constant its
+    /// clamp and its schema use, and every sentence that names a maximum
+    /// says that one (0.192.1: "(up to 100)" to a tool that clamps at 25)
+    #[test]
+    fn the_maximum_said_is_the_tools() {
+        let seed = Limits::seed().listing;
+        assert_eq!(MAX_LISTING, 25);
+        assert_eq!(listing_max(seed, SearchInput::MAX_LIMIT), MAX_LISTING);
+        assert_eq!(listing_max(seed, GetFeedInput::MAX_LIMIT), MAX_LISTING);
+        // A person at the command line: the server's
+        assert_eq!(listing_max(Limits::operator().listing, 100), 100);
+        // The clamp: over the maximum is shown at it
+        assert_eq!(
+            super::listing_limit(Some(50), 25, SearchInput::MAX_LIMIT, seed)
+                .unwrap(),
+            MAX_LISTING
+        );
+        // The largest limit sent: one more than the tool's largest page,
+        // within the server's
+        assert_eq!(probe_limit(MAX_LISTING, SearchInput::MAX_LIMIT), 26);
+        const {
+            assert!(
+                MAX_LISTING < SearchInput::MAX_LIMIT
+                    && MAX_LISTING < GetFeedInput::MAX_LIMIT
+            )
+        };
+    }
+
+    /// A full diverse feed and a full semantic search, below the tool's
+    /// largest page and at it; and a semantic search that fell back
     #[test]
     fn unpaged_listings_say_a_full_page_may_not_be_all() {
+        let max = MAX_LISTING;
         assert_eq!(
-            diverse_rest(25, 25, 100).as_deref(),
+            diverse_rest(10, 10, max).as_deref(),
             Some(
                 "There may be more: a diverse page is picked from the newest \
                  posts from its offset on, so pages overlap; a larger limit \
-                 (up to 100) shows more, or sort=\"date\" pages through \
+                 (up to 25) shows more, or sort=\"date\" pages through \
                  them all."
             )
         );
-        assert_eq!(diverse_rest(25, 24, 100), None);
-        assert!(!diverse_rest(100, 100, 100).unwrap().contains("larger"));
+        assert_eq!(
+            diverse_rest(25, 25, max).as_deref(),
+            Some(
+                "There may be more: a diverse page is picked from the newest \
+                 posts from its offset on, so pages overlap; sort=\"date\" \
+                 pages through them all."
+            )
+        );
+        assert_eq!(diverse_rest(25, 24, max), None);
+        assert_eq!(
+            semantic_rest(10, 10, max).as_deref(),
+            Some(
+                "There may be more: a semantic search can't page, so a \
+                 larger limit (up to 25) lists more."
+            )
+        );
+        assert_eq!(
+            semantic_rest(25, 25, max).as_deref(),
+            Some(
+                "25 is the most a semantic search lists here, so there may be \
+                 more: a keyword search pages through its matches \
+                 (mode=\"keyword\" and offset), and a narrower query changes \
+                 which match best."
+            )
+        );
+        assert_eq!(semantic_rest(10, 9, max), None);
         assert_eq!(
             fallback_rest(10, 10).as_deref(),
             Some(
@@ -4446,7 +4537,8 @@ mod page_rest_tests {
     }
 
     /// A listing cut at its limit says so, and where the rest starts
-    /// (beta round of 0.191.0: `search` and `get_feed` cut silently)
+    /// (beta round of 0.191.0: `search` and `get_feed` cut silently), with
+    /// the caution that the order can shift between calls (0.192.1)
     #[test]
     fn a_cut_page_says_where_the_rest_starts() {
         assert_eq!(probe_limit(25, 100), 26);
@@ -4454,7 +4546,10 @@ mod page_rest_tests {
         // One more came back: the page is cut, and the next offset is exact
         assert_eq!(
             page_rest(50, 25, 26, 100),
-            (25, Some("More: the same call with offset=75.".into()))
+            (
+                25,
+                Some(format!("More: the same call with offset=75 ({SHIFT})."))
+            )
         );
         // Fewer: the whole of the rest is shown
         assert_eq!(page_rest(50, 25, 25, 100), (25, None));
@@ -4464,30 +4559,16 @@ mod page_rest_tests {
             page_rest(0, 100, 100, 100),
             (
                 100,
-                Some(
+                Some(format!(
                     "100 is the most one call lists, so there may be more: \
-                     the same call with offset=100."
-                        .into()
-                )
+                     the same call with offset=100 ({SHIFT})."
+                ))
             )
         );
         assert_eq!(page_rest(0, 100, 99, 100), (99, None));
         assert_eq!(
             with_rest("2 post(s):\n".into(), page_rest(0, 1, 2, 100).1),
-            "2 post(s):\nMore: the same call with offset=1."
-        );
-        assert_eq!(
-            semantic_rest(10, 10, 100).as_deref(),
-            Some(
-                "There may be more: a semantic search can't page, so a \
-                 larger limit (up to 100) lists more."
-            )
-        );
-        assert_eq!(semantic_rest(10, 9, 100), None);
-        assert!(
-            semantic_rest(100, 100, 100)
-                .unwrap()
-                .starts_with("100 is the most one call lists")
+            format!("2 post(s):\nMore: the same call with offset=1 ({SHIFT}).")
         );
     }
 }

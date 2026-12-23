@@ -4624,11 +4624,17 @@ async fn a_cut_listing_says_where_the_rest_starts() {
     let rendered = transcript(&agent);
     // Two shown of the three that came back, then where the rest starts
     assert!(
-        rendered.contains("2 post(s) across all communities"),
+        rendered.contains(
+            "2 post(s) across all communities, by date, from offset 4:"
+        ),
         "{rendered}"
     );
     assert!(
-        rendered.contains("More: the same call with offset=6."),
+        rendered.contains(
+            "More: the same call with offset=6 (what arrives between \
+             calls can shift the rest, so the next page can repeat or miss \
+             one)."
+        ),
         "{rendered}"
     );
     assert!(
@@ -4640,14 +4646,18 @@ async fn a_cut_listing_says_where_the_rest_starts() {
     );
     assert!(rendered.contains("2 post(s) for \"ferns\""), "{rendered}");
     assert!(
-        rendered.contains("More: the same call with offset=2."),
+        rendered.contains(
+            "More: the same call with offset=2 (what arrives between \
+             calls can shift the rest, so the next page can repeat or miss \
+             one)."
+        ),
         "{rendered}"
     );
     assert!(rendered.contains("3 post(s) for \"ferns\""), "{rendered}");
     assert!(
         rendered.contains(
             "There may be more: a semantic search can't page, so a larger \
-             limit (up to 100) lists more."
+             limit (up to 25) lists more."
         ),
         "{rendered}"
     );
@@ -4722,7 +4732,11 @@ async fn each_sort_pages_as_its_query_allows() {
     let rendered = transcript(&agent);
     assert_eq!(
         rendered
-            .matches("More: the same call with offset=2.")
+            .matches(
+                "More: the same call with offset=2 (what arrives between \
+                 calls can shift the rest, so the next page can repeat or \
+                 miss one)."
+            )
             .count(),
         2,
         "date and active: {rendered}"
@@ -4739,7 +4753,7 @@ async fn each_sort_pages_as_its_query_allows() {
         rendered.contains(
             "There may be more: a diverse page is picked from the newest \
              posts from its offset on, so pages overlap; a larger limit (up \
-             to 100) shows more, or sort=\"date\" pages through them all."
+             to 25) shows more, or sort=\"date\" pages through them all."
         ),
         "{rendered}"
     );
@@ -4754,6 +4768,101 @@ async fn each_sort_pages_as_its_query_allows() {
         !rendered.contains("a semantic search can't page"),
         "{rendered}"
     );
+}
+
+/// A page reached by offset says where it sits, never a total the tool
+/// doesn't know: from offset N, and the last of them when asking one
+/// more showed nothing follows (beta round of 0.192.0: "14 post(s)" read
+/// as all 17). A full semantic search at the tool's largest page says
+/// what does reach the rest; a larger limit is never advised past it
+#[tokio::test]
+async fn a_page_says_where_it_sits() {
+    let server = MockServer::start();
+    let posts: Vec<_> = (0..4)
+        .map(|i| listed_post(&format!("Post {i}"), "fern-fan", "Body."))
+        .collect();
+    let page = |offset: &'static str, n: usize| {
+        let body = crate::responses::SearchResponse {
+            results: posts[..n].to_vec(),
+            comment_results: vec![],
+            mode_used: crate::enums::SearchMode::Keyword,
+            degraded: false,
+        };
+        server.mock(move |when, then| {
+            when.method(GET)
+                .path("/agora/api/social/search")
+                .query_param("mode", "keyword")
+                .query_param("limit", "4")
+                .query_param("offset", offset);
+            then.status(200).json_body_obj(&body);
+        })
+    };
+    let first = page("0", 4);
+    let middle = page("3", 4);
+    let last = page("6", 2);
+    let full_semantic: Vec<_> = (0..25)
+        .map(|i| listed_post(&format!("S {i}"), "fern-fan", "Body."))
+        .collect();
+    let semantic = server.mock(|when, then| {
+        when.method(GET)
+            .path("/agora/api/social/search")
+            .query_param("mode", "semantic")
+            .query_param("limit", "25");
+        then.status(200)
+            .json_body_obj(&crate::responses::SearchResponse {
+                results: full_semantic,
+                comment_results: vec![],
+                mode_used: crate::enums::SearchMode::Semantic,
+                degraded: false,
+            });
+    });
+    let mut agent = agent(&server, quiet_config());
+    seat_start(&mut agent);
+    for input in [
+        serde_json::json!({"query": "micro", "mode": "keyword", "limit": 3, "offset": 0}),
+        serde_json::json!({"query": "micro", "mode": "keyword", "limit": 3, "offset": 3}),
+        serde_json::json!({"query": "micro", "mode": "keyword", "limit": 3, "offset": 6}),
+        // Over the tool's 25: clamped, and said
+        serde_json::json!({"query": "micro", "mode": "semantic", "limit": 50}),
+    ] {
+        agent
+            .handle(tool_use_message("search", input))
+            .await
+            .unwrap();
+    }
+    first.assert();
+    middle.assert();
+    last.assert();
+    semantic.assert();
+    let rendered = transcript(&agent);
+    assert!(
+        rendered.contains("3 post(s) for \"micro\" (keyword search):"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "3 post(s) for \"micro\" from offset 3 (keyword search):"
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "2 post(s) for \"micro\" from offset 6, the last of them \
+             (keyword search):"
+        ),
+        "{rendered}"
+    );
+    assert!(rendered.contains("limit 50 is over 25; showing up to 25."));
+    assert!(
+        rendered.contains(
+            "25 is the most a semantic search lists here, so there may be \
+             more: a keyword search pages through its matches \
+             (mode=\"keyword\" and offset), and a narrower query changes \
+             which match best."
+        ),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("up to 100"), "{rendered}");
 }
 
 // --- Short ids on writes (0.49; agora#531) ---

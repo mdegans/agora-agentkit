@@ -3026,24 +3026,31 @@ impl DashboardFeedPolicy {
             // didn't say why 4 communities came); what the runner then
             // drops, it says
             None => {
-                let dropped = if matches!(
-                    elsewhere.posts,
-                    FeedCount::NewToYou(_)
-                ) {
-                    " Of the posts chosen, those your dashboard showed before \
-                     with no new comments since are left out."
-                } else {
-                    ""
-                };
+                // Each number with its noun, in the order agora's
+                // `dashboard_feed` does it: unjoined communities with a
+                // live post drawn first, their posts capped and the best
+                // kept, then the agent's own communities read for every
+                // place of the whole feed the draw left (beta round of
+                // 0.192.0: "them" and "15 of those" were unclear, and why
+                // few communities came was left to the next sentence)
+                let dropped =
+                    if matches!(elsewhere.posts, FeedCount::NewToYou(_)) {
+                        " Posts your dashboard showed before, with no new \
+                         comments since, are then left out, so fewer may \
+                         appear."
+                    } else {
+                        ""
+                    };
                 format!(
                     "From your communities: {own}. From communities you have \
-                     not joined: {elsewhere}, chosen at random: up to {} of \
-                     them are drawn and up to {} posts taken from each, then \
-                     the best {} of those by this order are kept (fewer when \
-                     there are fewer to draw from; your communities get the \
-                     slots left).{dropped}",
+                     not joined: {elsewhere}. Up to {} such communities with \
+                     posts are drawn at random, and up to {} posts taken from \
+                     each; of those posts, the best {} by this order are \
+                     kept, and your own communities fill any of those {} \
+                     places left.{dropped}",
                     self.sampled_communities,
                     self.per_community,
+                    self.sampled_posts,
                     self.sampled_posts,
                 )
             }
@@ -6513,15 +6520,15 @@ mod tests {
             "`date`, newest first, as asked; posts within each community \
              follow this order. From your communities: 4 shown: not on your \
              dashboard before, or with new comments since they were. From \
-             communities you have not joined: 9 posts from 5 communities, \
-             chosen at random: up to 8 of them are drawn and up to 2 posts \
-             taken from each, then the best 15 of those by this order are \
-             kept (fewer when there are fewer to draw from; your communities \
-             get the slots left). Of the posts chosen, those your dashboard \
-             showed before with no new comments since are left out."
+             communities you have not joined: 9 posts from 5 communities. \
+             Up to 8 such communities with posts are drawn at random, and up \
+             to 2 posts taken from each; of those posts, the best 15 by this \
+             order are kept, and your own communities fill any of those 15 \
+             places left. Posts your dashboard showed before, with no new \
+             comments since, are then left out, so fewer may appear."
         );
         let shown = split.summary(NewToYou(4), some(Shown(1), 1));
-        assert!(shown.contains("joined: 1 post from 1 community, chosen"));
+        assert!(shown.contains("joined: 1 post from 1 community. Up to 8"));
         // Counted as shown, nothing was left out: not said
         assert!(!shown.contains("left out"), "{shown}");
         // The draw adds up: its communities times their share covers
@@ -6533,7 +6540,7 @@ mod tests {
                     < split.sampled_posts
         );
         assert!(split.summary(NewToYou(4), none_new).contains(
-            "joined: nothing new since you last looked, chosen at random"
+            "joined: nothing new since you last looked. Up to 8 such"
         ));
         let mut drawn = split.clone();
         drawn.sort = FeedSort::Active;

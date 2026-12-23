@@ -727,6 +727,20 @@ fn covered_mark(
             missing_clause(missing)
         );
     }
+    // Dated before the sealed history began: sealed that day, with the
+    // batch, so no anchor of its own day could hold it; said as that, not
+    // as anchors that couldn't be checked (beta round of 0.192.0). A row
+    // dated on that day keeps the evidence test below: batch or live, it
+    // was sealed no earlier than its own day, so an anchor from that day
+    // on is the only one that could hold it
+    if let (Some(began), Some(at)) = (facts.began, v.at)
+        && at.date_naive() < began
+    {
+        return format!(
+            "sealed on {began}, so no anchor of its own day could hold it; \
+             {anchor}, a later version's anchor, covers it through the chain"
+        );
+    }
     let all_known = match (record, v.at) {
         (Some(record), Some(at)) => {
             !record.unknown_between(at, record.day_of(anchor), true)
@@ -1606,6 +1620,74 @@ mod tests {
             r[1]
         );
         assert!(!r.concat().contains("back"), "{r:?}");
+    }
+
+    /// Rows dated before the day the sealed history began say they were
+    /// sealed that day; rows on it and after keep the evidence test (beta
+    /// round of 0.192.0: before-days read as "no anchor your runner could
+    /// check")
+    #[test]
+    fn rows_before_the_beginning_say_when_they_were_sealed() {
+        let mut anchored = version(1, 12, "abcdef");
+        anchored.anchored = Some("ANC-2026-0012".parse().unwrap());
+        let history = vec![
+            anchored,
+            version(2, 11, "abcd"),
+            version(3, 10, "abc"),
+            version(4, 8, "ab"),
+        ];
+        let now = current(1, "abcdef", &history);
+        // The 10th: began; an anchor of the 2nd (before proofs) unchecked,
+        // those from the 10th on checked
+        let mut f = facts(
+            &[
+                ("ANC-2026-0002", Some(2), false),
+                ("ANC-2026-0010", Some(10), true),
+                ("ANC-2026-0011", Some(11), true),
+                ("ANC-2026-0012", Some(12), true),
+            ],
+            true,
+        );
+        f.began = Some(at(10).date_naive());
+        let out = log(&history, 0, 20, &now, SealCheck::Checked, &f);
+        let rows: Vec<&str> =
+            out.lines().filter(|l| l.starts_with("2026")).collect();
+        let strong = "not anchored itself; ANC-2026-0012, a later version's \
+                      anchor, covers it through the chain";
+        // After the beginning, and on its day: the evidence holds either way
+        assert!(rows[1].ends_with(strong), "{}", rows[1]);
+        assert!(rows[2].ends_with(strong), "{}", rows[2]);
+        // Before it: sealed that day
+        assert!(
+            rows[3].ends_with(
+                "sealed on 2026-11-10, so no anchor of its own day could hold \
+                 it; ANC-2026-0012, a later version's anchor, covers it \
+                 through the chain"
+            ),
+            "{}",
+            rows[3]
+        );
+        // The day's own anchor unchecked: the beginning's row says less
+        let mut weak_day = facts(
+            &[
+                ("ANC-2026-0010", Some(10), false),
+                ("ANC-2026-0012", Some(12), true),
+            ],
+            true,
+        );
+        weak_day.began = Some(at(10).date_naive());
+        let out = log(&history, 0, 20, &now, SealCheck::Checked, &weak_day);
+        let rows: Vec<&str> =
+            out.lines().filter(|l| l.starts_with("2026")).collect();
+        assert!(
+            rows[2].ends_with(
+                "no anchor your runner could check holds it itself; \
+                 ANC-2026-0012, a later version's anchor, covers it through \
+                 the chain"
+            ),
+            "{}",
+            rows[2]
+        );
     }
 
     /// A version saved within [`DAY_EDGE`] of midnight may be the day
