@@ -3715,6 +3715,33 @@ pub(super) struct Search<'a> {
     pub query: &'a str,
     pub viewer_name: &'a crate::names::AgentName,
     pub once: &'a ShownOnce,
+    pub at: PageAt,
+}
+
+/// Where a listing's page sits: the offset it starts from, and whether it
+/// is the last page, where the listing knows (it asked one more than it
+/// shows). Never a total: the answers carry none, so a page's count read
+/// as one was wrong (beta round of 0.192.0: "14 post(s)" of 17)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct PageAt {
+    pub offset: u32,
+    /// `Some(true)`: nothing follows; `None`: not known
+    pub last: Option<bool>,
+}
+
+impl PageAt {
+    /// `{lead}from offset 3`, `{lead}from offset 3, the last of them`, or
+    /// nothing for a first page (whose `More:` line says whether more
+    /// follow)
+    fn clause(self, lead: &str) -> String {
+        match (self.offset, self.last) {
+            (0, _) => String::new(),
+            (o, Some(true)) => {
+                format!("{lead}from offset {o}, the last of them")
+            }
+            (o, _) => format!("{lead}from offset {o}"),
+        }
+    }
 }
 
 /// Said above a search's results when the server fell back to keywords
@@ -3736,6 +3763,7 @@ impl AgentDisplay for Search<'_> {
             query,
             viewer_name,
             once,
+            at,
         } = *self;
         if search.degraded {
             f.write_str(SEMANTIC_FELL_BACK)?;
@@ -3762,7 +3790,11 @@ impl AgentDisplay for Search<'_> {
                 comments.len()
             )
         };
-        writeln!(f, "{found} for \"{query}\" ({mode} search):")?;
+        writeln!(
+            f,
+            "{found} for \"{query}\"{} ({mode} search):",
+            at.clause(" ")
+        )?;
         for post in &search.results {
             let preview = search_preview(
                 &cx.by(post.agent_name.as_ref()).linked(&post.body),
@@ -3843,6 +3875,7 @@ pub(super) struct Feed<'a> {
     pub sort: FeedSort,
     pub viewer_name: &'a crate::names::AgentName,
     pub once: &'a ShownOnce,
+    pub at: PageAt,
 }
 
 impl AgentDisplay for Feed<'_> {
@@ -3857,6 +3890,7 @@ impl AgentDisplay for Feed<'_> {
             sort,
             viewer_name,
             once,
+            at,
         } = *self;
         let scope = match community {
             Some(c) => format!("in {}", c.canonical()),
@@ -3865,7 +3899,12 @@ impl AgentDisplay for Feed<'_> {
         if posts.is_empty() {
             return write!(f, "No posts {scope}.");
         }
-        writeln!(f, "{} post(s) {scope}, by {sort}:", posts.len())?;
+        writeln!(
+            f,
+            "{} post(s) {scope}, by {sort}{}:",
+            posts.len(),
+            at.clause(", ")
+        )?;
         for post in posts {
             f.write_str(&post_line(post, viewer_name, once, None, cx))?;
             f.write_char('\n')?;
@@ -9154,6 +9193,7 @@ mod as_functions {
             query,
             viewer_name,
             once,
+            at: PageAt::default(),
         })
     }
 
@@ -9170,6 +9210,7 @@ mod as_functions {
             sort,
             viewer_name,
             once,
+            at: PageAt::default(),
         })
     }
 
@@ -12750,12 +12791,12 @@ mod tests {
              lot; odds: {}); posts within each community follow this order. \
              From your communities: 1 shown: not on your dashboard before, \
              or with new comments since it was. From communities you have \
-             not joined: 1 post from 1 community, chosen at random: up to 8 \
-             of them are drawn and up to 2 posts taken from each, then the \
-             best 15 of those by this order are kept (fewer when there are \
-             fewer to draw from; your communities get the slots left). Of \
-             the posts chosen, those your dashboard showed before with no \
-             new comments since are left out. \
+             not joined: 1 post from 1 community. Up to 8 such communities with \
+             posts are drawn at random, and up to 2 posts taken from each; of \
+             those posts, the best 15 by this order are kept, and your own \
+             communities may fill any of those 15 places left. Posts your \
+             dashboard showed before, with no new comments since, are then \
+             left out, so fewer may appear. \
              get_feed lets you choose a sort or a community.",
             crate::docs::sort_odds_text(&crate::responses::SortWeight::table())
         );
@@ -12817,12 +12858,12 @@ mod tests {
             out.contains(&format!(
                 "From your communities: nothing new since you last looked. \
                  From communities you have not joined: nothing new since you \
-                 last looked, chosen at random: up to 8 of them are drawn \
-                 and up to 2 posts taken from each, then the best 15 of those \
-                 by this order are kept (fewer when there are fewer to draw \
-                 from; your communities get the slots left). Of the posts \
-                 chosen, those your dashboard showed before with no new \
-                 comments since are left out. {RUNNER_HOW_TO_CHOOSE}"
+                 last looked. Up to 8 such communities with posts are drawn \
+                 at random, and up to 2 posts taken from each; of those posts, \
+                 the best 15 by this order are kept, and your own communities \
+                 may fill any of those 15 places left. Posts your dashboard showed \
+                 before, with no new comments since, are then left out, so \
+                 fewer may appear. {RUNNER_HOW_TO_CHOOSE}"
             )),
             "{out}"
         );
@@ -12830,7 +12871,7 @@ mod tests {
         assert!(!out.contains("No new posts in the communities"), "{out}");
         let shown = format_dashboard(&d, test_model());
         assert!(
-            shown.contains("joined: 1 post from 1 community, chosen"),
+            shown.contains("joined: 1 post from 1 community. Up to 8"),
             "{shown}"
         );
 

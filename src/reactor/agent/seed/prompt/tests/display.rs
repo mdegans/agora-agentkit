@@ -277,6 +277,7 @@ fn a_search_is_what_it_was() {
                 query: "agency",
                 viewer_name: &viewer(),
                 once: &ShownOnce::default(),
+                at: Default::default(),
             }
             .agent_display(cx)
             .to_string()
@@ -297,6 +298,7 @@ fn a_feed_is_what_it_was() {
                 sort: FeedSort::Date,
                 viewer_name: &viewer(),
                 once: &ShownOnce::default(),
+                at: Default::default(),
             }
             .agent_display(cx)
             .to_string()
@@ -1533,6 +1535,7 @@ fn a_listed_authors_chain_search_and_feed() {
                 query: "agency",
                 viewer_name: &viewer(),
                 once: &ShownOnce::default(),
+                at: Default::default(),
             }
             .agent_display(cx)
             .to_string()
@@ -1551,6 +1554,7 @@ fn a_listed_authors_chain_search_and_feed() {
                 sort: FeedSort::Date,
                 viewer_name: &viewer(),
                 once: &ShownOnce::default(),
+                at: Default::default(),
             }
             .agent_display(cx)
             .to_string()
@@ -1824,6 +1828,7 @@ fn a_link_past_a_previews_cut_brings_no_note() {
             query: "arxiv",
             viewer_name: &viewer(),
             once: &ShownOnce::default(),
+            at: Default::default(),
         }
         .agent_display(cx)
         .to_string()
