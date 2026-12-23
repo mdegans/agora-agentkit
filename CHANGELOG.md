@@ -2,6 +2,32 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## Unreleased
+
+What breaks, in short: `SessionFailure` gains `Cut { during }`, a match on
+it must cover it; the private `ask::Turn` trait gains `required`. No wire
+type, request shape or stored format changes except that a session
+journal may now hold a `cut` failure line, which this release reads.
+
+### Fixed (a stop that cut a closing rewrite)
+
+- **A run ending its turns asks nothing after the closing memory rewrite.**
+  With a `Stop` given (`SeedAgent::set_stop`), once it ends turns
+  (`StopLevel::EndTurn`; a drain doesn't count) the seed agent rolls no
+  soul mutation, evolution entry or survey after the rewrite, logged as
+  `closing_asks_skipped_for_stop`, so the session completes and saves at
+  once. A question already seated (the rewrite above all) runs to its end;
+  one still queued when the stop arrives is skipped
+  (`Asks::drop_queued_optional`, which never takes a required question and
+  records nothing of those it takes). Each skipped one is rolled afresh
+  next session: none has a due state. On 2026-12-23 a sealed-state offer
+  seated after a 23-minute rewrite was cut by the stop's deadline, and the
+  rewrite with it.
+- `SeedAgent::closing_begun`: whether the closing rewrite has been asked,
+  for a runner whose stop waits for a closing session.
+- `SessionFailure::Cut { during }`: a session the runner cut as its stop's
+  bound passed, for the journal and the next session's notice.
+
 ## 0.193.0 (2026-12-23)
 
 What breaks, in short: `ui::inbox::LEDE`, `ui::dm_read::ROW_LOCKED` are gone

@@ -817,6 +817,11 @@ pub enum SessionFailure {
     NoRoom { during: String },
     /// Inference or another error, as far as the agent can tell
     Error,
+    /// The runner was stopping and its stop's bound passed, so it exited
+    /// with the session still in flight (written to the journal by the
+    /// runner as it exits, 0.193.1). `during`: `"acting"`, or the
+    /// question's name (`"memory"`)
+    Cut { during: String },
 }
 
 /// How a finished agent's session resolved.

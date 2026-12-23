@@ -15598,3 +15598,126 @@ fn outline_sized_in_both_units(rendered: &str, name: &str) -> bool {
     };
     bytes.parse::<usize>().is_ok() && chars.parse::<usize>().is_ok()
 }
+
+/// A run ending its turns asks nothing after the closing memory rewrite
+/// (0.193.1): with a mutation, an evolution entry and the survey all due,
+/// the session completes right after the rewrite, whether the stop came
+/// during acting, during the rewrite (its reply in flight, the agent told
+/// only through the run's stop), or after it (an evolution entry seated:
+/// it runs to its end, and the survey after it is skipped). The rewrite
+/// itself is never cut short. A drain asks as before
+#[tokio::test]
+async fn a_stop_asks_nothing_after_the_memory_rewrite() {
+    use crate::reactor::{Stop, StopLevel};
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(POST).path("/agora/api/social/feedback");
+        then.status(201).json_body(serde_json::json!({}));
+    });
+    let all_due = |mutate| SeedConfig {
+        mutation_chance: mutate,
+        evolution_chance: 100,
+        force_survey: true,
+        ..quiet_config()
+    };
+    let reply = |text: &str| text_message(text, StopReason::EndTurn);
+
+    // During acting: the reactor's `on_stop` ends acting, the rewrite is
+    // asked, and its answer completes the session
+    let stop = Stop::new();
+    let mut agent = super::tests::agent(&server, all_due(100));
+    agent.set_stop(stop.clone());
+    seat_start(&mut agent);
+    assert!(!agent.closing_begun());
+    stop.request(StopLevel::EndTurn);
+    assert_eq!(agent.on_stop().await.unwrap(), Control::Continue);
+    assert_eq!(agent.asks.seated(), Some("memory"));
+    assert!(agent.closing_begun());
+    assert_eq!(
+        agent.handle(reply(MEMORY)).await.unwrap(),
+        Control::Done(Outcome::Complete)
+    );
+    assert_eq!(
+        agent.state.memory.content,
+        "I posted about compilers and tests."
+    );
+    assert!(agent.state.completed);
+
+    // During the rewrite: acting ended on its own, the stop came while the
+    // rewrite's reply was in flight, before any turn boundary
+    let stop = Stop::new();
+    let mut agent = super::tests::agent(&server, all_due(100));
+    agent.set_stop(stop.clone());
+    seat_start(&mut agent);
+    assert_eq!(
+        agent.handle(reply("done")).await.unwrap(),
+        Control::Continue
+    );
+    assert_eq!(agent.asks.seated(), Some("memory"));
+    stop.request(StopLevel::EndTurn);
+    assert_eq!(
+        agent.handle(reply(MEMORY)).await.unwrap(),
+        Control::Done(Outcome::Complete),
+        "the rewrite is taken, and nothing is asked after it"
+    );
+    assert_eq!(
+        agent.state.memory.content,
+        "I posted about compilers and tests."
+    );
+
+    // After it: the evolution entry is seated when the stop comes; it runs
+    // to its end, and the survey queued behind it is not asked
+    let stop = Stop::new();
+    let mut agent = super::tests::agent(&server, all_due(0));
+    agent.set_stop(stop.clone());
+    seat_start(&mut agent);
+    agent.handle(reply("done")).await.unwrap();
+    assert_eq!(
+        agent.handle(reply(MEMORY)).await.unwrap(),
+        Control::Continue
+    );
+    assert_eq!(agent.asks.seated(), Some("evolution"));
+    stop.request(StopLevel::EndTurn);
+    assert_eq!(agent.on_stop().await.unwrap(), Control::Continue);
+    assert_eq!(agent.asks.seated(), Some("evolution"), "never abandoned");
+    assert_eq!(
+        agent.handle(reply("null")).await.unwrap(),
+        Control::Done(Outcome::Complete)
+    );
+    assert!(
+        agent.unanswered_asks().is_empty(),
+        "skipping records nothing"
+    );
+
+    // A drain lets the tail run as before
+    let stop = Stop::new();
+    let mut agent = super::tests::agent(&server, all_due(0));
+    agent.set_stop(stop.clone());
+    seat_start(&mut agent);
+    stop.request(StopLevel::Drain);
+    agent.handle(reply("done")).await.unwrap();
+    agent.handle(reply(MEMORY)).await.unwrap();
+    assert_eq!(agent.asks.seated(), Some("evolution"));
+    agent.handle(reply("null")).await.unwrap();
+    assert_eq!(agent.asks.seated(), Some("survey"));
+}
+
+/// Only optional questions still waiting are taken out; the seated one
+/// stays, and a required one is never taken
+#[test]
+fn only_waiting_optional_questions_are_dropped() {
+    let mut agent_asks: crate::reactor::ask::Asks<SeedAgent> =
+        Default::default();
+    agent_asks.push(super::asks::EvolutionAsk {
+        max_tokens: 100,
+        agent: "a".into(),
+    });
+    agent_asks.push(super::asks::MemoryAsk { max_tokens: 100 });
+    agent_asks.push(super::asks::SurveyAsk {
+        max_tokens: 100,
+        agent: "a".into(),
+    });
+    assert_eq!(agent_asks.drop_queued_optional(), ["evolution", "survey"]);
+    assert!(!agent_asks.is_empty(), "the memory rewrite stays");
+    assert!(agent_asks.drop_queued_optional().is_empty());
+}

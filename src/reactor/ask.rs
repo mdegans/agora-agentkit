@@ -393,6 +393,9 @@ pub trait Turn<H>: Send {
     /// The unusable replies so far, for [`Asks::stall_reason`].
     fn attempts(&self) -> &[Attempt];
 
+    /// [`Ask::required`].
+    fn required(&self) -> bool;
+
     /// Seat the question (constrained where cache-safe, fitted to the room
     /// left, its [`Mark`] taken).
     async fn seat(self: Box<Self>, host: &mut H) -> Result<Seated<H>, H::Error>
@@ -477,6 +480,29 @@ impl<H> Asks<H> {
     /// The seated question's name, if one is seated.
     pub fn seated(&self) -> Option<&'static str> {
         self.active
+    }
+
+    /// Take out every optional question still waiting to be seated,
+    /// returning their names, oldest first: for a run that is stopping,
+    /// where nothing is asked after the closing memory rewrite. The seated
+    /// one, if any, stays and runs to its end, and a required one (the
+    /// memory rewrite) is never taken out. Nothing is recorded of those
+    /// taken: [`Answer::unanswered`] is not called, so a question its host
+    /// asks when due is simply due again at a later session
+    pub fn drop_queued_optional(&mut self) -> Vec<&'static str> {
+        let keep_front = usize::from(self.active.is_some());
+        let mut dropped = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.queue.len());
+        for (i, turn) in std::mem::take(&mut self.queue).into_iter().enumerate()
+        {
+            if i < keep_front || turn.required() {
+                kept.push_back(turn);
+            } else {
+                dropped.push(turn.name());
+            }
+        }
+        self.queue = kept;
+        dropped
     }
 
     /// For [`Agent::stall_reason`]: the seated
@@ -972,6 +998,10 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
 
     fn attempts(&self) -> &[Attempt] {
         &self.attempts
+    }
+
+    fn required(&self) -> bool {
+        self.ask.required()
     }
 
     async fn seat(
