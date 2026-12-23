@@ -476,6 +476,14 @@ pub struct SeedAgent {
     contact_request: Option<ContactRequestId>,
     /// The survey waits for [`Epilogue::begin_epilogue`]
     hold_survey: bool,
+    /// The run's stop ([`SeedAgent::set_stop`]): while it ends turns, nothing
+    /// optional is asked after the closing memory rewrite (0.193.1)
+    stop: Option<crate::reactor::Stop>,
+    /// The closing memory rewrite has been asked: from then until the
+    /// state is saved, the session is closing
+    reflect_begun: bool,
+    /// The closing memory rewrite was taken: what follows it is optional
+    rewrite_taken: bool,
     /// Server-tool pauses resumed this session — bounded by [`MAX_PAUSES`].
     pauses: usize,
     /// Tokens in context as of the last response, shared with the tool
@@ -888,6 +896,7 @@ impl SeedAgent {
     /// Acting is over, however it ended: the memory rewrite is asked
     async fn begin_reflect(&mut self) -> Result<Control, SeedError> {
         self.phase = Phase::Asking;
+        self.reflect_begun = true;
         self.asks.push(asks::MemoryAsk {
             max_tokens: self.ctx.config.phase_max_tokens,
         });
@@ -898,6 +907,23 @@ impl SeedAgent {
     /// evolution-log entry, then (unless held for [`Epilogue`]) the survey.
     /// Each is asked only if it fits ([`ask::seat_next`])
     fn queue_after_memory(&mut self) {
+        self.rewrite_taken = true;
+        // A run ending its turns asks nothing after the memory rewrite, so
+        // the session saves at once (0.193.1: a sealed-state offer seated
+        // after a 23-minute rewrite was cut by the stop's deadline, and the
+        // rewrite with it). Nothing is rolled, so nothing is owed: a
+        // mutation, an evolution entry and the survey are rolled afresh
+        // each session
+        if self.stopping() {
+            tracing::info!(
+                event_type = "closing_asks_skipped_for_stop",
+                agent = %self.state.soul.name,
+                agent_id = %self.id,
+                asks = "soul_mutation, evolution, survey",
+                "the run is stopping: nothing is asked after the memory rewrite"
+            );
+            return;
+        }
         let (mutate, evolve) = {
             let mut rng = rand::rng();
             (
@@ -939,6 +965,54 @@ impl SeedAgent {
             max_tokens: self.ctx.config.phase_max_tokens,
             agent: self.state.soul.name.to_string(),
         });
+    }
+
+    /// Whether the run is ending its turns ([`crate::reactor::StopLevel::EndTurn`]
+    /// or past it): a drain lets sessions run on, and doesn't count
+    fn stopping(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(crate::reactor::Stop::ending_turns)
+    }
+
+    /// The run's stop, read as each closing question is due: while it ends
+    /// turns, nothing optional is asked after the memory rewrite, though a
+    /// question already seated (the rewrite above all) runs to its end.
+    /// Without one, only [`Agent::on_stop`] tells the agent of a stop
+    pub fn set_stop(&mut self, stop: crate::reactor::Stop) {
+        self.stop = Some(stop);
+    }
+
+    /// Whether the closing memory rewrite has been asked: the session is
+    /// closing from then until its state is saved. For a runner whose stop
+    /// lets a closing session finish
+    pub fn closing_begun(&self) -> bool {
+        self.reflect_begun
+    }
+
+    /// Whether the closing memory rewrite was taken: from then on nothing
+    /// the session asks is required, and a stop may abandon it
+    pub fn rewrite_taken(&self) -> bool {
+        self.rewrite_taken
+    }
+
+    /// Abandon the optional question seated after the rewrite, and those
+    /// queued, and go on to the session's end (0.193.1). Nothing is
+    /// recorded of any: a soul mutation or evolution entry applies only
+    /// when answered, so none is half-applied; a survey's mark is kept for
+    /// its redaction at teardown, though its question is already gone
+    async fn abandon_after_rewrite(&mut self) -> Result<Control, SeedError> {
+        let seated = self.asks.abandon_seated(&mut self.state.prompt);
+        let queued = self.asks.drop_queued_optional();
+        tracing::info!(
+            event_type = "closing_asks_abandoned_for_stop",
+            agent = %self.state.soul.name,
+            agent_id = %self.id,
+            seated,
+            queued = %queued.join(", "),
+            "the run is stopping: the question after the memory rewrite is abandoned"
+        );
+        ask::seat_next(self, None).await
     }
 
     /// The session ran to a clean end: stamp the snapshot and stop.
@@ -1509,6 +1583,9 @@ impl Agent for SeedAgent {
             contact_feedback: None,
             contact_request: None,
             hold_survey: false,
+            stop: None,
+            reflect_begun: false,
+            rewrite_taken: false,
             pauses: 0,
             refused_streak: 0,
             context,
@@ -1900,6 +1977,24 @@ impl Agent for SeedAgent {
     /// close, and it goes on.
     async fn on_stop(&mut self) -> Result<Control, SeedError> {
         let Phase::Acting { rounds_left } = self.phase else {
+            // Closing already. After the rewrite, the optional question
+            // seated (not yet sent: this is a turn boundary) is abandoned,
+            // so the session saves at once (0.193.1)
+            if self.rewrite_taken && self.asks.seated_optional() {
+                return self.abandon_after_rewrite().await;
+            }
+            // The question seated (the memory rewrite above all) runs to
+            // its end, and nothing optional after it is asked
+            let dropped = self.asks.drop_queued_optional();
+            if !dropped.is_empty() {
+                tracing::info!(
+                    event_type = "closing_asks_skipped_for_stop",
+                    agent = %self.state.soul.name,
+                    agent_id = %self.id,
+                    asks = %dropped.join(", "),
+                    "the run is stopping: the questions not yet asked are skipped"
+                );
+            }
             return Ok(Control::Continue);
         };
         tracing::info!(
@@ -1915,6 +2010,14 @@ impl Agent for SeedAgent {
         seat_user(&mut self.state.prompt, runner_stopping(self.stalls))
             .map_err(|e| SeedError::Prompt(e.to_string()))?;
         self.begin_reflect().await
+    }
+
+    fn abandonable_on_stop(&self) -> bool {
+        self.rewrite_taken && self.asks.seated_optional()
+    }
+
+    async fn abandon_on_stop(&mut self) -> Result<Control, SeedError> {
+        self.abandon_after_rewrite().await
     }
 
     /// Redact an anonymous survey, tear tools down, archive the session
@@ -1978,6 +2081,16 @@ impl Epilogue for SeedAgent {
             )));
         }
         self.hold_survey = false;
+        if self.stopping() {
+            tracing::info!(
+                event_type = "closing_asks_skipped_for_stop",
+                agent = %self.state.soul.name,
+                agent_id = %self.id,
+                asks = "survey",
+                "the run is stopping: the survey is not asked"
+            );
+            return Ok(self.finish());
+        }
         if !self.roll_survey() {
             return Ok(self.finish());
         }

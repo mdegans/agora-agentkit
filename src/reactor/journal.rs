@@ -167,8 +167,19 @@ impl Journal {
                         ..JournalSession::default()
                     })
                 }
+                // A session's own ending outranks a runner's cut written
+                // for it, whichever line came last (the two can race at a
+                // stop's deadline, 0.193.1)
                 Ok(JournalLine::Ended(ended)) => {
-                    journal.last().ended = Some(ended);
+                    let last = journal.last();
+                    let cut = |e: &SessionEnded| {
+                        matches!(e.failure, SessionFailure::Cut { .. })
+                    };
+                    if !(cut(&ended)
+                        && last.ended.as_ref().is_some_and(|e| !cut(e)))
+                    {
+                        last.ended = Some(ended);
+                    }
                 }
                 Ok(JournalLine::Post(w)) => journal.push(Written::Post(w)),
                 Ok(JournalLine::Comment(w)) => {
@@ -614,5 +625,32 @@ mod tests {
                 during: "memory".into()
             }
         );
+    }
+
+    /// A session's own ending is kept over a runner's cut for the same
+    /// part, in either order
+    #[test]
+    fn a_sessions_own_ending_outranks_a_cut() {
+        let ended = |failure| {
+            serde_json::to_string(&JournalLine::Ended(SessionEnded {
+                at: Utc::now(),
+                failure,
+                told: true,
+            }))
+            .unwrap()
+        };
+        let own = ended(SessionFailure::Error);
+        let cut = ended(SessionFailure::Cut {
+            during: "memory".into(),
+        });
+        for lines in [[&own, &cut], [&cut, &own]] {
+            let j = Journal::parse(
+                format!("{}\n{}\n", lines[0], lines[1]).as_bytes(),
+            );
+            assert_eq!(
+                j.sessions[0].ended.as_ref().unwrap().failure,
+                SessionFailure::Error
+            );
+        }
     }
 }

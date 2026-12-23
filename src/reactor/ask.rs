@@ -393,6 +393,15 @@ pub trait Turn<H>: Send {
     /// The unusable replies so far, for [`Asks::stall_reason`].
     fn attempts(&self) -> &[Attempt];
 
+    /// [`Ask::required`].
+    fn required(&self) -> bool;
+
+    /// Where it was seated, if it was
+    fn mark(&self) -> Option<Mark>;
+
+    /// The prompt's `max_tokens` before it was seated, if it was
+    fn prior_max_tokens(&self) -> Option<NonZeroU32>;
+
     /// Seat the question (constrained where cache-safe, fitted to the room
     /// left, its [`Mark`] taken).
     async fn seat(self: Box<Self>, host: &mut H) -> Result<Seated<H>, H::Error>
@@ -457,6 +466,7 @@ impl<H> Asks<H> {
             constrained: false,
             mark: None,
             model: None,
+            prior_max_tokens: None,
         }));
     }
 
@@ -477,6 +487,63 @@ impl<H> Asks<H> {
     /// The seated question's name, if one is seated.
     pub fn seated(&self) -> Option<&'static str> {
         self.active
+    }
+
+    /// Whether the question seated is an optional one
+    pub fn seated_optional(&self) -> bool {
+        self.active.is_some()
+            && self.queue.front().is_some_and(|turn| !turn.required())
+    }
+
+    /// Abandon the seated question if it is optional, for a run that is
+    /// stopping (0.193.1): taken out of `prompt` from where it was seated
+    /// (a receipt before it in the same turn stays), its output format
+    /// dropped, its reply never taken, and nothing recorded of it
+    /// ([`Answer::unanswered`] is not called), so a question asked when
+    /// due is due again. Returns its name; `None` (nothing changed) when
+    /// none is seated or the seated one is required
+    pub fn abandon_seated(
+        &mut self,
+        prompt: &mut Prompt,
+    ) -> Option<&'static str> {
+        if !self.seated_optional() {
+            return None;
+        }
+        let turn = self.queue.pop_front().expect("seated implies a head");
+        self.active = None;
+        if let Some(mark) = turn.mark() {
+            mark.redact(prompt);
+        }
+        clear_format(prompt);
+        // As it was before the question was seated: the state saved is
+        // the one of a question never asked
+        if let Some(prior) = turn.prior_max_tokens() {
+            prompt.max_tokens = prior;
+        }
+        Some(turn.name())
+    }
+
+    /// Take out every optional question still waiting to be seated,
+    /// returning their names, oldest first: for a run that is stopping,
+    /// where nothing is asked after the closing memory rewrite. The seated
+    /// one, if any, stays and runs to its end, and a required one (the
+    /// memory rewrite) is never taken out. Nothing is recorded of those
+    /// taken: [`Answer::unanswered`] is not called, so a question its host
+    /// asks when due is simply due again at a later session
+    pub fn drop_queued_optional(&mut self) -> Vec<&'static str> {
+        let keep_front = usize::from(self.active.is_some());
+        let mut dropped = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.queue.len());
+        for (i, turn) in std::mem::take(&mut self.queue).into_iter().enumerate()
+        {
+            if i < keep_front || turn.required() {
+                kept.push_back(turn);
+            } else {
+                dropped.push(turn.name());
+            }
+        }
+        self.queue = kept;
+        dropped
     }
 
     /// For [`Agent::stall_reason`]: the seated
@@ -636,6 +703,8 @@ struct AskTurn<A: Ask> {
     constrained: bool,
     mark: Option<Mark>,
     model: Option<String>,
+    /// The prompt's `max_tokens` before its first seating
+    prior_max_tokens: Option<NonZeroU32>,
 }
 
 impl<A: Ask> AskTurn<A> {
@@ -974,6 +1043,18 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
         &self.attempts
     }
 
+    fn required(&self) -> bool {
+        self.ask.required()
+    }
+
+    fn mark(&self) -> Option<Mark> {
+        self.mark
+    }
+
+    fn prior_max_tokens(&self) -> Option<NonZeroU32> {
+        self.prior_max_tokens
+    }
+
     async fn seat(
         mut self: Box<Self>,
         host: &mut H,
@@ -1008,6 +1089,7 @@ impl<A: Ask, H: Answer<A>> Turn<H> for AskTurn<A> {
             host.quirks().unwrap_or_default().output_config_cache_safe;
         let fits = {
             let (_, prompt) = host.parts();
+            self.prior_max_tokens.get_or_insert(prompt.max_tokens);
             prompt.max_tokens = NonZeroU32::new(budget).expect("max(1)");
             gauge.as_ref().is_none_or(|g| self.fit(&who, g, prompt))
         };

@@ -61,7 +61,7 @@ mod truncation;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, thiserror::Error)]
-enum TestError {
+pub(crate) enum TestError {
     #[error("tool: {0}")]
     Tool(#[from] Box<dyn std::error::Error + Send + Sync>),
     #[error("json: {0}")]
@@ -163,6 +163,12 @@ struct TestAgent {
     /// Raised to `EndTurn` in `on_init`: the signal arriving while the
     /// session is being set up.
     stop_on_init: Option<Stop>,
+    /// Its requests may be abandoned on a stop (`abandonable_on_stop`)
+    abandonable: bool,
+    /// Times `abandon_on_stop` ran
+    abandons: Arc<AtomicUsize>,
+    /// Each `on_settled`'s `saved`
+    settled: Arc<Mutex<Vec<bool>>>,
 }
 
 impl TestAgent {
@@ -198,6 +204,9 @@ impl Agent for TestAgent {
             stops: Arc::new(AtomicUsize::new(0)),
             closes: false,
             stop_on_init: None,
+            abandonable: false,
+            abandons: Arc::default(),
+            settled: Arc::default(),
         };
         // Establish the "ends in a user turn" invariant.
         agent.push_user("start")?;
@@ -238,8 +247,29 @@ impl Agent for TestAgent {
     }
 
     async fn on_saved(&mut self) -> Result<(), TestError> {
+        // A runner's record of sessions in flight ends at the save, before
+        // the session's clean-up (0.193.1); a save retried at the run's end
+        // follows a settle that didn't save
+        assert!(
+            !self.settled.lock().unwrap().is_empty(),
+            "on_settled runs before on_saved"
+        );
         self.saves.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    async fn on_settled(&mut self, saved: bool) -> Result<(), TestError> {
+        self.settled.lock().unwrap().push(saved);
+        Ok(())
+    }
+
+    fn abandonable_on_stop(&self) -> bool {
+        self.abandonable
+    }
+
+    async fn abandon_on_stop(&mut self) -> Result<Control, TestError> {
+        self.abandons.fetch_add(1, Ordering::SeqCst);
+        Ok(Control::Done(Outcome::Complete))
     }
 
     async fn on_init(&mut self) -> Result<(), TestError> {
@@ -383,8 +413,8 @@ fn offered_models() -> misanthropic::model::Models {
 type BaseSeen = (AgentId, Option<u64>);
 
 #[derive(Default, Clone)]
-struct MemStore {
-    map: Arc<Mutex<HashMap<AgentId, serde_json::Value>>>,
+pub(crate) struct MemStore {
+    pub(crate) map: Arc<Mutex<HashMap<AgentId, serde_json::Value>>>,
     /// Each agent's version: saves so far
     versions: Arc<Mutex<HashMap<AgentId, u64>>>,
     /// The base every save was given, in order

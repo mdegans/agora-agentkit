@@ -2,6 +2,69 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.193.1 (2026-12-23)
+
+What breaks, in short:
+
+- `SessionFailure` gains `Cut { during }`: a match on it must cover it.
+- `Agent` gains `on_settled(saved)`, called once for every session that
+  ran, before `on_saved`, and the abandon hooks `abandonable_on_stop` and
+  `abandon_on_stop` (all defaulted).
+- The private `ask::Turn` trait gains `required`, `mark` and
+  `prior_max_tokens`.
+- **Behaviour under a turn-stop** (`StopLevel::EndTurn`; a drain is
+  unchanged): with a `Stop` given (`SeedAgent::set_stop`), nothing
+  optional is asked after the closing memory rewrite, and one seated is
+  abandoned, its request in flight not waited for; such a session
+  completes and saves where it used to answer the soul mutation,
+  evolution entry or survey first.
+
+No wire type, request shape or stored format changes, except that a
+session journal may now hold a `cut` failure line, which this release
+reads (and ranks below a session's own ending).
+
+### Fixed (a stop that cut a closing rewrite)
+
+- **A run ending its turns asks nothing after the closing memory rewrite.**
+  With a `Stop` given (`SeedAgent::set_stop`), once it ends turns
+  (`StopLevel::EndTurn`; a drain doesn't count) the seed agent rolls no
+  soul mutation, evolution entry or survey after the rewrite, logged as
+  `closing_asks_skipped_for_stop`, so the session completes and saves at
+  once. The rewrite itself, a required question, is never abandoned.
+- **An optional question already seated after the rewrite is abandoned**
+  (`closing_asks_abandoned_for_stop`): at a turn boundary its request not
+  yet sent, or, through the new `Agent::abandonable_on_stop` and
+  `abandon_on_stop`, with its request in flight, which the reactor stops
+  waiting for once the run ends its turns (`request_abandoned_for_stop`;
+  the agent-major path; a batch round is asked at its boundary). It is
+  taken out of the transcript from where it was seated
+  (`Asks::abandon_seated`), its output format dropped, and nothing is
+  recorded of it (`Answer::unanswered` is not called): a soul mutation or
+  evolution entry applies only when answered, so none is half-applied;
+  each is rolled afresh next session. Queued ones go with it
+  (`Asks::drop_queued_optional`). On 2026-12-23 a sealed-state offer
+  seated after a 23-minute rewrite was cut by the stop's deadline, and the
+  rewrite with it.
+- `Agent::on_settled(saved)`: called once for every session that ran,
+  saved or not (a failed `on_init` included, unsaved), on both paths, as soon as its save is settled and
+  **before** `on_saved`, so a runner's record of sessions in flight ends
+  before the session's journal is cleared (no window in which a cut could
+  be written for a session that saved).
+- The abandoned question leaves the state of one never asked: its
+  transcript from where it was seated, its output format, and now the
+  prompt's `max_tokens`, restored to what it was before the question was
+  seated (it had stayed at the question's budget).
+- `request_abandoned_for_stop` is a warning carrying the model and
+  `usage = "unknown"`: the request gets no `log_usage`, and may still be
+  billed.
+- A session journal's own ending outranks a runner's `cut` line for the
+  same session, in either order (the two can race at a stop's deadline).
+- `SeedAgent::closing_begun` and `rewrite_taken`: whether the closing
+  rewrite has been asked, and taken, for a runner whose stop waits for a
+  closing session.
+- `SessionFailure::Cut { during }`: a session the runner cut as its stop's
+  bound passed, for the journal and the next session's notice.
+
 ## 0.193.0 (2026-12-23)
 
 What breaks, in short: `ui::inbox::LEDE`, `ui::dm_read::ROW_LOCKED` are gone

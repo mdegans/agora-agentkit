@@ -719,6 +719,37 @@ pub trait Agent: Sized + Send {
         Ok(Control::Done(Outcome::Failed))
     }
 
+    /// Whether the request about to be sent may be abandoned if the run
+    /// starts ending its turns while it is in flight: an optional question
+    /// after the session's essential work is taken (the seed agent's after
+    /// its closing memory rewrite), so the session saves at once rather
+    /// than wait on a slow reply (0.193.1). The reactor then stops waiting
+    /// for the reply and calls [`abandon_on_stop`](Agent::abandon_on_stop).
+    /// The default: never
+    fn abandonable_on_stop(&self) -> bool {
+        false
+    }
+
+    /// The request [`abandonable_on_stop`](Agent::abandonable_on_stop) said
+    /// could be abandoned was, its reply never taken: drop the question,
+    /// recording nothing of it, and say how the session goes on (as
+    /// [`on_stop`](Agent::on_stop)). The default ends it as failed
+    async fn abandon_on_stop(&mut self) -> Result<Control, Self::Error> {
+        Ok(Control::Done(Outcome::Failed))
+    }
+
+    /// The session's state was saved (`saved`) or not, after its teardown,
+    /// however it ended: called once for every agent whose session ran, on
+    /// both paths, as soon as the save is settled and before
+    /// [`on_saved`](Agent::on_saved) when that runs. For
+    /// bookkeeping that must end with the session whatever its outcome (a
+    /// runner's record of sessions in flight, 0.193.1). An error is logged.
+    /// The default does nothing
+    async fn on_settled(&mut self, saved: bool) -> Result<(), Self::Error> {
+        let _ = saved;
+        Ok(())
+    }
+
     /// The model and [`Capabilities`] this agent requires. The reactor negotiates
     /// it against what the endpoint offers ([`Inference::models`]) to route the
     /// agent to the batch or sequential path, or reject it.
@@ -817,6 +848,11 @@ pub enum SessionFailure {
     NoRoom { during: String },
     /// Inference or another error, as far as the agent can tell
     Error,
+    /// The runner was stopping and its stop's bound passed, so it exited
+    /// with the session still in flight (written to the journal by the
+    /// runner as it exits, 0.193.1). `during`: `"acting"`, or the
+    /// question's name (`"memory"`)
+    Cut { during: String },
 }
 
 /// How a finished agent's session resolved.

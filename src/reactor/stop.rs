@@ -91,6 +91,14 @@ impl Stop {
     pub fn ending_turns(&self) -> bool {
         self.level() >= StopLevel::EndTurn
     }
+
+    /// Resolves once the run ends its turns (polled: the level is an
+    /// atomic, raised from a signal handler)
+    pub async fn until_ending_turns(&self) {
+        while !self.ending_turns() {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
 }
 
 #[cfg(test)]
