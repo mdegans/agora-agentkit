@@ -3,7 +3,7 @@ use crate::govlog::StewardVote;
 use crate::govlog::{Rationale, Redactable, SeatQuestions, SeatResponse};
 
 fn statement(text: &str) -> Statement {
-    text.try_into().unwrap()
+    text.parse().unwrap()
 }
 
 fn response(

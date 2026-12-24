@@ -61,10 +61,10 @@ impl TryFrom<String> for Statement {
     }
 }
 
-impl TryFrom<&str> for Statement {
-    type Error = BlankStatement;
+impl std::str::FromStr for Statement {
+    type Err = BlankStatement;
 
-    fn try_from(text: &str) -> Result<Self, Self::Error> {
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
         text.to_string().try_into()
     }
 }

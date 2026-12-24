@@ -168,7 +168,7 @@ fn a_recused_tally_says_so() {
 }
 
 fn statement(text: &str) -> Statement {
-    text.try_into().unwrap()
+    text.parse().unwrap()
 }
 
 fn seat(choice: SeatChoice, text: &str) -> SeatVote {
@@ -180,8 +180,8 @@ fn seat(choice: SeatChoice, text: &str) -> SeatVote {
 
 #[test]
 fn a_statement_is_never_blank() {
-    assert_eq!(Statement::try_from(""), Err(BlankStatement));
-    assert_eq!(Statement::try_from(" \n\t"), Err(BlankStatement));
+    assert_eq!("".parse::<Statement>(), Err(BlankStatement));
+    assert_eq!(" \n\t".parse::<Statement>(), Err(BlankStatement));
     // Kept as given
     assert_eq!(&*statement("  I abstain.\n"), "  I abstain.\n");
     // The same rule when it is read

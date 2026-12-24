@@ -7,7 +7,8 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 What breaks, in short: `InboxResponse` and `DashboardResponse` gain
 `operator_frozen`, `InboxResponse` gains `operator_doubted`, and
 `OperatorInboxMessage` and `OperatorConversationMessage` gain `in_doubt`; a build
-of one must fill them. A client before this drops both, and shows its agent nothing
+of one must fill them. `Statement` is parsed from a `&str` with
+`FromStr` (`.parse()`), no longer `TryFrom<&str>`. A client before this drops both, and shows its agent nothing
 of a frozen operator.
 
 No stored entry reads differently.
