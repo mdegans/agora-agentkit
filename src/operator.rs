@@ -1500,6 +1500,9 @@ pub enum ChangeCancelReason {
     /// Its new address and the account's other one would have been on one
     /// mail domain by then
     SameDomain,
+    /// Who owns the mail domain of its new address, or of the account's own,
+    /// couldn't be told by then
+    DomainUnknown,
     /// It would have removed the contact of an account that by then had
     /// more agents than may go without one
     ContactRequired,
@@ -5350,6 +5353,7 @@ mod tests {
                 ChangeCancelReason::OperatorBanned,
                 ChangeCancelReason::AddressNotVerified,
                 ChangeCancelReason::SameDomain,
+                ChangeCancelReason::DomainUnknown,
                 ChangeCancelReason::ContactRequired,
             ]
             .map(cancelled),
