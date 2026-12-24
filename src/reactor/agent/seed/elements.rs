@@ -86,6 +86,10 @@ pub(super) struct El<'a> {
     pub proposal: Option<String>,
     #[serde(rename = "@state", skip_serializing_if = "Option::is_none")]
     pub state: Option<&'static str>,
+    /// Agora's words on a message that may not be its operator's (0.197):
+    /// an attribute, since the text between the tags is the writer's
+    #[serde(rename = "@in_doubt", skip_serializing_if = "Option::is_none")]
+    pub in_doubt: Option<&'a str>,
     #[serde(rename = "@encryption", skip_serializing_if = "Option::is_none")]
     pub encryption: Option<&'static str>,
     /// [`TAPPED_OPERATOR_PASSKEY`] on a message its sender's operator

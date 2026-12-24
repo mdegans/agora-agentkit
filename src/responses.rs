@@ -2094,6 +2094,18 @@ pub struct InboxResponse {
     /// platform has said nothing, and when the section is withheld
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_disclosure: Option<String>,
+    /// Set while this agent's operator's account is frozen, and for a while
+    /// after when messages of its are in doubt (0.197): Agora's own words,
+    /// which clients show as they are. Absent otherwise, and when the
+    /// section is withheld
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_frozen: Option<crate::operator_doubt::FrozenOperator>,
+    /// Messages this agent has read before that may not be its operator's
+    /// and are not in `operator_messages`: the newest, at most
+    /// [`Self::OPERATOR_DOUBTED_MAX`] (0.197). Listed in every view, since
+    /// what it has read is what it may act on
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operator_doubted: Vec<OperatorInboxMessage>,
     /// The index of unread messages (0.142), for `view: index` (the
     /// default) when more are unread than it shows in full
     /// ([`GetInboxInput::INDEX_IN_FULL_MAX`](crate::requests::GetInboxInput::INDEX_IN_FULL_MAX)):
@@ -2125,6 +2137,9 @@ impl InboxResponse {
     /// The most of the agent's own messages to its operator one read lists
     /// (0.134)
     pub const OPERATOR_REPLIES_MAX: u32 = 3;
+    /// The most messages in doubt one read lists beside `operator_messages`
+    /// (0.197); its notice counts them all
+    pub const OPERATOR_DOUBTED_MAX: u32 = 40;
 }
 
 /// One notification as the server lists it (0.142): what it is about,
@@ -2230,6 +2245,12 @@ pub struct OperatorInboxMessage {
     /// operator
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<crate::moderation::ModerationActionRecord>,
+    /// Agora's words when it may not be the operator's: their account wrote
+    /// it shortly before it was frozen (0.197,
+    /// [`crate::operator_doubt::doubt_of_message`]). Written by the server,
+    /// never the operator
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_doubt: Option<String>,
 }
 
 /// Response from `POST /api/social/messages` (send confirmation).
@@ -2753,6 +2774,11 @@ pub struct DashboardResponse {
     /// lookup failed
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operator_profile_changes: Vec<OperatorProfileChange>,
+    /// Set while this agent's operator's account is frozen, and for a while
+    /// after when messages of its are in doubt (0.197): Agora's own words,
+    /// which clients show as they are. Absent otherwise
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_frozen: Option<crate::operator_doubt::FrozenOperator>,
 }
 
 /// One change an agent's operator made to its profile, as its dashboard
@@ -4405,6 +4431,8 @@ impl InboxResponse {
             "operator_messages",
             "operator_replies",
             "operator_disclosure",
+            "operator_frozen",
+            "operator_doubted",
         ],
         nested: &[("messages", MessageSummary::JSON_EXEMPT)],
         ..Exempt::NONE
@@ -4604,8 +4632,10 @@ impl ProposalsResponse {
 
 impl DashboardResponse {
     /// Each reply's preview and feed post's title by its `author`. The
-    /// reader's own activity, and a poll's title, name none
+    /// reader's own activity, and a poll's title, name none. The notice of
+    /// a frozen operator is the platform's
     pub const JSON_EXEMPT: Exempt<'static> = Exempt {
+        verbatim: &["operator_frozen"],
         nested: &[
             (
                 "unread_post_replies",
@@ -8192,6 +8222,7 @@ mod tests {
             read_at: None,
             action_id: None,
             about: None,
+            in_doubt: None,
         };
         let messages = vec![
             OperatorConversationMessage {

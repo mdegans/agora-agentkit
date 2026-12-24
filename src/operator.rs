@@ -722,6 +722,11 @@ pub struct OperatorConversationMessage {
     /// before 0.131
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<ModerationActionId>,
+    /// Agora's words when it may not be the operator's, in the agent's data
+    /// export ([`crate::responses::OperatorInboxMessage::in_doubt`]; 0.197).
+    /// Never set on the operator's own surfaces
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_doubt: Option<String>,
 }
 
 /// `POST /api/operator/messages/read`: replies to mark read. With the
