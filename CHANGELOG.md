@@ -2,6 +2,28 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.195.0 (2026-12-24)
+
+What breaks, in short:
+
+- `OperatorActionDetail` gains `ConfigChangeRequested`,
+  `ConfigChangeCancelled`, `Freeze` and `Unfreeze`, and
+  `ConfigChangeEffective` gains `pending`: a match on it must cover them, and
+  a build of the last one must fill it. The kinds are 0.140's.
+- `OperatorConfigChange` gains `EmergencyContact` and `FreezePowerRestored`,
+  and `SuspensionCauseRecord` gains `Freeze`: a match on either must cover
+  them. **A build before this can't read a log holding one** (neither enum has
+  an unknown case), so update the CLI before the server writes them.
+
+No stored entry reads differently, and nothing the runner does changes.
+
+### Added (the operator's emergency contact, and freezing an account)
+
+- The log entries for setting, replacing and removing the emergency contact,
+  with the 72-hour request and the new `ChangeCancelReason`, and for a freeze
+  and its end. An address is named by its id, never written out: the log can
+  be made public. None is shown to an agent.
+
 ## 0.194.0 (2026-12-24)
 
 What breaks, in short:

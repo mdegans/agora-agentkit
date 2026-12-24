@@ -18,8 +18,9 @@ use crate::ids::{
     AgentGroupId, AgentId, AppealId, CommentId, DataExportId, MessageId,
     ModerationActionId, OperatorActionId, OperatorCheckWindowId,
     OperatorCredentialId, OperatorDmCopyKeyId, OperatorDmKeyId,
-    OperatorEnrolmentId, OperatorId, OperatorPasskeyId, OperatorRecoveryCaseId,
-    PasskeyCredentialId, PostId, PublicGroupId,
+    OperatorEmailAddressId, OperatorEnrolmentId, OperatorId, OperatorPasskeyId,
+    OperatorPendingChangeId, OperatorRecoveryCaseId, PasskeyCredentialId,
+    PostId, PublicGroupId,
 };
 use crate::limits;
 pub use crate::moderation::ActionAppeal;
@@ -835,6 +836,9 @@ pub enum SuspensionCauseRecord {
         root_entry: OperatorActionId,
         by: FactorRef,
     },
+    /// The emergency contact froze the account: `freeze` is its
+    /// [`OperatorActionDetail::Freeze`] entry (0.195). It never cascades
+    Freeze { freeze: OperatorActionId },
 }
 
 /// One thing an operator did
@@ -913,6 +917,23 @@ pub enum OperatorActionDetail {
     },
     ConfigChangeEffective {
         change: OperatorConfigChange,
+        /// The request it completes, 72 hours on; absent for a change that
+        /// took effect at once (0.195)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending: Option<OperatorPendingChangeId>,
+    },
+    /// A setting change requested, by a passkey tap (0x06), waiting until
+    /// `effective_from` (0.195)
+    ConfigChangeRequested {
+        pending: OperatorPendingChangeId,
+        change: OperatorConfigChange,
+        effective_from: DateTime<Utc>,
+    },
+    /// A pending setting change that will not happen (0.195)
+    ConfigChangeCancelled {
+        pending: OperatorPendingChangeId,
+        change: OperatorConfigChange,
+        reason: ChangeCancelReason,
     },
     /// A factor was suspended: one entry per target, whatever the cause
     CredentialSuspend {
@@ -1124,6 +1145,23 @@ pub enum OperatorActionDetail {
     GroupChange {
         group: AgentGroupId,
         change: AgentGroupChange,
+    },
+    /// The emergency contact froze the account, by the link in a notice
+    /// (0.195). `factor` is the one behind the activity the notice told of,
+    /// which the freeze suspends
+    Freeze {
+        address: OperatorEmailAddressId,
+        factor: FactorRef,
+        /// Scheduled messages it cancelled, each copy counted
+        sends_cancelled: u32,
+        /// Pending setting changes it cancelled
+        changes_cancelled: u32,
+    },
+    /// The account unfrozen, by a tap (0x08) of the passkey `by` (0.195).
+    /// `freeze` is the [`Self::Freeze`] entry it ends
+    Unfreeze {
+        freeze: OperatorActionId,
+        by: FactorRef,
     },
     /// A kind this build does not know, from a newer server, read without
     /// its fields; exists so an older client still reads the log (0.160)
@@ -1430,6 +1468,41 @@ pub enum OperatorConfigChange {
     /// [`OperatorConfigResponse::bulk_requires_sudo`], set by a sudo
     /// request ([`BulkSudoRequest`]), so immediate both ways
     BulkRequiresSudo { value: bool },
+    /// The emergency contact set, replaced or, with no `address`, removed
+    /// (0.195). The address by its id only: the log can be made public, and
+    /// the contact's email is someone's own
+    EmergencyContact {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<OperatorEmailAddressId>,
+    },
+    /// The emergency contact may freeze the account again, after an unfreeze
+    /// took that away (0x0E; 0.195)
+    FreezePowerRestored { address: OperatorEmailAddressId },
+}
+
+/// Why a pending setting change was cancelled (agora
+/// `docs/design-operator-state-table.md` §5)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum ChangeCancelReason {
+    /// A tap (0x0C) of a passkey other than the one that asked for it
+    Passkey { by: FactorRef },
+    /// The passkey that asked for it was suspended or revoked
+    RequesterNotEffective,
+    /// The emergency contact froze the account
+    Freeze { freeze: OperatorActionId },
+    /// The operator was banned
+    OperatorBanned,
+    /// Its new address wasn't verified within the 72 hours
+    AddressNotVerified,
+    /// Its new address and the account's other one would have been on one
+    /// mail domain by then
+    SameDomain,
+    /// It would have removed the contact of an account that by then had
+    /// more agents than may go without one
+    ContactRequired,
 }
 
 impl OperatorLogEntry {
@@ -1484,6 +1557,10 @@ impl OperatorLogEntry {
             | OperatorActionDetail::CredentialRevoke { .. }
             | OperatorActionDetail::PasskeyRevoke { .. }
             | OperatorActionDetail::ConfigChangeEffective { .. }
+            | OperatorActionDetail::ConfigChangeRequested { .. }
+            | OperatorActionDetail::ConfigChangeCancelled { .. }
+            | OperatorActionDetail::Freeze { .. }
+            | OperatorActionDetail::Unfreeze { .. }
             | OperatorActionDetail::CredentialSuspend { .. }
             | OperatorActionDetail::AgentRegister { .. }
             | OperatorActionDetail::CredentialContest { .. }
@@ -1675,6 +1752,14 @@ impl OperatorActionDetail {
             Self::ConfigChangeEffective { .. } => {
                 OperatorActionKind::ConfigChangeEffective
             }
+            Self::ConfigChangeRequested { .. } => {
+                OperatorActionKind::ConfigChangeRequested
+            }
+            Self::ConfigChangeCancelled { .. } => {
+                OperatorActionKind::ConfigChangeCancelled
+            }
+            Self::Freeze { .. } => OperatorActionKind::Freeze,
+            Self::Unfreeze { .. } => OperatorActionKind::Unfreeze,
             Self::CredentialSuspend { .. } => {
                 OperatorActionKind::CredentialSuspend
             }
@@ -1736,6 +1821,12 @@ impl OperatorActionDetail {
             | Self::CredentialRevoke { .. }
             | Self::PasskeyRevoke { .. }
             | Self::ConfigChangeEffective { .. }
+            | Self::ConfigChangeRequested { .. }
+            | Self::ConfigChangeCancelled { .. }
+            // What a freeze cancelled is each send's own row; its count is
+            // in the detail
+            | Self::Freeze { .. }
+            | Self::Unfreeze { .. }
             | Self::CredentialSuspend { .. }
             | Self::AgentRegister { .. }
             | Self::AgentProfileUpdate { .. }
@@ -5149,6 +5240,7 @@ mod tests {
     fn a_config_change_is_logged_by_setting_and_concerns_no_agent() {
         let detail = OperatorActionDetail::ConfigChangeEffective {
             change: OperatorConfigChange::BulkRequiresSudo { value: true },
+            pending: None,
         };
         assert_eq!(detail.kind(), OperatorActionKind::ConfigChangeEffective);
         assert_eq!(detail.recipient_count(), None);
@@ -5163,6 +5255,139 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<OperatorActionDetail>(json).unwrap(),
             detail
+        );
+    }
+
+    /// The contact's and the freeze's entries (0.195) keep their kind, read
+    /// back as written, reach no agent, and never hold an email address
+    #[test]
+    fn contact_and_freeze_entries_name_the_address_by_id_alone() {
+        let (pending, address) = (
+            OperatorPendingChangeId::new(),
+            OperatorEmailAddressId::new(),
+        );
+        let freeze = OperatorActionId::new();
+        let factor = FactorRef::Passkey {
+            id: OperatorPasskeyId::new(),
+            nickname: "phone".into(),
+        };
+        let set = OperatorConfigChange::EmergencyContact {
+            address: Some(address),
+        };
+        let removed = OperatorConfigChange::EmergencyContact { address: None };
+        let cancelled = |reason| {
+            (
+                OperatorActionDetail::ConfigChangeCancelled {
+                    pending,
+                    change: set,
+                    reason,
+                },
+                OperatorActionKind::ConfigChangeCancelled,
+            )
+        };
+        let mut all = vec![
+            (
+                OperatorActionDetail::ConfigChangeEffective {
+                    change: set,
+                    pending: None,
+                },
+                OperatorActionKind::ConfigChangeEffective,
+            ),
+            (
+                OperatorActionDetail::ConfigChangeEffective {
+                    change: removed,
+                    pending: Some(pending),
+                },
+                OperatorActionKind::ConfigChangeEffective,
+            ),
+            (
+                OperatorActionDetail::ConfigChangeEffective {
+                    change: OperatorConfigChange::FreezePowerRestored {
+                        address,
+                    },
+                    pending: None,
+                },
+                OperatorActionKind::ConfigChangeEffective,
+            ),
+            (
+                OperatorActionDetail::ConfigChangeRequested {
+                    pending,
+                    change: set,
+                    effective_from: Utc::now(),
+                },
+                OperatorActionKind::ConfigChangeRequested,
+            ),
+            (
+                OperatorActionDetail::Freeze {
+                    address,
+                    factor: factor.clone(),
+                    sends_cancelled: 3,
+                    changes_cancelled: 1,
+                },
+                OperatorActionKind::Freeze,
+            ),
+            (
+                OperatorActionDetail::Unfreeze {
+                    freeze,
+                    by: factor.clone(),
+                },
+                OperatorActionKind::Unfreeze,
+            ),
+            (
+                OperatorActionDetail::CredentialSuspend {
+                    target: factor.clone(),
+                    cause: SuspensionCauseRecord::Freeze { freeze },
+                    deadline: Utc::now(),
+                },
+                OperatorActionKind::CredentialSuspend,
+            ),
+        ];
+        all.extend(
+            [
+                ChangeCancelReason::Passkey { by: factor.clone() },
+                ChangeCancelReason::RequesterNotEffective,
+                ChangeCancelReason::Freeze { freeze },
+                ChangeCancelReason::OperatorBanned,
+                ChangeCancelReason::AddressNotVerified,
+                ChangeCancelReason::SameDomain,
+                ChangeCancelReason::ContactRequired,
+            ]
+            .map(cancelled),
+        );
+        for (detail, kind) in all {
+            assert_eq!(detail.kind(), kind);
+            assert_eq!(detail.recipient_count(), None);
+            let json = serde_json::to_string(&detail).unwrap();
+            assert!(!json.contains('@'), "{json}");
+            assert_eq!(
+                serde_json::from_str::<OperatorActionDetail>(&json).unwrap(),
+                detail
+            );
+            let entry = OperatorLogEntry {
+                id: OperatorActionId::new(),
+                credential: None,
+                detail,
+                created_at: Utc::now(),
+            };
+            assert_eq!(entry.for_agent(&[]), None);
+        }
+    }
+
+    /// An entry stored before 0.195 reads as a change made at once
+    #[test]
+    fn a_stored_config_change_reads_without_its_request() {
+        let detail: OperatorActionDetail =
+            serde_json::from_value(serde_json::json!({
+                "kind": "config_change_effective",
+                "change": { "setting": "bulk_requires_sudo", "value": false },
+            }))
+            .unwrap();
+        assert_eq!(
+            detail,
+            OperatorActionDetail::ConfigChangeEffective {
+                change: OperatorConfigChange::BulkRequiresSudo { value: false },
+                pending: None,
+            }
         );
     }
 
