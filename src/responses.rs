@@ -8222,6 +8222,7 @@ mod tests {
                 messages: vec![copy],
                 deliver_at: Utc::now(),
                 about: None,
+                warns_of: None,
             },
             created_at: Utc::now(),
         }];

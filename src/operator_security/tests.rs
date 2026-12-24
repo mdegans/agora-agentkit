@@ -49,6 +49,7 @@ fn address(i: u8, tenant: &str) -> EmailAddress {
         id: addr_id(i),
         address: NormalisedEmail(format!("a{i}@{tenant}")),
         tenant: MailTenant(tenant.into()),
+        salt: AddressSalt::from_bytes([i; 32]),
     }
 }
 fn p(i: u8) -> FactorId {
@@ -2107,7 +2108,10 @@ fn each_setting_has_one_canonical_form() {
             2,
             "x.example"
         )))),
-        both("emergency_contact", "a2@x.example")
+        both(
+            "emergency_contact",
+            &hex::encode(address(2, "x.example").fingerprint())
+        )
     );
     assert_eq!(
         form(SettingChange::EmergencyContact(None)),
@@ -2115,7 +2119,10 @@ fn each_setting_has_one_canonical_form() {
     );
     assert_eq!(
         form(SettingChange::PrimaryEmail(address(3, "y.example"))),
-        both("primary_email", "a3@y.example")
+        both(
+            "primary_email",
+            &hex::encode(address(3, "y.example").fingerprint())
+        )
     );
     assert_eq!(
         form(SettingChange::PublishLog),
@@ -7688,4 +7695,23 @@ fn a_new_key_cant_move_an_older_keys_send_later_into_immediate_reach() {
         Err(Refusal::Send(SendRefusal::NewKey { .. }))
     ));
     w.ok(later, tap(0, TapKind::MoveSend));
+}
+
+/// The bytes hashed, written out: a stored tap is checked against them for good.
+/// The same address under another salt has another fingerprint, so a guess can't
+/// be checked without the salt, and the salt never prints
+#[test]
+fn an_addresss_fingerprint_needs_its_salt() {
+    use sha2::{Digest, Sha256};
+    let a = address(2, "x.example");
+    let mut bytes = b"agora operator address v1\0".to_vec();
+    bytes.extend([2u8; 32]);
+    bytes.extend(b"a2@x.example");
+    assert_eq!(a.fingerprint(), <[u8; 32]>::from(Sha256::digest(&bytes)));
+    let other = EmailAddress {
+        salt: AddressSalt::from_bytes([3; 32]),
+        ..a.clone()
+    };
+    assert_ne!(a.fingerprint(), other.fingerprint());
+    assert_eq!(format!("{:?}", a.salt), "[REDACTED]");
 }

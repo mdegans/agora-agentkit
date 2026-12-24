@@ -873,6 +873,10 @@ pub enum OperatorActionDetail {
         deliver_at: DateTime<Utc>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<ModerationActionId>,
+        /// The server's own words, warning the agents that the account was
+        /// frozen: the [`Self::Freeze`] entry they are about (0.196)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warns_of: Option<OperatorActionId>,
     },
     DmCancel {
         cancelled: Vec<MessageId>,
@@ -1580,10 +1584,12 @@ impl OperatorLogEntry {
                 messages,
                 deliver_at,
                 about,
+                warns_of,
             } => OperatorActionDetail::DmSend {
                 messages: own(messages),
                 deliver_at: *deliver_at,
                 about: about.filter(|_| messages.len() == 1),
+                warns_of: *warns_of,
             },
             OperatorActionDetail::DmRetract { retracted, .. } => {
                 OperatorActionDetail::DmRetract {
@@ -1664,7 +1670,7 @@ impl OperatorLogEntry {
 
 /// Why undelivered operator messages were cancelled: a
 /// [`OperatorActionDetail::DmCancel`]'s cause. Stored in the log's `detail`
-/// JSON, so it has no Postgres twin. Closed: every cancel has one of these
+/// JSON, so it has no Postgres twin. Every cancel has one of these
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
@@ -1687,11 +1693,17 @@ pub enum CancelReason {
     /// The factor that admitted the send was suspended, contested or revoked,
     /// when it happened or when the send fell due (the state table's §6)
     FactorNotEffective,
+    /// The emergency contact froze the account (0.196)
+    AccountFrozen,
+    /// A reason this build does not know, from a newer server
+    #[serde(other)]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    Unknown,
 }
 
 impl CancelReason {
-    /// Every reason
-    pub const ALL: [Self; 7] = [
+    /// Every reason (not [`Self::Unknown`])
+    pub const ALL: [Self; 8] = [
         Self::Operator,
         Self::CancelLink,
         Self::AgentDeparted,
@@ -1699,6 +1711,7 @@ impl CancelReason {
         Self::CredentialRevoked,
         Self::PasswordRetired,
         Self::FactorNotEffective,
+        Self::AccountFrozen,
     ];
 }
 
@@ -3340,6 +3353,7 @@ mod tests {
                 messages: vec![MessageId::new()],
                 deliver_at: Utc::now(),
                 about: None,
+                warns_of: None,
             },
             OperatorActionDetail::DmCancel {
                 cancelled: vec![],
@@ -5139,6 +5153,7 @@ mod tests {
             messages: vec![sibling, mine],
             deliver_at: Utc::now(),
             about: Some(ModerationActionId::new()),
+            warns_of: None,
         });
         let seen = send.for_agent(&[mine]).unwrap();
         assert_eq!(seen.id, send.id);
@@ -5219,6 +5234,7 @@ mod tests {
                 messages: vec![a, b],
                 deliver_at: Utc::now(),
                 about: Some(mod_against_b),
+                warns_of: None,
             },
             created_at: Utc::now(),
         };
@@ -5240,6 +5256,7 @@ mod tests {
                 messages: vec![b],
                 deliver_at: Utc::now(),
                 about: Some(mod_against_b),
+                warns_of: None,
             },
             ..e
         };
@@ -5606,6 +5623,9 @@ mod tests {
             "agent_departed",
             "operator_banned",
             "credential_revoked",
+            "password_retired",
+            "factor_not_effective",
+            "account_frozen",
         ]) {
             let detail = OperatorActionDetail::DmCancel {
                 cancelled: vec![id],
@@ -5632,9 +5652,11 @@ mod tests {
             }))
             .is_err()
         );
-        assert!(
+        // A newer server's reason is read, and the rest of the entry with it
+        assert_eq!(
             serde_json::from_value::<CancelReason>(serde_json::json!("other"))
-                .is_err()
+                .unwrap(),
+            CancelReason::Unknown
         );
     }
 

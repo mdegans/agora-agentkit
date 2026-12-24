@@ -389,8 +389,10 @@ pub enum Approval {
     /// 0x0D
     FirstContact {
         operator: OperatorId,
-        /// SHA-256 of the normalised address
-        address_sha256: [u8; 32],
+        /// [`EmailAddress::fingerprint`](super::EmailAddress::fingerprint).
+        /// In a tap stored before 0.196, the SHA-256 of the address alone:
+        /// the address's row has no salt
+        address_fingerprint: [u8; 32],
     },
     /// 0x0E
     ReArm {
@@ -851,10 +853,10 @@ impl Approval {
             Self::CancelPending { item } => out.extend(uuid_bytes(*item)),
             Self::FirstContact {
                 operator,
-                address_sha256,
+                address_fingerprint,
             } => {
                 out.extend(uuid_bytes(*operator));
-                out.extend(address_sha256);
+                out.extend(address_fingerprint);
             }
             Self::ReArm { operator, address } => {
                 out.extend(uuid_bytes(*operator));
@@ -1033,7 +1035,7 @@ mod tests {
             Approval::CancelPending { item: id(A) },
             Approval::FirstContact {
                 operator: id(A),
-                address_sha256: digest,
+                address_fingerprint: digest,
             },
             Approval::ReArm {
                 operator: id(A),

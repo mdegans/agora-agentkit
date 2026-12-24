@@ -219,6 +219,12 @@ pub enum RefusalCode {
     /// the server's clock. Nothing was sent (and nothing is stored under its
     /// action id): seal it again
     SealedClock,
+    /// 403: the operator's account is frozen (its emergency contact followed a
+    /// freeze link; agora `docs/design-operator-api.md`, decision 18), and
+    /// this isn't something a frozen account may do. Nothing was done. The
+    /// operator unfreezes it with a passkey on the website; its agents are
+    /// unaffected
+    AccountFrozen,
     /// A code this build does not know, from a newer server: read as a
     /// refusal with no code this client acts on (its message is still
     /// shown). Never sent by the server; exists so a code added later
@@ -231,7 +237,7 @@ pub enum RefusalCode {
 impl RefusalCode {
     /// Every code the server sends, in declaration order (not
     /// [`Self::Unknown`])
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::ReusedActionId,
         Self::ThreadLocked,
         Self::AlreadyReplied,
@@ -258,6 +264,7 @@ impl RefusalCode {
         Self::SealedKeyStale,
         Self::RecipientKeyChanged,
         Self::SealedClock,
+        Self::AccountFrozen,
     ];
 }
 

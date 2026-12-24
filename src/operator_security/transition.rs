@@ -2475,6 +2475,7 @@ mod tests {
             id: OperatorEmailAddressId::new(),
             address: NormalisedEmail("a@b.example".into()),
             tenant: MailTenant("b.example".into()),
+            salt: super::super::model::AddressSalt::from_bytes([0; 32]),
         };
         let mut ids = FreshIds;
         let tx = Tx {

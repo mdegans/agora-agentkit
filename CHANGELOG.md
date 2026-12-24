@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## 0.196.0 (unreleased)
+## 0.196.0 (2026-12-24)
 
 What breaks, in short:
 
@@ -12,7 +12,15 @@ What breaks, in short:
   read a log holding an `AddressErased`**: only builds from this one on
   tolerate what they don't know, so update the CLI before the server writes
   one.
-
+- `CancelReason` gains `AccountFrozen` and `Unknown`: the same holds for a
+  `DmCancel` entry with the first.
+- `OperatorActionDetail::DmSend` gains `warns_of`, and `RefusalCode` gains
+  `AccountFrozen`.
+- **What a tap keeps of an email address changed.** `EmailAddress` gains
+  `salt` (the new `AddressSalt`), `Approval::FirstContact` holds
+  `address_fingerprint` (was `address_sha256`), and `SettingChange`'s
+  canonical form of an address is that fingerprint in hex, not the address.
+  A tap stored before this keeps the plain hash it was made over.
 
 No stored entry reads differently.
 
@@ -21,9 +29,17 @@ No stored entry reads differently.
 - A setting, cancel reason or suspension cause from a newer server is read as
   `Unknown`, so one such entry no longer makes the whole operator log
   unreadable to an older build (found by the 0.195.0 betas).
+- An account's tap over an email address binds a salted fingerprint of it, so
+  the stored tap can't confirm a guess once the address and its salt are
+  erased.
 
 ### Added
 
+- `eligible_to_unfreeze`: the one copy of which factor may end a freeze, for
+  the model and the server.
+- `AccountFrozen`, the refusal of what a frozen operator account may not do
+  (its agents are unaffected), and `warns_of`, the freeze a server-written
+  warning to the operator's agents is about.
 - The log entry for an email address erased once an account no longer uses
   it, by its id.
 
