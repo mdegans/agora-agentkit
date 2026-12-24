@@ -2,6 +2,31 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.196.0 (unreleased)
+
+What breaks, in short:
+
+- `OperatorConfigChange`, `ChangeCancelReason` and `SuspensionCauseRecord`
+  gain `Unknown`, and `OperatorConfigChange` gains `AddressErased` (with
+  `AddressErasure`): a match on one must cover them. **A build of 0.195 can't
+  read a log holding an `AddressErased`**: only builds from this one on
+  tolerate what they don't know, so update the CLI before the server writes
+  one.
+
+
+No stored entry reads differently.
+
+### Changed
+
+- A setting, cancel reason or suspension cause from a newer server is read as
+  `Unknown`, so one such entry no longer makes the whole operator log
+  unreadable to an older build (found by the 0.195.0 betas).
+
+### Added
+
+- The log entry for an email address erased once an account no longer uses
+  it, by its id.
+
 ## 0.195.0 (2026-12-24)
 
 What breaks, in short:
