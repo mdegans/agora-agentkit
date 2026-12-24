@@ -1967,6 +1967,7 @@ impl Inbox<'_> {
             && inbox.operator_replies.is_empty()
             && inbox.operator_disclosure.is_none()
             && inbox.operator_frozen.is_none()
+            && inbox.operator_doubted.is_empty()
             && inbox.unread == 0
         {
             return "Your inbox is empty: no unread messages, and none read \
@@ -1980,11 +1981,12 @@ impl Inbox<'_> {
             out.push('\n');
         }
         // Agora's own, above everything the operator's account wrote (0.197)
+        let mut top = String::new();
         if let Some(frozen) = &inbox.operator_frozen {
-            let mut top = format!("{}\n\n", frozen.notice.trim());
-            top.push_str(&doubted_section(inbox));
-            out.insert_str(0, &top);
+            top.push_str(&format!("{}\n\n", frozen.notice.trim()));
         }
+        top.push_str(&doubted_section(inbox));
+        out.insert_str(0, &top);
         // Said on every read: a second read with the legend alone left out
         // read as a header dropped, and its ten messages after eleven as one
         // lost (betas of 0.116.0)
@@ -2816,18 +2818,14 @@ fn doubted_section(inbox: &crate::responses::InboxResponse) -> String {
     if n == 0 {
         return String::new();
     }
-    let max = crate::responses::InboxResponse::OPERATOR_DOUBTED_MAX as usize;
     let mut out = format!(
-        "In doubt, and read before: {}{}.\n",
-        plural(n as u64, "message", "messages"),
-        if n >= max {
-            format!(
-                ", newest first (a read lists up to {max} here; any older \
-                 ones are left out)"
-            )
-        } else {
-            String::new()
-        }
+        "From your operator's account, in doubt, and read before: {}. {} \
+         These messages cannot be reported or deleted yet.\n",
+        match &inbox.operator_doubted_older {
+            Some(older) => format!("the newest {n} are listed; {older}"),
+            None => plural(n as u64, "message", "messages"),
+        },
+        short_legend("operator_message", "written from that account"),
     );
     for m in &inbox.operator_doubted {
         out.push_str(&operator_message(m));

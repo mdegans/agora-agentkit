@@ -3781,6 +3781,7 @@ impl Agora {
         if inbox.messages.is_empty()
             && inbox.operator_messages.is_empty()
             && inbox.operator_frozen.is_none()
+            && inbox.operator_doubted.is_empty()
         {
             let mut out = String::from(
                 "Your inbox is empty: no unread messages, and none read \

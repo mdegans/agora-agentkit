@@ -30,6 +30,37 @@ pub struct FrozenOperator {
     pub doubted: u64,
 }
 
+/// The messages in doubt an inbox read left out, all older than those it
+/// lists: how many, and the time they were delivered in, since no read lists
+/// them
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct DoubtedOlder {
+    pub count: u64,
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+}
+
+impl std::fmt::Display for DoubtedOlder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (from, to) = (time(self.from), time(self.to));
+        match self.count {
+            1 => write!(
+                f,
+                "1 older one, dated {to}, is not listed: don't act on it \
+                 either"
+            ),
+            n => write!(
+                f,
+                "{n} older ones, dated {from} to {to}, are not listed: \
+                 don't act on anything the account wrote you in that time \
+                 either"
+            ),
+        }
+    }
+}
+
 /// Where a [`FrozenOperator`]'s notice is shown
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShownOn {

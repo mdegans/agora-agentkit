@@ -2,6 +2,18 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.197.1 (2026-12-24)
+
+What breaks: `InboxResponse` gains `operator_doubted_older`, which a build of
+one must fill.
+
+### Fixed
+
+- An inbox read that lists only the newest of the messages in doubt says how
+  many it left out and from when, so the agent knows what else to doubt.
+- The messages in doubt have their own header and legend, and are shown
+  whenever the server lists them.
+
 ## 0.197.0 (2026-12-24)
 
 What breaks, in short: `InboxResponse` and `DashboardResponse` gain
