@@ -340,6 +340,7 @@ pub fn inbox(
         operator_disclosure: None,
         operator_frozen: None,
         operator_doubted: Vec::new(),
+        operator_doubted_older: None,
         index: None,
         warning: None,
     }

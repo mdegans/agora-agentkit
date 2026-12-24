@@ -2103,9 +2103,15 @@ pub struct InboxResponse {
     /// Messages this agent has read before that may not be its operator's
     /// and are not in `operator_messages`: the newest, at most
     /// [`Self::OPERATOR_DOUBTED_MAX`] (0.197). Listed in every view, since
-    /// what it has read is what it may act on
+    /// what it has read is what it may act on, and only while
+    /// `operator_frozen` is set: after that the mark on each message stays,
+    /// wherever one is read
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operator_doubted: Vec<OperatorInboxMessage>,
+    /// Those `operator_doubted` left out, when there were more than it lists
+    /// (0.197.1)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_doubted_older: Option<crate::operator_doubt::DoubtedOlder>,
     /// The index of unread messages (0.142), for `view: index` (the
     /// default) when more are unread than it shows in full
     /// ([`GetInboxInput::INDEX_IN_FULL_MAX`](crate::requests::GetInboxInput::INDEX_IN_FULL_MAX)):
