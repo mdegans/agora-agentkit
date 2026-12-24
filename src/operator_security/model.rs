@@ -97,6 +97,44 @@ pub fn provenance_cascade(
     out
 }
 
+/// `eligible(u, X, t)` over any store of factors: whether `u` may unfreeze, or
+/// send the compromise notice of, a freeze at `frozen_at` that excluded
+/// `excluded`. It is effective, isn't the excluded factor, was added at least
+/// 7 days before the freeze, and in those 7 days didn't add the excluded
+/// factor, itself or through what it added. The one copy of the rule:
+/// [`AccountState::eligible`] and the server both call it
+pub fn eligible_to_unfreeze(
+    u: FactorId,
+    excluded: FactorId,
+    frozen_at: DateTime<Utc>,
+    effective: impl Fn(FactorId) -> bool,
+    added_at: impl Fn(FactorId) -> Option<DateTime<Utc>>,
+    parent: impl Fn(FactorId) -> Option<FactorId>,
+) -> bool {
+    let old = frozen_at - unfreeze_age();
+    let descends = || {
+        let mut seen = BTreeSet::from([excluded]);
+        let mut at = excluded;
+        while let Some(p) = parent(at) {
+            if p == u {
+                return true;
+            }
+            if !seen.insert(p) {
+                break;
+            }
+            at = p;
+        }
+        false
+    };
+    // SPEC: §1 "added in the 7 days before time t": the complement of the age
+    // test, so (t − 7 d, t]
+    let recent = added_at(excluded).is_some_and(|x| x > old && x <= frozen_at);
+    effective(u)
+        && u != excluded
+        && added_at(u).is_some_and(|at| at <= old)
+        && !(recent && descends())
+}
+
 /// `sends_now_from` for a factor of kind `new` approved by a tap from a factor of
 /// kind `tap`: 72 h on, if it gives a YubiKey tap and the approver isn't a
 /// `free_tap`. The one copy of the rule (*Adding a credential*)
@@ -319,9 +357,44 @@ impl Flags {
 pub struct MailTenant(pub String);
 
 /// An address as the server normalised it: what a change's canonical form
-/// and the first contact's tap (0x0D) bind
+/// and the first contact's tap (0x0D) bind the fingerprint of
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NormalisedEmail(pub String);
+
+/// 32 random bytes drawn for one registered address and stored beside it, so
+/// what a tap keeps for good ([`Self::fingerprint`]) can't confirm a guess at
+/// the address once both are erased (0.196)
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct AddressSalt([u8; 32]);
+
+impl AddressSalt {
+    /// From bytes the caller drew from the system's random source, or stored
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// To store beside the address, and nowhere else
+    pub const fn expose(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// What a tap binds and keeps in place of the address: the SHA-256 of
+    /// `agora operator address v1`, a zero byte, the salt and the address
+    pub fn fingerprint(&self, address: &NormalisedEmail) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(b"agora operator address v1\0");
+        hash.update(self.0);
+        hash.update(address.0.as_bytes());
+        hash.finalize().into()
+    }
+}
+
+impl std::fmt::Debug for AddressSalt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
 
 /// An email address the operator registered
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -329,6 +402,15 @@ pub struct EmailAddress {
     pub id: OperatorEmailAddressId,
     pub address: NormalisedEmail,
     pub tenant: MailTenant,
+    /// Erased with the address
+    pub salt: AddressSalt,
+}
+
+impl EmailAddress {
+    /// [`AddressSalt::fingerprint`] of this address under its own salt
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.salt.fingerprint(&self.address)
+    }
 }
 
 /// Whether the contact's address has been proven to receive mail
@@ -423,8 +505,10 @@ impl SettingChange {
 
     /// Its canonical form for the 0x06 tap
     /// ([`change_canonical_form`](super::challenge::change_canonical_form)):
-    /// a duration in seconds, a count in decimal, an address normalised,
-    /// publishing the log `true`, and removing the contact the empty string
+    /// a duration in seconds, a count in decimal, an address its
+    /// [`fingerprint`](EmailAddress::fingerprint) in lowercase hex (before
+    /// 0.196 the address itself), publishing the log `true`, and removing the
+    /// contact the empty string
     pub fn canonical_form(
         &self,
     ) -> Result<Vec<u8>, super::challenge::PartTooLong> {
@@ -432,7 +516,7 @@ impl SettingChange {
             Self::DmHold(d) | Self::BulkHold(d) => d.num_seconds().to_string(),
             Self::AgentReplyDailyCap(n) => n.to_string(),
             Self::EmergencyContact(Some(a)) | Self::PrimaryEmail(a) => {
-                a.address.0.clone()
+                hex::encode(a.fingerprint())
             }
             Self::EmergencyContact(None) => String::new(),
             Self::PublishLog => "true".into(),
@@ -847,12 +931,14 @@ impl AccountState {
         excluded: FactorId,
         t: DateTime<Utc>,
     ) -> bool {
-        self.effective(u)
-            && u != excluded
-            && self
-                .factor(u)
-                .is_some_and(|f| f.added_at <= t - unfreeze_age())
-            && !self.recent_desc(u, t).contains(&excluded)
+        eligible_to_unfreeze(
+            u,
+            excluded,
+            t,
+            |f| self.effective(f),
+            |f| self.factor(f).map(|f| f.added_at),
+            |f| self.factor(f).and_then(|f| f.parent),
+        )
     }
 
     /// `authorised(F)` is empty: no open session it opened, pending change

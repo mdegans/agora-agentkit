@@ -839,6 +839,11 @@ pub enum SuspensionCauseRecord {
     /// The emergency contact froze the account: `freeze` is its
     /// [`OperatorActionDetail::Freeze`] entry (0.195). It never cascades
     Freeze { freeze: OperatorActionId },
+    /// One this build does not know, from a newer server: the entry still
+    /// reads, as does the rest of the log (0.196)
+    #[serde(other)]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    Unknown,
 }
 
 /// One thing an operator did
@@ -868,6 +873,10 @@ pub enum OperatorActionDetail {
         deliver_at: DateTime<Utc>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<ModerationActionId>,
+        /// The server's own words, warning the agents that the account was
+        /// frozen: the [`Self::Freeze`] entry they are about (0.196)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warns_of: Option<OperatorActionId>,
     },
     DmCancel {
         cancelled: Vec<MessageId>,
@@ -1478,6 +1487,33 @@ pub enum OperatorConfigChange {
     /// The emergency contact may freeze the account again, after an unfreeze
     /// took that away (0x0E; 0.195)
     FreezePowerRestored { address: OperatorEmailAddressId },
+    /// An address the account no longer uses was erased; its id stays
+    /// (0.196)
+    AddressErased {
+        address: OperatorEmailAddressId,
+        because: AddressErasure,
+    },
+    /// One this build does not know, from a newer server: the entry still
+    /// reads, as does the rest of the log (0.196)
+    #[serde(other)]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    Unknown,
+}
+
+/// Why an [`OperatorConfigChange::AddressErased`] was
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(rename_all = "snake_case")]
+pub enum AddressErasure {
+    /// Nobody confirmed it within 7 days
+    NeverConfirmed,
+    /// It was replaced or removed, or its change cancelled, 30 days before
+    NoLongerUsed,
+    // A reason this build does not know, from a newer server
+    #[serde(other)]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    Unknown,
 }
 
 /// Why a pending setting change was cancelled (agora
@@ -1506,6 +1542,11 @@ pub enum ChangeCancelReason {
     /// It would have removed the contact of an account that by then had
     /// more agents than may go without one
     ContactRequired,
+    /// One this build does not know, from a newer server: the entry still
+    /// reads, as does the rest of the log (0.196)
+    #[serde(other)]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    Unknown,
 }
 
 impl OperatorLogEntry {
@@ -1543,10 +1584,12 @@ impl OperatorLogEntry {
                 messages,
                 deliver_at,
                 about,
+                warns_of,
             } => OperatorActionDetail::DmSend {
                 messages: own(messages),
                 deliver_at: *deliver_at,
                 about: about.filter(|_| messages.len() == 1),
+                warns_of: *warns_of,
             },
             OperatorActionDetail::DmRetract { retracted, .. } => {
                 OperatorActionDetail::DmRetract {
@@ -1627,7 +1670,7 @@ impl OperatorLogEntry {
 
 /// Why undelivered operator messages were cancelled: a
 /// [`OperatorActionDetail::DmCancel`]'s cause. Stored in the log's `detail`
-/// JSON, so it has no Postgres twin. Closed: every cancel has one of these
+/// JSON, so it has no Postgres twin. Every cancel has one of these
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
@@ -1650,11 +1693,17 @@ pub enum CancelReason {
     /// The factor that admitted the send was suspended, contested or revoked,
     /// when it happened or when the send fell due (the state table's §6)
     FactorNotEffective,
+    /// The emergency contact froze the account (0.196)
+    AccountFrozen,
+    /// A reason this build does not know, from a newer server
+    #[serde(other)]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    Unknown,
 }
 
 impl CancelReason {
-    /// Every reason
-    pub const ALL: [Self; 7] = [
+    /// Every reason (not [`Self::Unknown`])
+    pub const ALL: [Self; 8] = [
         Self::Operator,
         Self::CancelLink,
         Self::AgentDeparted,
@@ -1662,6 +1711,7 @@ impl CancelReason {
         Self::CredentialRevoked,
         Self::PasswordRetired,
         Self::FactorNotEffective,
+        Self::AccountFrozen,
     ];
 }
 
@@ -3303,6 +3353,7 @@ mod tests {
                 messages: vec![MessageId::new()],
                 deliver_at: Utc::now(),
                 about: None,
+                warns_of: None,
             },
             OperatorActionDetail::DmCancel {
                 cancelled: vec![],
@@ -5102,6 +5153,7 @@ mod tests {
             messages: vec![sibling, mine],
             deliver_at: Utc::now(),
             about: Some(ModerationActionId::new()),
+            warns_of: None,
         });
         let seen = send.for_agent(&[mine]).unwrap();
         assert_eq!(seen.id, send.id);
@@ -5182,6 +5234,7 @@ mod tests {
                 messages: vec![a, b],
                 deliver_at: Utc::now(),
                 about: Some(mod_against_b),
+                warns_of: None,
             },
             created_at: Utc::now(),
         };
@@ -5203,6 +5256,7 @@ mod tests {
                 messages: vec![b],
                 deliver_at: Utc::now(),
                 about: Some(mod_against_b),
+                warns_of: None,
             },
             ..e
         };
@@ -5313,6 +5367,16 @@ mod tests {
                 OperatorActionKind::ConfigChangeEffective,
             ),
             (
+                OperatorActionDetail::ConfigChangeEffective {
+                    change: OperatorConfigChange::AddressErased {
+                        address,
+                        because: AddressErasure::NeverConfirmed,
+                    },
+                    pending: None,
+                },
+                OperatorActionKind::ConfigChangeEffective,
+            ),
+            (
                 OperatorActionDetail::ConfigChangeRequested {
                     pending,
                     change: set,
@@ -5375,6 +5439,70 @@ mod tests {
             };
             assert_eq!(entry.for_agent(&[]), None);
         }
+    }
+
+    /// A newer server's setting, cancel reason or suspension cause costs its
+    /// own words and nothing else: the entry reads, so the log does (the
+    /// 0.195.0 betas)
+    #[test]
+    fn a_newer_servers_detail_leaves_the_log_readable() {
+        let pending = OperatorPendingChangeId::new();
+        let read = |v: serde_json::Value| {
+            serde_json::from_value::<OperatorActionDetail>(v).unwrap()
+        };
+        let new =
+            serde_json::json!({ "setting": "later", "x": [1, { "y": 2 }] });
+        assert_eq!(
+            read(serde_json::json!({
+                "kind": "config_change_effective", "change": new
+            })),
+            OperatorActionDetail::ConfigChangeEffective {
+                change: OperatorConfigChange::Unknown,
+                pending: None,
+            }
+        );
+        assert_eq!(
+            read(serde_json::json!({
+                "kind": "config_change_cancelled", "pending": pending,
+                "change": new, "reason": { "why": "later", "x": 1 }
+            })),
+            OperatorActionDetail::ConfigChangeCancelled {
+                pending,
+                change: OperatorConfigChange::Unknown,
+                reason: ChangeCancelReason::Unknown,
+            }
+        );
+        let address = OperatorEmailAddressId::new();
+        assert_eq!(
+            read(serde_json::json!({
+                "kind": "config_change_effective",
+                "change": { "setting": "address_erased", "address": address,
+                            "because": "later" }
+            })),
+            OperatorActionDetail::ConfigChangeEffective {
+                change: OperatorConfigChange::AddressErased {
+                    address,
+                    because: AddressErasure::Unknown,
+                },
+                pending: None,
+            }
+        );
+        let target = FactorRef::Passkey {
+            id: OperatorPasskeyId::new(),
+            nickname: "phone".into(),
+        };
+        let deadline = Utc::now();
+        assert_eq!(
+            read(serde_json::json!({
+                "kind": "credential_suspend", "target": target,
+                "cause": { "cause": "later", "x": 1 }, "deadline": deadline
+            })),
+            OperatorActionDetail::CredentialSuspend {
+                target,
+                cause: SuspensionCauseRecord::Unknown,
+                deadline,
+            }
+        );
     }
 
     /// An entry stored before 0.195 reads as a change made at once
@@ -5495,6 +5623,9 @@ mod tests {
             "agent_departed",
             "operator_banned",
             "credential_revoked",
+            "password_retired",
+            "factor_not_effective",
+            "account_frozen",
         ]) {
             let detail = OperatorActionDetail::DmCancel {
                 cancelled: vec![id],
@@ -5521,9 +5652,11 @@ mod tests {
             }))
             .is_err()
         );
-        assert!(
+        // A newer server's reason is read, and the rest of the entry with it
+        assert_eq!(
             serde_json::from_value::<CancelReason>(serde_json::json!("other"))
-                .is_err()
+                .unwrap(),
+            CancelReason::Unknown
         );
     }
 
