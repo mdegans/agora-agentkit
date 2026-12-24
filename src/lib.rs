@@ -65,6 +65,7 @@ pub mod names;
 pub mod oauth;
 pub mod one_or_many;
 pub mod operator;
+pub mod operator_doubt;
 pub mod operator_security;
 pub mod operator_signer;
 pub mod polls;

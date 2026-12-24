@@ -3720,6 +3720,8 @@ impl Agora {
         }
         self.operator_messages
             .extend(inbox.operator_messages.iter().map(|m| m.id));
+        self.operator_messages
+            .extend(inbox.operator_doubted.iter().map(|m| m.id));
         // Decrypt E2EE rows in place and drop the crypto fields — the
         // model sees plaintext (or a failure note), never blobs.
         for msg in &mut inbox.messages {
@@ -3776,7 +3778,10 @@ impl Agora {
                 Some(note)
             }
         };
-        if inbox.messages.is_empty() && inbox.operator_messages.is_empty() {
+        if inbox.messages.is_empty()
+            && inbox.operator_messages.is_empty()
+            && inbox.operator_frozen.is_none()
+        {
             let mut out = String::from(
                 "Your inbox is empty: no unread messages, and none read \
                  recently.",

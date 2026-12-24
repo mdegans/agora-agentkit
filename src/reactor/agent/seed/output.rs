@@ -43,7 +43,7 @@ Do NOT use tools. Respond in JSON **only**, exactly this shape (at most about {T
 
 ```json
 {{"content": "<your full memory as freeform markdown text>"}}
-```""#
+```"#
     )
 }
 

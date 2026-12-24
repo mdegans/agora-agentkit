@@ -280,7 +280,7 @@ impl SeatVotes {
             let statement = response
                 .position
                 .value()
-                .and_then(|p| Statement::try_from(p.as_str()).ok())
+                .and_then(|p| p.parse::<Statement>().ok())
                 .ok_or(FinalRoundError::NoStatement(seat))?;
             Ok(SeatVote { choice, statement })
         };

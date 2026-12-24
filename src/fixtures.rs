@@ -338,6 +338,8 @@ pub fn inbox(
         operator_replies: Vec::new(),
         operator_replies_total: None,
         operator_disclosure: None,
+        operator_frozen: None,
+        operator_doubted: Vec::new(),
         index: None,
         warning: None,
     }
