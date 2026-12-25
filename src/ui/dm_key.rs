@@ -607,6 +607,10 @@ pub const DUE_WAITING: &str = "The key must be replaced, but no passkey of \
      replaced or reset once that suspension is decided.";
 pub const ROTATE_CHANGED: &str = "Your copies changed while the prompt was \
      open, so the page sent nothing. Nothing was changed: start again.";
+/// The key is due, and the only copy is withheld for a while: its row and the
+/// key block say why, and until when
+pub const DUE_WITHHELD: &str = "The private-message key must be replaced, once \
+     a passkey of yours opens it again: see that passkey below.";
 // Recovery words: no flow makes a words copy yet, so one listed wasn't put
 // there by this operator. When a recovery-words set-up exists, they become
 // a known kind and a rotation's recipient
@@ -694,6 +698,7 @@ pub fn state_line(state: &CopyState) -> Option<String> {
             keys_word(*missing)
         ),
         CopyState::NotGiven => "Doesn't open your private messages.".to_owned(),
+        CopyState::Withheld { says } => says.clone(),
         CopyState::Suspended { withheld: true } => "Its copy of the \
              private-message key is withheld until the suspension is \
              decided."
@@ -1498,7 +1503,13 @@ impl DmKeyStore {
                     let Some(holder) =
                         Listed(&listing).copy_by_credential(&answer.credential)
                     else {
-                        return self.end(NOT_A_HOLDER_HERE.to_owned(), true);
+                        return self.end(
+                            super::dm_read::with_withheld(
+                                NOT_A_HOLDER_HERE,
+                                &listing,
+                            ),
+                            true,
+                        );
                     };
                     let (secret, holder_public) =
                         keys::copy_key(&prf, holder.id);
@@ -1720,7 +1731,10 @@ impl DmKeyStore {
     ) {
         let listed = Listed(listing);
         let Some(holder) = listed.copy_by_credential(&answer.credential) else {
-            return self.end(NOT_A_HOLDER_HERE.to_owned(), true);
+            return self.end(
+                super::dm_read::with_withheld(NOT_A_HOLDER_HERE, listing),
+                true,
+            );
         };
         let Some(prf) = answer.prf else {
             return self.no_prf(listing, &answer.credential, None);
@@ -2230,7 +2244,15 @@ pub fn DmKeyAttention(page: DmKeysPage) -> Element {
         Some(listing) => {
             let passkeys = store.passkeys.read().clone();
             let holders = store.holder_names(&listing);
-            let others = passkeys.iter().filter(|p| in_effect(p)).count() > 1;
+            // One whose copy is withheld can't be enabled meanwhile
+            let others = passkeys
+                .iter()
+                .filter(|p| {
+                    in_effect(p)
+                        && !listing.withheld.iter().any(|w| w.passkey == p.id)
+                })
+                .count()
+                > 1;
             let due = Listed(&listing)
                 .live()
                 .and_then(|g| g.rotation_due_at)
@@ -2243,6 +2265,7 @@ pub fn DmKeyAttention(page: DmKeysPage) -> Element {
                 .any(|c| matches!(c.opener, DmCopyOpener::RecoveryWords));
             let due = due.then_some(match (may, words) {
                 (true, _) => DUE,
+                (false, false) if !listing.withheld.is_empty() => DUE_WITHHELD,
                 (false, true) => DUE_WORDS,
                 (false, false) => DUE_WAITING,
             });
@@ -2255,8 +2278,17 @@ pub fn DmKeyAttention(page: DmKeysPage) -> Element {
                 .collect()
         }
         None => {
-            let shown: Vec<&PortalPasskey> =
-                page.passkeys.iter().filter(|p| in_effect(p)).collect();
+            let shown: Vec<&PortalPasskey> = page
+                .passkeys
+                .iter()
+                .filter(|p| {
+                    in_effect(p)
+                        && !matches!(
+                            page.served.get(&p.id),
+                            Some(CopyState::Withheld { .. })
+                        )
+                })
+                .collect();
             let mut on = shown.iter().filter(|p| {
                 matches!(page.served.get(&p.id), Some(CopyState::Given { .. }))
             });
@@ -2435,6 +2467,8 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
     let refusal = keys::rotation_refusal(&listing, &passkeys);
     let rotate = keys::may_rotate(&listing);
     let reset = keys::may_reset(&listing, &passkeys);
+    // Neither, for a while: why, where they would be
+    let withheld = (!rotate).then(|| listing.withheld_says()).flatten();
     let unopened = store.unopened();
     rsx! {
         if listing.keys.is_empty() {
@@ -2459,6 +2493,9 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
         }
         for line in unopened {
             p { class: skin.error(), "{line}" }
+        }
+        if let Some(why) = withheld {
+            p { role: "status", "{why}" }
         }
         if rotate || reset {
             div { class: "ui-dm-key-whole",

@@ -695,6 +695,63 @@ async fn cancel_drops_the_keys() {
     assert!(portal.0.borrow().prompts.is_empty());
 }
 
+/// A restored passkey whose copy is withheld: its row says why, until when
+/// and what to do, with no Enable; and where the key could be reset, the page
+/// says why it can't be yet
+#[tokio::test]
+async fn a_withheld_copy_says_why_instead_of_enable_or_reset() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    let withheld = crate::operator::DmCopyWithheld {
+        passkey: passkey_id(2),
+        nickname: "iphone".to_owned(),
+        restored_at: crate::fixtures::at(),
+        returns_at: crate::fixtures::at() + chrono::TimeDelta::days(7),
+    };
+    // Another passkey opens them: named, and this row offers nothing
+    let mut keys = the_keys(&portal);
+    let opener = keys.openers()[0].to_owned();
+    keys.withheld = vec![withheld.clone()];
+    portal.0.borrow_mut().dm_keys = Some(keys.clone());
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    h.settle().await;
+    let row = h.row(1);
+    assert!(row.contains(&withheld.says(&[&opener])), "{row}");
+    assert!(!row.contains("<button"), "{row}");
+    let top = render_attention(&DmKeysPage::new(
+        owner(),
+        vec![in_effect(1), in_effect(2)],
+        None,
+        &keys,
+    ));
+    assert!(
+        top.contains("yubikey") && !top.contains("Enable another passkey"),
+        "the withheld one can't be enabled yet: {top}"
+    );
+
+    // None does: no reset, and why, in its place and on the row
+    keys.copies.clear();
+    keys.wraps.clear();
+    keys.keys[0].rotation_due_at = Some(crate::fixtures::at());
+    portal.0.borrow_mut().dm_keys = Some(keys.clone());
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    let html = h.settle().await;
+    assert!(html.contains(&withheld.says(&[])), "{html}");
+    assert!(!html.contains(RESET_SAYS), "{html}");
+    assert!(!html.contains("Reset the key"), "{html}");
+    assert!(h.row(1).contains(&withheld.says(&[])));
+    assert!(!h.row(1).contains("<button"));
+    assert!(!html.contains(DUE_WAITING), "{html}");
+
+    // Its week over, it is listed again, or a reset is offered as before
+    keys.withheld.clear();
+    portal.0.borrow_mut().dm_keys = Some(keys);
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    assert!(h.settle().await.contains(RESET_SAYS));
+}
+
 /// Suspended and revoked passkeys say what the server says of their
 /// copies; a reset is offered only when no copy is listed and none is
 /// merely suspended, and names the key it retires
@@ -789,6 +846,7 @@ async fn the_set_up_prompt_shows_only_without_a_key() {
         }],
         copies: Vec::new(),
         wraps: Vec::new(),
+        withheld: Vec::new(),
     });
     let mut dom = VirtualDom::new(Prompt);
     session::provide(&dom, portal.clone());
@@ -1754,6 +1812,7 @@ async fn recipients_that_changed_during_the_tap_are_refused() {
     third.id = OperatorDmCopyKeyId::new();
     third.opener = crate::operator::DmCopyOpener::Passkey {
         passkey: passkey_id(3),
+        nickname: "Key 3".to_owned(),
         credential: credential(3),
         prf_salt: [5; 32].into(),
     };

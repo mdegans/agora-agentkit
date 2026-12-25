@@ -511,6 +511,40 @@ fn unopened_line(generation: &DmKeyGeneration, why: &WrapCheck) -> String {
     )
 }
 
+/// A row sealed to `generation` that no listed copy opens:
+/// [`unwrapped_line`], and which passkey may open it later, if one's copy is
+/// withheld
+fn unwrapped_words(
+    listing: &PortalDmKeys,
+    generation: &DmKeyGeneration,
+) -> String {
+    let line = unwrapped_line(generation);
+    match listing.first_withheld() {
+        Some(w) => format!(
+            "{line} “{}”, which was restored, may open it from {}.",
+            w.nickname,
+            w.returns()
+        ),
+        None => line,
+    }
+}
+
+/// Why nothing can be unlocked here with no passkey copy listed: the
+/// withheld one's words if there is one, else [`NO_COPY`]
+pub fn no_copy_line(listing: &PortalDmKeys) -> String {
+    listing
+        .withheld_says()
+        .unwrap_or_else(|| NO_COPY.to_owned())
+}
+
+/// `line`, followed by why a passkey's copy is withheld, if one's is
+pub fn with_withheld(line: &str, listing: &PortalDmKeys) -> String {
+    match listing.withheld_says() {
+        Some(why) => format!("{line} {why}"),
+        None => line.to_owned(),
+    }
+}
+
 /// What a sealed row sealed to `sealed_to` says while locked, from the
 /// listing: `None` when an unlock may open it (a passkey copy has a wrap of
 /// its key), otherwise why it can't be opened here
@@ -528,7 +562,8 @@ pub fn locked_line(
     let Some(generation) = listing.keys.iter().find(|g| g.id == key) else {
         return Some(ROW_KEY_UNLISTED.to_owned());
     };
-    (!may_open(listing, sealed_to)).then(|| unwrapped_line(generation))
+    (!may_open(listing, sealed_to))
+        .then(|| unwrapped_words(listing, generation))
 }
 
 /// Whether a row sealed to `sealed_to` may open here: it names a key a
@@ -1073,7 +1108,7 @@ impl DmReadStore {
             return;
         }
         if !has_passkey_copy(&listing) {
-            put(self.said, Some((NO_COPY.to_owned(), true)));
+            put(self.said, Some((no_copy_line(&listing), true)));
             return;
         }
         if shares_a_credential(&listing) {
@@ -1169,7 +1204,7 @@ impl DmReadStore {
             return self.fail(COPY_SHARED.to_owned());
         }
         let Some(copy) = now.first() else {
-            return self.fail(NOT_A_HOLDER.to_owned());
+            return self.fail(with_withheld(NOT_A_HOLDER, listing));
         };
         // The prompt offered this copy's salt: it must still be the one
         if by_credential(prompted).first() != Some(copy) {
@@ -1614,7 +1649,7 @@ fn not_held_words(
         Some(generation) if may_open(listing, Some(named)) => {
             not_held_line(generation)
         }
-        Some(generation) => unwrapped_line(generation),
+        Some(generation) => unwrapped_words(listing, generation),
         None => ROW_KEY_UNLISTED.to_owned(),
     }
 }
@@ -1743,7 +1778,7 @@ pub fn SealedPanel(
             if !has_passkey_copy(&listing) =>
         {
             rsx! {
-                p { class: "ui-note", "{NO_COPY} "
+                p { class: "ui-note", "{no_copy_line(&listing)} "
                     a { href: SECURITY_PATH, "{SECURITY_LINK}" }
                 }
             }
@@ -1753,14 +1788,21 @@ pub fn SealedPanel(
                 .iter()
                 .filter(|key| may_open(&listing, **key))
                 .count();
+            let withheld = listing.withheld_says();
             if openable == 0 {
                 rsx! {
                     p { class: "ui-note", "{NONE_OPENABLE}" }
+                    if let Some(why) = withheld {
+                        p { class: "ui-note", "{why}" }
+                    }
                 }
             } else {
                 // Pressing a message unlocks ([`offered`]); one that can't
                 // be opened says why in its own row
                 rsx! {
+                    if let Some(why) = withheld {
+                        p { class: "ui-note", "{why}" }
+                    }
                     details { class: "ui-fold",
                         summary { "{UNLOCKING}" }
                         p { class: "ui-note", "{openable_count(openable)} {LOCKED_LEDE}" }

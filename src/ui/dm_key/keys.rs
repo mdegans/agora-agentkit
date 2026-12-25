@@ -304,6 +304,11 @@ pub enum CopyState {
     },
     /// In effect, and never given one (or given none of this poster's)
     NotGiven,
+    /// In effect, with a copy that can't be used yet: why, until when, and
+    /// what to do ([`crate::operator::DmCopyWithheld::says`])
+    Withheld {
+        says: String,
+    },
     Suspended {
         withheld: bool,
     },
@@ -332,6 +337,13 @@ impl CopyState {
             return Self::Given {
                 copy: copy.id,
                 missing: listed.missing(copy.id),
+            };
+        }
+        if let Some(w) =
+            listing.withheld.iter().find(|w| w.passkey == passkey.id)
+        {
+            return Self::Withheld {
+                says: w.says(&listing.openers()),
             };
         }
         if listing.keys.is_empty() {
@@ -452,8 +464,8 @@ pub fn rotation_refusal(
 }
 
 /// What the key as a whole allows: rotation while a passkey holds a
-/// usable copy; a reset only when none does and none is merely suspended
-/// with one
+/// usable copy; a reset only when none does, and none is merely suspended
+/// with one or has one withheld for a while
 pub fn may_rotate(listing: &PortalDmKeys) -> bool {
     Listed(listing).live().is_some() && Listed(listing).holders() > 0
 }
@@ -461,6 +473,7 @@ pub fn may_rotate(listing: &PortalDmKeys) -> bool {
 pub fn may_reset(listing: &PortalDmKeys, passkeys: &[PortalPasskey]) -> bool {
     Listed(listing).live().is_some()
         && listing.copies.is_empty()
+        && listing.withheld.is_empty()
         && !passkeys.iter().any(|p| {
             matches!(p.standing, PasskeyStanding::Suspended { .. })
                 && p.dm_copy_withheld

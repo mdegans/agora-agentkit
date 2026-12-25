@@ -115,6 +115,7 @@ fn listing_with(n: u8, generations: &[&Generation]) -> PortalDmKeys {
             id: copy,
             opener: DmCopyOpener::Passkey {
                 passkey: OperatorPasskeyId::new(),
+                nickname: "Blue".to_owned(),
                 credential: credential(n),
                 prf_salt: PrfSalt::from(SALT),
             },
@@ -122,6 +123,7 @@ fn listing_with(n: u8, generations: &[&Generation]) -> PortalDmKeys {
             created_at: fixtures::at() - day(),
         }],
         wraps,
+        withheld: Vec::new(),
     }
 }
 
@@ -968,6 +970,66 @@ async fn the_hold_is_timed_from_the_windows_status_at_unlock() {
     assert!(!html.contains("secret words"), "{html}");
     assert_eq!(handles_kept(&portal), 0);
     assert_eq!(store().said().map(|s| s.0).as_deref(), Some(CHECK_LAPSED));
+}
+
+/// A restored passkey's copy withheld for a week: "Phone"
+fn withheld() -> crate::operator::DmCopyWithheld {
+    crate::operator::DmCopyWithheld {
+        passkey: OperatorPasskeyId::new(),
+        nickname: "Phone".to_owned(),
+        restored_at: fixtures::at() - day(),
+        returns_at: fixtures::at() + day() * 6,
+    }
+}
+
+/// While a restored passkey's copy is withheld, the inbox says why, until
+/// when and what to do: the passkey that opens them if there is one, else
+/// that they are kept. Never the bare "no passkey is enabled"
+#[tokio::test]
+async fn a_withheld_copy_says_why_where_the_inbox_is_locked() {
+    let g = generation(fixtures::at() - day());
+    let row = sealed_to(1, &sender(), public_of(&g), "words");
+    let mut listing = listing_with(1, &[&g]);
+    listing.withheld = vec![withheld()];
+
+    // Blue opens them: it is named, and Unlock is offered
+    let portal = self::portal(vec![row.clone()], listing.clone());
+    let (mut h, html) = Harness::new(&portal).await;
+    assert!(html.contains(&withheld().says(&["Blue"])), "{html}");
+    // A tap by one that isn't listed says it too
+    let html = h.unlock(&portal, tap(9)).await;
+    assert!(
+        html.contains(&with_withheld(NOT_A_HOLDER, &listing)),
+        "{html}"
+    );
+
+    // None does: they are kept, and no reset is suggested
+    listing.copies.clear();
+    listing.wraps.clear();
+    let portal = self::portal(vec![row], listing);
+    let (_h, html) = Harness::new(&portal).await;
+    assert!(html.contains(&withheld().says(&[])), "{html}");
+    assert!(html.contains(ROW_NO_COPY), "it points to the note: {html}");
+    assert!(!html.contains(NO_COPY), "{html}");
+    assert!(!html.contains(UNLOCK), "{html}");
+}
+
+/// A row sealed to a key only the withheld copy has says which passkey may
+/// open it, and from when
+#[tokio::test]
+async fn a_row_only_the_withheld_copy_opens_says_when() {
+    let (old, new) = (
+        generation(fixtures::at() - day() * 2),
+        generation(fixtures::at() - day()),
+    );
+    let mut listing = listing_with(1, &[&new]);
+    listing.keys.push(old.listed.clone());
+    listing.withheld = vec![withheld()];
+    let line = locked_line(&listing, Some(old.listed.id)).unwrap();
+    assert!(line.starts_with(&unwrapped_line(&old.listed)), "{line}");
+    let when = format!("may open it from {}.", withheld().returns());
+    assert!(line.contains("“Phone”") && line.ends_with(&when), "{line}");
+    assert_eq!(not_held_words(old.listed.id, Some(&listing)), line);
 }
 
 /// Copies held only by recovery words can't be unlocked here: no prompt
@@ -1855,6 +1917,31 @@ mod send {
         assert!(html.contains(SEAL_LOCKED), "{html}");
         nothing_sent(&portal);
         assert!(portal.0.borrow().sealed_taps.is_empty());
+    }
+
+    /// A withheld copy, in the message box: which passkey to unlock with, or,
+    /// with none, why nothing can be sealed (Send says it too)
+    #[tokio::test]
+    async fn the_box_says_why_a_withheld_copy_cannot_seal() {
+        let g = generation(fixtures::at() - day());
+        let ada = ada();
+        let mut listing = listing_with(1, &[&g]);
+        listing.withheld = vec![withheld()];
+        let portal = sending(listing.clone(), &ada);
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = compose(&mut h, "hello").await;
+        assert!(html.contains(&withheld().says(&["Blue"])), "{html}");
+
+        listing.copies.clear();
+        listing.wraps.clear();
+        let portal = sending(listing, &ada);
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = compose(&mut h, "hello").await;
+        assert!(html.contains(&withheld().says(&[])), "{html}");
+        let html = press(&mut h, |m| m.send()).await;
+        assert!(html.contains(&withheld().says(&[])), "{html}");
+        assert!(!html.contains(crate::ui::compose::SEND_NO_COPY), "{html}");
+        nothing_sent(&portal);
     }
 
     /// The recipient's key gone at Send: refused, never downgraded

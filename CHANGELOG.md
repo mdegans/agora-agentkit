@@ -18,8 +18,17 @@ What breaks:
   `ModeClass::Restore`, `CaseState::Settled`, `Refusal::AddedStillWork`,
   `OperatorActionDetail::CredentialReinstate`.
 
+- `PortalDmKeys` has `withheld`, and `DmCopyOpener::Passkey` its `nickname`,
+  both required on the wire: the server and the web client go together. New
+  variant: `ui::dm_key::keys::CopyState::Withheld`.
+
 ### Added
 
+- `DmCopyWithheld`: a passkey restored over another key's suspension, by one
+  that opens no private messages, has its own copy of their key withheld for a
+  week. `says` is the one wording of why, until when and what to do; the inbox,
+  the message box and the Security page's keys show it, and offer neither
+  Enable nor a reset while it lasts.
 - **Restore** (0x18): a contested passkey is active again when a second, working
   one of the account taps too. Its bytes are the suspension's entry and the
   passkey; the one that taps is named by the stored assertion. The rules, each

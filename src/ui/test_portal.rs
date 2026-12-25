@@ -575,6 +575,7 @@ pub fn no_dm_keys() -> PortalDmKeys {
         keys: Vec::new(),
         copies: Vec::new(),
         wraps: Vec::new(),
+        withheld: Vec::new(),
     }
 }
 
@@ -751,6 +752,7 @@ impl Fake {
             id: copy,
             opener: DmCopyOpener::Passkey {
                 passkey,
+                nickname: "Key".to_owned(),
                 credential: self.dm_credential(passkey),
                 prf_salt: self.dm_stored_salt.unwrap_or(DM_SALT).into(),
             },
