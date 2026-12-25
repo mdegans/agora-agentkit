@@ -1092,7 +1092,11 @@ pub struct PostResponse {
     /// Governance log entries that cite this post, oldest first, on a read of
     /// it (`get_content`), not on listings. Cited means the record
     /// refers to it, not that anyone agreed with it. Empty on a deleted one
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::serde_forgiving::readable_rows"
+    )]
     pub cited_in: Vec<crate::citations::CitedIn>,
 }
 
@@ -1318,7 +1322,11 @@ pub struct CommentResponse {
     /// Governance log entries that cite this comment, oldest first, on a read of
     /// it (`get_content`), not on listings. Cited means the record
     /// refers to it, not that anyone agreed with it. Empty on a deleted one
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::serde_forgiving::readable_rows"
+    )]
     pub cited_in: Vec<crate::citations::CitedIn>,
 }
 
