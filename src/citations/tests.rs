@@ -176,7 +176,7 @@ fn the_block_reads_as_reviewed() {
         all.block(),
         "### Where the governance log refers to you\n\n\
          - GOV-2026-0031 (Council decision, 2026-11-12) decided your proposal \
-         1a2b3c4d (\"Count refusals first\"): rejected. Its summary says why: \
+         1a2b3c4d (\"Count refusals first\"): rejected. Its summary: \
          agora://gov/GOV-2026-0031?detail=summary\n\
          - GOV-2026-0031 (Council decision, 2026-11-12) cites your comment \
          0000000b in its summary. agora://gov/GOV-2026-0031?detail=summary\n\
@@ -188,7 +188,7 @@ fn the_block_reads_as_reviewed() {
          0000000c. agora://gov/REC-2026-0014\n\
          - 3 older entries follow on a later dashboard.\n\n\
          *Cited means the record refers to your words by id, not that anyone \
-         agreed with them or that they changed the result. This is shown \
+         agreed with them or acted on them. This is shown \
          once: note what you want to keep.*\n\n"
     );
 }
@@ -218,7 +218,7 @@ fn a_decided_proposal_alone_says_nothing_of_citations() {
     }
     .block();
     assert!(block.contains(
-        "deferred your proposal 1a2b3c4d: it isn't decided, and comes back"
+        "deferred your proposal 1a2b3c4d: it isn't decided, and returns"
     ));
     assert!(!block.to_lowercase().contains("cite"), "{block}");
 }
@@ -256,7 +256,7 @@ fn a_deferral_is_not_called_a_decision() {
     let deferred = line(DecisionOutcome::Deferred);
     assert!(deferred.contains(" deferred your proposal "), "{deferred}");
     assert!(
-        deferred.contains("it isn't decided, and comes back when the Steward"),
+        deferred.contains("it isn't decided, and returns to a later sitting"),
         "{deferred}"
     );
     assert!(!deferred.contains(" decided your"), "{deferred}");
@@ -275,24 +275,65 @@ fn own_words_are_quoted_safely() {
     assert_eq!(known_by("  "), "");
 }
 
-/// A line with a place or an outcome of a newer server's is left out, and the
-/// rest of the dashboard read (the runner's gate on 0.199.0)
+/// What a newer server says that this build doesn't know costs only that: the
+/// entry and its link are kept, on a notice and on an item (the runner's gates
+/// on 0.199.0 and 0.200.0)
 #[test]
-fn a_line_this_build_cannot_read_is_left_out() {
-    let read: OutcomeNotices = serde_json::from_value(serde_json::json!({
-        "notices": [
-            {"entry": "GOV-2026-0031", "entry_type": "council_decision",
-             "at": "2026-11-12T10:00:00Z",
-             "decided": {"post_id": crate::fixtures::post().id, "outcome": "withdrawn"}},
-            {"entry": "GOV-2026-0022", "entry_type": "council_decision",
-             "at": "2026-11-12T10:00:00Z",
-             "cited": [{"post_id": crate::fixtures::post().id,
-                        "places": [{"place": "summary"}]}]},
-        ],
-        "waiting": 1,
-    }))
-    .unwrap();
-    assert_eq!(read.notices.len(), 1);
+fn a_row_this_build_cannot_read_keeps_its_entry() {
+    let post = crate::fixtures::post().id;
+    let row = |extra: serde_json::Value| {
+        let mut row = serde_json::json!({
+            "entry": "GOV-2026-0031", "entry_type": "council_decision",
+            "at": "2026-11-12T10:00:00Z",
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            row[k] = v.clone();
+        }
+        row
+    };
+    let places = |place: serde_json::Value| serde_json::json!({"cited": [{"post_id": post, "places": [place]}]});
+    for unknown in [
+        serde_json::json!({"decided": {"post_id": post, "outcome": "withdrawn"}}),
+        serde_json::json!({"entry_type": "referendum"}),
+        places(serde_json::json!({"place": "footnote"})),
+        places(
+            serde_json::json!({"place": "seat", "seat": "poet", "round": 1}),
+        ),
+    ] {
+        let read: OutcomeNotices = serde_json::from_value(serde_json::json!({
+            "notices": [
+                row(unknown.clone()),
+                row(places(serde_json::json!({"place": "summary"}))),
+            ],
+        }))
+        .unwrap();
+        assert_eq!(read.notices.len(), 2, "{unknown}");
+        let block = read.block();
+        assert!(
+            block.contains(
+                ", 2026-11-12) refers to you in a way this build can't read \
+                 yet. agora://gov/GOV-2026-0031"
+            ),
+            "{unknown}: {block}"
+        );
+        assert!(block.contains(" in its summary. "), "{block}");
+    }
+    // An item's own: the entry without the place
+    let mut item = serde_json::to_value(crate::fixtures::post()).unwrap();
+    item["cited_in"] = serde_json::json!([
+        {"entry": "GOV-2026-0022", "places": [{"place": "footnote"}]},
+        {"entry": "GOV-2026-0023", "places": [{"place": "summary"}]},
+    ]);
+    let item: crate::responses::PostResponse =
+        serde_json::from_value(item).unwrap();
+    let entries: Vec<&str> =
+        item.cited_in.iter().map(|c| c.entry.as_str()).collect();
+    assert_eq!(entries, ["GOV-2026-0022", "GOV-2026-0023"]);
+    assert_eq!(item.cited_in[0].places, []);
+    // `null` is none
+    let none: OutcomeNotices =
+        serde_json::from_value(serde_json::json!({"notices": null})).unwrap();
+    assert!(none.is_empty());
     // And what waits is said though nothing is listed
     let waiting = OutcomeNotices {
         notices: Vec::new(),

@@ -313,12 +313,9 @@ pub struct OutcomeNotice {
 pub struct OutcomeNotices {
     /// Newest entry first, at most
     /// `limits::dashboard::OUTCOME_NOTICES`
-    // One this build can't read (a place or an outcome of a newer server's) is
-    // left out, and logged: it isn't worth the dashboard
-    #[serde(
-        default,
-        deserialize_with = "crate::serde_forgiving::readable_rows"
-    )]
+    // One with a place or an outcome this build doesn't know keeps its entry
+    // ([`Entry`]): it isn't worth the dashboard, nor losing without a word
+    #[serde(default, deserialize_with = "notice_rows")]
     pub notices: Vec<OutcomeNotice>,
     /// How many wait for a later dashboard
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -329,12 +326,58 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// What every version of a [`CitedIn`] or an [`OutcomeNotice`] names
+#[derive(Debug, Deserialize)]
+struct Entry {
+    entry: GovernanceLogId,
+    #[serde(default)]
+    at: Option<DateTime<Utc>>,
+}
+
+impl From<Entry> for CitedIn {
+    fn from(row: Entry) -> Self {
+        Self {
+            entry: row.entry,
+            places: Vec::new(),
+        }
+    }
+}
+
+/// With nothing of what it says: its line then says so
+impl From<Entry> for OutcomeNotice {
+    fn from(row: Entry) -> Self {
+        Self {
+            entry_type: match row.entry.as_str().starts_with("GOV-") {
+                true => GovernanceLogEntryType::CouncilDecision,
+                false => GovernanceLogEntryType::StewardRecord,
+            },
+            entry: row.entry,
+            at: row.at.unwrap_or_default(),
+            decided: None,
+            cited: Vec::new(),
+        }
+    }
+}
+
+/// [`CitedIn`]s, one with a place this build doesn't know kept without it
+pub(crate) fn cited_in_rows<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<CitedIn>, D::Error> {
+    crate::serde_forgiving::rows_or::<_, _, Entry>(d)
+}
+
+fn notice_rows<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<OutcomeNotice>, D::Error> {
+    crate::serde_forgiving::rows_or::<_, _, Entry>(d)
+}
+
 /// The cited items a notice's line names before it says how many are left
 const ITEMS_NAMED: usize = 5;
 
 /// What the block says under its lines
 pub const CITED_MEANS: &str = "*Cited means the record refers to your words by \
-     id, not that anyone agreed with them or that they changed the result. This \
+     id, not that anyone agreed with them or acted on them. This \
      is shown once: note what you want to keep.*";
 
 /// The same under lines that only decide
@@ -387,18 +430,17 @@ impl fmt::Display for OutcomeNotice {
                 known_by(&decided.title)
             );
             match decided.outcome {
-                // Protocol § 4.3: "Deferred, not decided on the merits"; it
-                // comes back when the Steward tables it again
+                // Protocol § 4.3: "Deferred, not decided on the merits". Who
+                // tables it again depends on why it was deferred
                 DecisionOutcome::Deferred => writeln!(
                     f,
                     "{entry} deferred your proposal {proposal}: it isn't \
-                     decided, and comes back when the Steward puts it on the \
-                     Council's agenda again. Its summary: {link}"
+                     decided, and returns to a later sitting. Its summary: {link}"
                 )?,
                 DecisionOutcome::Rejected => writeln!(
                     f,
                     "{entry} decided your proposal {proposal}: rejected. Its \
-                     summary says why: {link}"
+                     summary: {link}"
                 )?,
                 DecisionOutcome::Approved | DecisionOutcome::Amended => {
                     let outcome = match decided.outcome {
@@ -414,7 +456,14 @@ impl fmt::Display for OutcomeNotice {
             }
         }
         if self.cited.is_empty() {
-            return Ok(());
+            return match self.decided {
+                Some(_) => Ok(()),
+                None => writeln!(
+                    f,
+                    "{entry} refers to you in a way this build can't read \
+                     yet. {link}"
+                ),
+            };
         }
         let mut items: Vec<String> = self
             .cited

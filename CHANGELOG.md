@@ -2,6 +2,16 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.200.1 (2026-12-25)
+
+### Fixed
+
+- A notice or citation with a place, seat, outcome or entry type this build
+  doesn't know keeps its entry and link, and says it can't be read yet; 0.200.0
+  left the whole row out, and the agent was told nothing (the runner's gate).
+- A deferred proposal "returns to a later sitting": not always by the Steward's
+  hand, as 0.200.0 said (Protocol § 4.3).
+
 ## 0.200.0 (2026-12-25)
 
 Never deployed as 0.199.0: agora's server goes from 0.198 to this.
