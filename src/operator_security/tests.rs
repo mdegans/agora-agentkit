@@ -1570,6 +1570,7 @@ fn rotating_9c_from_the_bio_spares_both() {
             kind: FactorKind::Passkey(YUBIKEY),
             state: CredentialState::Active,
             parent: Some(c(1)),
+            restored_by: None,
             added_at: t0(),
             signed_in: true,
             sends_now_from: None,
@@ -2366,6 +2367,9 @@ enum EventGen {
     /// A session moving a small scheduled send later, covered ones first, by
     /// one of a few offsets: into cover, out of it, beside other covered sends
     MoveSmall(Pick, u8, Pick),
+    /// A passkey suspended (by a freeze, where one is to be had, or a tap of the
+    /// second), which contests and is restored by the third
+    Dispute(Pick, Pick, Pick),
     /// [`replace_step`]: new passkey, its class, the old row, the tapper
     Replace(u8, PasskeyClass, Pick, Pick),
     /// A send, and a YubiKey's tap bringing it forward to now
@@ -2375,6 +2379,7 @@ enum EventGen {
     Smart(Pick, Pick),
     Suspend(Pick),
     Contest(Pick),
+    Restore(Pick),
     Deadline(Pick),
     Freeze(Pick),
     Decide(Pick, RecoveryOutcome, Option<Pick>),
@@ -2434,11 +2439,12 @@ fn gen_step() -> impl Strategy<Value = (Duration, EventGen, AuthGen)> {
             .prop_map(move |(i, class, a)| (fixed(Event::PasskeyAdd { passkey: pk(i), class }), a)),
         3 => (0u8..4, api_kind(), pick(), by_tap(TapKind::EnrolmentApproval))
             .prop_map(|(i, kind, e, a)| (G::AddKey(i, kind, e), a)),
-        3 => (1u8..6, passkey_class(), by_session())
+        4 => (1u8..6, passkey_class(), by_session())
             .prop_map(move |(i, class, a)| (fixed(Event::PasskeyAddFree { passkey: pk(i), class }), a)),
         5 => (pick(), by_tap(TapKind::Suspend)).prop_map(|(i, a)| (G::Suspend(i), a)),
         2 => (pick(), prop_oneof![5 => Just(AuthGen::Own), 1 => any_authority().prop_map(AuthGen::Fixed)])
             .prop_map(|(i, a)| (G::Contest(i), a)),
+        1 => (pick(), by_tap(TapKind::Restore)).prop_map(|(i, a)| (G::Restore(i), a)),
         2 => (pick(), by(platform)).prop_map(|(i, a)| (G::Deadline(i), a)),
         // §3
         2 => (0u8..3, api_kind(), by(Authority::Anonymous))
@@ -2473,6 +2479,8 @@ fn gen_step() -> impl Strategy<Value = (Duration, EventGen, AuthGen)> {
         // §2's note: a replacement, repeatable, with something to cascade to
         3 => (0u8..10, pick())
             .prop_map(|(i, t)| (G::AddChain(i, t), AuthGen::Fixed(Authority::Platform))),
+        3 => (pick(), pick(), pick())
+            .prop_map(|(f, x, y)| (G::Dispute(f, x, y), AuthGen::Fixed(Authority::Platform))),
         // Moves across sends
         4 => (0u8..30, pick(), pick())
             .prop_map(|(i, t, x)| (G::NudgeLater(i, t, x), AuthGen::Fixed(Authority::Platform))),
@@ -2482,7 +2490,7 @@ fn gen_step() -> impl Strategy<Value = (Duration, EventGen, AuthGen)> {
             .prop_map(|(i, t, x)| (G::KeepWarm(i, t, x), AuthGen::Fixed(Authority::Platform))),
         1 => (0u8..30, pick(), pick())
             .prop_map(|(i, p, x)| (G::Rewarm(i, p, x), AuthGen::Fixed(Authority::Platform))),
-        3 => (60u8..66, passkey_class(), pick(), pick())
+        4 => (60u8..66, passkey_class(), pick(), pick())
             .prop_map(|(i, c, o, t)| (G::Replace(i, c, o, t), AuthGen::Fixed(Authority::Platform))),
         // §6, a move
         3 => (50u8..54, proptest::sample::select(vec![2u32, 6, 51]), pick())
@@ -2501,7 +2509,7 @@ fn gen_step() -> impl Strategy<Value = (Duration, EventGen, AuthGen)> {
                   1 => any_authority().prop_map(AuthGen::Fixed)
               ])
             .prop_map(|(i, a)| (G::Verify(i), a)),
-        1 => by_tap(TapKind::ReArm).prop_map(move |a| (fixed(Event::ReArm), a)),
+        2 => by_tap(TapKind::ReArm).prop_map(move |a| (fixed(Event::ReArm), a)),
         3 => (pick(), prop_oneof![
                   5 => Just(AuthGen::Contact),
                   1 => Just(AuthGen::Primary),
@@ -2733,6 +2741,22 @@ fn invited(s: &AccountState, j: Pick) -> Vec<Vec<(Event, Authority)>> {
             };
             out.push((Event::Contest { factor: *id }, by));
             break;
+        }
+    }
+    groups.push(std::mem::take(&mut out));
+    // A contested passkey restored, by each key that may
+    for (id, f) in &s.factors {
+        if let (FactorId::Passkey(passkey), CredentialState::Contested { .. }) =
+            (id, f.state)
+        {
+            for p in &active_passkeys {
+                if s.may_restore(FactorId::Passkey(*p), *id).is_ok() {
+                    out.push((
+                        Event::Restore { passkey: *passkey },
+                        tap_by(*p, TapKind::Restore),
+                    ));
+                }
+            }
         }
     }
     groups.push(std::mem::take(&mut out));
@@ -2980,6 +3004,40 @@ fn resolve(
                         passkey: first,
                         kind: TapKind::PasskeyAdd,
                     },
+                ),
+            ]);
+        }
+        G::Dispute(f, x, y) => {
+            let active: Vec<_> = s
+                .factors
+                .iter()
+                .filter(|(_, f)| f.state.is_active())
+                .filter_map(|(id, _)| passkey_of(*id))
+                .collect();
+            let tap = |passkey, kind| Authority::PasskeyTap { passkey, kind };
+            let link = s.freeze_links.iter().find_map(|(id, l)| {
+                let f = passkey_of(l.factor)?;
+                (!l.used && !l.void && active.contains(&f))
+                    .then_some((*id, l.address, f))
+            });
+            let (f, first) = match link.filter(|_| x % 2 == 0) {
+                Some((link, address, f)) => {
+                    (f, (Event::Freeze { link }, Authority::Email(address)))
+                }
+                None => {
+                    let f = nth(&active, *f)?;
+                    let target = FactorId::Passkey(f);
+                    let by = tap(nth(&active, *x)?, TapKind::Suspend);
+                    (f, (Event::Suspend { target }, by))
+                }
+            };
+            let factor = FactorId::Passkey(f);
+            return Some(vec![
+                first,
+                (Event::Contest { factor }, tap(f, TapKind::Contest)),
+                (
+                    Event::Restore { passkey: f },
+                    tap(nth(&active, *y)?, TapKind::Restore),
                 ),
             ]);
         }
@@ -3277,6 +3335,7 @@ fn resolve(
         G::Fixed(e) => e.clone(),
         G::AddKey(..)
         | G::AddChain(..)
+        | G::Dispute(..)
         | G::NudgeLater(..)
         | G::GatherLater(..)
         | G::KeepWarm(..)
@@ -3297,6 +3356,19 @@ fn resolve(
         }
         G::Contest(i) => Event::Contest {
             factor: nth(&ordered(&s.factors, |_| true, suspended), *i)?,
+        },
+        G::Restore(i) => Event::Restore {
+            passkey: nth(
+                &ordered(
+                    &s.factors,
+                    |f| passkey_of(*f).is_some(),
+                    |f| matches!(f.state, CredentialState::Contested { .. }),
+                )
+                .into_iter()
+                .filter_map(passkey_of)
+                .collect::<Vec<_>>(),
+                *i,
+            )?,
         },
         G::Deadline(i) => Event::Deadline {
             factor: nth(&ordered(&s.factors, |_| true, suspended), *i)?,
@@ -3543,8 +3615,14 @@ struct History {
     freezes: BTreeMap<OperatorEmailAddressId, Vec<DateTime<Utc>>>,
     /// Sends a YubiKey tap free to send now last admitted or brought forward
     free_sends: BTreeSet<OperatorActionId>,
-    /// When each factor last became suspended, seen by the harness
-    suspended_at: BTreeMap<FactorId, DateTime<Utc>>,
+    /// When each factor's 72 h last started, seen by the harness: its
+    /// suspension, a key's suspension of one a freeze had suspended, or the
+    /// restore of the root it followed
+    clock_from: BTreeMap<FactorId, DateTime<Utc>>,
+    /// Every freeze about each factor since its last restore
+    about: BTreeMap<FactorId, Vec<(DateTime<Utc>, OperatorEmailAddressId)>>,
+    /// Every link sent to an address before it last lost its power to freeze
+    dead_links: BTreeSet<OperatorFreezeLinkId>,
     /// The step each send was last counted at: admitted, or moved. Steps,
     /// not times: two events can share an instant (#318)
     counted_step: BTreeMap<OperatorActionId, u64>,
@@ -3565,6 +3643,15 @@ struct History {
 type Counted = (u64, DateTime<Utc>, Option<u32>, bool);
 
 impl History {
+    fn kill_links(&mut self, s: &AccountState, to: OperatorEmailAddressId) {
+        self.dead_links.extend(
+            s.freeze_links
+                .iter()
+                .filter(|(_, l)| l.address == to)
+                .map(|(id, _)| *id),
+        );
+    }
+
     fn record(&mut self, a: &Applied) {
         self.step += 1;
         if let Event::SendAdmit { send, .. }
@@ -3614,9 +3701,23 @@ impl History {
             }
         }
         for (id, before, after) in a.changed() {
-            let was = before.is_some_and(|b| b.state.suspension().is_some());
-            if !was && after.state.suspension().is_some() {
-                self.suspended_at.insert(id, a.now);
+            let before = before.and_then(|b| b.state.suspension().copied());
+            let Some(after) = after.state.suspension() else {
+                continue;
+            };
+            let from_a_freeze = |s: &Suspension| {
+                matches!(s.cause, SuspensionCause::Freeze { .. })
+            };
+            let starts = match &before {
+                None => true,
+                Some(b) => {
+                    (from_a_freeze(b) && !from_a_freeze(after))
+                        || (matches!(a.event, Event::Restore { .. })
+                            && b.follows_root.is_some())
+                }
+            };
+            if starts {
+                self.clock_from.insert(id, a.now);
             }
         }
         match a.event {
@@ -3721,42 +3822,64 @@ impl Applied<'_> {
     }
 }
 
-/// `cascade(T, S, t)` from §1's words, independently of [`provenance_cascade`]:
-/// each effective G that has a path up to T with S not on it, and every factor
-/// after T on that path, G included, added in the 72 h before t
+/// What is reached from `target` in §1's words, independently of
+/// [`provenance_cascade`]: each effective G that has a path up to T with S not on
+/// it, and every factor after T on that path, G included, added after `since`.
+/// An edge up is a parent, or the passkey that restored it as new
+fn reached(
+    s: &AccountState,
+    target: FactorId,
+    suspender: Option<FactorId>,
+    since: DateTime<Utc>,
+) -> BTreeSet<FactorId> {
+    // Whether some path up from `at`, not through what is on it already,
+    // reaches T
+    fn climbs(
+        s: &AccountState,
+        at: FactorId,
+        on_it: &mut Vec<FactorId>,
+        target: FactorId,
+        suspender: Option<FactorId>,
+        since: DateTime<Utc>,
+    ) -> bool {
+        if at == target {
+            return true;
+        }
+        let Some(f) = s.factor(at) else { return false };
+        if Some(at) == suspender || f.added_at <= since || on_it.contains(&at) {
+            return false;
+        }
+        on_it.push(at);
+        let found = [f.parent, f.restored_by]
+            .into_iter()
+            .flatten()
+            .any(|up| climbs(s, up, on_it, target, suspender, since));
+        on_it.pop();
+        found
+    }
+    let mut out = BTreeSet::from([target]);
+    if suspender == Some(target) {
+        return out;
+    }
+    out.extend(
+        s.factors
+            .iter()
+            .filter(|(_, f)| f.state.is_active())
+            .map(|(g, _)| *g)
+            .filter(|g| {
+                climbs(s, *g, &mut Vec::new(), target, suspender, since)
+            }),
+    );
+    out
+}
+
 fn cascade_restated(
     s: &AccountState,
     target: FactorId,
     suspender: FactorId,
     t: DateTime<Utc>,
 ) -> BTreeSet<FactorId> {
-    let mut out = BTreeSet::from([target]);
-    if suspender == target {
-        return out;
-    }
-    for (g, factor) in &s.factors {
-        if !factor.state.is_active() {
-            continue;
-        }
-        let mut at = *g;
-        let found = loop {
-            if at == target {
-                break true;
-            }
-            let Some(f) = s.factor(at) else { break false };
-            if at == suspender || f.added_at + Duration::hours(72) <= t {
-                break false;
-            }
-            match f.parent {
-                Some(parent) => at = parent,
-                None => break false,
-            }
-        };
-        if found {
-            out.insert(*g);
-        }
-    }
-    out
+    reached(s, target, Some(suspender), t - Duration::hours(72))
 }
 
 fn i1_and_i3_the_cascade(a: &Applied) -> Result<(), TestCaseError> {
@@ -3789,15 +3912,24 @@ fn i1_and_i3_the_cascade(a: &Applied) -> Result<(), TestCaseError> {
         _ => prop_assert!(newly.is_empty()),
     }
     // I-1: S, and whatever is reached from T only through S, is untouched
-    // Provenance is a forest, so a path from T runs through S only when S
-    // is below T; with S above T (the owner's Q suspending the Y it added)
-    // nothing below T is spared
+    // With S above T (the owner's Q suspending the Y it added) nothing below T
+    // is spared, unless a restore made a second way down
     if s != *target {
-        let mut through_s = BTreeSet::from([s]);
-        if a.pre.desc(*target).contains(&s) {
-            through_s.extend(a.pre.desc(s));
+        let mut around_s = BTreeSet::new();
+        let mut todo: Vec<_> = a.pre.children(*target).collect();
+        while let Some(g) = todo.pop() {
+            if g != s && around_s.insert(g) {
+                todo.extend(a.pre.children(g));
+            }
         }
-        for g in through_s {
+        let mut spared: BTreeSet<_> = a
+            .pre
+            .desc(*target)
+            .into_iter()
+            .filter(|g| !around_s.contains(g) && g != target)
+            .collect();
+        spared.insert(s);
+        for g in spared {
             prop_assert_eq!(
                 a.pre.factor(g).map(|f| f.state),
                 a.post.factor(g).map(|f| f.state),
@@ -3886,13 +4018,17 @@ fn i6_and_i7_revocation(a: &Applied, h: &History) -> Result<(), TestCaseError> {
                     ));
                 };
                 prop_assert!(
-                    a.now > sus.deadline,
+                    !matches!(sus.cause, SuspensionCause::Freeze { .. }),
+                    "I-7: only a freeze suspended it, which has no clock"
+                );
+                prop_assert!(
+                    sus.deadline.is_some_and(|d| a.now > d),
                     "I-7: at or before the deadline"
                 );
                 // ≥ 72 h after its own suspension, or its root's, as the
                 // harness saw them happen
                 let clock = sus.follows_root.unwrap_or(id);
-                let started = h.suspended_at.get(&clock).copied();
+                let started = h.clock_from.get(&clock).copied();
                 prop_assert!(
                     started.is_some_and(|t| a.now >= t + suspension_deadline()),
                     "I-7: {:?} revoked under 72 h after {:?}'s suspension",
@@ -3939,6 +4075,10 @@ fn i8_reinstatement(a: &Applied) -> Result<(), TestCaseError> {
         let was_suspended =
             before.is_some_and(|b| b.state.suspension().is_some());
         if was_suspended && after.state.is_active() {
+            if let Event::Restore { passkey } = a.event {
+                prop_assert_eq!(id, FactorId::Passkey(*passkey), "I-8");
+                continue;
+            }
             let Some((outcome, at, subject)) = effective_case(a) else {
                 return Err(TestCaseError::fail(format!(
                     "I-8: {id:?} reinstated by {:?}",
@@ -3961,6 +4101,125 @@ fn i8_reinstatement(a: &Applied) -> Result<(), TestCaseError> {
             "I-8: an unfreeze changed a factor"
         );
     }
+    Ok(())
+}
+
+/// I-8's second way: **Restore**, its guards and effects in the design's words
+/// (agora `docs/design-restore-key.md`, §2)
+fn i8_restore(a: &Applied, h: &mut History) -> Result<(), TestCaseError> {
+    let Event::Restore { passkey } = a.event else {
+        return Ok(());
+    };
+    let f = FactorId::Passkey(*passkey);
+    let s = a.pre.factor_behind(a.by).expect("a tap");
+    let before = a.pre.factors[&f];
+    let after = a.post.factors[&f];
+    // Two keys: F, which contested (only its own tap does), and a working one
+    let CredentialState::Contested { suspension, case } = before.state else {
+        return Err(TestCaseError::fail("Restore: it hadn't contested"));
+    };
+    prop_assert!(a.pre.effective(s) && s != f, "Restore: one key");
+    prop_assert!(!a.pre.banned(), "Restore: banned");
+    prop_assert!(
+        !matches!(suspension.cause, SuspensionCause::Recovery { .. }),
+        "Restore: a decided case is final"
+    );
+    prop_assert_eq!(a.pre.cases[&case].state, CaseState::Open { round: 1 });
+    prop_assert_eq!(a.post.cases[&case].state, CaseState::Settled { by: s });
+    // Every freeze about F, as the harness saw them, and any open one
+    let about = h.about.remove(&f).unwrap_or_default();
+    for (at, _) in &about {
+        prop_assert!(eligible_restated(a.pre, s, f, *at), "Restore: I-27");
+    }
+    if let Some(frozen) = a.pre.frozen() {
+        prop_assert!(
+            eligible_restated(a.pre, s, frozen.excluded, frozen.at),
+            "Restore: the open freeze"
+        );
+        let added = reached(
+            a.pre,
+            frozen.excluded,
+            None,
+            frozen.at - Duration::days(7),
+        );
+        prop_assert_eq!(
+            added,
+            BTreeSet::from([frozen.excluded]),
+            "Restore: the frozen key's own still work"
+        );
+        prop_assert_eq!(
+            a.post.frozen().is_none(),
+            frozen.excluded == f,
+            "Restore ends the freeze about F, and no other"
+        );
+    }
+    // Its age: kept, unless another key's suspension is overridden
+    let kept = match suspension.cause {
+        SuspensionCause::Freeze { .. } => true,
+        SuspensionCause::Direct { by } => by == f || by == s,
+        SuspensionCause::Cascade { by, .. } => by == Some(s),
+        SuspensionCause::Recovery { .. } => false,
+    };
+    prop_assert!(after.state.is_active());
+    let cell = |f: &Factor| (f.added_at, f.restored_by, f.sends_now_from);
+    if kept {
+        prop_assert_eq!(cell(&before), cell(&after), "Restore: as it was");
+    } else {
+        let free = a.pre.factors[&s].kind.gives_yubikey_tap()
+            && a.pre.sends_now(s, a.now);
+        let held = before.kind.gives_yubikey_tap() && !free;
+        prop_assert_eq!(
+            cell(&after),
+            (a.now, Some(s), held.then(|| a.now + Duration::hours(72))),
+            "Restore: as new"
+        );
+    }
+    // Nothing it had comes back, and no session opens
+    prop_assert!(
+        a.post.authorised_is_empty(f),
+        "Restore: something came back"
+    );
+    prop_assert_eq!(&a.pre.sessions, &a.post.sessions);
+    // What followed it stays suspended, on its own clock
+    for (g, before, after) in a.changed().filter(|(g, ..)| *g != f) {
+        prop_assert!(
+            matches!(
+                (before.map(|b| b.state), after.state),
+                (
+                    Some(CredentialState::Suspended(b)),
+                    CredentialState::Suspended(n),
+                ) if b.follows_root == Some(f) && n.follows_root.is_none()
+                    && n.deadline == Some(a.now + Duration::hours(72))
+            ),
+            "Restore changed {:?}",
+            g
+        );
+    }
+    // I-28: the addresses that froze about F lose their power, and the notice
+    // that says so gives none back
+    if let Some(c) = &a.post.contact {
+        let lost = about.iter().any(|(_, address)| *address == c.address.id);
+        if lost {
+            prop_assert_eq!(c.power, FreezePower::Disarmed, "I-28");
+        } else {
+            prop_assert_eq!(
+                c.power,
+                a.pre.contact.as_ref().expect("the same").power
+            );
+        }
+    }
+    for (_, address) in &about {
+        h.kill_links(a.pre, *address);
+    }
+    prop_assert_eq!(
+        a.notices().any(|n| n.freeze_link.is_some()),
+        about.is_empty() && a.pre.verified_contact().is_some(),
+        "Restore: a freeze link goes out only if no freeze was about F"
+    );
+    prop_assert_eq!(
+        a.effects.contains(&Effect::SecurityAlert),
+        !about.is_empty()
+    );
     Ok(())
 }
 
@@ -4048,15 +4307,16 @@ fn i11_to_i15_adds(a: &Applied) -> Result<(), TestCaseError> {
             prop_assert!(factor.kind.is_passkey(), "I-15: a non-passkey add");
         }
     }
-    // I-14: parent never changes
+    // I-14: parent never changes; age, its 72 h and who restored it change only
+    // by a Restore (`i8_restore` checks to what)
     for (id, before) in &a.pre.factors {
-        if !added.contains(id) {
-            prop_assert_eq!(before.parent, a.post.factors[id].parent, "I-14");
-            prop_assert_eq!(
-                before.sends_now_from,
-                a.post.factors[id].sends_now_from,
-                "the cell is set once"
-            );
+        let after = a.post.factors[id];
+        prop_assert_eq!(before.parent, after.parent, "I-14");
+        if !matches!(a.event, Event::Restore { passkey } if *id == FactorId::Passkey(*passkey))
+        {
+            prop_assert_eq!(before.sends_now_from, after.sends_now_from);
+            prop_assert_eq!(before.added_at, after.added_at);
+            prop_assert_eq!(before.restored_by, after.restored_by);
         }
     }
     // I-13: no use but taking away, or its own contest
@@ -4277,17 +4537,17 @@ fn eligible_restated(
     }
     let Some(fx) = s.factor(x) else { return true };
     let recent = fx.added_at > t - week && fx.added_at <= t;
-    // Walk X's parents up: is u among them?
-    let mut ancestor = fx.parent;
-    let mut added_by_u = false;
-    while let Some(p) = ancestor {
-        if p == u {
-            added_by_u = true;
-            break;
+    // Everything above X, by parents and restores: is u among it?
+    let mut above = BTreeSet::new();
+    let mut todo = vec![fx];
+    while let Some(f) = todo.pop() {
+        for up in [f.parent, f.restored_by].into_iter().flatten() {
+            if above.insert(up) {
+                todo.extend(s.factor(up));
+            }
         }
-        ancestor = s.factor(p).and_then(|f| f.parent);
     }
-    !(recent && added_by_u)
+    !(recent && above.contains(&u))
 }
 
 fn i25_to_i30_freezes(
@@ -4308,6 +4568,14 @@ fn i25_to_i30_freezes(
         prop_assert_eq!(contact.power, FreezePower::Armed, "I-26: disarmed");
         prop_assert_eq!(contact.address.id, address, "I-26: former contact");
         prop_assert_eq!(a.pre.freeze_links[link].address, address, "I-26");
+        prop_assert!(
+            !h.dead_links.contains(link),
+            "I-26: a link from before its address lost its power"
+        );
+        h.about
+            .entry(a.pre.freeze_links[link].factor)
+            .or_default()
+            .push((a.now, address));
         prop_assert!(a.pre.frozen().is_none(), "I-26: while frozen");
         // I-29
         prop_assert!(
@@ -4342,6 +4610,7 @@ fn i25_to_i30_freezes(
         {
             prop_assert_eq!(c.power, FreezePower::Disarmed, "I-28");
         }
+        h.kill_links(a.pre, frozen.address);
     }
     // I-30
     if a.pre.frozen().is_some() {
@@ -4433,6 +4702,14 @@ fn announced_factor(a: &Applied) -> Option<FactorId> {
             announced.then_some(behind).flatten()
         }
         Event::Suspend { .. } if !a.newly_suspended().is_empty() => behind,
+        Event::Restore { passkey }
+            if !a
+                .pre
+                .freezes_about
+                .contains_key(&FactorId::Passkey(*passkey)) =>
+        {
+            behind
+        }
         Event::SignIn { passkey, .. }
             if !a.pre.factor(FactorId::Passkey(*passkey))?.signed_in =>
         {
@@ -4842,6 +5119,7 @@ fn check(a: &Applied, h: &mut History) -> Result<(), TestCaseError> {
     i5_terminal_states(a)?;
     i6_and_i7_revocation(a, h)?;
     i8_reinstatement(a)?;
+    i8_restore(a, h)?;
     i10_a_suspension_ends_what_it_authorised(a)?;
     i11_to_i15_adds(a)?;
     i16_to_i19_and_i39_changes(a)?;
@@ -5233,6 +5511,17 @@ fn the_generator_reaches_every_machine() {
                     CaseState::Open { round } => round,
                     _ => 0,
                 };
+            if let Event::Restore { passkey } = a.event {
+                let f = FactorId::Passkey(*passkey);
+                let kind = if a.pre.freezes_about.contains_key(&f) {
+                    "restore after a freeze"
+                } else if a.post.factors[&f].restored_by.is_some() {
+                    "restore as new"
+                } else {
+                    "restore as it was"
+                };
+                *seen.entry(kind).or_default() += 1;
+            }
             let name = match a.event {
                 Event::Suspend { .. } if cascaded(a.post) > cascaded(a.pre) => {
                     "cascade"
@@ -5243,6 +5532,7 @@ fn the_generator_reaches_every_machine() {
                 Event::CompromiseNotice => "compromise notice",
                 Event::ReArm => "re-arm",
                 Event::Contest { .. } => "contest",
+                Event::Restore { .. } => "restore",
                 Event::Deadline { .. } => "deadline",
                 Event::RecoveryCancel { .. } => "counter-claim",
                 Event::RecoveryDecide { case, losing, .. }
@@ -5344,6 +5634,10 @@ fn the_generator_reaches_every_machine() {
         ("compromise notice", 20),
         ("re-arm", 20),
         ("contest", 20),
+        ("restore", 50),
+        ("restore after a freeze", 10),
+        ("restore as new", 20),
+        ("restore as it was", 10),
         ("deadline", 50),
         ("counter-claim", 20),
         ("round 2", 20),
@@ -6453,9 +6747,11 @@ fn suspending_a_frozen_factor_counts_72_hours_from_then() {
     let CredentialState::Suspended(direct) = w.state(p(1)) else {
         panic!("suspended")
     };
+    assert_eq!(frozen.deadline, None, "a freeze's has no clock");
     assert_eq!(
-        direct.deadline, frozen.deadline,
-        "the deadline doesn't move"
+        direct.deadline,
+        Some(w.now + Duration::hours(72)),
+        "72 h from the tap, not from the freeze"
     );
     assert_eq!(direct.cause, SuspensionCause::Direct { by: p(0) });
 }
@@ -7714,4 +8010,262 @@ fn an_addresss_fingerprint_needs_its_salt() {
     };
     assert_ne!(a.fingerprint(), other.fingerprint());
     assert_eq!(format!("{:?}", a.salt), "[REDACTED]");
+}
+
+// ---------------------------------------------------------------------------
+// Restore (agora `docs/design-restore-key.md`)
+// ---------------------------------------------------------------------------
+
+/// S = P0 and F = P1, a month old, with a contact
+fn two_old_keys() -> World {
+    let mut w = registered(DEVICE);
+    w.add_passkey(1, DEVICE, 0);
+    w.contact(0);
+    w.wait(Duration::days(30));
+    w
+}
+
+impl World {
+    /// Passkey `i` does something announced, and the contact freezes on it
+    #[track_caller]
+    fn freeze_about(&mut self, i: u8) {
+        self.ok(
+            Event::OAuthConsent {
+                client: agora_client(),
+                agent: agent(0),
+            },
+            tap(i, TapKind::OAuthConsent),
+        );
+        let link = self.link();
+        self.ok(Event::Freeze { link }, Authority::Email(addr_id(1)));
+    }
+
+    #[track_caller]
+    fn contest(&mut self, i: u8) {
+        self.ok(Event::Contest { factor: p(i) }, tap(i, TapKind::Contest));
+    }
+
+    fn restore(&mut self, i: u8, by: u8) -> Result<(), Refusal> {
+        self.try_do(
+            Event::Restore { passkey: pk(i) },
+            tap(by, TapKind::Restore),
+        )
+    }
+
+    #[track_caller]
+    fn suspend(&mut self, i: u8, by: u8) {
+        self.ok(Event::Suspend { target: p(i) }, tap(by, TapKind::Suspend));
+    }
+
+    fn power(&self) -> FreezePower {
+        self.s.contact.as_ref().unwrap().power
+    }
+}
+
+/// After a freeze: F is as it was, the freeze over, the contact's power gone
+/// until a tap gives it back, and every link from before dead even then
+#[test]
+fn restoring_a_frozen_key_puts_the_account_back() {
+    let mut w = two_old_keys();
+    w.add_passkey(2, DEVICE, 0);
+    let earlier = w.link();
+    let before = *w.s.factor(p(1)).unwrap();
+    w.freeze_about(1);
+    w.contest(1);
+    w.restore(1, 0).unwrap();
+    assert_eq!(*w.s.factor(p(1)).unwrap(), before);
+    assert!(w.s.frozen().is_none());
+    assert_eq!(w.power(), FreezePower::Disarmed);
+    assert!(notices(&w).iter().all(|n| n.freeze_link.is_none()));
+    assert!(w.effects.contains(&Effect::SecurityAlert));
+    let kinds: Vec<_> = logs(&w).iter().map(|l| (l.kind, l.by)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (OperatorActionKind::Unfreeze, Some(p(0))),
+            (OperatorActionKind::CredentialReinstate, Some(p(0))),
+        ]
+    );
+    assert!(
+        w.s.grants.is_empty(),
+        "nothing it had authorised comes back"
+    );
+    w.ok(Event::ReArm, tap(0, TapKind::ReArm));
+    w.wait(Duration::hours(25));
+    assert_eq!(
+        w.try_do(
+            Event::Freeze { link: earlier },
+            Authority::Email(addr_id(1))
+        ),
+        Err(Refusal::VoidLink)
+    );
+    // The next contest of the same key opens a case of its own
+    w.suspend(1, 0);
+    w.contest(1);
+    assert_eq!(w.s.cases.len(), 2);
+    w.restore(1, 0).unwrap();
+}
+
+/// A freeze's suspension has no clock, and a key's starts one
+#[test]
+fn a_freeze_never_revokes() {
+    let mut w = two_old_keys();
+    w.freeze_about(1);
+    w.wait(Duration::days(300));
+    let deadline = Event::Deadline { factor: p(1) };
+    assert_eq!(
+        w.try_do(deadline.clone(), Authority::Platform),
+        Err(Refusal::WrongState)
+    );
+    w.suspend(1, 0);
+    w.wait(Duration::hours(72));
+    assert_eq!(
+        w.try_do(deadline.clone(), Authority::Platform),
+        Err(Refusal::TooEarly)
+    );
+    w.wait(Duration::seconds(1));
+    w.ok(deadline, Authority::Platform);
+    assert_eq!(w.state(p(1)), CredentialState::Revoked);
+    assert_eq!(w.restore(1, 0), Err(Refusal::WrongState));
+}
+
+/// Another key had removed F: it counts as added now, by S, beside its parent.
+/// Then a walk up or down meets a loop, and stops
+#[test]
+fn overriding_another_keys_removal_makes_it_new() {
+    let mut w = registered(DEVICE);
+    w.add_passkey(1, YUBIKEY, 0); // F
+    w.add_passkey(2, DEVICE, 1); // S, added by F
+    w.add_passkey(3, DEVICE, 0);
+    w.wait(Duration::days(30));
+    w.suspend(1, 3);
+    w.contest(1);
+    w.restore(1, 2).unwrap();
+    let f = *w.s.factor(p(1)).unwrap();
+    assert_eq!((f.parent, f.restored_by), (Some(p(0)), Some(p(2))));
+    assert_eq!(f.added_at, w.now);
+    assert_eq!(f.sends_now_from, Some(w.now + Duration::hours(72)));
+    assert_eq!(
+        notices(&w)[0].freeze_link.map(|(_, x)| x),
+        None,
+        "no contact"
+    );
+    // F → S → F
+    assert!(w.s.desc(p(1)).contains(&p(1)));
+    assert!(!w.s.eligible(p(2), p(1), w.now), "it just brought F back");
+    assert!(w.s.eligible(p(3), p(1), w.now));
+    // Suspending S takes F, which it brought back, within 72 h
+    w.suspend(2, 3);
+    assert!(matches!(
+        w.state(p(1)),
+        CredentialState::Suspended(s) if s.follows_root == Some(p(2))
+    ));
+}
+
+/// The freeze behind it still counts once a key has suspended F, and so does one
+/// that is over; suspending F for S is no way round either
+#[test]
+fn a_direct_suspension_doesnt_hide_the_freeze() {
+    let mut w = two_old_keys();
+    w.add_passkey(2, DEVICE, 0); // too new
+    w.freeze_about(1);
+    w.suspend(1, 2);
+    w.contest(1);
+    assert_eq!(w.restore(1, 2), Err(Refusal::NotEligible));
+    w.ok(Event::Unfreeze, tap(0, TapKind::Unfreeze));
+    assert_eq!(w.restore(1, 2), Err(Refusal::NotEligible));
+    w.ok(Event::ReArm, tap(0, TapKind::ReArm));
+    w.restore(1, 0).unwrap();
+    assert_eq!(w.power(), FreezePower::Disarmed, "lost again");
+    assert_eq!(w.s.factor(p(1)).unwrap().restored_by, Some(p(0)));
+}
+
+/// Each refusal, and that it changes nothing
+#[test]
+fn what_restore_refuses() {
+    let refuse = |w: &mut World, i, by, why| {
+        let before = w.s.clone();
+        assert_eq!(w.restore(i, by), Err(why));
+        assert_eq!(w.s, before);
+    };
+    let mut w = two_old_keys();
+    refuse(&mut w, 1, 0, Refusal::WrongState); // not suspended
+    refuse(&mut w, 9, 0, Refusal::Unknown);
+    w.freeze_about(1);
+    refuse(&mut w, 1, 0, Refusal::WrongState); // F hasn't tapped
+    w.contest(1);
+    // F again: no second case
+    w.contest(1);
+    assert_eq!(w.s.cases.len(), 1);
+    refuse(&mut w, 1, 1, Refusal::NotEffective);
+    w.ok(Event::Ban, Authority::Platform);
+    refuse(&mut w, 1, 0, Refusal::Mode(ModeClass::Restore));
+    w.ok(Event::Unban, Authority::Platform);
+    assert_eq!(
+        w.try_do(Event::Restore { passkey: pk(1) }, tap(0, TapKind::Contest)),
+        Err(Refusal::WrongTapKind)
+    );
+    let case = *w.s.cases.keys().next().unwrap();
+    w.ok(
+        Event::RecoveryDecide {
+            case,
+            outcome: RecoveryOutcome::Revoke,
+            losing: None,
+        },
+        Authority::Staff,
+    );
+    refuse(&mut w, 1, 0, Refusal::WrongState); // decided
+    assert_eq!(
+        w.try_do(Event::Contest { factor: p(1) }, tap(1, TapKind::Contest)),
+        Err(Refusal::WrongState)
+    );
+
+    // S added F in the week before
+    let mut w = two_old_keys();
+    w.add_passkey(2, DEVICE, 0);
+    w.freeze_about(2);
+    w.contest(2);
+    refuse(&mut w, 2, 0, Refusal::NotEligible);
+    // ... and a key F added still works
+    let mut w = two_old_keys();
+    w.add_passkey(2, DEVICE, 1);
+    w.freeze_about(1);
+    w.contest(1);
+    refuse(&mut w, 1, 0, Refusal::AddedStillWork);
+    w.suspend(2, 0);
+    w.restore(1, 0).unwrap();
+}
+
+/// Frozen about another key: S must be fit for that freeze too, which stays
+#[test]
+fn a_freeze_about_another_key_stays() {
+    let mut w = two_old_keys();
+    w.add_passkey(2, DEVICE, 0);
+    w.add_passkey(3, DEVICE, 0);
+    w.suspend(3, 0);
+    w.contest(3);
+    w.freeze_about(1);
+    assert_eq!(w.restore(3, 2), Err(Refusal::NotEligible), "a week young");
+    w.restore(3, 0).unwrap();
+    assert_eq!(w.s.frozen().map(|z| z.excluded), Some(p(1)));
+    assert_eq!(w.power(), FreezePower::Armed);
+}
+
+/// What went down with F stays down, with 72 h of its own
+#[test]
+fn a_restored_roots_followers_get_their_own_clock() {
+    let mut w = two_old_keys();
+    w.add_passkey(2, DEVICE, 1);
+    w.suspend(1, 0);
+    w.contest(1);
+    w.wait(Duration::hours(100));
+    w.restore(1, 0).unwrap();
+    let deadline = Event::Deadline { factor: p(2) };
+    assert_eq!(
+        w.try_do(deadline.clone(), Authority::Platform),
+        Err(Refusal::TooEarly)
+    );
+    w.wait(Duration::hours(73));
+    w.ok(deadline, Authority::Platform);
+    assert_eq!(w.state(p(1)), CredentialState::Active);
 }

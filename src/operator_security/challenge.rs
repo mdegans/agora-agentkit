@@ -70,12 +70,15 @@ pub enum TapKind {
     /// the signed bytes ([`Approval::PortalMessageBound`]; 0.181). An
     /// ordinary portal message keeps 0x13, binding neither
     PortalMessageBound = 0x17,
+    /// The second key's tap that restores a suspended passkey, after that
+    /// passkey's own ([`Self::Contest`]; 0.201)
+    Restore = 0x18,
 }
 
 impl TapKind {
     /// Every kind that may be produced (no retired tag), by tag. 0x17 is
     /// defined here before anything produces it
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Send,
         Self::OAuthConsent,
         Self::EnrolmentApproval,
@@ -97,6 +100,7 @@ impl TapKind {
         Self::OpenWindow,
         Self::SignIn,
         Self::PortalMessageBound,
+        Self::Restore,
     ];
 
     pub const fn tag(self) -> u8 {
@@ -459,6 +463,14 @@ pub enum Approval {
     SignIn { window: OperatorCheckWindowId },
     /// 0x17
     PortalMessageBound(BoundPortalMessage),
+    /// 0x18: `passkey`, suspended by `suspend_entry`, is active again. The
+    /// passkey that taps isn't named: signed out, the server doesn't know it
+    /// when the bytes are fixed. The stored assertion's row names it
+    Restore {
+        /// The target's `credential_suspend` entry
+        suspend_entry: OperatorActionId,
+        passkey: OperatorPasskeyId,
+    },
 }
 
 /// SHA-256 of a private message's body, held only in agora-server's tap
@@ -792,6 +804,7 @@ impl Approval {
             Self::OpenWindow { .. } => TapKind::OpenWindow,
             Self::SignIn { .. } => TapKind::SignIn,
             Self::PortalMessageBound(_) => TapKind::PortalMessageBound,
+            Self::Restore { .. } => TapKind::Restore,
         }
     }
 
@@ -842,6 +855,10 @@ impl Approval {
                 out.extend(uuid_bytes(*freeze_entry));
             }
             Self::Contest {
+                suspend_entry,
+                passkey,
+            }
+            | Self::Restore {
                 suspend_entry,
                 passkey,
             } => {
@@ -1071,6 +1088,10 @@ mod tests {
             },
             Approval::SignIn { window: id(B) },
             Approval::PortalMessageBound(bound()),
+            Approval::Restore {
+                suspend_entry: id(A),
+                passkey: id(B),
+            },
         ]
     }
 
@@ -1081,12 +1102,12 @@ mod tests {
             tags,
             [
                 1, 2, 3, 4, 6, 8, 9, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
-                0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17
+                0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18
             ]
         );
         assert_eq!(TapKind::from_tag(0x07), None);
         assert_eq!(TapKind::from_tag(0x00), None);
-        assert_eq!(TapKind::from_tag(0x18), None);
+        assert_eq!(TapKind::from_tag(0x19), None);
         // 0x05 still reads, so stored assertions do, and isn't produced
         let retired = TapKind::from_tag(0x05).unwrap();
         assert!(retired.is_retired() && !TapKind::ALL.contains(&retired));
@@ -1130,6 +1151,7 @@ mod tests {
                 1 + 16 + 16,
                 1 + 16,
                 1 + 16 + 16 + 32 + 32,
+                1 + 16 + 16,
             ]
         );
     }
@@ -1213,7 +1235,7 @@ mod tests {
     }
 
     /// Computed independently (Python `hashlib`) from the spec's table
-    const VECTORS: [&str; 21] = [
+    const VECTORS: [&str; 22] = [
         "e417deb6abe94bb74037918fb0f749e401b58c3b282b206c96963217826c3435",
         "a4304de3920dfbb53406abda4991fa100f08578a65fd37a361de8364bf438940",
         "b55e306e201216cb476830ef7bada806c0e1f97ae49cca4b50aeb8989d0bddde",
@@ -1235,6 +1257,7 @@ mod tests {
         "6a924fcc4deef0ccac1bac0ee1ee65a860ff91b6979df54efbe829febc7edbea",
         "cdd51657059c27337afa275f27f1a2ddb78ae90186fb40a33576ed2afb36a40c",
         "f2611715866d4ec4bd3d95ddde03345149baedefada246cda82ee228d72b9266",
+        "c57eaaef4c010f0a2bf3a7dfa1f2b152a281c739087aee8d7c474807961704dd",
     ];
 
     /// 0x14's bytes: operator id ‖ purpose ‖ subject id, then for a new

@@ -60,7 +60,8 @@ impl Default for Limits {
 }
 
 /// `cascade(T, S, t)` over any store of factors: `target`, and every effective
-/// factor reached from it along approvals without passing through `suspender`,
+/// factor reached from it along approvals, and restores that made a key count as
+/// new ([`Factor::restored_by`]), without passing through `suspender`,
 /// with each factor after `target` added after `since`. A walk stops at its first
 /// older link; `since` is `None` only for a staff suspension. With the suspender
 /// the target itself, only the target. The one copy of the rule:
@@ -101,7 +102,8 @@ pub fn provenance_cascade(
 /// send the compromise notice of, a freeze at `frozen_at` that excluded
 /// `excluded`. It is effective, isn't the excluded factor, was added at least
 /// 7 days before the freeze, and in those 7 days didn't add the excluded
-/// factor, itself or through what it added. The one copy of the rule:
+/// factor, itself or through what it added. `parents`: what approved a factor,
+/// and what restored it as new ([`Factor::parents`]). The one copy of the rule:
 /// [`AccountState::eligible`] and the server both call it
 pub fn eligible_to_unfreeze(
     u: FactorId,
@@ -109,20 +111,20 @@ pub fn eligible_to_unfreeze(
     frozen_at: DateTime<Utc>,
     effective: impl Fn(FactorId) -> bool,
     added_at: impl Fn(FactorId) -> Option<DateTime<Utc>>,
-    parent: impl Fn(FactorId) -> Option<FactorId>,
+    parents: impl Fn(FactorId) -> Vec<FactorId>,
 ) -> bool {
     let old = frozen_at - unfreeze_age();
     let descends = || {
+        // A restore can close a loop: each factor is walked once
         let mut seen = BTreeSet::from([excluded]);
-        let mut at = excluded;
-        while let Some(p) = parent(at) {
+        let mut todo = parents(excluded);
+        while let Some(p) = todo.pop() {
             if p == u {
                 return true;
             }
-            if !seen.insert(p) {
-                break;
+            if seen.insert(p) {
+                todo.extend(parents(p));
             }
-            at = p;
         }
         false
     };
@@ -133,6 +135,108 @@ pub fn eligible_to_unfreeze(
         && u != excluded
         && added_at(u).is_some_and(|at| at <= old)
         && !(recent && descends())
+}
+
+/// The working factors `excluded` added in the 7 days before a freeze at
+/// `frozen_at`, itself or through what it added: if it was stolen they may be the
+/// thief's, and the freeze left them alone. The one copy of the rule
+pub fn recently_added_by(
+    excluded: FactorId,
+    frozen_at: DateTime<Utc>,
+    children: impl Fn(FactorId) -> Vec<FactorId>,
+    effective: impl Fn(FactorId) -> bool,
+    added_at: impl Fn(FactorId) -> Option<DateTime<Utc>>,
+) -> BTreeSet<FactorId> {
+    let mut found = provenance_cascade(
+        excluded,
+        None,
+        Some(frozen_at - unfreeze_age()),
+        children,
+        effective,
+        added_at,
+    );
+    found.remove(&excluded);
+    found
+}
+
+/// A freeze, as **Restore**'s guard reads it
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FreezeRecord {
+    pub excluded: FactorId,
+    pub at: DateTime<Utc>,
+}
+
+/// Why `s` may not restore a passkey ([`may_restore`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RestoreBar {
+    /// It isn't effective, or is the key being restored
+    NotWorking,
+    /// It isn't eligible for this freeze ([`eligible_to_unfreeze`])
+    Freeze(FreezeRecord),
+    /// Keys the open freeze's excluded one added in the week before still work
+    /// ([`recently_added_by`])
+    AddedStillWork,
+}
+
+/// Whether the working key `s` may restore the suspended `f`: it is eligible for
+/// every freeze about `f` since `f` was added or last restored (`about`), and for
+/// the `open` one, whichever key that is about, which has also left no working
+/// key its excluded one just added. `about` is read from the freezes, never from
+/// `f`'s suspension: suspending `f` directly replaces a freeze as its cause. The
+/// one copy of the rule: **Restore** and the server both call it
+#[allow(clippy::too_many_arguments)]
+pub fn may_restore(
+    s: FactorId,
+    f: FactorId,
+    about: &[FreezeRecord],
+    open: Option<FreezeRecord>,
+    children: impl Fn(FactorId) -> Vec<FactorId>,
+    effective: impl Fn(FactorId) -> bool,
+    added_at: impl Fn(FactorId) -> Option<DateTime<Utc>>,
+    parents: impl Fn(FactorId) -> Vec<FactorId>,
+) -> Result<(), RestoreBar> {
+    if s == f || !effective(s) {
+        return Err(RestoreBar::NotWorking);
+    }
+    for freeze in about.iter().copied().chain(open) {
+        if !eligible_to_unfreeze(
+            s,
+            freeze.excluded,
+            freeze.at,
+            &effective,
+            &added_at,
+            &parents,
+        ) {
+            return Err(RestoreBar::Freeze(freeze));
+        }
+    }
+    if let Some(open) = open
+        && !recently_added_by(
+            open.excluded,
+            open.at,
+            children,
+            effective,
+            added_at,
+        )
+        .is_empty()
+    {
+        return Err(RestoreBar::AddedStillWork);
+    }
+    Ok(())
+}
+
+/// Whether `f`, restored with `s`, keeps its age: a freeze suspended it, or `f`
+/// itself or `s` did, so the account is back where it was. Otherwise another key
+/// had removed it, the restore overrides that, and `f` counts as added now, by
+/// `s`. `frozen`: its suspension's cause is a freeze; `suspender`: the key behind
+/// it otherwise, a cascade's included. The one copy of the rule
+pub fn restore_keeps_age(
+    f: FactorId,
+    s: FactorId,
+    frozen: bool,
+    suspender: Option<FactorId>,
+) -> bool {
+    frozen || suspender == Some(f) || suspender == Some(s)
 }
 
 /// `sends_now_from` for a factor of kind `new` approved by a tap from a factor of
@@ -224,8 +328,9 @@ pub struct Suspension {
     /// The per-target `credential_suspend` entry, which a contest names
     pub entry: OperatorActionId,
     pub at: DateTime<Utc>,
-    /// 72 h after `at`, or the root's while it follows one
-    pub deadline: DateTime<Utc>,
+    /// 72 h after `at`, or the root's while it follows one. `None` for a
+    /// freeze's: it has no clock (0.201)
+    pub deadline: Option<DateTime<Utc>>,
     /// The root whose fate it shares, until it contests on its own
     pub follows_root: Option<FactorId>,
 }
@@ -279,6 +384,10 @@ pub struct Factor {
     pub state: CredentialState,
     /// The factor whose tap or signature approved this one's add; set once
     pub parent: Option<FactorId>,
+    /// The passkey that restored it, overriding another key's suspension: a
+    /// second edge for the cascade, beside `parent` (0.201)
+    pub restored_by: Option<FactorId>,
+    /// When it was added, or restored as new ([`restore_keeps_age`])
     pub added_at: DateTime<Utc>,
     /// A passkey has signed in before (its first sign-in is announced)
     pub signed_in: bool,
@@ -290,6 +399,11 @@ impl Factor {
     /// `sends_now(F, t)`
     pub fn sends_now(&self, t: DateTime<Utc>) -> bool {
         self.sends_now_from.is_none_or(|from| from <= t)
+    }
+
+    /// What it was added by: its parent, and who restored it as new
+    pub fn parents(&self) -> impl Iterator<Item = FactorId> {
+        self.parent.into_iter().chain(self.restored_by)
     }
 }
 
@@ -679,6 +793,10 @@ pub enum CaseState {
         round: u8,
     },
     Effective,
+    /// The owner settled it with a second key (**Restore**): no lock (0.201)
+    Settled {
+        by: FactorId,
+    },
 }
 
 /// One manual-recovery case
@@ -700,8 +818,17 @@ pub struct FreezeLink {
     pub factor: FactorId,
     pub sent_at: DateTime<Utc>,
     pub used: bool,
-    /// Its address stopped being the contact
+    /// Its address stopped being the contact, or lost its power to freeze: it
+    /// stays dead when the power is given back
     pub void: bool,
+}
+
+/// A freeze about a factor, kept until the factor is restored
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PastFreeze {
+    pub at: DateTime<Utc>,
+    /// The address that froze
+    pub address: OperatorEmailAddressId,
 }
 
 /// An operator account, as the state table models it
@@ -732,6 +859,9 @@ pub struct AccountState {
     pub freeze_links: BTreeMap<OperatorFreezeLinkId, FreezeLink>,
     /// Each address's last freeze
     pub last_freeze: BTreeMap<OperatorEmailAddressId, DateTime<Utc>>,
+    /// Every freeze about each factor since it was added or last restored, open
+    /// or over, whatever suspends the factor now: what **Restore** checks (0.201)
+    pub freezes_about: BTreeMap<FactorId, Vec<PastFreeze>>,
     /// When each factor's direct suspensions happened, for the rate limit
     pub direct_suspensions: BTreeMap<FactorId, Vec<DateTime<Utc>>>,
     pub settings: Settings,
@@ -767,6 +897,7 @@ impl AccountState {
                         kind,
                         state: CredentialState::Active,
                         parent: None,
+                        restored_by: None,
                         added_at,
                         signed_in: false,
                         sends_now_from: None,
@@ -782,6 +913,7 @@ impl AccountState {
             cases: BTreeMap::new(),
             freeze_links: BTreeMap::new(),
             last_freeze: BTreeMap::new(),
+            freezes_about: BTreeMap::new(),
             direct_suspensions: BTreeMap::new(),
             settings: Settings::default(),
             limits,
@@ -815,19 +947,19 @@ impl AccountState {
         self.factor(id).is_some_and(|f| f.state.is_active())
     }
 
-    /// `parent⁻¹`: the factors `id` approved
+    /// The factors `id` approved, or restored as new
     pub fn children(
         &self,
         id: FactorId,
     ) -> impl Iterator<Item = FactorId> + '_ {
         self.factors
             .iter()
-            .filter(move |(_, f)| f.parent == Some(id))
+            .filter(move |(_, f)| f.parents().any(|p| p == id))
             .map(|(child, _)| *child)
     }
 
     /// `desc(F)`: everything added through `id`, transitively, whatever its
-    /// state
+    /// state. After a restore closes a loop, `id` itself may be in it
     pub fn desc(&self, id: FactorId) -> BTreeSet<FactorId> {
         let mut out = BTreeSet::new();
         let mut todo: Vec<FactorId> = self.children(id).collect();
@@ -937,7 +1069,44 @@ impl AccountState {
             t,
             |f| self.effective(f),
             |f| self.factor(f).map(|f| f.added_at),
-            |f| self.factor(f).and_then(|f| f.parent),
+            |f| self.parents(f),
+        )
+    }
+
+    fn parents(&self, id: FactorId) -> Vec<FactorId> {
+        self.factor(id)
+            .map(|f| f.parents().collect())
+            .unwrap_or_default()
+    }
+
+    /// [`may_restore`] over this account
+    pub fn may_restore(
+        &self,
+        s: FactorId,
+        f: FactorId,
+    ) -> Result<(), RestoreBar> {
+        let about: Vec<FreezeRecord> = self
+            .freezes_about
+            .get(&f)
+            .into_iter()
+            .flatten()
+            .map(|z| FreezeRecord {
+                excluded: f,
+                at: z.at,
+            })
+            .collect();
+        may_restore(
+            s,
+            f,
+            &about,
+            self.frozen().map(|z| FreezeRecord {
+                excluded: z.excluded,
+                at: z.at,
+            }),
+            |id| self.children(id).collect(),
+            |id| self.effective(id),
+            |id| self.factor(id).map(|f| f.added_at),
+            |id| self.parents(id),
         )
     }
 

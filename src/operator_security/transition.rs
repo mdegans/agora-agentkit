@@ -68,8 +68,16 @@ pub enum Event {
     Suspend {
         target: FactorId,
     },
+    /// The suspended factor's own tap. A passkey that already contested may
+    /// prove itself again, for a **Restore**: nothing changes
     Contest {
         factor: FactorId,
+    },
+    /// `PasskeyTap(s, 0x18)`: a contested passkey is active again, with a
+    /// second one of the account (0.201). That the passkey itself tapped, just
+    /// before, is the server's to hold, as a ceremony is
+    Restore {
+        passkey: OperatorPasskeyId,
     },
     Deadline {
         factor: FactorId,
@@ -289,7 +297,7 @@ pub enum Effect {
     Log(LogEntry),
     /// Mail a verification link to this address
     VerificationLink(OperatorEmailAddressId),
-    /// Tell the Steward and `security@` (a freeze)
+    /// Tell the Steward and `security@` (a freeze, or a restore that undid one)
     SecurityAlert,
     /// Into the agents' inboxes
     Deliver(OperatorActionId),
@@ -349,6 +357,8 @@ pub enum Refusal {
     Send(#[from] SendRefusal),
     #[error("the factor is not eligible to unfreeze")]
     NotEligible,
+    #[error("keys the frozen one added in the week before still work")]
+    AddedStillWork,
     #[error("the freeze link is void")]
     VoidLink,
     #[error("a change to this setting is already pending")]
@@ -376,6 +386,8 @@ pub enum ModeClass {
     TakeAway,
     /// **Contest**, **RecoveryCancel**
     Dispute,
+    /// **Restore**
+    Restore,
     Freeze,
     Unfreeze,
     ReArm,
@@ -411,7 +423,9 @@ impl AccountState {
             Read | TakeAway | Dispute => (true, true, true),
             Freeze => (true, false, true),
             Unfreeze => (true, true, true),
-            ReArm | ContactRestore | PasskeyAdd => (true, true, false),
+            Restore | ReArm | ContactRestore | PasskeyAdd => {
+                (true, true, false)
+            }
             SendSmall | ContactReplace => (true, false, false),
             CompromiseNotice => (true, true, false),
             SendLarge | EnrolApprove | OtherChange | OAuthConsent
@@ -541,6 +555,10 @@ type R = Result<(), Refusal>;
 
 fn guard(ok: bool, refusal: Refusal) -> R {
     if ok { Ok(()) } else { Err(refusal) }
+}
+
+fn factor_is_passkey(id: FactorId) -> bool {
+    matches!(id, FactorId::Passkey(_))
 }
 
 /// An item a guard just found has gone: believed impossible, so said loudly
@@ -841,7 +859,7 @@ impl<I: IdSource> Tx<'_, I> {
         &mut self,
         f: FactorId,
         cause: SuspensionCause,
-        deadline: DateTime<Utc>,
+        deadline: Option<DateTime<Utc>>,
         follows_root: Option<FactorId>,
         flag: Option<FactorId>,
     ) {
@@ -880,7 +898,7 @@ impl<I: IdSource> Tx<'_, I> {
                     root,
                     by: suspender,
                 },
-                deadline,
+                Some(deadline),
                 Some(root),
                 suspender,
             );
@@ -914,6 +932,7 @@ impl<I: IdSource> Tx<'_, I> {
                 kind,
                 state: CredentialState::Active,
                 parent,
+                restored_by: None,
                 added_at: self.now,
                 signed_in: false,
                 sends_now_from,
@@ -976,6 +995,21 @@ impl<I: IdSource> Tx<'_, I> {
         );
         self.notify(Audience::Both, NoticeSubject::RecoveryOpened(case), None);
         case
+    }
+
+    /// The address that froze loses its power to, until **ReArm**. Every link
+    /// it was sent dies with it, for good
+    fn disarm(&mut self, address: OperatorEmailAddressId) {
+        if let Some(c) = self.s.contact.as_mut()
+            && c.address.id == address
+        {
+            c.power = FreezePower::Disarmed;
+        }
+        for link in self.s.freeze_links.values_mut() {
+            if link.address == address && !link.used {
+                link.void = true;
+            }
+        }
     }
 
     fn freeze_cancels_everything(&mut self) {
@@ -1089,7 +1123,7 @@ impl<I: IdSource> Tx<'_, I> {
                         self.suspend_one(
                             *target,
                             SuspensionCause::Direct { by: s },
-                            deadline,
+                            Some(deadline),
                             None,
                             Some(s),
                         );
@@ -1101,7 +1135,7 @@ impl<I: IdSource> Tx<'_, I> {
                                     root: *target,
                                     by: Some(s),
                                 },
-                                deadline,
+                                Some(deadline),
                                 Some(*target),
                                 Some(s),
                             );
@@ -1123,6 +1157,8 @@ impl<I: IdSource> Tx<'_, I> {
                             .entry(s)
                             .or_default()
                             .push(self.now);
+                        // The freeze's had no clock: 72 h from now
+                        let deadline = self.now + suspension_deadline();
                         let factor = self
                             .s
                             .factors
@@ -1130,9 +1166,10 @@ impl<I: IdSource> Tx<'_, I> {
                             .ok_or_else(|| gone("target"))?;
                         factor.state = CredentialState::Suspended(Suspension {
                             cause: SuspensionCause::Direct { by: s },
+                            deadline: Some(deadline),
                             ..sus
                         });
-                        self.cascade_from(*target, Some(s), sus.deadline);
+                        self.cascade_from(*target, Some(s), deadline);
                         Ok(())
                     }
                     // Suspending a factor already suspended any other way
@@ -1156,16 +1193,28 @@ impl<I: IdSource> Tx<'_, I> {
                 self.tier_one(by, ModeClass::Dispute)?;
                 self.mode(ModeClass::Dispute)?;
                 let f = *self.s.factor(*factor).ok_or(Refusal::Unknown)?;
-                let CredentialState::Suspended(sus) = f.state else {
-                    return Err(Refusal::WrongState);
+                let sus = match f.state {
+                    CredentialState::Suspended(sus) => sus,
+                    CredentialState::Contested { case, .. }
+                        if factor_is_passkey(*factor) =>
+                    {
+                        return guard(
+                            self.undecided(case),
+                            Refusal::WrongState,
+                        );
+                    }
+                    _ => return Err(Refusal::WrongState),
                 };
                 // The losing side of a decided case: round 2 is final
                 guard(
                     !matches!(sus.cause, SuspensionCause::Recovery { .. }),
                     Refusal::Final,
                 )?;
-                // At the deadline itself a contest wins
-                guard(self.now <= sus.deadline, Refusal::TooLate)?;
+                // At the deadline itself a contest wins; a freeze's has none
+                guard(
+                    sus.deadline.is_none_or(|d| self.now <= d),
+                    Refusal::TooLate,
+                )?;
                 let case = self.open_case(CaseSubject::Contest(*factor));
                 self.s
                     .factors
@@ -1190,6 +1239,7 @@ impl<I: IdSource> Tx<'_, I> {
                 );
                 Ok(())
             }
+            Restore { passkey } => self.restore(*passkey, by),
             Deadline { factor } => {
                 Self::platform(by)?;
                 let f = *self.s.factor(*factor).ok_or(Refusal::Unknown)?;
@@ -1197,8 +1247,9 @@ impl<I: IdSource> Tx<'_, I> {
                     return Err(Refusal::WrongState);
                 };
                 // A contest at the deadline's instant wins, so the revocation
-                // comes strictly after it
-                guard(self.now > sus.deadline, Refusal::TooEarly)?;
+                // comes strictly after it. A freeze's suspension has no clock
+                let deadline = sus.deadline.ok_or(Refusal::WrongState)?;
+                guard(self.now > deadline, Refusal::TooEarly)?;
                 if let Some(root) = sus.follows_root {
                     let root_contested = self.s.factor(root).is_some_and(|r| {
                         matches!(r.state, CredentialState::Contested { .. })
@@ -1615,11 +1666,7 @@ impl<I: IdSource> Tx<'_, I> {
                     Refusal::NotEligible,
                 )?;
                 self.s.hold = Hold::Open;
-                if let Some(c) = self.s.contact.as_mut()
-                    && c.address.id == frozen.address
-                {
-                    c.power = FreezePower::Disarmed;
-                }
+                self.disarm(frozen.address);
                 self.notify(Audience::Both, NoticeSubject::Unfrozen, None);
                 self.log(OperatorActionKind::Unfreeze, Some(u), None);
                 Ok(())
@@ -1782,7 +1829,7 @@ impl<I: IdSource> Tx<'_, I> {
                     self.suspend_one(
                         *l,
                         SuspensionCause::Recovery { case: *case },
-                        deadline,
+                        Some(deadline),
                         None,
                         None,
                     );
@@ -1790,7 +1837,7 @@ impl<I: IdSource> Tx<'_, I> {
                         self.suspend_one(
                             g,
                             SuspensionCause::Cascade { root: *l, by: None },
-                            deadline,
+                            Some(deadline),
                             Some(*l),
                             None,
                         );
@@ -2041,6 +2088,94 @@ impl<I: IdSource> Tx<'_, I> {
         Ok(())
     }
 
+    /// Open, in round 1: nobody has decided it
+    fn undecided(&self, case: OperatorRecoveryCaseId) -> bool {
+        matches!(
+            self.s.cases.get(&case).map(|c| c.state),
+            Some(CaseState::Open { round: 1 })
+        )
+    }
+
+    /// **Restore** (agora `docs/design-restore-key.md`, §2): nothing `f` had
+    /// authorised comes back
+    fn restore(&mut self, passkey: OperatorPasskeyId, by: Authority) -> R {
+        let s = self.tap(by, TapKind::Restore)?;
+        self.mode(ModeClass::Restore)?;
+        let f = FactorId::Passkey(passkey);
+        let factor = *self.s.factor(f).ok_or(Refusal::Unknown)?;
+        guard(s != f, Refusal::SameFactor)?;
+        let CredentialState::Contested { suspension, case } = factor.state
+        else {
+            return Err(Refusal::WrongState);
+        };
+        guard(
+            !matches!(suspension.cause, SuspensionCause::Recovery { .. }),
+            Refusal::Final,
+        )?;
+        guard(self.undecided(case), Refusal::WrongState)?;
+        self.s.may_restore(s, f).map_err(|bar| match bar {
+            RestoreBar::NotWorking => Refusal::NotEffective,
+            RestoreBar::Freeze(_) => Refusal::NotEligible,
+            RestoreBar::AddedStillWork => Refusal::AddedStillWork,
+        })?;
+
+        let (frozen, suspender) = match suspension.cause {
+            SuspensionCause::Freeze { .. } => (true, None),
+            SuspensionCause::Direct { by } => (false, Some(by)),
+            SuspensionCause::Cascade { by, .. } => (false, by),
+            SuspensionCause::Recovery { .. } => (false, None),
+        };
+        let as_new = !restore_keeps_age(f, s, frozen, suspender);
+        let sends_now_from = if as_new {
+            self.sends_now_from(factor.kind, s)?
+        } else {
+            factor.sends_now_from
+        };
+        let row = self
+            .s
+            .factors
+            .get_mut(&f)
+            .ok_or_else(|| gone("restored factor"))?;
+        row.state = CredentialState::Active;
+        if as_new {
+            row.added_at = self.now;
+            row.restored_by = Some(s);
+            row.sends_now_from = sends_now_from;
+        }
+        self.s
+            .cases
+            .get_mut(&case)
+            .ok_or_else(|| gone("case"))?
+            .state = CaseState::Settled { by: s };
+        // What still followed it is on its own, from now
+        let deadline = self.now + suspension_deadline();
+        for g in self.followers(f) {
+            if let Some(Factor {
+                state: CredentialState::Suspended(sus),
+                ..
+            }) = self.s.factors.get_mut(&g)
+            {
+                sus.follows_root = None;
+                sus.deadline = Some(deadline);
+            }
+        }
+        let freezes = self.s.freezes_about.remove(&f).unwrap_or_default();
+        for freeze in &freezes {
+            self.disarm(freeze.address);
+        }
+        if self.s.frozen().is_some_and(|z| z.excluded == f) {
+            self.s.hold = Hold::Open;
+            self.log(OperatorActionKind::Unfreeze, Some(s), None);
+        }
+        self.log(OperatorActionKind::CredentialReinstate, Some(s), Some(f));
+        let flag = freezes.is_empty().then_some(s);
+        self.notify(Audience::Both, NoticeSubject::Reinstated(f), flag);
+        if !freezes.is_empty() {
+            self.effects.push(Effect::SecurityAlert);
+        }
+        Ok(())
+    }
+
     fn freeze(&mut self, link: OperatorFreezeLinkId, by: Authority) -> R {
         let Authority::Email(address) = by else {
             return Err(Refusal::WrongAuthority);
@@ -2078,11 +2213,21 @@ impl<I: IdSource> Tx<'_, I> {
             address,
             notice_sent: false,
         });
-        // No cascade; an already suspended or revoked factor still freezes
+        self.s
+            .freezes_about
+            .entry(l.factor)
+            .or_default()
+            .push(PastFreeze {
+                at: self.now,
+                address,
+            });
+        // No cascade; an already suspended or revoked factor still freezes. No
+        // clock: whoever holds the contact's mailbox can't destroy a key by
+        // freezing while the owner is away
         self.suspend_one(
             l.factor,
             SuspensionCause::Freeze { entry },
-            self.now + suspension_deadline(),
+            None,
             None,
             None,
         );

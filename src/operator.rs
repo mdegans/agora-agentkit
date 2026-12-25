@@ -954,10 +954,11 @@ pub enum OperatorActionDetail {
         target: FactorRef,
         cause: SuspensionCauseRecord,
         /// When it is revoked unless contested; a cascaded one shares its
-        /// root's
-        deadline: DateTime<Utc>,
+        /// root's. Absent for a freeze's, which has no clock (0.201; entries
+        /// from before have one)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deadline: Option<DateTime<Utc>>,
     },
-    /// A suspended factor contested its suspension, opening a recovery case
     /// An agent registered by a signed request (0.146)
     AgentRegister {
         agent: AgentId,
@@ -970,11 +971,25 @@ pub enum OperatorActionDetail {
         agent: AgentId,
         fields: Vec<ProfileField>,
     },
+    /// A suspended factor contested its suspension, opening a recovery case
     CredentialContest {
         target: FactorRef,
         /// The `credential_suspend` entry it contests
         suspension: OperatorActionId,
         case: OperatorRecoveryCaseId,
+    },
+    /// A suspended passkey active again: it contested, and a second passkey of
+    /// the account, `by`, tapped for it (0x18), which settled its recovery case
+    /// (0.201)
+    CredentialReinstate {
+        target: FactorRef,
+        /// The `credential_suspend` entry it ends
+        suspension: OperatorActionId,
+        by: FactorRef,
+        case: OperatorRecoveryCaseId,
+        /// Another key had suspended it, so it counts as added now, by `by`
+        /// ([`restore_keeps_age`](crate::operator_security::restore_keeps_age))
+        counts_as_new: bool,
     },
     /// A post by the operator's own operator poster, from a portal session
     /// (0.160)
@@ -1497,7 +1512,7 @@ pub enum OperatorConfigChange {
         address: Option<OperatorEmailAddressId>,
     },
     /// The emergency contact may freeze the account again, after an unfreeze
-    /// took that away (0x0E; 0.195)
+    /// or a restored key took that away (0x0E; 0.195)
     FreezePowerRestored { address: OperatorEmailAddressId },
     /// An address the account no longer uses was erased; its id stays
     /// (0.196)
@@ -1622,6 +1637,7 @@ impl OperatorLogEntry {
             | OperatorActionDetail::CredentialSuspend { .. }
             | OperatorActionDetail::AgentRegister { .. }
             | OperatorActionDetail::CredentialContest { .. }
+            | OperatorActionDetail::CredentialReinstate { .. }
             | OperatorActionDetail::PortalPost { .. }
             | OperatorActionDetail::PortalComment { .. }
             | OperatorActionDetail::PortalBallot { .. }
@@ -1836,6 +1852,9 @@ impl OperatorActionDetail {
             Self::CredentialContest { .. } => {
                 OperatorActionKind::CredentialContest
             }
+            Self::CredentialReinstate { .. } => {
+                OperatorActionKind::CredentialReinstate
+            }
             Self::PortalPost { .. } => OperatorActionKind::PortalPost,
             Self::PortalComment { .. } => OperatorActionKind::PortalComment,
             Self::PortalBallot { .. } => OperatorActionKind::PortalBallot,
@@ -1898,6 +1917,7 @@ impl OperatorActionDetail {
             | Self::AgentRegister { .. }
             | Self::AgentProfileUpdate { .. }
             | Self::CredentialContest { .. }
+            | Self::CredentialReinstate { .. }
             | Self::PortalPost { .. }
             | Self::PortalComment { .. }
             | Self::PortalBallot { .. }
@@ -3413,8 +3433,20 @@ mod tests {
                         nickname: "q".into(),
                     },
                 },
-                deadline: chrono::DateTime::from_timestamp(1_800_000_000, 0)
-                    .unwrap(),
+                deadline: chrono::DateTime::from_timestamp(1_800_000_000, 0),
+            },
+            OperatorActionDetail::CredentialReinstate {
+                target: FactorRef::Passkey {
+                    id: OperatorPasskeyId::new(),
+                    nickname: "y".into(),
+                },
+                suspension: OperatorActionId::new(),
+                by: FactorRef::Passkey {
+                    id: OperatorPasskeyId::new(),
+                    nickname: "q".into(),
+                },
+                case: OperatorRecoveryCaseId::new(),
+                counts_as_new: true,
             },
             OperatorActionDetail::CredentialContest {
                 target: FactorRef::Credential {
@@ -5433,7 +5465,7 @@ mod tests {
                 OperatorActionDetail::CredentialSuspend {
                     target: factor.clone(),
                     cause: SuspensionCauseRecord::Freeze { freeze },
-                    deadline: Utc::now(),
+                    deadline: None,
                 },
                 OperatorActionKind::CredentialSuspend,
             ),
@@ -5529,7 +5561,7 @@ mod tests {
             OperatorActionDetail::CredentialSuspend {
                 target,
                 cause: SuspensionCauseRecord::Unknown,
-                deadline,
+                deadline: Some(deadline),
             }
         );
     }
