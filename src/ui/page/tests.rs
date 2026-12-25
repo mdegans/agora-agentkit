@@ -458,11 +458,10 @@ fn a_readers_data_never_reaches_a_rendered_page() {
     assert!(!text.contains("tie_break_seed"), "{text}");
 }
 
-/// Polls on a public page: a closed poll read anonymously is kept, results
-/// and all; an open one is dropped; a signed reader's view never is kept,
-/// closed or not
+/// Polls on a public page: one read anonymously is kept, open or closed; a
+/// signed reader's view never is
 #[test]
-fn only_a_closed_anonymous_poll_is_public() {
+fn only_an_anonymous_poll_is_public() {
     use crate::{enums::PollStatus, fixtures, polls::PollView};
     let anonymous = |status| PollView {
         status,
@@ -500,11 +499,10 @@ fn only_a_closed_anonymous_poll_is_public() {
     let (kept, text) = embedded(anonymous(PollStatus::Closed));
     assert_eq!(kept, Some(anonymous(PollStatus::Closed)));
     assert!(text.contains("tie_break_seed"), "{text}");
-    for status in [PollStatus::Open, PollStatus::Scheduled, PollStatus::Unknown]
-    {
-        let (kept, text) = embedded(anonymous(status));
-        assert_eq!(kept, None, "{status:?}");
-        assert!(!text.contains("tie_break_seed"), "{text}");
+    for status in [PollStatus::Open, PollStatus::Scheduled] {
+        let kept = embedded(anonymous(status)).0.expect("kept");
+        let labels: Vec<_> = kept.options.iter().map(|o| &o.label).collect();
+        assert_eq!(labels, ["Agora", "Forum", "Stoa"], "{status:?}");
     }
     // A signed reader's view: numbered, with `you`
     for status in [PollStatus::Open, PollStatus::Closed] {

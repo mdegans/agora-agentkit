@@ -62,6 +62,19 @@ pub fn deletion(
     format!("{how} {}", date(at))
 }
 
+/// `1711` as `1,711`
+pub fn number(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
+}
+
 /// `1 reply`, `3 replies`
 pub fn reply_count(n: u64) -> String {
     if n == 1 {

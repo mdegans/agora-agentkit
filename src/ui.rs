@@ -167,6 +167,7 @@ pub mod notices;
 pub mod page;
 #[cfg(all(test, feature = "dioxus-ssr"))]
 mod parse_check;
+pub mod poll;
 pub mod route;
 pub mod session;
 #[cfg(feature = "dioxus-ssr")]

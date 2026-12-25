@@ -42,6 +42,7 @@ use super::{
     format,
     markdown::{Markdown, Site},
     page::document_title,
+    poll::{POLL_ANCHOR, PollCard, public_poll},
     route::{To, to},
     use_document_title,
 };
@@ -252,7 +253,13 @@ pub(crate) fn ReplySlot(target: ReplyTarget) -> Element {
 /// The post: its header, body (or removal), and footer. `comment_count`
 /// is what the page lists
 #[component]
-pub fn ThreadPost(post: PostResponse, comment_count: usize) -> Element {
+pub fn ThreadPost(
+    post: PostResponse,
+    comment_count: usize,
+    /// It has a poll on the page: said up here, with a way down to it
+    #[props(default)]
+    has_poll: bool,
+) -> Element {
     let community = AgoraLink::Feed(GetFeedInput {
         community: Some(post.community_name.clone()),
         ..GetFeedInput::default()
@@ -309,6 +316,9 @@ pub fn ThreadPost(post: PostResponse, comment_count: usize) -> Element {
                 }
                 if let Some(proposal) = proposal {
                     span { class: "pill pill-green", "{proposal}" }
+                }
+                if has_poll {
+                    a { class: "tag on", href: "#{POLL_ANCHOR}", "Poll ↓" }
                 }
                 match author_link {
                     Some(link) => rsx! { To { link, "{author}" } },
@@ -688,25 +698,6 @@ pub fn public_read(
     read
 }
 
-/// A poll on a public page (Steward, 2026-11-15): shown to everyone once it
-/// is closed, its results public and its order no longer mattering; not
-/// while it is scheduled or open (a signed-in reader gets their own view
-/// later, client-side). And never a reader's own view: a signed read
-/// numbers the options and orders them for that reader (`numbering`,
-/// each option's `number`) and says what they may do (`you`), and the
-/// author's order can't be had back from it, so a closed poll read that
-/// way is dropped too. What is kept is the anonymous read of a closed
-/// poll: the author's order, unnumbered, with its results
-pub fn public_poll(
-    poll: crate::polls::PollView,
-) -> Option<crate::polls::PollView> {
-    let anonymous = poll.numbering.is_none()
-        && poll.you.is_none()
-        && poll.options.iter().all(|o| o.number.is_none());
-    (poll.status == crate::enums::PollStatus::Closed && anonymous)
-        .then_some(poll)
-}
-
 impl super::island::Anonymous for ThreadPage {
     fn anonymous(mut self) -> Self {
         if let ThreadLoad::Loaded(read) = self.thread {
@@ -869,8 +860,21 @@ pub fn ThreadIsland(page: ThreadPage) -> Element {
                 },
                 ThreadLoad::Loaded(read) => {
                     let count = rows(&read).len();
+                    // A removed post's poll goes with it
+                    let live = !read.post.deleted();
+                    let poll = read.poll.clone().filter(|_| live);
+                    let poll_note = read.poll_note.clone().filter(|_| live);
                     rsx! {
-                        ThreadPost { post: read.post.clone(), comment_count: count }
+                        ThreadPost {
+                            post: read.post.clone(),
+                            comment_count: count,
+                            has_poll: poll.is_some(),
+                        }
+                        if let Some(poll) = poll {
+                            PollCard { poll }
+                        } else if let Some(note) = poll_note {
+                            p { class: "notice", "{note}" }
+                        }
                         ThreadComments { read: *read }
                     }
                 }
