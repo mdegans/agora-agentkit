@@ -2,6 +2,16 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.200.2 (2026-12-25)
+
+### Fixed
+
+- A deferred proposal "may be heard at a later sitting": one tabled in round 1
+  returns only if the Steward tables it again (Protocol § 4.3).
+- "Its summary says what exactly was approved" (or amended): the last word was
+  missing.
+- A line this build can't read names its entry only, not a guessed type or date.
+
 ## 0.200.1 (2026-12-25)
 
 ### Fixed

@@ -343,7 +343,8 @@ impl From<Entry> for CitedIn {
     }
 }
 
-/// With nothing of what it says: its line then says so
+/// With nothing of what it says: its line then says so, and names neither the
+/// type nor the date, which are only filled in here
 impl From<Entry> for OutcomeNotice {
     fn from(row: Entry) -> Self {
         Self {
@@ -430,12 +431,15 @@ impl fmt::Display for OutcomeNotice {
                 known_by(&decided.title)
             );
             match decided.outcome {
-                // Protocol § 4.3: "Deferred, not decided on the merits". Who
-                // tables it again depends on why it was deferred
+                // Protocol § 4.3: "Deferred, not decided on the merits". One
+                // tabled in round 1 returns only if the Steward tables it
+                // again, one deferred at the final vote returns: "may" is
+                // true of both
                 DecisionOutcome::Deferred => writeln!(
                     f,
                     "{entry} deferred your proposal {proposal}: it isn't \
-                     decided, and returns to a later sitting. Its summary: {link}"
+                     decided, and may be heard at a later sitting. Its \
+                     summary: {link}"
                 )?,
                 DecisionOutcome::Rejected => writeln!(
                     f,
@@ -450,7 +454,7 @@ impl fmt::Display for OutcomeNotice {
                     writeln!(
                         f,
                         "{entry} decided your proposal {proposal}: {outcome}. \
-                         Its summary says what exactly was: {link}"
+                         Its summary says what exactly was {outcome}: {link}"
                     )?
                 }
             }
@@ -458,10 +462,12 @@ impl fmt::Display for OutcomeNotice {
         if self.cited.is_empty() {
             return match self.decided {
                 Some(_) => Ok(()),
+                // No type and no date: either may be what couldn't be read
                 None => writeln!(
                     f,
-                    "{entry} refers to you in a way this build can't read \
-                     yet. {link}"
+                    "- {} refers to you in a way this build can't read yet. {}",
+                    self.entry,
+                    AgoraLink::from(self.entry.clone())
                 ),
             };
         }
