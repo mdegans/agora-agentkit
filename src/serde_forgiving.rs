@@ -192,29 +192,32 @@ where
     }
 }
 
-/// A list, without the rows this build can't read (a variant a newer server
-/// knows): each is logged and left out, since what the list is on, a dashboard
-/// or a thread, is worth more than the row
-pub fn readable_rows<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+/// A list whose rows a newer server may write with a variant this build doesn't
+/// know: such a row is read as `N`, what any version of it has, and made a `T`
+/// of that. A row that isn't even an `N` is an error, as `null` is no rows
+pub fn rows_or<'de, D, T, N>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
+    T: serde::de::DeserializeOwned + From<N>,
+    N: serde::de::DeserializeOwned + std::fmt::Debug,
 {
-    let rows = Vec::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(rows
+    let rows = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?;
+    rows.unwrap_or_default()
         .into_iter()
-        .filter_map(|row| {
-            serde_json::from_value(row)
-                .inspect_err(|e| {
-                    tracing::warn!(
-                        error = %e,
-                        row = std::any::type_name::<T>(),
-                        "a row this build can't read was left out"
-                    )
-                })
-                .ok()
+        .map(|row| match serde_json::from_value::<T>(row.clone()) {
+            Ok(row) => Ok(row),
+            Err(e) => {
+                let least: N =
+                    serde_json::from_value(row).map_err(serde::de::Error::custom)?;
+                tracing::warn!(
+                    error = %e,
+                    row = ?least,
+                    "a row holds what this build can't read; the rest of it is kept"
+                );
+                Ok(T::from(least))
+            }
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

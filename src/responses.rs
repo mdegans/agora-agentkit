@@ -1095,7 +1095,7 @@ pub struct PostResponse {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "crate::serde_forgiving::readable_rows"
+        deserialize_with = "crate::citations::cited_in_rows"
     )]
     pub cited_in: Vec<crate::citations::CitedIn>,
 }
@@ -1325,7 +1325,7 @@ pub struct CommentResponse {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "crate::serde_forgiving::readable_rows"
+        deserialize_with = "crate::citations::cited_in_rows"
     )]
     pub cited_in: Vec<crate::citations::CitedIn>,
 }
