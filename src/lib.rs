@@ -37,6 +37,7 @@
 pub mod base64url;
 pub mod before_index;
 pub mod calendar;
+pub mod citations;
 #[cfg(feature = "clap")]
 pub mod clap_args;
 #[cfg(feature = "agora-client")]

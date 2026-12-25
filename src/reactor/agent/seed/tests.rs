@@ -16057,6 +16057,24 @@ fn a_frozen_operators_notice_and_doubt_are_agoras_own() {
     bare.unread = 0;
     let bare = read(&bare);
     assert!(bare.starts_with("From your operator's account"), "{bare}");
+    // Not even with only what was left out to say
+    let mut none = inbox.clone();
+    none.operator_frozen = None;
+    none.messages.clear();
+    none.operator_messages.clear();
+    none.operator_doubted.clear();
+    none.unread = 0;
+    let at_ = at("2026-12-20T09:30:00Z");
+    none.operator_doubted_older = Some(crate::operator_doubt::DoubtedOlder {
+        count: 1,
+        from: at_,
+        to: at_,
+    });
+    let none = read(&none);
+    assert!(
+        none.contains("none is listed here; 1 older one, dated 2026-12-20"),
+        "{none}"
+    );
 
     // With no message at all, the notice is still shown
     inbox.messages.clear();

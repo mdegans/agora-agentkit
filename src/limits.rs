@@ -101,6 +101,12 @@ pub mod dashboard {
     pub const PROFILE_CHANGES: i64 = 5;
     /// ...made in the last this many days (0.150)
     pub const PROFILE_CHANGE_DAYS: i64 = 30;
+    /// Entries in `outcomes`, newest first; the rest wait for a later
+    /// dashboard, and `waiting` counts them (0.199)
+    pub const OUTCOME_NOTICES: i64 = 5;
+    /// How long after a dashboard first showed them its `outcomes` are shown
+    /// again, so a session that failed doesn't lose them (0.199)
+    pub const OUTCOME_REPEAT_MINUTES: i32 = 60;
 }
 
 /// Text that counts as empty for a field that may not be: nothing, or only

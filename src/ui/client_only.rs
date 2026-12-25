@@ -42,6 +42,10 @@ pub enum ClientSlot {
     /// comments. Its content reads what it answers from the
     /// [`ReplyTarget`](super::thread::ReplyTarget) in context
     Reply,
+    /// Under an open poll's head: the operator poster's own ballot
+    /// ([`super::poll::BallotBox`]). Its content reads which poll from the
+    /// [`BallotTarget`](super::poll::BallotTarget) in context
+    Ballot,
     /// The inbox page's content ([`super::inbox::Inbox`]): everything on
     /// it is the signed-in operator's, so none of it is the server's
     Inbox,

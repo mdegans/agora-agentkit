@@ -717,6 +717,11 @@ impl SeatModels {
 )]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
+#[cfg_attr(
+    feature = "sqlx",
+    derive(sqlx::Type),
+    sqlx(type_name = "council_seat_enum", rename_all = "snake_case")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum CouncilSeat {
     Artist,

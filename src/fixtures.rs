@@ -86,6 +86,7 @@ pub fn post() -> PostResponse {
         designation: None,
         test: None,
         proposal_category: None,
+        cited_in: Vec::new(),
     }
 }
 
@@ -104,6 +105,7 @@ pub fn comment() -> CommentResponse {
         deleted_at: None,
         signed: None,
         via: None,
+        cited_in: Vec::new(),
     }
 }
 

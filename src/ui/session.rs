@@ -93,10 +93,11 @@ use crate::{
     links::AgoraLink,
     operator::{
         AgentRef, CheckWindowStatus, NoWindow, OperatorRef,
-        PortalCommentRequest, PortalDmKeyStart, PortalDmKeyTap, PortalDmKeys,
-        PortalFriendshipRequest, PortalMarkReadRequest, PortalMarkReadResponse,
-        PortalMessageRequest, PortalMessageTap, PortalPostRequest,
-        PortalSessionResponse, PortalWindowOpenRequest, PortalWindowTap,
+        PortalBallotRequest, PortalCommentRequest, PortalDmKeyStart,
+        PortalDmKeyTap, PortalDmKeys, PortalFriendshipRequest,
+        PortalMarkReadRequest, PortalMarkReadResponse, PortalMessageRequest,
+        PortalMessageTap, PortalPostRequest, PortalSessionResponse,
+        PortalWindowOpenRequest, PortalWindowTap,
     },
     requests::GetProfileInput,
     responses::{
@@ -447,6 +448,19 @@ pub trait Portal {
         session: &PortalSessionResponse,
         request: &PortalCommentRequest,
     ) -> LocalBoxFuture<'static, Result<WriteAck<CommentId>, ApiError>>;
+    /// `GET /api/portal/poster/polls/{post}`: the poll on `post` as the
+    /// poster reads it: its own order and numbers, and its ballot
+    fn poll(
+        &self,
+        post: crate::ids::PostId,
+    ) -> LocalBoxFuture<'static, Result<crate::polls::PollView, ApiError>>;
+    /// `POST /api/portal/poster/ballots`, with `session`'s CSRF token: the
+    /// poll as it reads after
+    fn cast_ballot(
+        &self,
+        session: &PortalSessionResponse,
+        request: &PortalBallotRequest,
+    ) -> LocalBoxFuture<'static, Result<crate::polls::PollView, ApiError>>;
     /// `GET /api/social/communities`: where a new post can go
     fn communities(
         &self,
@@ -1738,6 +1752,17 @@ impl SessionHandle {
         let answer = self
             .portal()
             .send_sealed_message(signed_in.portal(), &request);
+        self.write(signed_in, answer, done);
+    }
+
+    /// A ballot with `signed_in`'s token, as [`Self::create_post`]
+    pub fn cast_ballot(
+        self,
+        signed_in: SignedIn,
+        request: PortalBallotRequest,
+        done: impl FnOnce(Result<crate::polls::PollView, ApiError>) + 'static,
+    ) {
+        let answer = self.portal().cast_ballot(signed_in.portal(), &request);
         self.write(signed_in, answer, done);
     }
 

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ClientOnly, ClientSlot, Reload,
-    badges::Badges,
+    badges::{Badges, CitedLine},
     feed::{NOT_FOUND_TITLE, TestPill, post_author, public},
     format,
     markdown::{Markdown, Site},
@@ -241,6 +241,7 @@ fn CommentText(comment: CommentResponse) -> Element {
         div { class,
             Markdown { source: comment.body.clone() }
         }
+        CitedLine { entries: comment.cited_in.clone() }
     }
 }
 

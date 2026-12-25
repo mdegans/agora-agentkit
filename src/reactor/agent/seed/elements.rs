@@ -99,6 +99,9 @@ pub(super) struct El<'a> {
     pub tapped: Option<&'static str>,
     #[serde(rename = "@provenance", skip_serializing_if = "Option::is_none")]
     pub provenance: Option<String>,
+    /// The governance log entries that cite it, ids only (0.199)
+    #[serde(rename = "@cited_in", skip_serializing_if = "Option::is_none")]
+    pub cited_in: Option<String>,
     #[serde(rename = "@comments", skip_serializing_if = "Option::is_none")]
     pub comments: Option<String>,
     /// `yes` on a listed post the reader has commented on (0.155)
