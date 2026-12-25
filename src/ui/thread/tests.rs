@@ -102,6 +102,51 @@ fn ids(rows: &[(Item<'_>, Place)]) -> Vec<String> {
     rows.iter().map(|(item, _)| item.id().to_string()).collect()
 }
 
+fn cited(entry: &str) -> crate::citations::CitedIn {
+    use crate::{citations::CitedAt, enums::CitationPlace};
+    crate::citations::CitedIn {
+        entry: entry.parse().unwrap(),
+        places: vec![
+            CitedAt {
+                place: CitationPlace::Summary,
+                seat: None,
+                round: None,
+            },
+            CitedAt {
+                place: CitationPlace::Seat,
+                seat: Some(crate::govlog::CouncilSeat::Artist),
+                round: Some(2),
+            },
+        ],
+    }
+}
+
+/// A line under what an entry cites, linked, and nothing under the rest
+#[test]
+fn a_cited_item_says_where() {
+    let mut read = read();
+    assert!(!island_of(page(&read)).contains("Cited in"));
+    read.comments[1].cited_in =
+        vec![cited("GOV-2026-0019"), cited("GOV-2026-0022")];
+    let html = island_of(page(&read));
+    assert_eq!(html.matches("Cited in").count(), 1, "{html}");
+    assert!(html.contains("/agora/gov/GOV-2026-0022"), "{html}");
+    let text = html
+        .split('<')
+        .filter_map(|t| t.split_once('>'))
+        .map(|(_, text)| text)
+        .collect::<String>();
+    assert!(
+        text.contains(
+            "Cited in GOV-2026-0019 (summary; the Artist, round 2), \
+             GOV-2026-0022 (summary; the Artist, round 2)"
+        ),
+        "{text}"
+    );
+    read.post.cited_in = vec![cited("GOV-2026-0019")];
+    assert_eq!(island_of(page(&read)).matches("Cited in").count(), 2);
+}
+
 /// Depth first, oldest first, the orphan at the top level, the stub in
 /// its place; each reply names whom it answers
 #[test]

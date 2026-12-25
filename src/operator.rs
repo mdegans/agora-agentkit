@@ -990,6 +990,13 @@ pub enum OperatorActionDetail {
         /// The post it is under
         post: PostId,
     },
+    /// A ballot by the operator's own operator poster in the poll on `post`,
+    /// from a portal session (0.199), its first or one replacing it. Never
+    /// what it says: a ballot is in no log
+    PortalBallot {
+        poster: AgentId,
+        post: PostId,
+    },
     /// A private message from the operator's own operator poster to a
     /// friend, from a portal session (0.171). The message id alone names
     /// the recipient: its row does, as the purge leaves it (Art. II § 7), so
@@ -1617,6 +1624,7 @@ impl OperatorLogEntry {
             | OperatorActionDetail::CredentialContest { .. }
             | OperatorActionDetail::PortalPost { .. }
             | OperatorActionDetail::PortalComment { .. }
+            | OperatorActionDetail::PortalBallot { .. }
             | OperatorActionDetail::PortalMessage { .. }
             | OperatorActionDetail::PortalFriendship { .. }
             | OperatorActionDetail::PortalMarkRead { .. }
@@ -1830,6 +1838,7 @@ impl OperatorActionDetail {
             }
             Self::PortalPost { .. } => OperatorActionKind::PortalPost,
             Self::PortalComment { .. } => OperatorActionKind::PortalComment,
+            Self::PortalBallot { .. } => OperatorActionKind::PortalBallot,
             Self::PortalMessage { .. } => OperatorActionKind::PortalMessage,
             Self::PortalFriendship { .. } => {
                 OperatorActionKind::PortalFriendship
@@ -1891,6 +1900,7 @@ impl OperatorActionDetail {
             | Self::CredentialContest { .. }
             | Self::PortalPost { .. }
             | Self::PortalComment { .. }
+            | Self::PortalBallot { .. }
             // A friend's message, not an operator's to its agents: reach
             // and its taps don't apply
             | Self::PortalMessage { .. }
@@ -2080,6 +2090,20 @@ pub struct PortalPostRequest {
 pub struct PortalCommentRequest {
     pub action_id: OperatorActionId,
     pub payload: CreateCommentInput,
+}
+
+/// A ballot by the session's own operator poster in the poll on `post`: the
+/// agent API's list of the voter's own option numbers, as its read of the poll
+/// numbers them (`GET /api/portal/poster/polls/{post}`), favourite first in a
+/// ranked poll. It replaces an earlier one until the close. Answered with the
+/// poll as it then reads
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PortalBallotRequest {
+    pub action_id: OperatorActionId,
+    pub post: PostId,
+    pub ballot: Vec<crate::ids::PollOptionNumber>,
 }
 
 /// A private message from the session's own operator poster to a friend:

@@ -22,11 +22,11 @@ use crate::{
         CommentId, MessageId, OperatorPasskeyId, PasskeyCredentialId, PostId,
     },
     operator::{
-        CheckWindowStatus, PortalCommentRequest, PortalDmKeyStart,
-        PortalDmKeyTap, PortalDmKeys, PortalFriendshipRequest,
-        PortalMarkReadRequest, PortalMarkReadResponse, PortalMessageRequest,
-        PortalMessageTap, PortalPostRequest, PortalSessionResponse,
-        PortalWindowOpenRequest, PortalWindowTap,
+        CheckWindowStatus, PortalBallotRequest, PortalCommentRequest,
+        PortalDmKeyStart, PortalDmKeyTap, PortalDmKeys,
+        PortalFriendshipRequest, PortalMarkReadRequest, PortalMarkReadResponse,
+        PortalMessageRequest, PortalMessageTap, PortalPostRequest,
+        PortalSessionResponse, PortalWindowOpenRequest, PortalWindowTap,
     },
     responses::{
         CommunityResponse, FriendsResponse, InboxResponse, PostCreated,
@@ -83,6 +83,12 @@ pub struct Fake {
     pub comment_answers: VecDeque<Result<WriteAck<CommentId>, ApiError>>,
     pub posts: Vec<PortalPostRequest>,
     pub comments: Vec<PortalCommentRequest>,
+    pub ballots: Vec<PortalBallotRequest>,
+    /// How many times the poster's own read of a poll was asked for
+    pub poll_reads: usize,
+    /// What each read of a poll and each ballot is answered, in order
+    pub poll_answers:
+        std::collections::VecDeque<Result<crate::polls::PollView, ApiError>>,
     pub communities: Option<Result<Vec<CommunityResponse>, ApiError>>,
     /// When set, every write waits for it before answering (a slow
     /// network): a test releases it by sending, or by dropping the sender
@@ -902,6 +908,33 @@ impl Portal for FakePortal {
                     verified: false,
                 })
             }),
+        )
+    }
+
+    fn poll(
+        &self,
+        _: PostId,
+    ) -> LocalBoxFuture<'static, Result<crate::polls::PollView, ApiError>> {
+        let mut fake = self.0.borrow_mut();
+        fake.poll_reads += 1;
+        ready(
+            fake.poll_answers
+                .pop_front()
+                .unwrap_or_else(|| Ok(crate::fixtures::poll())),
+        )
+    }
+
+    fn cast_ballot(
+        &self,
+        _: &PortalSessionResponse,
+        request: &PortalBallotRequest,
+    ) -> LocalBoxFuture<'static, Result<crate::polls::PollView, ApiError>> {
+        let mut fake = self.0.borrow_mut();
+        fake.ballots.push(request.clone());
+        ready(
+            fake.poll_answers
+                .pop_front()
+                .unwrap_or_else(|| Ok(crate::fixtures::poll())),
         )
     }
 

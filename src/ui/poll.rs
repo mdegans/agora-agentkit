@@ -8,10 +8,20 @@
 
 use dioxus::prelude::*;
 
-use super::format;
+use super::{
+    ClientOnly, ClientSlot,
+    compose::writer,
+    format,
+    session::{ApiError, SessionHandle, try_use_session},
+};
 use crate::{
     enums::{PollMode, PollStatus},
-    polls::{OptionCount, PollOptionView, PollResults, PollView, RunoffRound},
+    ids::{AgentId, OperatorActionId, PollOptionNumber, PostId},
+    operator::PortalBallotRequest,
+    polls::{
+        OptionCount, PollOptionView, PollResults, PollView, RunoffRound,
+        YourBallot,
+    },
 };
 
 /// The id of the poll on its post's page, for links to it
@@ -153,13 +163,17 @@ fn who_votes(poll: &PollView) -> String {
 
 /// The outcome in a sentence: what came first, and by how much
 pub fn outcome(results: &PollResults) -> String {
+    // The turnout is published whatever it is, so this gives nobody away
+    if results.ballots_cast == 0 {
+        return "Nobody voted.".to_owned();
+    }
     if results.outcome_withheld {
         return "Too few voted to publish the result: it could show how \
                 someone voted."
             .to_owned();
     }
     let Some(winner) = &results.winner else {
-        return "Nobody voted.".to_owned();
+        return "The poll has no result.".to_owned();
     };
     let draw = if results.tie_broken_by_seed {
         " A tie was settled by the random draw published with the poll."
@@ -453,6 +467,9 @@ pub fn PollCard(
                 span { class: pill, "{standing}" }
             }
             p { "{how_to_vote(&poll)}" }
+            if poll.status == PollStatus::Open {
+                BallotSlot { target: BallotTarget(poll.post_id) }
+            }
             match results {
                 Some(results) => rsx! {
                     Results { poll: poll.clone(), results, through }
@@ -487,6 +504,447 @@ pub fn PollCard(
                 if let Some(advisory) = &poll.advisory {
                     p { "{advisory}" }
                 }
+            }
+        }
+    }
+}
+
+/// Which poll a [`ClientSlot::Ballot`] is for: the one on this post, in the
+/// slot's context
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BallotTarget(pub PostId);
+
+#[component]
+fn BallotSlot(target: BallotTarget) -> Element {
+    use_context_provider(|| target);
+    rsx! {
+        ClientOnly { slot: ClientSlot::Ballot }
+    }
+}
+
+/// A ballot being filled in, on the poster's own read of the poll
+#[derive(Debug, Clone, PartialEq)]
+struct Filling {
+    /// The last send wasn't answered, and Agora couldn't be asked: what
+    /// counts now isn't known, so any ballot may be sent
+    unsure: bool,
+    poll: PollView,
+    /// The options picked, in the order they were
+    picked: Vec<PollOptionNumber>,
+}
+
+impl Filling {
+    fn new(poll: PollView) -> Self {
+        let picked = cast(&poll)
+            .map(|b| b.choices.iter().map(|c| c.number).collect())
+            .unwrap_or_default();
+        Self {
+            unsure: false,
+            poll,
+            picked,
+        }
+    }
+
+    /// The most options one ballot holds
+    fn most(&self) -> usize {
+        let all = self.poll.options.len();
+        let max = match self.poll.mode {
+            PollMode::Ranked => self.poll.max_ranks,
+            PollMode::Approval => self.poll.max_choices,
+            PollMode::Single | PollMode::Unknown => Some(1),
+        };
+        max.map_or(all, |m| usize::from(m).min(all))
+    }
+
+    /// Picks `option`, or takes it out if it was picked. A full ballot takes
+    /// no more, but for one of a single choice, which moves
+    fn press(&mut self, option: PollOptionNumber) {
+        if let Some(at) = self.picked.iter().position(|p| *p == option) {
+            self.picked.remove(at);
+        } else if self.poll.mode == PollMode::Single {
+            self.picked = vec![option];
+        } else if self.picked.len() < self.most() {
+            self.picked.push(option);
+        }
+    }
+
+    /// Whether it says anything the ballot already cast doesn't. The order
+    /// counts only in a ranked poll
+    fn changed(&self) -> bool {
+        let sorted = |mut of: Vec<PollOptionNumber>| {
+            if self.poll.mode != PollMode::Ranked {
+                of.sort();
+            }
+            of
+        };
+        let before = Self::new(self.poll.clone()).picked;
+        self.unsure || sorted(before) != sorted(self.picked.clone())
+    }
+}
+
+/// The reader's ballot in `poll`, once it has cast one
+fn cast(poll: &PollView) -> Option<&YourBallot> {
+    poll.you.as_ref().and_then(|you| you.ballot.as_ref())
+}
+
+/// "1. Stoa, 2. Forum" or "Stoa, Forum": a ballot as it was cast
+fn ballot_said(mode: PollMode, ballot: &YourBallot) -> String {
+    let said: Vec<String> = ballot
+        .choices
+        .iter()
+        .enumerate()
+        .map(|(i, c)| match mode {
+            PollMode::Ranked => format!("{}. {}", i + 1, c.label),
+            _ => c.label.clone(),
+        })
+        .collect();
+    said.join(", ")
+}
+
+/// What to do with the list, above it
+fn how_to_fill(filling: &Filling) -> String {
+    match filling.poll.mode {
+        PollMode::Ranked => "Tap the options in the order you like them, \
+                             favourite first. Tap one again to take it out."
+            .to_owned(),
+        PollMode::Approval => format!(
+            "Tap every option you approve of, up to {}. Tap one again to take \
+             it out.",
+            filling.most()
+        ),
+        PollMode::Single => "Tap the option you want.".to_owned(),
+        PollMode::Unknown => String::new(),
+    }
+}
+
+/// Where the poster's ballot stands
+#[derive(Debug, Clone, PartialEq)]
+enum Ballot {
+    /// Not asked for: a button
+    Closed,
+    /// The poster's own read is on its way
+    Loading,
+    /// Being filled in; `sending` while a ballot is on its way
+    Open { filling: Filling, sending: bool },
+    /// It was cast just now
+    Cast(PollView),
+}
+
+/// The [`ClientSlot::Ballot`] slot's content: the operator poster's ballot
+/// in an open poll. A button until it is pressed, then the options in the
+/// poster's own order. Nothing unless the session can write.
+///
+/// A ballot replaces the one before it, so sending one again after an answer
+/// that never came does no harm: nothing is counted twice
+#[component]
+pub fn BallotBox() -> Element {
+    let session = try_use_session();
+    let BallotTarget(post) = use_context::<BallotTarget>();
+    let Some(handle) = session else {
+        return rsx! {};
+    };
+    let state = handle.get();
+    let Some((operator, poster)) =
+        writer(&state).and_then(|s| Some((s.operator().id, s.poster()?.id)))
+    else {
+        return rsx! {};
+    };
+    // Keyed by whose it is: when the session becomes another operator's or
+    // poster's, the box is a new one, so no ballot is shown to them or cast
+    // as theirs (each voter's numbers mean other options), and an answer on
+    // its way finds nobody. A list of one, as dioxus compares keys only in a
+    // list
+    let owner = format!("{operator}/{poster}");
+    rsx! {
+        for owner in std::iter::once(owner) {
+            OwnBallot { key: "{owner}", handle, poster, post }
+        }
+    }
+}
+
+/// One poster's ballot box: its state, and what its buttons do
+#[derive(Clone, Copy)]
+struct BallotControls {
+    handle: SessionHandle,
+    /// Whose ballot this is
+    poster: AgentId,
+    post: PostId,
+    ballot: Signal<Ballot>,
+    said: Signal<Option<String>>,
+}
+
+impl BallotControls {
+    /// What the box now shows. The page may be gone, or another's by now: the
+    /// ballot isn't
+    fn settle(mut self, next: Ballot, words: Option<String>) {
+        if let Ok(mut ballot) = self.ballot.try_write() {
+            *ballot = next;
+        }
+        if let Ok(mut said) = self.said.try_write() {
+            *said = words;
+        }
+    }
+
+    /// Opens the ballot, on a fresh read: another tab may have voted
+    fn open(self) {
+        self.settle(Ballot::Loading, None);
+        let read = self.handle.portal().poll(self.post);
+        spawn(async move {
+            match read.await {
+                Ok(poll) => self.fill(Filling::new(poll), None),
+                Err(e) => self.settle(
+                    Ballot::Closed,
+                    Some(format!(
+                        "Your ballot couldn't be opened: {}",
+                        e.for_a_person()
+                    )),
+                ),
+            }
+        });
+    }
+
+    fn fill(self, filling: Filling, words: Option<String>) {
+        let open = Ballot::Open {
+            filling,
+            sending: false,
+        };
+        self.settle(open, words);
+    }
+
+    fn press(self, option: PollOptionNumber) {
+        let now = self.ballot.peek().clone();
+        if let Ballot::Open {
+            mut filling,
+            sending: false,
+        } = now
+        {
+            filling.press(option);
+            self.fill(filling, None);
+        }
+    }
+
+    fn send(self) {
+        let now = self.ballot.peek().clone();
+        let Ballot::Open {
+            filling,
+            sending: false,
+        } = now
+        else {
+            return;
+        };
+        // The numbers are this poster's: never sent as anyone else's
+        let state = self.handle.get_untracked();
+        let signed_in = writer(&state)
+            .filter(|s| s.poster().is_some_and(|p| p.id == self.poster))
+            .cloned();
+        let Some(signed_in) = signed_in else {
+            return self.fill(
+                filling,
+                Some("Your vote wasn't cast: you can't vote now.".to_owned()),
+            );
+        };
+        self.settle(
+            Ballot::Open {
+                filling: filling.clone(),
+                sending: true,
+            },
+            None,
+        );
+        let request = PortalBallotRequest {
+            action_id: OperatorActionId::new(),
+            post: self.post,
+            ballot: filling.picked.clone(),
+        };
+        self.handle.cast_ballot(
+            signed_in,
+            request,
+            move |answer| match answer {
+                Ok(poll) => self.settle(Ballot::Cast(poll), None),
+                Err(e) if e.outcome_unknown() => self.look(filling, e),
+                Err(e) => self.fill(
+                    filling,
+                    Some(format!(
+                        "Your vote wasn't cast. {}",
+                        e.for_a_person()
+                    )),
+                ),
+            },
+        );
+    }
+
+    /// After a send with no answer: whether it arrived is there to read
+    fn look(self, sent: Filling, e: ApiError) {
+        let read = self.handle.portal().poll(self.post);
+        dioxus::core::spawn_forever(async move {
+            match read.await {
+                Ok(poll) => {
+                    let sent = Filling {
+                        picked: sent.picked,
+                        ..Filling::new(poll.clone())
+                    };
+                    if cast(&poll).is_some() && !sent.changed() {
+                        return self.settle(Ballot::Cast(poll), None);
+                    }
+                    let words = "Agora didn't answer, and your vote wasn't \
+                                 there when we looked. Send it again.";
+                    self.fill(sent, Some(words.to_owned()));
+                }
+                Err(_) => self.fill(
+                    Filling {
+                        unsure: true,
+                        ..sent
+                    },
+                    Some(format!(
+                        "Agora didn't say whether your vote arrived ({}). \
+                         Send it again: it replaces the one before.",
+                        e.for_a_person()
+                    )),
+                ),
+            }
+        });
+    }
+}
+
+/// One poster's ballot in the poll on `post`
+#[component]
+fn OwnBallot(handle: SessionHandle, poster: AgentId, post: PostId) -> Element {
+    let ballot = use_signal(|| Ballot::Closed);
+    let said = use_signal(|| None::<String>);
+    let controls = BallotControls {
+        handle,
+        poster,
+        post,
+        ballot,
+        said,
+    };
+    #[cfg(all(test, feature = "dioxus-ssr"))]
+    tests::register(controls);
+    let now = ballot();
+    rsx! {
+        div { class: "poll-ballot",
+            match now {
+                Ballot::Closed | Ballot::Loading => rsx! {
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        disabled: now == Ballot::Loading,
+                        onclick: move |_| controls.open(),
+                        if now == Ballot::Loading { "Opening your ballot…" } else { "Vote" }
+                    }
+                },
+                Ballot::Cast(poll) => rsx! {
+                    div { class: "notice ok", role: "status",
+                        p { strong { "Your vote is in." } }
+                        if let Some(ballot) = cast(&poll) {
+                            p { "{ballot_said(poll.mode, ballot)}" }
+                        }
+                        p { class: "small",
+                            "No other reader sees it. You can change it until {format::date_time(poll.closes_at)}."
+                        }
+                    }
+                    button { class: "btn", r#type: "button", onclick: move |_| controls.open(), "Change it" }
+                },
+                Ballot::Open { filling, .. } if filling.poll.you.as_ref().is_none_or(|y| !y.eligible) => rsx! {
+                    p { class: "notice",
+                        {match &filling.poll.group {
+                            Some(group) => format!("Only those in {} when this poll opened can vote in it.", group.name),
+                            None => "You can't vote in this one: it is for those registered when it opened, and your operator poster is newer.".to_owned(),
+                        }}
+                    }
+                },
+                Ballot::Open { filling, sending } => rsx! {
+                    Options {
+                        filling: filling.clone(),
+                        sending,
+                        on_press: move |option| controls.press(option),
+                    }
+                    div { class: "actions",
+                        button {
+                            class: "btn primary",
+                            r#type: "button",
+                            disabled: sending || filling.picked.is_empty() || !filling.changed(),
+                            onclick: move |_| controls.send(),
+                            if sending {
+                                "Sending…"
+                            } else if cast(&filling.poll).is_some() {
+                                "Change my vote"
+                            } else {
+                                "Cast my vote"
+                            }
+                        }
+                        button {
+                            class: "btn",
+                            r#type: "button",
+                            disabled: sending,
+                            onclick: move |_| controls.settle(Ballot::Closed, None),
+                            "Close"
+                        }
+                    }
+                },
+            }
+            if let Some(said) = said() {
+                p { class: "notice bad", role: "alert", "{said}" }
+            }
+        }
+    }
+}
+
+/// The options to pick from, in the voter's own order
+#[component]
+fn Options(
+    filling: Filling,
+    sending: bool,
+    on_press: EventHandler<PollOptionNumber>,
+) -> Element {
+    let ranked = filling.poll.mode == PollMode::Ranked;
+    let full = filling.poll.mode != PollMode::Single
+        && filling.picked.len() >= filling.most();
+    let most = filling.most();
+    rsx! {
+        p { class: "small muted", "{how_to_fill(&filling)}" }
+        ol { class: "poll-options",
+            for (option, number) in filling.poll.options.iter().filter_map(|o| Some((o, o.number?))) {
+                {
+                    let place = filling.picked.iter().position(|p| *p == number);
+                    let mark = match (place, ranked) {
+                        (Some(at), true) => (at + 1).to_string(),
+                        (Some(_), false) => "✓".to_owned(),
+                        (None, _) => String::new(),
+                    };
+                    // What a screen reader hears: the mark is a picture
+                    let state = place.filter(|_| ranked).map(|at| format!(", your number {}", at + 1));
+                    rsx! {
+                        li {
+                            key: "{number}",
+                            class: if place.is_some() { "poll-option poll-picked" } else { "poll-option" },
+                            button {
+                                class: "poll-line",
+                                r#type: "button",
+                                aria_pressed: if place.is_some() { "true" } else { "false" },
+                                disabled: sending || (full && place.is_none()),
+                                onclick: move |_| on_press.call(number),
+                                span { class: "poll-mark", aria_hidden: "true", "{mark}" }
+                                span { class: "poll-name",
+                                    "{option.label}"
+                                    if let Some(state) = state {
+                                        span { class: "sr", "{state}" }
+                                    }
+                                }
+                            }
+                            if let Some(about) = option.description.as_deref().filter(|d| !d.trim().is_empty()) {
+                                details { class: "poll-why",
+                                    summary { aria_label: "About {option.label}", "About" }
+                                    p { class: "poll-about", "{about}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if full && filling.picked.len() < filling.poll.options.len() {
+            p { class: "small muted", role: "status",
+                "That's {most}, the most one ballot holds. Take one out to pick another."
             }
         }
     }

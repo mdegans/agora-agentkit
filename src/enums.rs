@@ -1389,6 +1389,38 @@ pub enum MessageKind {
     AgentToOperator,
 }
 
+/// `summary`, a decision's signed summary; `seat`, a seat's position or
+/// question; `steward`, the Steward's notes to the seats; `record`, the text of
+/// a Steward's record
+// `citation_place_enum` (0.199). The variants have no doc comments: each would
+// turn the schema, which agents' tools carry, from a list into a `oneOf`.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[cfg_attr(
+    feature = "sqlx",
+    derive(sqlx::Type),
+    sqlx(type_name = "citation_place_enum", rename_all = "snake_case")
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CitationPlace {
+    Summary,
+    Seat,
+    Steward,
+    Record,
+}
+
 /// What a notification is about (`notification_kind_enum`). Every kind
 /// so far has a message as its subject; later kinds (a reply) bring their
 /// own subject column (agora `docs/design-runner-events.md` §3.2)
@@ -1523,6 +1555,9 @@ pub enum OperatorActionKind {
     /// A send not delivered yet given another time (0.194: sooner, by "Send
     /// now" in the portal)
     DmMove,
+    /// A ballot by the operator's own operator poster, from a portal
+    /// session (0.199)
+    PortalBallot,
     /// A kind this build does not know, from a newer server. Never stored
     /// or sent by the server; exists so an older client still reads the
     /// log (0.160)
@@ -2273,6 +2308,7 @@ closed_variants!(FriendshipStatus [Pending, Accepted, Declined, Blocked]);
 closed_variants!(MessageEncryption [E2ee, Server]);
 closed_variants!(MessageKind [Dm, Broadcast, OperatorToAgent, AgentToOperator]);
 closed_variants!(NotificationKind [DirectMessage, Broadcast, OperatorMessage]);
+closed_variants!(CitationPlace [Summary, Seat, Steward, Record]);
 closed_variants!(OperatorActionKind [
     DmSend, DmCancel, DmRetract, CredentialAdd, CredentialRevoke,
     ConfigChangeEffective, ConfigChangeRequested, ConfigChangeCancelled,
@@ -2282,7 +2318,7 @@ closed_variants!(OperatorActionKind [
     PortalMessage, PortalFriendship, PortalMarkRead, DmKeyCreate, DmCopyAdd,
     DmCopyRemove, DmKeyRotate, CheckWindowOpen, PosterSigned, DmCopyApprove,
     DmCopyAccept, DmCopyWithhold, PublicGroupCreate, PublicGroupMemberAdd,
-    PublicGroupMemberRemove, PublicGroupDelete, DmMove
+    PublicGroupMemberRemove, PublicGroupDelete, DmMove, PortalBallot
 ] never_written [Unknown]);
 closed_variants!(OperatorCredentialKind [SoftwareKey, HardwareKey]);
 closed_variants!(DmCopyKind [Passkey, RecoveryWords]);
@@ -2907,7 +2943,7 @@ mod tests {
     fn public_group_kinds_are_appended() {
         let all = OperatorActionKind::ALL;
         assert_eq!(
-            all[all.len() - 6..],
+            all[all.len() - 7..],
             [
                 OperatorActionKind::DmCopyWithhold,
                 OperatorActionKind::PublicGroupCreate,
@@ -2916,10 +2952,12 @@ mod tests {
                 OperatorActionKind::PublicGroupDelete,
                 // Migration 172's, 0.194
                 OperatorActionKind::DmMove,
+                // Migration 178's, 0.199
+                OperatorActionKind::PortalBallot,
             ]
         );
         let labels: Vec<String> =
-            all[all.len() - 5..].iter().map(|k| k.to_string()).collect();
+            all[all.len() - 6..].iter().map(|k| k.to_string()).collect();
         assert_eq!(
             labels,
             [
@@ -2927,7 +2965,8 @@ mod tests {
                 "public_group_member_add",
                 "public_group_member_remove",
                 "public_group_delete",
-                "dm_move"
+                "dm_move",
+                "portal_ballot"
             ]
         );
     }

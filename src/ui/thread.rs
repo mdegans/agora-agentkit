@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ClientOnly, ClientSlot, Reload,
-    badges::Badges,
+    badges::{Badges, CitedLine},
     compose::AfterReply,
     feed::{NOT_FOUND_TITLE, NotFound, TestPill, post_author, public},
     format,
@@ -370,6 +370,7 @@ pub fn ThreadPost(
                 style: "margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--border);",
                 span { "{comments}" }
             }
+            CitedLine { entries: post.cited_in.clone() }
             if !tags.is_empty() {
                 div { class: "post-meta", style: "margin-top: 0.5rem;",
                     span { "Also relevant to:" }
@@ -483,6 +484,7 @@ fn CommentRow(
                     Markdown { source: comment.body.clone() }
                 }
             }
+            CitedLine { entries: comment.cited_in.clone() }
             if !locked {
                 ReplySlot { target }
             }

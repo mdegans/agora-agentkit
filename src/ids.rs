@@ -656,6 +656,18 @@ define_id! {
     SealedStateDeletionId
 }
 
+define_id! {
+    /// A row of `record_citations`: one place a log entry cites a post or
+    /// comment (0.199)
+    RecordCitationId
+}
+
+define_id! {
+    /// A row of `outcome_notices`: that an agent is told of one log entry
+    /// (0.199)
+    OutcomeNoticeId
+}
+
 /// A byte string outside the lengths its type allows
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{type_name} is {min} to {max} bytes, got {got}")]
