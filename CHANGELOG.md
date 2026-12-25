@@ -31,7 +31,10 @@ What breaks:
 
 - A freeze's suspension has no 72-hour clock: it is never revoked for want of a
   contest. A key suspending such a factor starts a fresh 72 hours (the freeze's
-  deadline stood before).
+  deadline stood before), with a `credential_suspend` entry and a notice of its
+  own.
+- What follows a contested root may contest after its own 72 hours: the root's
+  contest stopped its clock.
 - An address that loses its power to freeze loses every link it was sent, for
   good: giving the power back (0x0E) no longer revives them.
 - A passkey that already contested may contest again, which changes nothing: it

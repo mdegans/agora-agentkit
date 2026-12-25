@@ -1157,8 +1157,14 @@ impl<I: IdSource> Tx<'_, I> {
                             .entry(s)
                             .or_default()
                             .push(self.now);
-                        // The freeze's had no clock: 72 h from now
+                        // The freeze's had no clock: 72 h from now, on an entry
+                        // of its own, which is what a contest names from here
                         let deadline = self.now + suspension_deadline();
+                        let entry = self.log(
+                            OperatorActionKind::CredentialSuspend,
+                            Some(s),
+                            Some(*target),
+                        );
                         let factor = self
                             .s
                             .factors
@@ -1167,15 +1173,23 @@ impl<I: IdSource> Tx<'_, I> {
                         factor.state = CredentialState::Suspended(Suspension {
                             cause: SuspensionCause::Direct { by: s },
                             deadline: Some(deadline),
+                            entry,
                             ..sus
                         });
+                        self.notify(
+                            Audience::Both,
+                            NoticeSubject::Suspended(*target),
+                            Some(s),
+                        );
                         self.cascade_from(*target, Some(s), deadline);
                         Ok(())
                     }
                     // Suspending a factor already suspended any other way
                     // changes nothing
                     CredentialState::Suspended(_) => Ok(()),
-                    _ => Err(Refusal::WrongState),
+                    // One key must not beat another's contest: a thief has one
+                    CredentialState::Contested { .. }
+                    | CredentialState::Revoked => Err(Refusal::WrongState),
                 }
             }
             Contest { factor } => {
@@ -1210,9 +1224,11 @@ impl<I: IdSource> Tx<'_, I> {
                     !matches!(sus.cause, SuspensionCause::Recovery { .. }),
                     Refusal::Final,
                 )?;
-                // At the deadline itself a contest wins; a freeze's has none
+                // At the deadline itself a contest wins; a freeze's has none,
+                // and a contested root's stopped the clock of what follows it
                 guard(
-                    sus.deadline.is_none_or(|d| self.now <= d),
+                    self.clock_stopped(&sus)
+                        || sus.deadline.is_none_or(|d| self.now <= d),
                     Refusal::TooLate,
                 )?;
                 let case = self.open_case(CaseSubject::Contest(*factor));
@@ -1250,12 +1266,7 @@ impl<I: IdSource> Tx<'_, I> {
                 // comes strictly after it. A freeze's suspension has no clock
                 let deadline = sus.deadline.ok_or(Refusal::WrongState)?;
                 guard(self.now > deadline, Refusal::TooEarly)?;
-                if let Some(root) = sus.follows_root {
-                    let root_contested = self.s.factor(root).is_some_and(|r| {
-                        matches!(r.state, CredentialState::Contested { .. })
-                    });
-                    guard(!root_contested, Refusal::WrongState)?;
-                }
+                guard(!self.clock_stopped(&sus), Refusal::WrongState)?;
                 self.s
                     .factors
                     .get_mut(factor)
@@ -2086,6 +2097,15 @@ impl<I: IdSource> Tx<'_, I> {
         }
         self.log(OperatorActionKind::ConfigChangeRequested, Some(r), None);
         Ok(())
+    }
+
+    /// It follows a root that contested, which stopped both their clocks
+    fn clock_stopped(&self, sus: &Suspension) -> bool {
+        sus.follows_root
+            .and_then(|root| self.s.factor(root))
+            .is_some_and(|r| {
+                matches!(r.state, CredentialState::Contested { .. })
+            })
     }
 
     /// Open, in round 1: nobody has decided it

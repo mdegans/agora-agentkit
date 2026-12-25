@@ -2370,6 +2370,9 @@ enum EventGen {
     /// A passkey suspended (by a freeze, where one is to be had, or a tap of the
     /// second), which contests and is restored by the third
     Dispute(Pick, Pick, Pick),
+    /// [`old_link`]: a freeze undone, the contact's power given back, and a day
+    /// later a link from before
+    OldLink(Pick, Pick),
     /// [`replace_step`]: new passkey, its class, the old row, the tapper
     Replace(u8, PasskeyClass, Pick, Pick),
     /// A send, and a YubiKey's tap bringing it forward to now
@@ -2479,6 +2482,8 @@ fn gen_step() -> impl Strategy<Value = (Duration, EventGen, AuthGen)> {
         // §2's note: a replacement, repeatable, with something to cascade to
         3 => (0u8..10, pick())
             .prop_map(|(i, t)| (G::AddChain(i, t), AuthGen::Fixed(Authority::Platform))),
+        3 => (pick(), pick())
+            .prop_map(|(t, l)| (G::OldLink(t, l), AuthGen::Fixed(Authority::Platform))),
         3 => (pick(), pick(), pick())
             .prop_map(|(f, x, y)| (G::Dispute(f, x, y), AuthGen::Fixed(Authority::Platform))),
         // Moves across sends
@@ -3336,6 +3341,7 @@ fn resolve(
         G::AddKey(..)
         | G::AddChain(..)
         | G::Dispute(..)
+        | G::OldLink(..)
         | G::NudgeLater(..)
         | G::GatherLater(..)
         | G::KeepWarm(..)
@@ -4195,6 +4201,16 @@ fn i8_restore(a: &Applied, h: &mut History) -> Result<(), TestCaseError> {
             g
         );
     }
+    for (g, factor) in &a.post.factors {
+        prop_assert!(
+            factor
+                .state
+                .suspension()
+                .is_none_or(|n| n.follows_root != Some(f)),
+            "Restore: {:?} still follows it",
+            g
+        );
+    }
     // I-28: the addresses that froze about F lose their power, and the notice
     // that says so gives none back
     if let Some(c) = &a.post.contact {
@@ -4701,7 +4717,7 @@ fn announced_factor(a: &Applied) -> Option<FactorId> {
                 || tapped;
             announced.then_some(behind).flatten()
         }
-        Event::Suspend { .. } if !a.newly_suspended().is_empty() => behind,
+        Event::Suspend { .. } if a.changed().next().is_some() => behind,
         Event::Restore { passkey }
             if !a
                 .pre
@@ -5161,6 +5177,32 @@ fn drive(
     let mut applied = 0;
     for (wait, event, auth) in steps {
         now += *wait;
+        if let EventGen::OldLink(tapper, link) = event {
+            // I-26 fails if the dead link applies; refused, nothing happens
+            for stage in 0..6 {
+                if stage == 5 {
+                    now += Duration::hours(25);
+                }
+                let Some((event, by)) = old_link(&s, stage, *tapper, *link)
+                else {
+                    continue;
+                };
+                let Ok(t) = s.apply(&event, by, now, &mut ids) else {
+                    continue;
+                };
+                applied += 1;
+                each(&Applied {
+                    pre: &s,
+                    post: &t.state,
+                    event: &event,
+                    by,
+                    now,
+                    effects: &t.effects,
+                })?;
+                s = t.state;
+            }
+            continue;
+        }
         if let EventGen::Replace(new, class, old, tapper) = event {
             if let Some(next) = replace_step(
                 &s, *new, *class, *old, *tapper, now, &mut ids, &mut each,
@@ -5187,6 +5229,54 @@ fn drive(
         }
     }
     Ok((s, applied))
+}
+
+/// [`EventGen::OldLink`]'s step number `stage`, against the state as it is by
+/// then: two announced taps, so the contact has two links; a freeze on the
+/// newest; its unfreeze; the power given back; and the older link, tried
+fn old_link(
+    s: &AccountState,
+    stage: u8,
+    tapper: Pick,
+    link: Pick,
+) -> Option<(Event, Authority)> {
+    let contact = s.verified_contact()?;
+    let active: Vec<_> = s
+        .factors
+        .iter()
+        .filter(|(_, f)| f.state.is_active())
+        .filter_map(|(id, _)| passkey_of(*id))
+        .collect();
+    let by = |passkey, kind| Authority::PasskeyTap { passkey, kind };
+    let links = |used: bool| -> Vec<_> {
+        s.freeze_links
+            .iter()
+            .filter(|(_, l)| l.used == used && l.address == contact.address.id)
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    let freeze =
+        |link| (Event::Freeze { link }, Authority::Email(contact.address.id));
+    let any = nth(&active, tapper + usize::from(stage))?;
+    Some(match stage {
+        0 | 1 => (
+            Event::ChangeRequest {
+                change: change_id(200 + s.changes.len() as u8 % 50),
+                setting: SettingChange::AgentReplyDailyCap(7),
+            },
+            by(any, TapKind::PendingChange),
+        ),
+        2 => freeze(*links(false).last()?),
+        3 => {
+            let z = s.frozen()?;
+            let u = active.iter().find(|p| {
+                s.eligible(FactorId::Passkey(**p), z.excluded, z.at)
+            })?;
+            (Event::Unfreeze, by(*u, TapKind::Unfreeze))
+        }
+        4 => (Event::ReArm, by(any, TapKind::ReArm)),
+        _ => freeze(nth(&links(false), link)?),
+    })
 }
 
 /// A generated replacement, checked as what §2's note says it is: a **Suspend**
@@ -6754,6 +6844,16 @@ fn suspending_a_frozen_factor_counts_72_hours_from_then() {
         "72 h from the tap, not from the freeze"
     );
     assert_eq!(direct.cause, SuspensionCause::Direct { by: p(0) });
+    // On an entry of its own, counted against the tapper's hour
+    assert_ne!(direct.entry, frozen.entry);
+    let own: Vec<_> = logs(&w)
+        .into_iter()
+        .filter(|l| l.id == direct.entry)
+        .map(|l| (l.kind, l.by, l.target))
+        .collect();
+    let kind = OperatorActionKind::CredentialSuspend;
+    assert_eq!(own, [(kind, Some(p(0)), Some(p(1)))]);
+    assert_eq!(w.s.direct_suspensions[&p(0)].len(), 1);
 }
 
 /// CD1's worked case: the owner's Q suspends Y, which a thief used; a key the
@@ -8268,4 +8368,42 @@ fn a_restored_roots_followers_get_their_own_clock() {
     w.wait(Duration::hours(73));
     w.ok(deadline, Authority::Platform);
     assert_eq!(w.state(p(1)), CredentialState::Active);
+}
+
+/// A contested factor can't be suspended again, whatever suspended it first: a
+/// thief with one key would beat the owner's contest of another
+#[test]
+fn a_contest_isnt_beaten_by_another_suspension() {
+    let mut w = two_old_keys();
+    w.add_passkey(2, DEVICE, 0);
+    w.freeze_about(1);
+    w.contest(1);
+    let before = w.s.clone();
+    assert_eq!(
+        w.try_do(Event::Suspend { target: p(1) }, tap(2, TapKind::Suspend)),
+        Err(Refusal::WrongState)
+    );
+    assert_eq!(w.s, before);
+}
+
+/// Its root's contest stopped a follower's clock, so it may contest past its own
+/// 72 h
+#[test]
+fn a_follower_of_a_contested_root_may_contest_late() {
+    let mut w = two_old_keys();
+    w.add_passkey(2, DEVICE, 1);
+    w.suspend(1, 0);
+    w.contest(1);
+    w.wait(Duration::hours(80));
+    w.contest(2);
+    w.restore(2, 0).unwrap();
+    assert_eq!(w.state(p(2)), CredentialState::Active);
+    // Without the root's, the 72 h hold
+    w.restore(1, 0).unwrap();
+    w.suspend(1, 0);
+    w.wait(Duration::hours(80));
+    assert_eq!(
+        w.try_do(Event::Contest { factor: p(1) }, tap(1, TapKind::Contest)),
+        Err(Refusal::TooLate)
+    );
 }
