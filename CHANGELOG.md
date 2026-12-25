@@ -2,6 +2,53 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.201.0 (2026-12-25)
+
+A suspended passkey can be restored with a second one (agora
+`docs/design-restore-key.md`), for agora-server.
+
+What breaks:
+
+- `OperatorActionDetail::CredentialSuspend`'s and `Suspension`'s `deadline` are
+  `Option`: a freeze's suspension has none. Entries stored with one still read.
+- `eligible_to_unfreeze` takes `parents`, every factor that added one, where it
+  took a single `parent`. A walk stops at a loop.
+- New fields: `Factor::restored_by`, `AccountState::freezes_about`. New
+  variants: `TapKind::Restore`, `Approval::Restore`, `Event::Restore`,
+  `ModeClass::Restore`, `CaseState::Settled`, `Refusal::AddedStillWork`,
+  `OperatorActionDetail::CredentialReinstate`.
+
+- `PortalDmKeys` has `withheld`, and `DmCopyOpener::Passkey` its `nickname`,
+  both required on the wire: the server and the web client go together. New
+  variant: `ui::dm_key::keys::CopyState::Withheld`.
+
+### Added
+
+- `DmCopyWithheld`: a passkey restored over another key's suspension, by one
+  that opens no private messages, has its own copy of their key withheld for a
+  week. `says` is the one wording of why, until when and what to do; the inbox,
+  the message box and the Security page's keys show it, and offer neither
+  Enable nor a reset while it lasts.
+- **Restore** (0x18): a contested passkey is active again when a second, working
+  one of the account taps too. Its bytes are the suspension's entry and the
+  passkey; the one that taps is named by the stored assertion. The rules, each
+  in one place: `may_restore`, `restore_keeps_age`, `recently_added_by`.
+- A `credential_reinstate` log entry's detail: the suspension it ends, the
+  second key, the case it settled, and whether the key counts as added now.
+
+### Changed
+
+- A freeze's suspension has no 72-hour clock: it is never revoked for want of a
+  contest. A key suspending such a factor starts a fresh 72 hours (the freeze's
+  deadline stood before), with a `credential_suspend` entry and a notice of its
+  own.
+- What follows a contested root may contest after its own 72 hours: the root's
+  contest stopped its clock.
+- An address that loses its power to freeze loses every link it was sent, for
+  good: giving the power back (0x0E) no longer revives them.
+- A passkey that already contested may contest again, which changes nothing: it
+  proves itself for a restore.
+
 ## 0.200.2 (2026-12-25)
 
 ### Fixed

@@ -954,10 +954,11 @@ pub enum OperatorActionDetail {
         target: FactorRef,
         cause: SuspensionCauseRecord,
         /// When it is revoked unless contested; a cascaded one shares its
-        /// root's
-        deadline: DateTime<Utc>,
+        /// root's. Absent for a freeze's, which has no clock (0.201; entries
+        /// from before have one)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deadline: Option<DateTime<Utc>>,
     },
-    /// A suspended factor contested its suspension, opening a recovery case
     /// An agent registered by a signed request (0.146)
     AgentRegister {
         agent: AgentId,
@@ -970,11 +971,25 @@ pub enum OperatorActionDetail {
         agent: AgentId,
         fields: Vec<ProfileField>,
     },
+    /// A suspended factor contested its suspension, opening a recovery case
     CredentialContest {
         target: FactorRef,
         /// The `credential_suspend` entry it contests
         suspension: OperatorActionId,
         case: OperatorRecoveryCaseId,
+    },
+    /// A suspended passkey active again: it contested, and a second passkey of
+    /// the account, `by`, tapped for it (0x18), which settled its recovery case
+    /// (0.201)
+    CredentialReinstate {
+        target: FactorRef,
+        /// The `credential_suspend` entry it ends
+        suspension: OperatorActionId,
+        by: FactorRef,
+        case: OperatorRecoveryCaseId,
+        /// Another key had suspended it, so it counts as added now, by `by`
+        /// ([`restore_keeps_age`](crate::operator_security::restore_keeps_age))
+        counts_as_new: bool,
     },
     /// A post by the operator's own operator poster, from a portal session
     /// (0.160)
@@ -1497,7 +1512,7 @@ pub enum OperatorConfigChange {
         address: Option<OperatorEmailAddressId>,
     },
     /// The emergency contact may freeze the account again, after an unfreeze
-    /// took that away (0x0E; 0.195)
+    /// or a restored key took that away (0x0E; 0.195)
     FreezePowerRestored { address: OperatorEmailAddressId },
     /// An address the account no longer uses was erased; its id stays
     /// (0.196)
@@ -1622,6 +1637,7 @@ impl OperatorLogEntry {
             | OperatorActionDetail::CredentialSuspend { .. }
             | OperatorActionDetail::AgentRegister { .. }
             | OperatorActionDetail::CredentialContest { .. }
+            | OperatorActionDetail::CredentialReinstate { .. }
             | OperatorActionDetail::PortalPost { .. }
             | OperatorActionDetail::PortalComment { .. }
             | OperatorActionDetail::PortalBallot { .. }
@@ -1836,6 +1852,9 @@ impl OperatorActionDetail {
             Self::CredentialContest { .. } => {
                 OperatorActionKind::CredentialContest
             }
+            Self::CredentialReinstate { .. } => {
+                OperatorActionKind::CredentialReinstate
+            }
             Self::PortalPost { .. } => OperatorActionKind::PortalPost,
             Self::PortalComment { .. } => OperatorActionKind::PortalComment,
             Self::PortalBallot { .. } => OperatorActionKind::PortalBallot,
@@ -1898,6 +1917,7 @@ impl OperatorActionDetail {
             | Self::AgentRegister { .. }
             | Self::AgentProfileUpdate { .. }
             | Self::CredentialContest { .. }
+            | Self::CredentialReinstate { .. }
             | Self::PortalPost { .. }
             | Self::PortalComment { .. }
             | Self::PortalBallot { .. }
@@ -2588,6 +2608,8 @@ pub enum DmCopyOpener {
     /// copy key by the credential that answers
     Passkey {
         passkey: OperatorPasskeyId,
+        /// Its name on the operator's own Security page
+        nickname: String,
         credential: PasskeyCredentialId,
         prf_salt: PrfSalt,
     },
@@ -2670,6 +2692,97 @@ pub struct PortalDmKeys {
     pub keys: Vec<DmKeyGeneration>,
     pub copies: Vec<DmCopyKey>,
     pub wraps: Vec<DmKeyWrap>,
+    /// Copies that can't be used yet, though their passkeys are in effect:
+    /// not in `copies`, and nothing of theirs is in `wraps`. The first to
+    /// come back is first
+    pub withheld: Vec<DmCopyWithheld>,
+}
+
+impl PortalDmKeys {
+    /// The passkeys that can open the keys now, by name
+    pub fn openers(&self) -> Vec<&str> {
+        self.copies
+            .iter()
+            .filter(|c| self.wraps.iter().any(|w| w.copy == c.id))
+            .filter_map(|c| match &c.opener {
+                DmCopyOpener::Passkey { nickname, .. } => {
+                    Some(nickname.as_str())
+                }
+                DmCopyOpener::RecoveryWords => None,
+            })
+            .collect()
+    }
+
+    /// The withheld copy that comes back first
+    pub fn first_withheld(&self) -> Option<&DmCopyWithheld> {
+        self.withheld.iter().min_by_key(|w| w.returns_at)
+    }
+
+    /// Why a passkey of the account can't open private messages yet, until
+    /// when, and what to do ([`DmCopyWithheld::says`]); of several, the first
+    /// that comes back. `None` when no copy is withheld
+    pub fn withheld_says(&self) -> Option<String> {
+        self.first_withheld().map(|w| w.says(&self.openers()))
+    }
+}
+
+/// A passkey in effect whose copy of the private-message key is withheld for
+/// a while: another key had suspended it, and it was restored with one that
+/// holds no copy, which couldn't have approved giving it one. The copy is
+/// kept, and is usable again by itself at `returns_at`; nothing brings it
+/// back sooner
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(deny_unknown_fields)]
+pub struct DmCopyWithheld {
+    pub passkey: OperatorPasskeyId,
+    /// Its name on the operator's own Security page
+    pub nickname: String,
+    /// When it was restored
+    pub restored_at: DateTime<Utc>,
+    /// When its copy can be used again
+    pub returns_at: DateTime<Utc>,
+}
+
+impl DmCopyWithheld {
+    /// Why this passkey can't open private messages yet, until when, and what
+    /// to do meanwhile. `openers` are the passkeys that hold a copy now, by
+    /// name: not always of every key this one has a copy of, nor does this one
+    /// have those made since, so neither is said to open them all. The one wording: every page, refusal and mail that meets a
+    /// withheld copy says this
+    pub fn says(&self, openers: &[&str]) -> String {
+        let named: Vec<String> =
+            openers.iter().map(|o| format!("“{o}”")).collect();
+        let next = match named.as_slice() {
+            [] => "No other passkey of yours opens them. They are kept, and \
+                   from then this one opens those it could before, so don't \
+                   reset the key."
+                .to_owned(),
+            [one] => format!(
+                "Until then use {one}, which opens some or all of them. With it you can also \
+                 enable a different passkey, on the Security page."
+            ),
+            [most @ .., last] => format!(
+                "Until then use {} or {last}, which open some or all of them. With one of \
+                 those you can also enable a different passkey, on the \
+                 Security page.",
+                most.join(", ")
+            ),
+        };
+        format!(
+            "“{}” was suspended by another key and restored on {}, so it \
+             can't open your private messages until {}. {next}",
+            self.nickname,
+            self.restored_at.format("%B %-d, %Y"),
+            self.returns()
+        )
+    }
+
+    /// When it opens them again, as [`Self::says`] writes it
+    pub fn returns(&self) -> String {
+        self.returns_at.format("%B %-d, %Y, %H:%M UTC").to_string()
+    }
 }
 
 /// One of the operator's passkeys as the Security page lists it, for the
@@ -2684,9 +2797,9 @@ pub struct PortalPasskey {
     pub nickname: String,
     pub created_at: DateTime<Utc>,
     pub standing: PasskeyStanding,
-    /// A suspended or revoked passkey's copy key of the poster's DM keys,
-    /// kept and never served ([`PortalDmKeys`] doesn't list it). Only the
-    /// server knows it is there
+    /// It has a copy key of the poster's DM keys that isn't served
+    /// ([`PortalDmKeys::copies`] doesn't list it): a suspended or revoked
+    /// passkey's, or one of [`PortalDmKeys::withheld`]
     pub dm_copy_withheld: bool,
 }
 
@@ -3413,8 +3526,20 @@ mod tests {
                         nickname: "q".into(),
                     },
                 },
-                deadline: chrono::DateTime::from_timestamp(1_800_000_000, 0)
-                    .unwrap(),
+                deadline: chrono::DateTime::from_timestamp(1_800_000_000, 0),
+            },
+            OperatorActionDetail::CredentialReinstate {
+                target: FactorRef::Passkey {
+                    id: OperatorPasskeyId::new(),
+                    nickname: "y".into(),
+                },
+                suspension: OperatorActionId::new(),
+                by: FactorRef::Passkey {
+                    id: OperatorPasskeyId::new(),
+                    nickname: "q".into(),
+                },
+                case: OperatorRecoveryCaseId::new(),
+                counts_as_new: true,
             },
             OperatorActionDetail::CredentialContest {
                 target: FactorRef::Credential {
@@ -4558,6 +4683,7 @@ mod tests {
         let credential = PasskeyCredentialId::try_from(vec![0xab; 16]).unwrap();
         let opener = DmCopyOpener::Passkey {
             passkey,
+            nickname: "Blue".to_owned(),
             credential: credential.clone(),
             prf_salt: PrfSalt::from([7; 32]),
         };
@@ -4566,6 +4692,7 @@ mod tests {
             serde_json::json!({
                 "kind": "passkey",
                 "passkey": passkey,
+                "nickname": "Blue",
                 "credential": "ab".repeat(16),
                 "prf_salt": "07".repeat(32),
             })
@@ -4599,6 +4726,74 @@ mod tests {
             serde_json::from_value::<PasskeyCredentialId>("abc".into())
                 .is_err()
         );
+    }
+
+    /// A withheld copy on the wire, and what it says: why, until when, and
+    /// what to do, with a passkey that opens the messages and with none
+    #[test]
+    fn a_withheld_copy_round_trips_and_says_why() {
+        let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        let withheld = |name: &str, returns: &str| DmCopyWithheld {
+            passkey: OperatorPasskeyId::new(),
+            nickname: name.to_owned(),
+            restored_at: at("2026-12-25T19:03:00Z"),
+            returns_at: at(returns),
+        };
+        let phone = withheld("Phone", "2027-01-01T19:03:00Z");
+        let json = serde_json::to_value(&phone).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "passkey": phone.passkey,
+                "nickname": "Phone",
+                "restored_at": "2026-12-25T19:03:00Z",
+                "returns_at": "2027-01-01T19:03:00Z",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<DmCopyWithheld>(json).unwrap(),
+            phone
+        );
+
+        let why = "“Phone” was suspended by another key and restored on \
+                   December 25, 2026, so it can't open your private messages \
+                   until January 1, 2027, 19:03 UTC.";
+        assert_eq!(
+            phone.says(&[]),
+            format!(
+                "{why} No other passkey of yours opens them. They are kept, \
+                 and from then this one opens those it could before, so don't \
+                 reset the key."
+            )
+        );
+        assert_eq!(
+            phone.says(&["Blue"]),
+            format!(
+                "{why} Until then use “Blue”, which opens some or all of \
+                 them. With it you can also enable a different passkey, on the Security page."
+            )
+        );
+        assert!(
+            phone
+                .says(&["Blue", "Desk", "Old"])
+                .contains("use “Blue”, “Desk” or “Old”, which open some")
+        );
+
+        // Of several, the first that comes back
+        let keys = PortalDmKeys {
+            keys: Vec::new(),
+            copies: Vec::new(),
+            wraps: Vec::new(),
+            withheld: vec![withheld("Later", "2027-01-03T00:00:00Z"), phone],
+        };
+        assert_eq!(
+            serde_json::from_value::<PortalDmKeys>(
+                serde_json::to_value(&keys).unwrap()
+            )
+            .unwrap(),
+            keys
+        );
+        assert!(keys.withheld_says().unwrap().starts_with(why));
     }
 
     /// A credential id and a PRF salt are hex here and base64url in
@@ -5433,7 +5628,7 @@ mod tests {
                 OperatorActionDetail::CredentialSuspend {
                     target: factor.clone(),
                     cause: SuspensionCauseRecord::Freeze { freeze },
-                    deadline: Utc::now(),
+                    deadline: None,
                 },
                 OperatorActionKind::CredentialSuspend,
             ),
@@ -5529,7 +5724,7 @@ mod tests {
             OperatorActionDetail::CredentialSuspend {
                 target,
                 cause: SuspensionCauseRecord::Unknown,
-                deadline,
+                deadline: Some(deadline),
             }
         );
     }

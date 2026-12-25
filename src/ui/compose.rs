@@ -2749,12 +2749,19 @@ pub fn locked_reason(
         return Some(super::dm_read::COPY_SHARED_LISTED.to_owned());
     }
     if !super::dm_read::has_passkey_copy(listing) {
-        return Some(SEND_NO_COPY.to_owned());
+        return Some(
+            listing
+                .withheld_says()
+                .unwrap_or_else(|| SEND_NO_COPY.to_owned()),
+        );
     }
     match super::dm_key::keys::Listed(listing).live() {
         None => Some(super::dm_read::SEND_NO_LIVE.to_owned()),
         Some(live) if live.rotation_due_at.is_some() => {
-            Some(super::dm_read::SEND_KEY_DUE.to_owned())
+            Some(super::dm_read::with_withheld(
+                super::dm_read::SEND_KEY_DUE,
+                listing,
+            ))
         }
         Some(live) if !live.public.binding_verifies() => {
             Some(super::dm_read::SEND_BINDING_BAD.to_owned())
@@ -4141,7 +4148,17 @@ pub fn MessageBox(
         let note: Option<(String, bool)> =
             match (&recipient, to_name.is_empty(), text.sealed) {
                 (None, true, false) => None,
-                (_, _, true) => Some(sealed_note(&key_now, &can_seal)),
+                (_, _, true) => {
+                    let (line, stopped) = sealed_note(&key_now, &can_seal);
+                    // It asks to unlock: why one passkey can't
+                    let line = match (&listing, offer_unlock) {
+                        (super::inbox::Load::Loaded(l), true) => {
+                            super::dm_read::with_withheld(&line, l)
+                        }
+                        _ => line,
+                    };
+                    Some((line, stopped))
+                }
                 _ => {
                     let why = if text.bound {
                         SIGNED_NOT_SEALED.to_owned()
