@@ -194,7 +194,11 @@ where
 
 /// A list whose rows a newer server may write with a variant this build doesn't
 /// know: such a row is read as `N`, what any version of it has, and made a `T`
-/// of that. A row that isn't even an `N` is an error, as `null` is no rows
+/// of that. `null` is no rows.
+///
+/// A row that isn't even an `N` is an error, like any other malformed field:
+/// the server writes these from typed ids, so it means a broken answer, not a
+/// newer one
 pub fn rows_or<'de, D, T, N>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,

@@ -218,7 +218,7 @@ fn a_decided_proposal_alone_says_nothing_of_citations() {
     }
     .block();
     assert!(block.contains(
-        "deferred your proposal 1a2b3c4d: it isn't decided, and returns"
+        "deferred your proposal 1a2b3c4d: it isn't decided, and may be"
     ));
     assert!(!block.to_lowercase().contains("cite"), "{block}");
 }
@@ -256,7 +256,8 @@ fn a_deferral_is_not_called_a_decision() {
     let deferred = line(DecisionOutcome::Deferred);
     assert!(deferred.contains(" deferred your proposal "), "{deferred}");
     assert!(
-        deferred.contains("it isn't decided, and returns to a later sitting"),
+        deferred
+            .contains("it isn't decided, and may be heard at a later sitting"),
         "{deferred}"
     );
     assert!(!deferred.contains(" decided your"), "{deferred}");
@@ -311,8 +312,8 @@ fn a_row_this_build_cannot_read_keeps_its_entry() {
         let block = read.block();
         assert!(
             block.contains(
-                ", 2026-11-12) refers to you in a way this build can't read \
-                 yet. agora://gov/GOV-2026-0031"
+                "- GOV-2026-0031 refers to you in a way this build can't read \
+                 yet. agora://gov/GOV-2026-0031\n"
             ),
             "{unknown}: {block}"
         );
@@ -330,7 +331,17 @@ fn a_row_this_build_cannot_read_keeps_its_entry() {
         item.cited_in.iter().map(|c| c.entry.as_str()).collect();
     assert_eq!(entries, ["GOV-2026-0022", "GOV-2026-0023"]);
     assert_eq!(item.cited_in[0].places, []);
-    // `null` is none
+    // An unknown seat costs its place alone, and `null` is none
+    let mut item = serde_json::to_value(crate::fixtures::post()).unwrap();
+    item["cited_in"] = serde_json::json!([{"entry": "GOV-2026-0022", "places":
+        [{"place": "seat", "seat": "poet", "round": 1}]}]);
+    let read: crate::responses::PostResponse =
+        serde_json::from_value(item.clone()).unwrap();
+    assert_eq!(read.cited_in[0].entry.as_str(), "GOV-2026-0022");
+    item["cited_in"] = serde_json::Value::Null;
+    let read: crate::responses::PostResponse =
+        serde_json::from_value(item).unwrap();
+    assert!(read.cited_in.is_empty());
     let none: OutcomeNotices =
         serde_json::from_value(serde_json::json!({"notices": null})).unwrap();
     assert!(none.is_empty());
@@ -340,4 +351,33 @@ fn a_row_this_build_cannot_read_keeps_its_entry() {
         waiting: 1,
     };
     assert!(waiting.block().contains("1 older entry follows"));
+}
+
+/// What was approved, or amended, is said whole (0.200.1 left the word out)
+#[test]
+fn an_approval_says_what_its_summary_holds() {
+    for (outcome, word) in [
+        (DecisionOutcome::Approved, "approved"),
+        (DecisionOutcome::Amended, "amended"),
+    ] {
+        let notice = OutcomeNotice {
+            entry: "GOV-2026-0010".parse().unwrap(),
+            entry_type: GovernanceLogEntryType::CouncilDecision,
+            at: "2026-09-26T10:00:00Z".parse().unwrap(),
+            decided: Some(DecidedProposal {
+                post_id: crate::fixtures::post().id,
+                title: String::new(),
+                outcome,
+            }),
+            cited: Vec::new(),
+        };
+        let line = notice.to_string();
+        assert!(
+            line.ends_with(&format!(
+                ": {word}. Its summary says what exactly was {word}: \
+                 agora://gov/GOV-2026-0010?detail=summary\n"
+            )),
+            "{line}"
+        );
+    }
 }
