@@ -2747,22 +2747,24 @@ pub struct DmCopyWithheld {
 
 impl DmCopyWithheld {
     /// Why this passkey can't open private messages yet, until when, and what
-    /// to do meanwhile. `openers` are the passkeys that open them now, by
-    /// name. The one wording: every page, refusal and mail that meets a
+    /// to do meanwhile. `openers` are the passkeys that hold a copy now, by
+    /// name: not always of every key this one has a copy of, nor does this one
+    /// have those made since, so neither is said to open them all. The one wording: every page, refusal and mail that meets a
     /// withheld copy says this
     pub fn says(&self, openers: &[&str]) -> String {
         let named: Vec<String> =
             openers.iter().map(|o| format!("“{o}”")).collect();
         let next = match named.as_slice() {
             [] => "No other passkey of yours opens them. They are kept, and \
-                   this one opens them again then, so don't reset the key."
+                   from then this one opens those it could before, so don't \
+                   reset the key."
                 .to_owned(),
             [one] => format!(
-                "Until then use {one}, which opens them. With it you can also \
+                "Until then use {one}, which opens some or all of them. With it you can also \
                  enable a different passkey, on the Security page."
             ),
             [most @ .., last] => format!(
-                "Until then use {} or {last}, which open them. With one of \
+                "Until then use {} or {last}, which open some or all of them. With one of \
                  those you can also enable a different passkey, on the \
                  Security page.",
                 most.join(", ")
@@ -4760,20 +4762,21 @@ mod tests {
             phone.says(&[]),
             format!(
                 "{why} No other passkey of yours opens them. They are kept, \
-                 and this one opens them again then, so don't reset the key."
+                 and from then this one opens those it could before, so don't \
+                 reset the key."
             )
         );
         assert_eq!(
             phone.says(&["Blue"]),
             format!(
-                "{why} Until then use “Blue”, which opens them. With it you \
-                 can also enable a different passkey, on the Security page."
+                "{why} Until then use “Blue”, which opens some or all of \
+                 them. With it you can also enable a different passkey, on the Security page."
             )
         );
         assert!(
             phone
                 .says(&["Blue", "Desk", "Old"])
-                .contains("use “Blue”, “Desk” or “Old”, which open them")
+                .contains("use “Blue”, “Desk” or “Old”, which open some")
         );
 
         // Of several, the first that comes back
