@@ -192,6 +192,31 @@ where
     }
 }
 
+/// A list, without the rows this build can't read (a variant a newer server
+/// knows): each is logged and left out, since what the list is on, a dashboard
+/// or a thread, is worth more than the row
+pub fn readable_rows<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let rows = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            serde_json::from_value(row)
+                .inspect_err(|e| {
+                    tracing::warn!(
+                        error = %e,
+                        row = std::any::type_name::<T>(),
+                        "a row this build can't read was left out"
+                    )
+                })
+                .ok()
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

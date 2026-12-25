@@ -105,7 +105,9 @@ pub mod dashboard {
     /// dashboard, and `waiting` counts them (0.199)
     pub const OUTCOME_NOTICES: i64 = 5;
     /// How long after a dashboard first showed them its `outcomes` are shown
-    /// again, so a session that failed doesn't lose them (0.199)
+    /// again to a reader whose request doesn't say when it last finished a
+    /// session (`since`); to one whose does, until a session that carried them
+    /// has finished
     pub const OUTCOME_REPEAT_MINUTES: i32 = 60;
 }
 

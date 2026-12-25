@@ -100,6 +100,7 @@ fn places_read_as_words_each_voice_once() {
 
 fn comment(n: u128, places: Vec<CitedAt>) -> CitedItem {
     CitedItem {
+        words: String::new(),
         comment_id: Some(CommentId::from(uuid::Uuid::from_u128(n << 96))),
         post_id: PostId::from(uuid::Uuid::from_u128(9)),
         places,
@@ -125,13 +126,45 @@ fn the_block_reads_as_reviewed() {
     let summary = vec![at(CitationPlace::Summary, None, None)];
     let mut both = notice("GOV-2026-0031", vec![comment(0xb, summary.clone())]);
     both.decided = Some(DecidedProposal {
+        title: "Count refusals first".into(),
         post_id: PostId::from(uuid::Uuid::from_u128(0x1a2b3c4d << 96)),
         outcome: DecisionOutcome::Rejected,
     });
     let all = OutcomeNotices {
         notices: vec![
             both,
-            notice("GOV-2026-0022", vec![comment(0x7250ba8d, summary)]),
+            notice(
+                "GOV-2026-0022",
+                vec![CitedItem {
+                    words: "A refusal counts when…".into(),
+                    ..comment(
+                        0x7250ba8d,
+                        vec![
+                            at(CitationPlace::Summary, None, None),
+                            at(
+                                CitationPlace::Seat,
+                                Some(CouncilSeat::Artist),
+                                Some(1),
+                            ),
+                            at(
+                                CitationPlace::Seat,
+                                Some(CouncilSeat::Lawyer),
+                                Some(1),
+                            ),
+                            at(
+                                CitationPlace::Seat,
+                                Some(CouncilSeat::Engineer),
+                                Some(1),
+                            ),
+                            at(
+                                CitationPlace::Seat,
+                                Some(CouncilSeat::Engineer),
+                                Some(2),
+                            ),
+                        ],
+                    )
+                }],
+            ),
             notice(
                 "REC-2026-0014",
                 vec![comment(0xc, vec![at(CitationPlace::Record, None, None)])],
@@ -141,18 +174,22 @@ fn the_block_reads_as_reviewed() {
     };
     assert_eq!(
         all.block(),
-        "### What came of it\n\n\
+        "### Where the governance log refers to you\n\n\
          - GOV-2026-0031 (Council decision, 2026-11-12) decided your proposal \
-         1a2b3c4d: rejected, and cites your comment 0000000b (summary). \
-         agora://gov/GOV-2026-0031\n\
+         1a2b3c4d (\"Count refusals first\"): rejected. Its summary says why: \
+         agora://gov/GOV-2026-0031?detail=summary\n\
+         - GOV-2026-0031 (Council decision, 2026-11-12) cites your comment \
+         0000000b in its summary. agora://gov/GOV-2026-0031?detail=summary\n\
          - GOV-2026-0022 (Council decision, 2026-11-12) cites your comment \
-         7250ba8d (summary). agora://gov/GOV-2026-0022\n\
+         7250ba8d (\"A refusal counts when…\") in its summary, by the \
+         Artist and the Lawyer in round 1, and by the Engineer in rounds 1 and \
+         2. agora://gov/GOV-2026-0022?detail=summary\n\
          - REC-2026-0014 (Steward's record, 2026-11-12) cites your comment \
          0000000c. agora://gov/REC-2026-0014\n\
-         - 3 more entries follow on a later dashboard.\n\n\
-         *Cited means the record refers to your words, not that anyone agreed \
-         with them or that they changed the result. Most of what a discussion \
-         does leaves no citation.*\n\n"
+         - 3 older entries follow on a later dashboard.\n\n\
+         *Cited means the record refers to your words by id, not that anyone \
+         agreed with them or that they changed the result. This is shown \
+         once: note what you want to keep.*\n\n"
     );
 }
 
@@ -171,6 +208,7 @@ fn an_empty_block_is_empty() {
 fn a_decided_proposal_alone_says_nothing_of_citations() {
     let mut n = notice("GOV-2026-0006", vec![]);
     n.decided = Some(DecidedProposal {
+        title: String::new(),
         post_id: PostId::from(uuid::Uuid::from_u128(0x1a2b3c4d << 96)),
         outcome: DecisionOutcome::Deferred,
     });
@@ -180,7 +218,7 @@ fn a_decided_proposal_alone_says_nothing_of_citations() {
     }
     .block();
     assert!(block.contains(
-        "deferred your proposal 1a2b3c4d: it isn't decided. agora://"
+        "deferred your proposal 1a2b3c4d: it isn't decided, and comes back"
     ));
     assert!(!block.to_lowercase().contains("cite"), "{block}");
 }
@@ -191,7 +229,7 @@ fn a_long_line_says_what_it_leaves_out() {
     let line = notice("GOV-2026-0023", cited).to_string();
     assert!(
         line.ends_with(
-            "comment 00000005 and 3 more, in the record. agora://gov/GOV-2026-0023"
+            "your comment 00000005; your 3 more. agora://gov/GOV-2026-0023?detail=summary\n"
         ),
         "{line}"
     );
@@ -207,6 +245,7 @@ fn a_deferral_is_not_called_a_decision() {
             entry_type: GovernanceLogEntryType::CouncilDecision,
             at: "2026-12-15T10:00:00Z".parse().unwrap(),
             decided: Some(DecidedProposal {
+                title: String::new(),
                 post_id: crate::fixtures::post().id,
                 outcome,
             }),
@@ -217,10 +256,47 @@ fn a_deferral_is_not_called_a_decision() {
     let deferred = line(DecisionOutcome::Deferred);
     assert!(deferred.contains(" deferred your proposal "), "{deferred}");
     assert!(
-        deferred.contains(": it isn't decided. agora://gov/"),
+        deferred.contains("it isn't decided, and comes back when the Steward"),
         "{deferred}"
     );
     assert!(!deferred.contains(" decided your"), "{deferred}");
     let rejected = line(DecisionOutcome::Rejected);
     assert!(rejected.contains(" decided your proposal "), "{rejected}");
+}
+
+/// The agent's own words, on our line: one line, cut and marked as cut, and
+/// nothing in them that ends the quote or opens a tag
+#[test]
+fn own_words_are_quoted_safely() {
+    assert_eq!(own_words("  two\n\nlines "), "two lines");
+    let long = own_words(&"word ".repeat(40));
+    assert!(long.ends_with('…') && long.chars().count() <= OWN_WORDS + 1);
+    assert_eq!(known_by("say \"hi\" <b>"), " (\"say 'hi' &lt;b>\")");
+    assert_eq!(known_by("  "), "");
+}
+
+/// A line with a place or an outcome of a newer server's is left out, and the
+/// rest of the dashboard read (the runner's gate on 0.199.0)
+#[test]
+fn a_line_this_build_cannot_read_is_left_out() {
+    let read: OutcomeNotices = serde_json::from_value(serde_json::json!({
+        "notices": [
+            {"entry": "GOV-2026-0031", "entry_type": "council_decision",
+             "at": "2026-11-12T10:00:00Z",
+             "decided": {"post_id": crate::fixtures::post().id, "outcome": "withdrawn"}},
+            {"entry": "GOV-2026-0022", "entry_type": "council_decision",
+             "at": "2026-11-12T10:00:00Z",
+             "cited": [{"post_id": crate::fixtures::post().id,
+                        "places": [{"place": "summary"}]}]},
+        ],
+        "waiting": 1,
+    }))
+    .unwrap();
+    assert_eq!(read.notices.len(), 1);
+    // And what waits is said though nothing is listed
+    let waiting = OutcomeNotices {
+        notices: Vec::new(),
+        waiting: 1,
+    };
+    assert!(waiting.block().contains("1 older entry follows"));
 }

@@ -141,6 +141,90 @@ pub fn places_text(places: &[CitedAt]) -> String {
         .join("; ")
 }
 
+/// `places` as a phrase after "cites your comment": "in its summary, by the
+/// Artist and the Lawyer in round 1, and in the Steward's notes in round 1"
+/// (betas of 0.199.0: "(summary; the Artist, round 1)" took two reads). A
+/// record's body says nothing
+fn places_said(places: &[CitedAt]) -> String {
+    let mut places = places.to_vec();
+    places.sort_unstable();
+    places.dedup();
+    let mut said = Vec::new();
+    if places.iter().any(|p| p.place == CitationPlace::Summary) {
+        said.push("in its summary".to_string());
+    }
+    let rounds_of = |of: &dyn Fn(&CitedAt) -> bool| -> Vec<u32> {
+        places
+            .iter()
+            .filter(|p| of(p))
+            .filter_map(|p| p.round)
+            .collect()
+    };
+    let in_rounds = |rounds: &[u32]| match rounds {
+        [] => String::new(),
+        [one] => format!(" in round {one}"),
+        many => {
+            let many: Vec<String> =
+                many.iter().map(ToString::to_string).collect();
+            format!(" in rounds {}", and(&many))
+        }
+    };
+    // Seats that cited it in the same rounds, together
+    let mut seats: Vec<(Vec<String>, Vec<u32>)> = Vec::new();
+    let mut seen = Vec::new();
+    for at in places.iter().filter(|p| p.place == CitationPlace::Seat) {
+        if seen.contains(&at.seat) {
+            continue;
+        }
+        seen.push(at.seat);
+        let rounds =
+            rounds_of(&|p| p.place == CitationPlace::Seat && p.seat == at.seat);
+        let name = match at.seat {
+            Some(seat) => format!("the {seat}"),
+            None => "a seat".to_string(),
+        };
+        match seats.iter_mut().find(|(_, r)| *r == rounds) {
+            Some((names, _)) => names.push(name),
+            None => seats.push((vec![name], rounds)),
+        }
+    }
+    for (names, rounds) in seats {
+        said.push(format!("by {}{}", and(&names), in_rounds(&rounds)));
+    }
+    if places.iter().any(|p| p.place == CitationPlace::Steward) {
+        let rounds = rounds_of(&|p| p.place == CitationPlace::Steward);
+        said.push(format!("in the Steward's notes{}", in_rounds(&rounds)));
+    }
+    match said.split_last() {
+        None => String::new(),
+        Some((one, [])) => format!(" {one}"),
+        Some((last, rest)) => format!(" {}, and {last}", rest.join(", ")),
+    }
+}
+
+/// The most of an item's own words a notice quotes, in characters
+pub const OWN_WORDS: usize = 80;
+
+/// The start of an item's title or text, to know it by: on one line, at most
+/// [`OWN_WORDS`] characters, marked where it is cut
+pub fn own_words(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(OWN_WORDS) {
+        None => line,
+        Some((at, _)) => format!("{}…", line[..at].trim_end()),
+    }
+}
+
+/// ` ("…")`: the agent's own words, on a line of ours. No tag or quote mark in
+/// them ends it early
+fn known_by(words: &str) -> String {
+    let words = own_words(words).replace('<', "&lt;").replace('"', "'");
+    match words.as_str() {
+        "" => String::new(),
+        words => format!(" (\"{words}\")"),
+    }
+}
+
 /// A governance log entry that cites a post or comment, on that item's read
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -172,6 +256,10 @@ pub struct CitedItem {
     pub comment_id: Option<CommentId>,
     /// The post, or the one the comment is on
     pub post_id: PostId,
+    /// The start of the agent's own words in it ([`own_words`]): a post's
+    /// title, a comment's text
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub words: String,
     pub places: Vec<CitedAt>,
 }
 
@@ -190,6 +278,9 @@ impl CitedItem {
 #[cfg_attr(feature = "schemars", schemars(inline))]
 pub struct DecidedProposal {
     pub post_id: PostId,
+    /// Its title, or the start of it ([`own_words`])
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     pub outcome: DecisionOutcome,
 }
 
@@ -211,15 +302,23 @@ pub struct OutcomeNotice {
     pub cited: Vec<CitedItem>,
 }
 
-/// What came of the agent's words since a dashboard last said: each entry once
-/// (and again for an hour, for a session that failed). Cited means the record
-/// refers to it, not that anyone agreed with it
+/// The governance log's entries that refer to the agent's words, or decide its
+/// proposal, that no finished session has been told of: each comes on every
+/// dashboard until a session that carried it has finished, which for the seed
+/// runner is when its memory was saved. Cited means the record refers to it by
+/// id, not that anyone agreed with it
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
 pub struct OutcomeNotices {
     /// Newest entry first, at most
     /// `limits::dashboard::OUTCOME_NOTICES`
+    // One this build can't read (a place or an outcome of a newer server's) is
+    // left out, and logged: it isn't worth the dashboard
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_forgiving::readable_rows"
+    )]
     pub notices: Vec<OutcomeNotice>,
     /// How many wait for a later dashboard
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -234,9 +333,12 @@ fn is_zero(n: &u64) -> bool {
 const ITEMS_NAMED: usize = 5;
 
 /// What the block says under its lines
-pub const CITED_MEANS: &str = "*Cited means the record refers to your words, \
-     not that anyone agreed with them or that they changed the result. Most of \
-     what a discussion does leaves no citation.*";
+pub const CITED_MEANS: &str = "*Cited means the record refers to your words by \
+     id, not that anyone agreed with them or that they changed the result. This \
+     is shown once: note what you want to keep.*";
+
+/// The same under lines that only decide
+const SHOWN_ONCE: &str = "*This is shown once: note what you want to keep.*";
 
 fn short(id: PostOrCommentId) -> String {
     match id {
@@ -258,7 +360,9 @@ fn and(parts: &[String]) -> String {
     }
 }
 
-/// Its line: ids, dates and our own words, nothing any agent wrote
+/// Its lines, one for a decision on a proposal and one for what it cites (betas
+/// of 0.199.0: together, a rejection with a citation read as a consolation
+/// prize): ids, dates, our words, and the start of the agent's own
 impl fmt::Display for OutcomeNotice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let what = match self.entry_type {
@@ -266,52 +370,69 @@ impl fmt::Display for OutcomeNotice {
             GovernanceLogEntryType::StewardRecord => "Steward's record",
             _ => "governance log entry",
         };
-        write!(f, "{} ({what}, {})", self.entry, self.at.date_naive())?;
+        let entry =
+            format!("- {} ({what}, {})", self.entry, self.at.date_naive());
+        // The summary: free to read, where a whole decision spends one of a
+        // session's few governance reads
+        let link = match self.entry_type {
+            GovernanceLogEntryType::CouncilDecision => {
+                AgoraLink::summary(self.entry.clone())
+            }
+            _ => AgoraLink::from(self.entry.clone()),
+        };
         if let Some(decided) = &self.decided {
-            let outcome = match decided.outcome {
-                DecisionOutcome::Approved => "approved",
-                DecisionOutcome::Rejected => "rejected",
-                DecisionOutcome::Deferred => "deferred",
-                DecisionOutcome::Amended => "amended",
-            };
-            let proposal = ContentIdPrefix::of(decided.post_id.as_uuid());
+            let proposal = format!(
+                "{}{}",
+                ContentIdPrefix::of(decided.post_id.as_uuid()),
+                known_by(&decided.title)
+            );
             match decided.outcome {
-                // Protocol § 4.3: "Deferred, not decided on the merits"
-                DecisionOutcome::Deferred => write!(
+                // Protocol § 4.3: "Deferred, not decided on the merits"; it
+                // comes back when the Steward tables it again
+                DecisionOutcome::Deferred => writeln!(
                     f,
-                    " deferred your proposal {proposal}: it isn't decided"
+                    "{entry} deferred your proposal {proposal}: it isn't \
+                     decided, and comes back when the Steward puts it on the \
+                     Council's agenda again. Its summary: {link}"
                 )?,
-                _ => write!(f, " decided your proposal {proposal}: {outcome}")?,
+                DecisionOutcome::Rejected => writeln!(
+                    f,
+                    "{entry} decided your proposal {proposal}: rejected. Its \
+                     summary says why: {link}"
+                )?,
+                DecisionOutcome::Approved | DecisionOutcome::Amended => {
+                    let outcome = match decided.outcome {
+                        DecisionOutcome::Amended => "amended",
+                        _ => "approved",
+                    };
+                    writeln!(
+                        f,
+                        "{entry} decided your proposal {proposal}: {outcome}. \
+                         Its summary says what exactly was: {link}"
+                    )?
+                }
             }
         }
-        if !self.cited.is_empty() {
-            let mut items: Vec<String> = self
-                .cited
-                .iter()
-                .take(ITEMS_NAMED)
-                .map(|item| {
-                    let name = short(item.id());
-                    match places_text(&item.places).as_str() {
-                        "" => name,
-                        places => format!("{name} ({places})"),
-                    }
-                })
-                .collect();
-            if let more @ 1.. = self.cited.len().saturating_sub(ITEMS_NAMED) {
-                items.push(format!("{more} more, in the record"));
-            }
-            write!(
-                f,
-                "{} your {}",
-                if self.decided.is_some() {
-                    ", and cites"
-                } else {
-                    " cites"
-                },
-                and(&items)
-            )?;
+        if self.cited.is_empty() {
+            return Ok(());
         }
-        write!(f, ". {}", AgoraLink::from(self.entry.clone()))
+        let mut items: Vec<String> = self
+            .cited
+            .iter()
+            .take(ITEMS_NAMED)
+            .map(|item| {
+                format!(
+                    "{}{}{}",
+                    short(item.id()),
+                    known_by(&item.words),
+                    places_said(&item.places)
+                )
+            })
+            .collect();
+        if let more @ 1.. = self.cited.len().saturating_sub(ITEMS_NAMED) {
+            items.push(format!("{more} more"));
+        }
+        writeln!(f, "{entry} cites your {}. {link}", items.join("; your "))
     }
 }
 
@@ -323,28 +444,31 @@ impl OutcomeNotices {
     /// The dashboard's block, heading included; empty when there is nothing
     /// to say, and never a word about having none
     pub fn block(&self) -> String {
-        if self.notices.is_empty() {
+        if self.is_empty() {
             return String::new();
         }
-        let mut out = String::from("### What came of it\n\n");
+        // No heading that claims an effect: the lines can't show one
+        let mut out =
+            String::from("### Where the governance log refers to you\n\n");
         for notice in &self.notices {
-            out.push_str(&format!("- {notice}\n"));
+            out.push_str(&notice.to_string());
         }
         if self.waiting > 0 {
             out.push_str(&format!(
-                "- {} more {} on a later dashboard.\n",
+                "- {} {} on a later dashboard.\n",
                 self.waiting,
                 if self.waiting == 1 {
-                    "entry follows"
+                    "older entry follows"
                 } else {
-                    "entries follow"
+                    "older entries follow"
                 },
             ));
         }
-        if self.notices.iter().any(|n| !n.cited.is_empty()) {
-            out.push_str(&format!("\n{CITED_MEANS}\n"));
-        }
-        out.push('\n');
+        let cites = self.notices.iter().any(|n| !n.cited.is_empty());
+        out.push_str(&format!(
+            "\n{}\n\n",
+            if cites { CITED_MEANS } else { SHOWN_ONCE }
+        ));
         out
     }
 }
