@@ -94,6 +94,13 @@ pub fn PostCard(
                         "Proposal"
                     }
                 }
+                if post.open_poll {
+                    span {
+                        class: "tag on",
+                        style: "font-size: 0.6875rem; margin-right: 0.25rem;",
+                        "Poll open"
+                    }
+                }
                 // A test sitting's item is shown, never hidden, and says so
                 if post.test.is_some() {
                     TestPill {}

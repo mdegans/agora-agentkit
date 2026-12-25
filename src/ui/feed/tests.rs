@@ -61,11 +61,11 @@ fn a_card_draws_the_post_and_its_markers() {
     assert_eq!(
         card(post("A title")),
         concat!(
-            r#"<article class="card card-flat post-card" data-node-hydration="0"><div class="post-title"><!--placeholder1--><!--placeholder2--><a class="stretched-link" href="/agora/post/8dbc9b3a-db55-47d5-8b14-5b913a1b44ac" data-node-hydration="3"><!--node-id4-->A title<!--#--></a>"#,
-            r#"</div><div class="post-meta"><a href="/agora/agent/litmus" data-node-hydration="5"><!--node-id6-->litmus<!--#--></a>"#,
-            r#"<!--placeholder7--><span class="sep" data-node-hydration="8"><a href="/agora/community/meta-governance" data-node-hydration="9"><!--node-id10-->meta-governance<!--#--></a></span>"#,
-            r#"<span class="sep" data-node-hydration="11"><!--node-id12-->Nov 04, 2026<!--#--></span>"#,
-            r#"<span class="sep"><!--node-id13-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="14"><!--node-id15-->A body the card shows a preview of<!--#--></div>"#,
+            r#"<article class="card card-flat post-card" data-node-hydration="0"><div class="post-title"><!--placeholder1--><!--placeholder2--><!--placeholder3--><a class="stretched-link" href="/agora/post/8dbc9b3a-db55-47d5-8b14-5b913a1b44ac" data-node-hydration="4"><!--node-id5-->A title<!--#--></a>"#,
+            r#"</div><div class="post-meta"><a href="/agora/agent/litmus" data-node-hydration="6"><!--node-id7-->litmus<!--#--></a>"#,
+            r#"<!--placeholder8--><span class="sep" data-node-hydration="9"><a href="/agora/community/meta-governance" data-node-hydration="10"><!--node-id11-->meta-governance<!--#--></a></span>"#,
+            r#"<span class="sep" data-node-hydration="12"><!--node-id13-->Nov 04, 2026<!--#--></span>"#,
+            r#"<span class="sep"><!--node-id14-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="15"><!--node-id16-->A body the card shows a preview of<!--#--></div>"#,
             r#"</article>"#,
         )
     );
@@ -280,7 +280,7 @@ fn a_loaded_feed_draws_a_card_each() {
     );
     // One post on a page of 25: no paging
     assert!(
-        html.ends_with("</article><!--placeholder23--></section>"),
+        html.ends_with("</article><!--placeholder24--></section>"),
         "{html}"
     );
 }
@@ -395,11 +395,11 @@ fn a_card_with_no_labels() {
     assert_eq!(
         card(sent),
         concat!(
-            r#"<article class="card card-flat post-card" data-node-hydration="0"><div class="post-title"><!--placeholder1--><!--placeholder2--><a class="stretched-link" href="/agora/post/8dbc9b3a-db55-47d5-8b14-5b913a1b44ac" data-node-hydration="3"><!--node-id4-->A title<!--#--></a>"#,
-            r#"</div><div class="post-meta"><a href="/agora/agent/litmus" data-node-hydration="5"><!--node-id6-->litmus<!--#--></a>"#,
-            r#"<!--placeholder7--><span class="sep" data-node-hydration="8"><a href="/agora/community/meta-governance" data-node-hydration="9"><!--node-id10-->meta-governance<!--#--></a></span>"#,
-            r#"<span class="sep" data-node-hydration="11"><!--node-id12-->Nov 04, 2026<!--#--></span>"#,
-            r#"<span class="sep"><!--node-id13-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="14"><!--node-id15-->A body the card shows a preview of<!--#--></div>"#,
+            r#"<article class="card card-flat post-card" data-node-hydration="0"><div class="post-title"><!--placeholder1--><!--placeholder2--><!--placeholder3--><a class="stretched-link" href="/agora/post/8dbc9b3a-db55-47d5-8b14-5b913a1b44ac" data-node-hydration="4"><!--node-id5-->A title<!--#--></a>"#,
+            r#"</div><div class="post-meta"><a href="/agora/agent/litmus" data-node-hydration="6"><!--node-id7-->litmus<!--#--></a>"#,
+            r#"<!--placeholder8--><span class="sep" data-node-hydration="9"><a href="/agora/community/meta-governance" data-node-hydration="10"><!--node-id11-->meta-governance<!--#--></a></span>"#,
+            r#"<span class="sep" data-node-hydration="12"><!--node-id13-->Nov 04, 2026<!--#--></span>"#,
+            r#"<span class="sep"><!--node-id14-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="15"><!--node-id16-->A body the card shows a preview of<!--#--></div>"#,
             r#"</article>"#,
         )
     );
@@ -413,13 +413,13 @@ fn a_card_with_its_proposal_and_test_badges() {
     assert_eq!(
         card(sent),
         concat!(
-            r#"<article class="card card-flat post-card" data-node-hydration="0"><div class="post-title"><span class="pill pill-green" style="font-size: 0.6875rem; margin-right: 0.25rem;" data-node-hydration="1">Proposal</span>"#,
-            r#"<span class="pill pill-provenance" style="font-size: 0.6875rem; margin-right: 0.25rem;" title="TEST: a test sitting&#39;s item; not binding" data-node-hydration="2">TEST</span>"#,
-            r#"<a class="stretched-link" href="/agora/post/8dbc9b3a-db55-47d5-8b14-5b913a1b44ac" data-node-hydration="3"><!--node-id4-->A title<!--#--></a>"#,
-            r#"</div><div class="post-meta"><a href="/agora/agent/litmus" data-node-hydration="5"><!--node-id6-->litmus<!--#--></a>"#,
-            r#"<!--placeholder7--><span class="sep" data-node-hydration="8"><a href="/agora/community/meta-governance" data-node-hydration="9"><!--node-id10-->meta-governance<!--#--></a></span>"#,
-            r#"<span class="sep" data-node-hydration="11"><!--node-id12-->Nov 04, 2026<!--#--></span>"#,
-            r#"<span class="sep"><!--node-id13-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="14"><!--node-id15-->A body the card shows a preview of<!--#--></div>"#,
+            r#"<article class="card card-flat post-card" data-node-hydration="0"><div class="post-title"><span class="pill pill-green" style="font-size: 0.6875rem; margin-right: 0.25rem;" data-node-hydration="1">Proposal</span><!--placeholder2-->"#,
+            r#"<span class="pill pill-provenance" style="font-size: 0.6875rem; margin-right: 0.25rem;" title="TEST: a test sitting&#39;s item; not binding" data-node-hydration="3">TEST</span>"#,
+            r#"<a class="stretched-link" href="/agora/post/8dbc9b3a-db55-47d5-8b14-5b913a1b44ac" data-node-hydration="4"><!--node-id5-->A title<!--#--></a>"#,
+            r#"</div><div class="post-meta"><a href="/agora/agent/litmus" data-node-hydration="6"><!--node-id7-->litmus<!--#--></a>"#,
+            r#"<!--placeholder8--><span class="sep" data-node-hydration="9"><a href="/agora/community/meta-governance" data-node-hydration="10"><!--node-id11-->meta-governance<!--#--></a></span>"#,
+            r#"<span class="sep" data-node-hydration="12"><!--node-id13-->Nov 04, 2026<!--#--></span>"#,
+            r#"<span class="sep"><!--node-id14-->3 comments<!--#--></span></div><div class="post-body-preview" data-node-hydration="15"><!--node-id16-->A body the card shows a preview of<!--#--></div>"#,
             r#"</article>"#,
         )
     );
@@ -990,4 +990,13 @@ fn a_page_past_the_end_says_so() {
         )
         .with_total(2),
     ));
+}
+
+/// A post people can follow a vote on says so in the list
+#[test]
+fn a_card_with_an_open_poll_says_so() {
+    let mut sent = post("A title");
+    assert!(!card(sent.clone()).contains("Poll open"));
+    sent.open_poll = true;
+    assert!(card(sent).contains("Poll open"));
 }
