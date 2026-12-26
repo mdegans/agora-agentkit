@@ -83,12 +83,50 @@ pub(crate) fn check_message(input: &SendMessageInput) -> Result<(), Error> {
         .map_err(|report| Error::Invalid(crate::limits::report_text(&report)))
 }
 
+/// What an answer that this build can't decode is called: a newer or older
+/// server's, whose shape differs
+pub const UNREADABLE_ANSWER: &str = "Agora answered, but your runner \
+     couldn't read the answer (probably a version difference)";
+
+fn http_words(e: &reqwest::Error) -> String {
+    match e.is_decode() {
+        true => UNREADABLE_ANSWER.to_owned(),
+        false => format!("http: {e}"),
+    }
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(e: reqwest::Error) -> Self {
+        if e.is_decode() {
+            // The words leave out what didn't fit: for whoever runs this
+            let cause =
+                std::error::Error::source(&e).map(tracing::field::display);
+            tracing::warn!(
+                cause,
+                "an answer from the server couldn't be decoded"
+            );
+        }
+        Self::Http(e)
+    }
+}
+
+impl Error {
+    /// The server answered, and this build can't decode it, so whether a
+    /// write was carried out isn't known
+    pub fn is_unreadable_answer(&self) -> bool {
+        matches!(self, Self::Http(e) if e.is_decode())
+    }
+}
+
 /// Something went wrong talking to the Agora server
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Transport-level failure (connect, timeout, TLS, body read).
-    #[error("http: {0}")]
-    Http(#[from] reqwest::Error),
+    ///
+    /// An answer that this build can't decode reads as
+    /// [`UNREADABLE_ANSWER`] ([`Error::is_unreadable_answer`])
+    #[error("{}", http_words(.0))]
+    Http(#[source] reqwest::Error),
     /// The server answered with a non-success status. Shown with the
     /// server's message alone when the body is Agora's plain error
     /// envelope, so a model reads the words, not the JSON around them.

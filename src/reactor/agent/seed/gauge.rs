@@ -502,6 +502,15 @@ impl<T: Tool> Tool for Gauged<T> {
         {
             super::tool::append_sentence(&mut result.content, &hint);
         }
+        // The answer to it can't be read here: what became of the call
+        if result.is_error
+            && let Some(what) = super::tool::unreadable_answer(
+                &name,
+                &super::tool::raw_text(&result.content),
+            )
+        {
+            super::tool::append_sentence(&mut result.content, &what);
+        }
         // A field the runner put in the request, refused (an older
         // server, a field the runner renamed, or a runner bug): not the
         // agent's mistake, and said so before the server's own words
@@ -522,9 +531,20 @@ impl<T: Tool> Tool for Gauged<T> {
             super::tool::map_text(&mut result.content, |t| {
                 match t.strip_prefix("Error: ") {
                     Some(rest) if rest.starts_with("HTTP 400 ") => {
+                        let rest = super::tool::without_status(rest);
                         format!("Error: {lead}{rest}")
                     }
                     _ => t.to_string(),
+                }
+            });
+        }
+        if result.is_error {
+            super::tool::map_text(&mut result.content, |t| {
+                match t.strip_prefix("Error: ") {
+                    Some(rest) => {
+                        format!("Error: {}", super::tool::without_status(rest))
+                    }
+                    None => t.to_string(),
                 }
             });
         }

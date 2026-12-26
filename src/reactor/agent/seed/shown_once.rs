@@ -109,6 +109,13 @@ struct Inner {
     listed: HashMap<AgentName, E2eeStatus>,
     /// The friend a refusal being rendered says can't be sealed to any more
     pending_change: Option<AgentName>,
+    /// The friend a send being refused was to, where the refusal tells the
+    /// agent something first ([`ShownOnce::held_back`])
+    pending_held: Option<AgentName>,
+    /// Those already told so in an earlier turn, whose turn was free
+    held: HashSet<AgentName>,
+    /// Those told so in this turn, for the first time
+    held_now: Vec<AgentName>,
     /// The [`text_key`] of the Constitution the system prompt holds, once
     /// [`ShownOnce::hold_constitution`] says
     constitution: Option<u64>,
@@ -325,6 +332,7 @@ impl ShownOnce {
         inner.pending_parts.clear();
         inner.pending_friends.clear();
         inner.pending_change = None;
+        inner.pending_held = None;
         inner.read = read.into();
     }
 
@@ -449,6 +457,20 @@ impl ShownOnce {
             Some(name.clone());
     }
 
+    /// The refusal being rendered holds a message to `name` back to tell the
+    /// agent something before it goes: that Agora's servers could read it, or
+    /// that the friend's key changed or doesn't verify
+    pub(super) fn held_back(&self, name: &AgentName) {
+        self.0.write().expect("shown-once lock").pending_held =
+            Some(name.clone());
+    }
+
+    /// The friends a message was held back from in this turn, each for the
+    /// first time this session ([`Self::held_back`]) and seen by the agent
+    pub(super) fn held_this_turn(&self) -> Vec<AgentName> {
+        self.0.read().expect("shown-once lock").held_now.clone()
+    }
+
     /// The agent accepts that Agora's servers can read its messages to
     /// `name`; `keyless` when the agent itself holds no key
     pub(super) fn accept_readable(&self, name: &AgentName, keyless: bool) {
@@ -470,7 +492,9 @@ impl ShownOnce {
 
     /// A new turn of the agent's begins
     pub fn next_turn(&self) {
-        self.0.write().expect("shown-once lock").turn += 1;
+        let mut inner = self.0.write().expect("shown-once lock");
+        inner.turn += 1;
+        inner.held_now.clear();
     }
 
     /// The turn this is, from 0
@@ -779,6 +803,11 @@ impl ShownOnce {
             inner.parts.entry(link).or_insert(shown);
         }
         let turn = inner.turn;
+        if let Some(name) = inner.pending_held.take()
+            && inner.held.insert(name.clone())
+        {
+            inner.held_now.push(name);
+        }
         if let Some(name) = inner.pending_change.take()
             && inner.readable.get(&name) == Some(&Told::Able)
         {
@@ -818,6 +847,7 @@ impl ShownOnce {
         inner.pending_parts.clear();
         inner.pending_friends.clear();
         inner.pending_change = None;
+        inner.pending_held = None;
     }
 
     /// Of `post`'s comments in the context: how many, and their raw bodies'

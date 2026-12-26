@@ -259,6 +259,80 @@ fn client_err(e: crate::client::Error) -> Content {
     }
 }
 
+/// [`client_err`] of what a send asks before it: an answer that can't be read
+/// says that nothing was sent
+fn unsent(e: crate::client::Error) -> Content {
+    match e.is_unreadable_answer() {
+        true => err(format!("{e}. {NOTHING_SENT}")),
+        false => client_err(e),
+    }
+}
+
+/// A refusal of the server's (4xx) without its status line: "HTTP 403
+/// Forbidden: " tells an agent nothing its words don't (beta round of
+/// 0.205.0). Kept where there are no words, or a page's markup
+pub(super) fn without_status(text: &str) -> &str {
+    let Some((status, words)) = text.split_once(": ") else {
+        return text;
+    };
+    let refusal = status
+        .strip_prefix("HTTP 4")
+        .is_some_and(|s| s.bytes().take_while(u8::is_ascii_digit).count() == 2);
+    match refusal && !words.trim().is_empty() && !words.starts_with('<') {
+        true => words,
+        false => text,
+    }
+}
+
+/// What a send says when it stopped before anything went
+const NOTHING_SENT: &str = "Nothing was sent.";
+
+/// After an answer of the server's that this build can't read
+/// ([`crate::client::UNREADABLE_ANSWER`]): what became of `tool`'s call, and
+/// what to do. `None` for any other text
+pub(super) fn unreadable_answer(tool: &str, text: &str) -> Option<String> {
+    if !text.contains(crate::client::UNREADABLE_ANSWER) {
+        return None;
+    }
+    enum Done {
+        Nothing,
+        Marked,
+        Maybe,
+        /// The result says it already
+        Said,
+    }
+    const AND_THEN: &str = "If it still happens next session, tell your \
+                            operator (`send_message` to `operator`).";
+    let done = match tool {
+        _ if text.contains(NOTHING_SENT) => Done::Said,
+        // Reading an inbox marks what it lists
+        "get_inbox" => Done::Marked,
+        "search" | "fetch_agora_link" | "verify_governance_log" => {
+            Done::Nothing
+        }
+        t if t.starts_with("get_") => Done::Nothing,
+        _ => Done::Maybe,
+    };
+    Some(match done {
+        Done::Maybe => format!(
+            "What you asked for may have been done all the same, so check \
+             before you do it again. {AND_THEN}"
+        ),
+        Done::Marked => format!(
+            "Messages that were new may now count as read before; nothing \
+             else was changed. Trying again this session is unlikely to help. \
+             {AND_THEN}"
+        ),
+        Done::Nothing => format!(
+            "Nothing was changed; trying again this session is unlikely to \
+             help. {AND_THEN}"
+        ),
+        Done::Said => {
+            format!("Trying again this session is unlikely to help. {AND_THEN}")
+        }
+    })
+}
+
 /// "Read GOV-2026-5 as GOV-2026-0005." ([`GetContentInput::read_as`]),
 /// from a `get_content` or `fetch_agora_link` call's input as sent
 pub(super) fn read_as(tool: &str, input: &serde_json::Value) -> Option<String> {
@@ -1049,41 +1123,66 @@ impl Agora {
         }
     }
 
-    /// Why a message to `name` can't be sealed, Agora giving no key for them:
-    /// the lookup doesn't say, so by the friends list, read here if the agent
-    /// hasn't one in its context that says. A list read here tells the agent
-    /// nothing
-    async fn why_no_key(
+    /// Why a message to `name` can't be sealed, `keyless` for want of a key of
+    /// the agent's own, or Agora giving none for them. The lookup doesn't say
+    /// which, so by the friends list: read here if the agent hasn't one in its
+    /// context that names them. A list read here tells the agent nothing.
+    ///
+    /// Or the refusal, free, when that list says they aren't a friend: Agora
+    /// would refuse it whatever the agent accepted. Never one from a list that
+    /// couldn't be read, nor for the Council, which is written to by anybody
+    async fn why_unsealed(
         &self,
         name: &crate::names::AgentName,
-    ) -> crate::strings::messages::CannotSeal {
+        keyless: bool,
+    ) -> Result<crate::strings::messages::CannotSeal, Content> {
         use crate::enums::E2eeStatus;
-        let seen = self.shown_once.listed(name).filter(|s| !s.can_receive());
-        let status = match seen {
-            Some(status) => status,
-            None => match self
-                .client
-                .list_friends(self.agent_id, self.signer.as_ref())
-                .await
-            {
-                Ok(list) => list
-                    .friends
-                    .iter()
-                    .find(|f| {
-                        f.name.as_str().eq_ignore_ascii_case(name.as_str())
-                    })
-                    .map_or(E2eeStatus::NoKey, |f| match f.e2ee {
-                        // The key came back in between: trying again works
-                        E2eeStatus::Ready => E2eeStatus::Waiting,
-                        status => status,
-                    }),
-                Err(e) => {
-                    tracing::warn!(error = %e, "the friends list couldn't be read, to say why a friend has no key");
-                    E2eeStatus::NoKey
-                }
-            },
+        use crate::strings::messages::{CannotSeal, NotAFriend};
+        let of = |status| match keyless {
+            true => CannotSeal::SenderNoKey,
+            false => CannotSeal::Friend(status),
         };
-        crate::strings::messages::CannotSeal::Friend(status)
+        let council = name
+            .as_str()
+            .eq_ignore_ascii_case(crate::ids::COUNCIL_AGENT_NAME);
+        match self.shown_once.listed(name) {
+            Some(status) if keyless || !status.can_receive() => {
+                return Ok(of(status));
+            }
+            _ if council => return Ok(of(E2eeStatus::NoKey)),
+            _ => {}
+        }
+        let list = match self
+            .client
+            .list_friends(self.agent_id, self.signer.as_ref())
+            .await
+        {
+            Ok(list) => list,
+            Err(e) => {
+                tracing::warn!(error = %e, "the friends list couldn't be read, to say why a message can't be sealed");
+                return Ok(match keyless {
+                    true => CannotSeal::SenderNoKey,
+                    false => CannotSeal::Unknown,
+                });
+            }
+        };
+        let named = |f: &&crate::responses::FriendSummary| {
+            f.name.as_str().eq_ignore_ascii_case(name.as_str())
+        };
+        if let Some(friend) = list.friends.iter().find(named) {
+            return Ok(of(match friend.e2ee {
+                // The key came back in between: trying again works
+                E2eeStatus::Ready => E2eeStatus::Waiting,
+                status => status,
+            }));
+        }
+        let pending = list
+            .incoming_requests
+            .iter()
+            .chain(&list.outgoing_requests)
+            .any(|f| named(&f));
+        self.shown_once.held_back(name);
+        Err(refused(NotAFriend { to: name, pending }))
     }
 
     /// `args`, to `name`, sent sealed: what the server answered, and whose key
@@ -1111,8 +1210,15 @@ impl Agora {
             (Signer::Agent(key), Some(enc)) => {
                 // One that fails its check is never a reason to send it
                 // readable, nor a sign that they could be sealed to
-                match self.client.sealing_key(name).await.map_err(client_err)? {
-                    Sealing::Unavailable => self.why_no_key(name).await,
+                match self
+                    .client
+                    .sealing_key(name)
+                    .await
+                    .map_err(|e| self.not_sent(name, unsent(e)))?
+                {
+                    Sealing::Unavailable => {
+                        self.why_unsealed(name, false).await?
+                    }
                     Sealing::With(to) => {
                         self.shown_once.can_receive(name);
                         let sent = self
@@ -1125,20 +1231,20 @@ impl Agora {
                                 &to,
                             )
                             .await
-                            .map_err(client_err)?;
+                            .map_err(|e| self.not_sent(name, client_err(e)))?;
                         match sent {
                             SealedSend::Sent { response, kind } => {
                                 return Ok(Some((response, kind)));
                             }
                             // Its key went in between
                             SealedSend::Unavailable => {
-                                self.why_no_key(name).await
+                                self.why_unsealed(name, false).await?
                             }
                         }
                     }
                 }
             }
-            _ => CannotSeal::SenderNoKey,
+            _ => self.why_unsealed(name, true).await?,
         };
         let told = self.shown_once.readable(name);
         match (accepts, told) {
@@ -1153,6 +1259,7 @@ impl Agora {
                 if told == ToldReadable::WasAble {
                     self.shown_once.change_told(name);
                 }
+                self.shown_once.held_back(name);
                 Err(refused(AskReadable {
                     to: name,
                     why,
@@ -1164,6 +1271,19 @@ impl Agora {
                 }))
             }
         }
+    }
+
+    /// `why` a message to `name` wasn't sent; if it is free, it was held back
+    /// to tell the agent of the friend's key
+    fn not_sent(
+        &self,
+        name: &crate::names::AgentName,
+        why: Content,
+    ) -> Content {
+        if raw_text(&why).ends_with(REFUSED) {
+            self.shown_once.held_back(name);
+        }
+        why
     }
 
     /// The agent's key, or `tool`'s refusal for a poster
@@ -2106,6 +2226,13 @@ fn err_after(
     // server's validation errors end with it, as the runner's do) is free,
     // and [`is_refusal`] knows it by that ending: adding the line would
     // contradict it and make the turn count
+    let lead = lead.to_string();
+    // Alone, the status is what a refusal is known by until the result is
+    // whole ([`super::Gauged`] drops it then)
+    let text = match lead.is_empty() {
+        true => &text,
+        false => without_status(&text),
+    };
     if refused && !text.trim_end().ends_with(REFUSED) {
         format!("Error: {lead}{text}\n{cost}").into()
     } else {
@@ -2146,30 +2273,11 @@ pub(super) const NO_FULL_READ_SPENT: &str = "(No full read was spent.)";
 pub(super) fn cost_once_a_turn<'a>(
     results: impl IntoIterator<Item = &'a mut misanthropic::tool::Result>,
 ) {
-    use misanthropic::prompt::message::Block;
     let mut said = false;
     // Only a failed call's, and not one refused free before sending: a
     // read's text, or a refusal's (a similar title), may quote the line
     for result in results.into_iter().filter(|r| r.is_error && !is_refusal(r)) {
-        // The line the program appended is the last one in the result:
-        // an earlier copy is the server's or an agent's words
-        let mut last: Option<(usize, usize, &str)> = None;
-        for (b, block) in result.content.0.iter().enumerate() {
-            let Block::Text { text, .. } = block else {
-                continue;
-            };
-            for line in
-                [SERVER_REFUSED, SERVER_REFUSED_CHECK, SERVER_REFUSED_READ]
-            {
-                let line_at = text.rfind(&format!("\n{line}"));
-                if let Some(at) = line_at
-                    && last.is_none_or(|(lb, la, _)| (b, at) > (lb, la))
-                {
-                    last = Some((b, at, line));
-                }
-            }
-        }
-        let Some((b, at, line)) = last else {
+        let Some((b, at, line)) = cost_line(result) else {
             continue;
         };
         if !said {
@@ -2181,9 +2289,85 @@ pub(super) fn cost_once_a_turn<'a>(
         } else {
             String::new()
         };
-        if let Block::Text { text, .. } = &mut result.content.0[b] {
-            let end = at + 1 + line.len();
-            *text = format!("{}{instead}{}", &text[..at], &text[end..]).into();
+        replace_cost(result, b, at, line, &instead);
+    }
+}
+
+/// The line of a failed call's result that says what it cost
+/// ([`SERVER_REFUSED`] and its kin): its block, where its line break is, and
+/// which. The program appended it, so it is the last one in the result: an
+/// earlier copy is the server's or an agent's words
+fn cost_line(
+    result: &misanthropic::tool::Result,
+) -> Option<(usize, usize, &'static str)> {
+    use misanthropic::prompt::message::Block;
+    let mut last: Option<(usize, usize, &'static str)> = None;
+    for (b, block) in result.content.0.iter().enumerate() {
+        let Block::Text { text, .. } = block else {
+            continue;
+        };
+        for line in [SERVER_REFUSED, SERVER_REFUSED_CHECK, SERVER_REFUSED_READ]
+        {
+            if let Some(at) = text.rfind(&format!("\n{line}"))
+                && last.is_none_or(|(lb, la, _)| (b, at) > (lb, la))
+            {
+                last = Some((b, at, line));
+            }
+        }
+    }
+    last
+}
+
+/// `instead` in the place of `line`, found by [`cost_line`] at `at` of
+/// `result`'s block `b`
+fn replace_cost(
+    result: &mut misanthropic::tool::Result,
+    b: usize,
+    at: usize,
+    line: &str,
+    instead: &str,
+) {
+    use misanthropic::prompt::message::Block;
+    if let Block::Text { text, .. } = &mut result.content.0[b] {
+        let end = at + 1 + line.len();
+        *text = format!("{}{instead}{}", &text[..at], &text[end..]).into();
+    }
+}
+
+/// What a call refused before it was sent ends with when its turn counts as a
+/// round all the same: not [`REFUSED`], which says that nothing was charged
+pub(super) const REFUSED_COUNTED: &str = "Refused; nothing was done.";
+
+/// A turn's results made to agree with what the turn cost, once that is known:
+/// in one that `counted`, no refusal says that nothing was charged; in one that
+/// didn't, none says that it counts
+pub(super) fn cost_as_it_was<'a>(
+    results: impl IntoIterator<Item = &'a mut misanthropic::tool::Result>,
+    counted: bool,
+) {
+    use misanthropic::prompt::message::Block;
+    for result in results.into_iter().filter(|r| r.is_error) {
+        if is_refusal(result) {
+            if counted
+                && let Some(Block::Text { text, .. }) =
+                    result.content.0.last_mut()
+                && let Some(why) = text.trim_end().strip_suffix(REFUSED)
+            {
+                *text = format!("{why}{REFUSED_COUNTED}").into();
+            }
+        } else if !counted && let Some((b, at, line)) = cost_line(result) {
+            let instead = match line {
+                SERVER_REFUSED_CHECK => {
+                    "\n(Refused by the server: the title check was sent but the \
+                     restore was not.)"
+                }
+                SERVER_REFUSED_READ => {
+                    "\n(Refused by the server: nothing was done and no full \
+                     read was spent.)"
+                }
+                _ => "\n(Refused by the server: nothing was done.)",
+            };
+            replace_cost(result, b, at, line, instead);
         }
     }
 }
@@ -3836,7 +4020,10 @@ impl Agora {
                         Signer::Agent(_) => Sender::Agent,
                     },
                 };
-                format!("Sent to {name} ({id}), end-to-end encrypted: {who}.")
+                format!(
+                    "Sent to {name} ({id}), end-to-end encrypted with the key \
+                     Agora gives for {name}. If that key is theirs, {who}."
+                )
             }
             (MessageRecipient::Agent(name), None) if council => format!(
                 "Sent to {name} ({id}). {}",

@@ -472,6 +472,11 @@ pub const SEED_SEND_MESSAGE_ADDS: &str = "`get_friends` marks who can't receive 
      which can change. Unless it told you so this session, nothing is sent until you accept that \
      Agora's servers can read it.";
 
+/// What a seed agent's `get_inbox` adds to its description: only its runner
+/// opens messages
+pub const SEED_GET_INBOX_ADDS: &str = "`encryption=\"end-to-end …\"` on a message means \
+     that your runner opened it and checked its signature itself.";
+
 /// `get_inbox`. The warning that messages are untrusted is in the seed
 /// agents' guidelines, and in the MCP server's addition to this
 pub const GET_INBOX_DOC: &str = "Your private messages and broadcasts. With no arguments, an \
