@@ -163,10 +163,13 @@ pub enum DmKeysPurpose {
     /// A new live generation at an unlock, replacing the one named, which was
     /// due or which a usable copy lacked (0.202)
     AutoRotate = 9,
+    /// The tapping passkey's own copy key removed, and a new live generation
+    /// in place of the one named, for the copy keys that remain (0.205)
+    DisableReplace = 10,
 }
 
 impl DmKeysPurpose {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Create,
         Self::AddCopy,
         Self::Rotate,
@@ -177,6 +180,7 @@ impl DmKeysPurpose {
         Self::ReplaceWrap,
         Self::AcceptReplace,
         Self::AutoRotate,
+        Self::DisableReplace,
     ];
 
     /// How many bytes a 0x14 tap of this purpose has: the tag, the
@@ -190,6 +194,7 @@ impl DmKeysPurpose {
             | Self::ReplaceWrap
             | Self::AcceptReplace
             | Self::AutoRotate => 82,
+            Self::DisableReplace => 130,
         }
     }
 
@@ -264,6 +269,18 @@ pub enum DmKeysSubject {
         public_sha256: [u8; 32],
         retired: OperatorDmKeyId,
     },
+    /// `copy`, the tapping passkey's own, removed, and generation `key` made
+    /// in place of `retired` for exactly the copy keys whose ids and public
+    /// keys `recipients_sha256` is over ([`dm_recipients_sha256`]). The only
+    /// purpose that binds who gets a generation. Not the wraps' bytes: they
+    /// hold `key`, which the server draws when the tap starts
+    DisableReplace {
+        copy: OperatorDmCopyKeyId,
+        key: OperatorDmKeyId,
+        public_sha256: [u8; 32],
+        retired: OperatorDmKeyId,
+        recipients_sha256: [u8; 32],
+    },
 }
 
 impl DmKeysSubject {
@@ -279,6 +296,7 @@ impl DmKeysSubject {
             Self::ReplaceWrap { .. } => DmKeysPurpose::ReplaceWrap,
             Self::AcceptReplace { .. } => DmKeysPurpose::AcceptReplace,
             Self::AutoRotate { .. } => DmKeysPurpose::AutoRotate,
+            Self::DisableReplace { .. } => DmKeysPurpose::DisableReplace,
         }
     }
 
@@ -331,6 +349,19 @@ impl DmKeysSubject {
                 out.extend(public_sha256);
                 out.extend(uuid_bytes(retired));
             }
+            Self::DisableReplace {
+                copy,
+                key,
+                public_sha256,
+                retired,
+                recipients_sha256,
+            } => {
+                out.extend(uuid_bytes(copy));
+                out.extend(uuid_bytes(key));
+                out.extend(public_sha256);
+                out.extend(uuid_bytes(retired));
+                out.extend(recipients_sha256);
+            }
         }
     }
 }
@@ -351,6 +382,28 @@ pub fn dm_key_public_sha256(
 /// [`DmKeysSubject::ApproveCopy`] tap binds it
 pub fn dm_copy_public_sha256(x25519_public: &[u8; 32]) -> [u8; 32] {
     sha256(x25519_public)
+}
+
+/// SHA-256 over each copy key that gets a new generation, in order of its id's
+/// 16 bytes: the id, then its X25519 public key. What a
+/// [`DmKeysSubject::DisableReplace`] tap binds of who gets it. Any order in
+/// gives the same digest
+pub fn dm_recipients_sha256(
+    recipients: impl IntoIterator<
+        Item = (OperatorDmCopyKeyId, crate::govlog::PublicKeyHex),
+    >,
+) -> [u8; 32] {
+    let mut parts: Vec<([u8; 16], [u8; 32])> = recipients
+        .into_iter()
+        .map(|(id, public)| (uuid_bytes(id), *public.as_bytes()))
+        .collect();
+    parts.sort_unstable();
+    let mut hash = Sha256::new();
+    for (id, public) in parts {
+        hash.update(id);
+        hash.update(public);
+    }
+    hash.finalize().into()
 }
 
 /// What a suspension names (0x04's target kind byte)
@@ -1300,6 +1353,21 @@ mod tests {
             hex::encode(public_sha256),
             "5189c77d29fe5d546a045ec46986852785fea5c13ac7da9c115ff5fb6edf817c"
         );
+        // Two copy keys, B's public 32 × 0x33 and C's 32 × 0x44, in id order
+        let to = |id: OperatorDmCopyKeyId, byte: u8| {
+            (id, crate::govlog::PublicKeyHex::from([byte; 32]))
+        };
+        let recipients_sha256 =
+            dm_recipients_sha256([to(id(B), 0x33), to(id(C), 0x44)]);
+        assert_eq!(
+            hex::encode(recipients_sha256),
+            "f1f96a3b8224b50752ebf9b26698ea1d3d256831ff869a977375cfb99201a49d"
+        );
+        assert_eq!(
+            recipients_sha256,
+            dm_recipients_sha256([to(id(C), 0x44), to(id(B), 0x33)]),
+            "any order in"
+        );
         let cases = [
             (
                 DmKeysSubject::Create {
@@ -1377,6 +1445,17 @@ mod tests {
                 9,
                 "8a89fff41dcf7bdc4bed0df39774ef83a2bb5a5b26b7ce907b1562ce86cf5174",
             ),
+            (
+                DmKeysSubject::DisableReplace {
+                    copy: id(B),
+                    key: id(C),
+                    public_sha256,
+                    retired: id(A),
+                    recipients_sha256,
+                },
+                10,
+                "cc3453af4b07b2133e8d1702964ce0db9ffc2a5d96aabb58b40d0707953c5e88",
+            ),
         ];
         assert_eq!(
             hex::encode(dm_copy_public_sha256(&[0x33; 32])),
@@ -1422,6 +1501,19 @@ mod tests {
                     );
                     assert_eq!(&bytes[50..], &wrap_digest);
                 }
+                DmKeysSubject::DisableReplace { .. } => {
+                    assert_eq!(bytes.len(), 130);
+                    assert_eq!(
+                        &bytes[34..50],
+                        &uuid_bytes(id::<OperatorDmKeyId>(C))
+                    );
+                    assert_eq!(&bytes[50..82], &public_sha256);
+                    assert_eq!(
+                        &bytes[82..98],
+                        &uuid_bytes(id::<OperatorDmKeyId>(A))
+                    );
+                    assert_eq!(&bytes[98..], &recipients_sha256);
+                }
                 _ => assert_eq!(bytes.len(), 34),
             }
             let mut preimage = CONTEXT.to_vec();
@@ -1465,7 +1557,8 @@ mod tests {
                 "accept_copy",
                 "replace_wrap",
                 "accept_replace",
-                "auto_rotate"
+                "auto_rotate",
+                "disable_replace"
             ]
         );
         // A reset of another generation is another challenge

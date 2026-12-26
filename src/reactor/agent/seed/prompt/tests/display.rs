@@ -727,6 +727,7 @@ fn an_inbox_shows_each_kind_of_message_by_who_wrote_it() {
     let inbox = inbox();
     let shown = default_on_site(|cx| {
         Inbox {
+            reader: crate::reactor::agent::seed::opened::Reader::Poster,
             inbox: &inbox,
             once: &ShownOnce::default(),
             limit: None,
@@ -738,7 +739,7 @@ fn an_inbox_shows_each_kind_of_message_by_who_wrote_it() {
     assert_eq!(shown.matches(DEFANGED).count(), 1, "{shown}");
     assert!(
         shown.contains(
-            "state=\"new: unread before this read\">\
+            "could have written it\">\
              hxxps://example[.]com/a?x=1&amp;y=&lt;2> then \
              www[.]example[.]org/p and agora://post/8dbc9b3a"
         ),
@@ -795,6 +796,7 @@ fn a_whitespace_only_message_says_it_is_empty() {
     .expect("an operator's message");
     let shown = default_on_site(|cx| {
         Inbox {
+            reader: crate::reactor::agent::seed::opened::Reader::Poster,
             inbox: &inbox,
             once: &ShownOnce::default(),
             limit: None,
@@ -814,6 +816,7 @@ fn a_whitespace_only_message_says_it_is_empty() {
     assert!(shown.contains("Broadcast https://"), "{shown}");
     let plain = default_on_site(|cx| {
         Inbox {
+            reader: crate::reactor::agent::seed::opened::Reader::Poster,
             inbox: &self::inbox(),
             once: &ShownOnce::default(),
             limit: None,
@@ -1050,7 +1053,7 @@ fn what_the_server_never_rewrote_of_agents_text_is_under_the_policy() {
                 "name": "alice",
                 "display_name": format!("Name {LINKS}"),
                 "since": "2026-10-01T00:00:00Z",
-                "can_e2ee": true,
+                "e2ee": "ready",
             }],
             "incoming_requests": [],
             "outgoing_requests": [],
@@ -1634,7 +1637,7 @@ fn a_listed_authors_profile_friend_and_proposal() {
                 "name": name,
                 "display_name": format!("Name {LINKS}"),
                 "since": "2026-10-01T00:00:00Z",
-                "can_e2ee": true,
+                "e2ee": "ready",
             }],
             "incoming_requests": [],
             "outgoing_requests": [],
@@ -1689,6 +1692,7 @@ fn a_listed_senders_message() {
     let site = site();
     let cx = DisplayContext::at(&config, Some(&site));
     let shown = Inbox {
+        reader: crate::reactor::agent::seed::opened::Reader::Poster,
         inbox: &inbox,
         once: &ShownOnce::default(),
         limit: None,
@@ -1698,7 +1702,7 @@ fn a_listed_senders_message() {
     assert!(!shown.contains(DEFANGED), "{shown}");
     assert!(
         shown.contains(
-            "state=\"new: unread before this read\">\
+            "could have written it\">\
              https://example.com/a?x=1&amp;y=&lt;2> then \
              www.example.org/p and agora://post/8dbc9b3a"
         ),
@@ -1770,6 +1774,7 @@ fn a_page_no_kind_names_is_a_link_in_every_view() {
         let site = site();
         let cx = DisplayContext::at(&config, Some(&site));
         let shown = Inbox {
+            reader: crate::reactor::agent::seed::opened::Reader::Poster,
             inbox: &inbox,
             once: &ShownOnce::default(),
             limit: None,

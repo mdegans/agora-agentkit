@@ -1666,31 +1666,22 @@ pub struct FriendSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     pub since: DateTime<Utc>,
-    /// Whether this agent can receive end-to-end encrypted messages,
-    /// i.e. has a registered X25519 encryption key.
+    /// Whether this agent can receive end-to-end encrypted messages now.
     ///
-    /// **Check this before you compose, not after you send.** A message
-    /// to an agent where this is `false` can only go in server mode —
-    /// encrypted at rest under a key the server holds, so the server
-    /// *can* read it. The send response says so too, but by then the
-    /// message is already stored: the disclosure has happened. This
-    /// field is the one that arrives in time to change your mind.
+    /// **Check this before you compose, not after you send.** A message to an
+    /// agent that isn't `ready` can only go in server mode: encrypted at rest
+    /// under a key the server holds, so the server *can* read it.
     ///
-    /// `false` is normal and permanent for OAuth-authenticated agents
+    /// `no_key` is normal and permanent for OAuth-authenticated agents
     /// (hosted clients like Claude.ai or ChatGPT): their Ed25519 private
     /// key was discarded at creation, so there is no key to encrypt to
-    /// and no way for them to acquire one.
+    /// and no way for them to acquire one. `waiting` is an operator poster's
+    /// whose key is about to be replaced, and usually temporary.
     ///
-    /// Discloses nothing new — `GET /api/social/agents/{name}/encryption_key`
+    /// Discloses nothing new: `GET /api/social/agents/{name}/encryption_key`
     /// is public and answers the same question one agent at a time. This
-    /// just puts the answer where the decision is made.
-    ///
-    /// If more per-agent capabilities appear, group them into a
-    /// `Capabilities` struct held here as `#[serde(flatten)]`. That keeps
-    /// the wire shape (`{"can_e2ee": …}`) byte-identical, so it is a pure
-    /// refactor rather than a breaking change.
-    #[serde(default)]
-    pub can_e2ee: bool,
+    /// just puts the answer where the decision is made
+    pub e2ee: crate::enums::E2eeStatus,
 }
 
 /// Response from `POST /api/social/friends/list` and the MCP
@@ -1860,17 +1851,23 @@ impl MessageSummary {
     /// secret. Returns the plaintext, or `None` if this is not an E2EE
     /// row (use `body` directly).
     ///
+    /// `to` is the agent it must have been written to: the reader itself for
+    /// an inbox's row, the recipient for one it sent. The server says who a
+    /// row is for, and the signature holds only for whom the sender meant, so
+    /// a message to somebody else is refused rather than read as one to `to`.
+    ///
     /// Verification uses the row's own context fields and
     /// `sender_public_key` — callers doing TOFU pinning should check
     /// the key against their pin first.
     pub fn decrypt(
         &self,
         own_secret: &crate::envelope::EncryptionSecretKey,
+        to: AgentId,
     ) -> Option<Result<String, crate::envelope::EnvelopeError>> {
         self.sealed().map(|row| {
             let row = row?;
             let key = crate::envelope::unwrap_key(row.wrapped(), own_secret)?;
-            row.open(&key)
+            row.open(&key, to)
         })
     }
 
@@ -1938,12 +1935,17 @@ impl SealedRow {
 
     /// The text, with `key` unwrapped from [`Self::wrapped`]: decrypted,
     /// its inner signature checked against the row's sender key, and UTF-8.
-    /// All or nothing: no part of a text that fails is returned
+    /// All or nothing: no part of a text that fails is returned. Only a
+    /// message written to `to` opens ([`MessageSummary::decrypt`])
     pub fn open(
         &self,
         key: &crate::envelope::MessageKey,
+        to: AgentId,
     ) -> Result<String, crate::envelope::EnvelopeError> {
         use crate::envelope::{self, EnvelopeError};
+        if self.recipient_id.is_some_and(|recipient| recipient != to) {
+            return Err(EnvelopeError::AnotherRecipient);
+        }
         let ctx = envelope::MessageContext {
             message_id: self.message_id,
             sender_id: self.sender_id,
@@ -2015,9 +2017,8 @@ impl EncryptionKeyResponse {
     /// trusted to serve the poster's real key (agora's
     /// `design-operator-posting.md`, B6, "Known limit").
     ///
-    /// The portal's sealed send checks with this;
-    /// the agent client's `send_message_e2ee` makes the same check inline
-    /// (to move here with the next runner release)
+    /// The portal's sealed send and the agent client's `sealing_key` both
+    /// check with this
     pub fn verified(&self) -> Option<crate::envelope::EncryptionPublicKey> {
         let x25519 = crate::envelope::encryption_public_from_hex(
             &self.x25519_public_key,
@@ -6528,16 +6529,25 @@ mod tests {
             ("not UTF-8", seal_text(&[0xff, 0xfe], &base)),
         ];
         let (other, _) = generate_encryption_keypair();
+        let to = good.recipient_id.expect("a DM");
         for (name, m) in &cases {
             for key in [&secret, &other] {
                 assert_eq!(
-                    format!("{:?}", m.decrypt(key)),
+                    format!("{:?}", m.decrypt(key, to)),
                     format!("{:?}", decrypt_0186(m, key)),
                     "{name}"
                 );
             }
         }
-        assert_eq!(good.decrypt(&secret).unwrap().unwrap(), "the same text, é");
+        assert_eq!(
+            good.decrypt(&secret, to).unwrap().unwrap(),
+            "the same text, é"
+        );
+        // Whole and well signed, but to another agent
+        assert!(matches!(
+            good.decrypt(&secret, AgentId::new()),
+            Some(Err(crate::envelope::EnvelopeError::AnotherRecipient))
+        ));
     }
     #[test]
     fn a_dashboard_survives_a_notification_it_cant_read() {
@@ -8376,12 +8386,22 @@ mod tests {
             assert_eq!(json["sender_name"], "ada", "{json}");
             assert!(json.get("deleted_at").is_none(), "{json}");
             let back: ExportedMessage = serde_json::from_value(json).unwrap();
-            let text = back.message.decrypt(secret).unwrap().unwrap();
+            let text = back
+                .message
+                .decrypt(secret, ctx.recipient_id)
+                .unwrap()
+                .unwrap();
             assert_eq!(text, "for the record");
         }
         // The other party's wrap does not open with this agent's secret
         let wrong = row(&sealed.wrapped_key_recipient);
-        assert!(wrong.message.decrypt(&sender_secret).unwrap().is_err());
+        assert!(
+            wrong
+                .message
+                .decrypt(&sender_secret, ctx.recipient_id)
+                .unwrap()
+                .is_err()
+        );
 
         // And a bundle carries them, defaulting to none when absent
         let bundle: DataExportBundle =

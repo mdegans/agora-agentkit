@@ -656,6 +656,15 @@ impl Fake {
                     approves: approves(),
                 }
             }
+            PortalDmKeyStart::DisableReplace { copy, retired, .. } => {
+                PortalDmKeyTap::DisableReplace {
+                    copy,
+                    key,
+                    retired,
+                    tap: placeholder(),
+                    approves: approves(),
+                }
+            }
             PortalDmKeyStart::AcceptCopy { copy } => {
                 PortalDmKeyTap::AcceptCopy {
                     copy,
@@ -692,6 +701,7 @@ impl Fake {
         let salted = match start {
             PortalDmKeyStart::Rotate { .. } => self.dm_rotate_salts,
             PortalDmKeyStart::RemoveCopy { .. }
+            | PortalDmKeyStart::DisableReplace { .. }
             | PortalDmKeyStart::ReplaceWrap { .. } => false,
             _ => true,
         };
@@ -731,6 +741,7 @@ impl Fake {
             | PortalDmKeyTap::AddCopy { tap, approves, .. }
             | PortalDmKeyTap::ApproveCopy { tap, approves, .. }
             | PortalDmKeyTap::RemoveCopy { tap, approves, .. }
+            | PortalDmKeyTap::DisableReplace { tap, approves, .. }
             | PortalDmKeyTap::AcceptCopy { tap, approves, .. }
             | PortalDmKeyTap::AcceptReplace { tap, approves, .. }
             | PortalDmKeyTap::ReplaceWrap { tap, approves, .. } => {
@@ -791,10 +802,19 @@ impl Fake {
                     PortalDmKeyStart::Create { public }
                     | PortalDmKeyStart::Rotate { public }
                     | PortalDmKeyStart::AutoRotate { public }
+                    | PortalDmKeyStart::DisableReplace { public, .. }
                     | PortalDmKeyStart::Reset { public, .. } => Some(public),
                     _ => None,
                 })
                 .expect("a start with keys")
+        };
+        let live = |key, assertion: &serde_json::Value| DmKeyGeneration {
+            id: key,
+            public: last_public(),
+            created_at: at,
+            retired_at: None,
+            rotation_due_at: None,
+            made_by: Some(self.dm_passkey(assertion)),
         };
         let retire = |keys: &mut PortalDmKeys| {
             for g in &mut keys.keys {
@@ -805,16 +825,7 @@ impl Fake {
             DmKeyWrite::Create(r) => {
                 retire(&mut keys);
                 keys.copies.clear();
-                keys.keys.insert(
-                    0,
-                    DmKeyGeneration {
-                        id: r.wrap.key,
-                        public: last_public(),
-                        created_at: at,
-                        retired_at: None,
-                        rotation_due_at: None,
-                    },
-                );
+                keys.keys.insert(0, live(r.wrap.key, &r.assertion));
                 keys.copies.push(new_copy(
                     r.wrap.copy,
                     self.dm_passkey(&r.assertion),
@@ -831,9 +842,18 @@ impl Fake {
                 keys.wraps.extend(r.wraps.iter().cloned());
             }
             DmKeyWrite::Fill(r) => keys.wraps.extend(r.wraps.iter().cloned()),
-            DmKeyWrite::AutoFailed(_) => {
-                if keys.wants_renewal().is_some() && !keys.frozen {
+            DmKeyWrite::AutoFailed(f) => {
+                use crate::operator::{DmKeyRenewalFailure, RenewalWanted};
+                let wanted = keys.wants_renewal();
+                let bad = f.why == DmKeyRenewalFailure::LiveCopy;
+                if (wanted.is_some() || bad) && !keys.frozen {
                     keys.renewal_failures += 1;
+                }
+                if bad
+                    && !keys.frozen
+                    && matches!(wanted, Some(RenewalWanted::MakerGone(_)))
+                {
+                    keys.keys[0].rotation_due_at = Some(at);
                 }
             }
             DmKeyWrite::Rotate(r) | DmKeyWrite::AutoRotate(r) => {
@@ -849,6 +869,12 @@ impl Fake {
                     causes: std::mem::take(&mut keys.due),
                     gained: lacking,
                     lost: Vec::new(),
+                    maker_gone: match keys.wants_renewal() {
+                        Some(crate::operator::RenewalWanted::MakerGone(p)) => {
+                            Some(p)
+                        }
+                        _ => None,
+                    },
                 };
                 keys.renewal_failures = 0;
                 keys.history.insert(
@@ -868,17 +894,27 @@ impl Fake {
                     ),
                 );
                 retire(&mut keys);
-                keys.keys.insert(
-                    0,
-                    DmKeyGeneration {
-                        id: r.wraps[0].key,
-                        public: last_public(),
-                        created_at: at,
-                        retired_at: None,
-                        rotation_due_at: None,
-                    },
-                );
+                keys.keys.insert(0, live(r.wraps[0].key, &r.assertion));
                 keys.wraps.extend(r.wraps.iter().cloned());
+            }
+            DmKeyWrite::Disable(r) => {
+                keys.history.insert(
+                    0,
+                    crate::operator::DmKeyEvent::Key(
+                        crate::operator::DmKeyChange {
+                            key: r.wraps[0].key,
+                            at,
+                            by: self.dm_passkey(&r.assertion),
+                            made: crate::operator::DmKeyMade::Disabled,
+                        },
+                    ),
+                );
+                keys.due.clear();
+                retire(&mut keys);
+                keys.keys.insert(0, live(r.wraps[0].key, &r.assertion));
+                keys.wraps.extend(r.wraps.iter().cloned());
+                keys.copies.retain(|c| c.id != r.copy);
+                keys.wraps.retain(|w| w.copy != r.copy);
             }
             DmKeyWrite::Remove(r) => {
                 let opened: Vec<_> = keys

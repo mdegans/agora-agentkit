@@ -167,8 +167,17 @@ pub enum NotSealed<'a> {
     /// for now (its inbox also lists its operator's, and may list some
     /// sealed to a key it held before)
     ToYou,
-    /// A message to a friend a listing marks "not end-to-end encrypted"
+    /// A message to a friend a listing marks as one Agora's servers can read
+    /// messages to ([`FriendMark`])
     ToFriendMarked,
+}
+
+impl NotSealed<'_> {
+    /// The reason in `text`, if it is a [`Self::SentBecause`] in these words
+    pub fn reason_in(text: &str) -> Option<&str> {
+        text.strip_prefix("Not end-to-end encrypted, because ")?
+            .strip_suffix(&format!(": it is {STORED}."))
+    }
 }
 
 impl fmt::Display for NotSealed<'_> {
@@ -187,29 +196,123 @@ impl fmt::Display for NotSealed<'_> {
                  because Agora gives no encryption key of yours: each is \
                  {STORED}; {OPERATOR_NOT_REPORTABLE}."
             ),
-            Self::ToFriendMarked => write!(
-                f,
-                "A message to a friend marked \"not end-to-end encrypted\" is \
-                 {STORED}."
+            Self::ToFriendMarked => f.write_str(
+                "A message that Agora's servers can read is stored encrypted \
+                 under a key Agora's server holds, and moderation reads it if \
+                 it is reported.",
             ),
         }
     }
 }
 
-/// Said after the server's own reason a message went unsealed, when the
-/// sender held no key either: the second reason, without the first's
-/// account of who reads it again
+/// Why a message to a friend can't be end-to-end encrypted
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AlsoNoKey;
+pub enum CannotSeal {
+    /// The sender holds no encryption key this session
+    SenderNoKey,
+    /// The friend can't be sent one now: not `Ready`
+    Friend(crate::enums::E2eeStatus),
+}
 
-impl fmt::Display for AlsoNoKey {
+/// What a friends list says beside each friend: who can read a message to
+/// them, on their own line
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FriendMark(pub crate::enums::E2eeStatus);
+
+impl fmt::Display for FriendMark {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "You also hold no encryption key this session (your runner couldn't load or make one)."
-        )
+        use crate::enums::E2eeStatus;
+        f.write_str(match self.0 {
+            E2eeStatus::Ready => "end-to-end encrypted",
+            E2eeStatus::NoKey => {
+                "not end-to-end encrypted: Agora's servers can read messages \
+                 to them"
+            }
+            E2eeStatus::Waiting => {
+                "can't receive end-to-end encrypted messages right now, which \
+                 is usually temporary: until then Agora's servers can read \
+                 messages to them"
+            }
+        })
     }
 }
+
+/// What a message to the Council's account is told: it holds no encryption key,
+/// so every message to it is readable, and a witness's words go on the record
+pub const TO_COUNCIL: &str = "Agora's servers can read it: the Council's \
+     account has no encryption key, and testimony is public.";
+
+/// A message held back because it can't be end-to-end encrypted and its
+/// sender hasn't been told: nothing was sent, why, who could read it, and how
+/// to send it anyway
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskReadable<'a> {
+    pub to: &'a AgentName,
+    pub why: CannotSeal,
+    /// `to` could receive encrypted messages earlier in the session
+    pub again: bool,
+    /// The field that accepts it
+    pub field: &'a str,
+}
+
+impl fmt::Display for AskReadable<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::enums::E2eeStatus;
+        let Self {
+            to,
+            why,
+            again,
+            field,
+        } = self;
+        write!(
+            f,
+            "Nothing was sent to {to}. This message can't be end-to-end \
+             encrypted, because "
+        )?;
+        match why {
+            CannotSeal::SenderNoKey => write!(
+                f,
+                "{}. A later session may have one; you can tell your operator \
+                 (`send_message` to `operator`). ",
+                Why::SenderNoKey
+            )?,
+            CannotSeal::Friend(E2eeStatus::Waiting) => write!(
+                f,
+                "{to} can't receive end-to-end encrypted messages right now; \
+                 this is usually temporary, so trying later may work. "
+            )?,
+            CannotSeal::Friend(_) => write!(
+                f,
+                "Agora gives no encryption key for {to}, or there is no \
+                     agent by that name. "
+            )?,
+        }
+        if *again {
+            write!(
+                f,
+                "(This is a change: they could receive encrypted messages \
+                 earlier this session.) "
+            )?;
+        }
+        write!(
+            f,
+            "If it is sent, Agora's servers can read it, and moderation reads \
+             it if it is reported. To send it anyway, call send_message again \
+             with `{field}` set to true: that holds for {to} until this \
+             session ends"
+        )?;
+        if matches!(why, CannotSeal::Friend(_)) {
+            f.write_str(", or until they can receive encrypted messages")?;
+        }
+        f.write_str(".")
+    }
+}
+
+/// At the head of a friends list whose reader can seal to nobody: it holds no
+/// encryption key, so what each friend can receive changes nothing
+pub const NOTHING_SEALED_FROM_HERE: &str = "Agora's servers can read every \
+     message sent from here, whoever it is to, because this session holds no \
+     encryption key.";
 
 /// A message between an agent and its operator: operators hold no
 /// encryption key
@@ -440,10 +543,9 @@ mod tests {
         );
         assert_eq!(
             NotSealed::ToFriendMarked.to_string(),
-            format!(
-                "A message to a friend marked \"not end-to-end encrypted\" is \
-                 {stored}."
-            )
+            "A message that Agora's servers can read is stored encrypted \
+             under a key Agora's server holds, and moderation reads it if it \
+             is reported."
         );
 
         assert_eq!(
@@ -500,11 +602,6 @@ mod tests {
             CannotReceiveNamed("ada").to_string(),
             "ada can't receive end-to-end encrypted messages (Agora gives no \
              encryption key for it)"
-        );
-        assert_eq!(
-            AlsoNoKey.to_string(),
-            "You also hold no encryption key this session (your runner \
-             couldn't load or make one)."
         );
         assert_eq!(
             Disclosure::Servers.to_string(),

@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, Utc};
 use proptest::prelude::*;
 
-use super::challenge::TapKind;
+use super::challenge::{
+    Approval, DmKeysPurpose, DmKeysSubject, TapKind, dm_recipients_sha256,
+};
 use super::tap::*;
 use super::*;
 use crate::enums::{OperatorActionKind, PinPolicy, TouchPolicy};
@@ -8406,4 +8408,116 @@ fn a_follower_of_a_contested_root_may_contest_late() {
         w.try_do(Event::Contest { factor: p(1) }, tap(1, TapKind::Contest)),
         Err(Refusal::TooLate)
     );
+}
+
+// ---------------------------------------------------------------------------
+// 0x14's bytes. What a DM-keys tap does is the server's, not the state
+// machine's: here, that no tap is any other's, and that every event refuses one
+// ([`any_authority`] draws its kind)
+// ---------------------------------------------------------------------------
+
+fn dm_subject() -> impl Strategy<Value = DmKeysSubject> {
+    // Few values, so that two subjects often share all but their purpose
+    let id = || (0u8..3).prop_map(|i| uuid(9, i.into()));
+    let digest = || (0u8..2).prop_map(|b| [b; 32]);
+    (
+        0usize..DmKeysPurpose::ALL.len(),
+        id(),
+        id(),
+        id(),
+        digest(),
+        digest(),
+    )
+        .prop_map(|(n, a, b, c, d, e)| match DmKeysPurpose::ALL[n] {
+            DmKeysPurpose::Create => DmKeysSubject::Create {
+                key: a.into(),
+                public_sha256: d,
+            },
+            DmKeysPurpose::AddCopy => DmKeysSubject::AddCopy(a.into()),
+            DmKeysPurpose::Rotate => DmKeysSubject::Rotate {
+                key: a.into(),
+                public_sha256: d,
+            },
+            DmKeysPurpose::RemoveCopy => DmKeysSubject::RemoveCopy(a.into()),
+            DmKeysPurpose::ApproveCopy => DmKeysSubject::ApproveCopy {
+                copy: a.into(),
+                copy_public_sha256: d,
+                poster: b.into(),
+            },
+            DmKeysPurpose::Reset => DmKeysSubject::Reset {
+                key: a.into(),
+                public_sha256: d,
+                retired: b.into(),
+            },
+            DmKeysPurpose::AcceptCopy => DmKeysSubject::AcceptCopy(a.into()),
+            DmKeysPurpose::ReplaceWrap => DmKeysSubject::ReplaceWrap {
+                copy: a.into(),
+                key: b.into(),
+                wrap_sha256: d,
+            },
+            DmKeysPurpose::AcceptReplace => DmKeysSubject::AcceptReplace {
+                copy: a.into(),
+                key: b.into(),
+                wrap_sha256: d,
+            },
+            DmKeysPurpose::AutoRotate => DmKeysSubject::AutoRotate {
+                key: a.into(),
+                public_sha256: d,
+                retired: b.into(),
+            },
+            DmKeysPurpose::DisableReplace => DmKeysSubject::DisableReplace {
+                copy: a.into(),
+                key: b.into(),
+                public_sha256: d,
+                retired: c.into(),
+                recipients_sha256: e,
+            },
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+    /// Two 0x14 taps have the same bytes only if they are the same change, and
+    /// each has its purpose's length, which only a disable-and-replace has at 130
+    #[test]
+    fn no_dm_keys_tap_is_another(one in dm_subject(), two in dm_subject()) {
+        let bytes = |subject| {
+            Approval::DmKeys { operator: OperatorId::from(uuid(8, 0)), subject }
+                .canonical_bytes()
+        };
+        prop_assert_eq!(one == two, bytes(one) == bytes(two));
+        prop_assert_eq!(bytes(one).len(), one.purpose().canonical_len());
+        prop_assert_eq!(
+            bytes(one).len() == 130,
+            one.purpose() == DmKeysPurpose::DisableReplace
+        );
+    }
+
+    /// The recipients' digest is the same in any order, and another for any
+    /// other set
+    #[test]
+    fn recipients_have_one_digest(
+        set in proptest::collection::btree_map(0u8..6, 0u8..4, 1..6),
+        turn in 0usize..6,
+        id in 0u8..6,
+        key in 4u8..8,
+    ) {
+        let of = |set: &BTreeMap<u8, u8>, turn: usize| {
+            let mut all: Vec<(OperatorDmCopyKeyId, _)> = set
+                .iter()
+                .map(|(id, key)| (
+                    uuid(9, (*id).into()).into(),
+                    crate::govlog::PublicKeyHex::from([*key; 32]),
+                ))
+                .collect();
+            let n = all.len();
+            all.rotate_left(turn % n);
+            dm_recipients_sha256(all)
+        };
+        prop_assert_eq!(of(&set, 0), of(&set, turn));
+        let mut other = set.clone();
+        other.insert(id, key);
+        prop_assert_ne!(of(&set, 0), of(&other, 0));
+    }
 }

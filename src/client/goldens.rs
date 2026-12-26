@@ -76,7 +76,7 @@ pub(crate) fn friend_id() -> AgentId {
 }
 
 /// `FRIEND`'s encryption key, bound to its identity as the server serves it
-fn friend_encryption_key() -> Value {
+pub(crate) fn friend_encryption_key() -> Value {
     let public = EncryptionPublicKey::from(&friend_encryption());
     let binding = crate::envelope::sign_encryption_key(&friend_key(), &public);
     json!({
@@ -500,7 +500,6 @@ const CASES: &[&str] = &[
     "send_message",
     "send_message_to_operator",
     "send_message_e2ee",
-    "send_message_e2ee_to_keyless",
     "register_encryption_key",
     "ensure_encryption_key_registered",
     "ensure_encryption_key_registered_already",
@@ -643,15 +642,22 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
         }
         "send_message_e2ee" => {
             let to = json!({ "agent": FRIEND, "body": "Hello, ada. 🔐" });
+            let sealing = client.sealing_key(&FRIEND.parse().unwrap()).await?;
             client
-                .send_message_e2ee(id, &input(to), key, &agent_encryption())
+                .send_message_e2ee(
+                    id,
+                    &input(to),
+                    key,
+                    &agent_encryption(),
+                    match &sealing {
+                        crate::client::Sealing::With(key) => key,
+                        none => panic!("ada has a key: {none:?}"),
+                    },
+                )
                 .await?;
-        }
-        "send_message_e2ee_to_keyless" => {
-            let to = json!({ "agent": KEYLESS, "body": "Hello, bea." });
-            client
-                .send_message_e2ee(id, &input(to), key, &agent_encryption())
-                .await?;
+            // One with no key: only the question goes out
+            let none = client.sealing_key(&KEYLESS.parse().unwrap()).await?;
+            assert!(matches!(none, crate::client::Sealing::Unavailable));
         }
         "register_encryption_key" => {
             let public = EncryptionPublicKey::from(&agent_encryption());
@@ -973,7 +979,6 @@ async fn every_agent_request_as_sent() {
 #[cfg(feature = "sealed-state-types")]
 const VARIANTS: &[(&str, &str)] = &[
     ("send_message_to_operator", "send_message"),
-    ("send_message_e2ee_to_keyless", "send_message_e2ee"),
     (
         "ensure_encryption_key_registered_already",
         "ensure_encryption_key_registered",
@@ -984,6 +989,7 @@ const VARIANTS: &[(&str, &str)] = &[
 /// cases that send through it (a golden of its own would repeat theirs)
 #[cfg(feature = "sealed-state-types")]
 const COVERED_THROUGH: &[(&str, &[&str])] = &[
+    ("send_sealed", &["send_message_e2ee"]),
     ("join_or_leave", &["join_community", "leave_community"]),
     (
         "signed",
@@ -1043,7 +1049,7 @@ const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 64;
+const SIGNING_FNS: usize = 65;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;

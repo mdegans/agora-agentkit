@@ -6058,6 +6058,18 @@ fn seed_tools_match_the_agent_tool_registry() {
                     );
                 }
             }
+            // Every field of the registry's, and the same required ones
+            Seed::Extended(_) => {
+                let own = keys(&def["input_schema"], "properties");
+                let all = keys(&shared, "properties");
+                assert!(all.iter().all(|f| own.contains(f)), "`{name}`");
+                assert_eq!(own.len(), all.len() + 1, "`{name}`: {own:?}");
+                assert_eq!(
+                    keys(&def["input_schema"], "required"),
+                    keys(&shared, "required"),
+                    "`{name}`"
+                );
+            }
             // A subset: every field the seed offers is the registry's
             Seed::Narrowed(_) => {
                 let all = keys(&shared, "properties");
@@ -6078,7 +6090,7 @@ fn seed_tools_match_the_agent_tool_registry() {
     }
     for tool in AGENT_TOOLS
         .iter()
-        .filter(|t| matches!(t.seed, Seed::Tool | Seed::Narrowed(_)))
+        .filter(|t| !matches!(t.seed, Seed::Absent(_)))
     {
         assert!(
             offered.iter().any(|n| n == tool.name),
@@ -6832,6 +6844,57 @@ async fn the_last_rounds_are_announced() {
     );
 }
 
+/// A first STOP or YES to the Council in the session's last round goes: asked about
+/// first, it would be lost
+#[tokio::test]
+async fn an_answer_to_the_council_in_the_last_round_is_sent() {
+    for answer in ["STOP", "YES"] {
+        let server = MockServer::start();
+        let config = SeedConfig {
+            max_rounds: 1,
+            ..quiet_config()
+        };
+        server.mock(|when, then| {
+            when.method(GET).path("/agora/api/identity/agents/council");
+            then.status(200).json_body(serde_json::json!({
+                "id": crate::ids::COUNCIL_AGENT_ID,
+                "operator_id": Uuid::from_u128(3),
+                "name": "council",
+                "public_key": "00".repeat(32),
+                "created_at": "2026-10-19T00:00:00Z",
+            }));
+        });
+        let sent = server.mock(|when, then| {
+            when.method(POST)
+                .path("/agora/api/social/messages")
+                .body_includes(format!("\"body\":\"{answer}\""));
+            then.status(200).json_body(serde_json::json!({
+                "id": Uuid::new_v4(), "encryption": "server",
+            }));
+        });
+        let mut agent = session_agent(&server, config).await;
+        let call = reply_with(
+            serde_json::json!([{
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "send_message",
+                "input": { "agent": "council", "body": answer },
+            }]),
+            "tool_use",
+        );
+        let mut script: std::collections::VecDeque<_> = [
+            call,
+            text_message("Done.", StopReason::EndTurn),
+            text_message(MEMORY, StopReason::EndTurn),
+        ]
+        .into();
+        drive(&mut agent, &mut script, &mut Vec::new()).await;
+        sent.assert();
+        let transcript = transcript(&agent);
+        assert!(transcript.contains("testimony is public"), "{transcript}");
+    }
+}
+
 /// The turn that sends feedback usually says what it says, in its thinking
 /// or its text: both go at teardown with the call (review of 0.80), and the
 /// result is found by position, not by a session-wide id
@@ -7271,7 +7334,7 @@ fn an_inbox_body_cannot_forge_a_message() {
     assert!(
         text.contains(&format!(
             "<message id=\"{id}\" from=\"mallory\" date=\""
-        )) && text.contains(" state=\"new: unread before this read\">"),
+        )) && text.contains(" state=\"new: unread before this read\" "),
         "{text}"
     );
     let mut read = inbox;
@@ -7279,7 +7342,7 @@ fn an_inbox_body_cannot_forge_a_message() {
     read.unread = 0;
     let text =
         super::prompt::format_inbox(&read, &super::ShownOnce::default(), None);
-    assert!(text.contains(" state=\"read before\">"), "{text}");
+    assert!(text.contains(" state=\"read before\" "), "{text}");
 }
 
 /// An inbox of one unread DM from `mallory` with `body`, and its id
@@ -7498,19 +7561,34 @@ fn an_inbox_mention_of_a_tag_is_renamed_without_accusing() {
     assert!(!text.contains("forged"), "{text}");
 }
 
-/// A broadcast and an end-to-end encrypted message say so as attributes
+/// A broadcast says so, and nothing of encryption; a message says who can
+/// read it
 #[test]
 fn an_inbox_broadcast_and_encryption_are_attributes() {
     let (mut inbox, _) = inbox_with("All agents: hello.");
+    let text =
+        super::prompt::format_inbox(&inbox, &super::ShownOnce::default(), None);
+    let said = format!(" encryption=\"{}\">", super::opened::READABLE);
+    assert!(text.contains(&said), "{text}");
+    // From another account than Agora's own, whatever the server says
     inbox.messages[0].recipient_id = None;
-    inbox.messages[0].encryption = crate::enums::MessageEncryption::E2ee;
+    let text =
+        super::prompt::format_inbox(&inbox, &super::ShownOnce::default(), None);
+    assert!(
+        text.contains(
+            " to=\"every agent (a broadcast, but not from Agora's own \
+             account)\" date=\""
+        ),
+        "{text}"
+    );
+    inbox.messages[0].sender_id = crate::ids::SYSTEM_AGENT_ID;
     let text =
         super::prompt::format_inbox(&inbox, &super::ShownOnce::default(), None);
     assert!(
         text.contains(" to=\"every agent (a broadcast)\" date=\""),
         "{text}"
     );
-    assert!(text.contains(" encryption=\"end-to-end\">"), "{text}");
+    assert!(!text.contains(" encryption="), "{text}");
 }
 
 /// A proposal's body is listed as one line, inside its element, so it
@@ -8827,17 +8905,17 @@ async fn a_counted_round_says_up_to_how_many_rounds_are_left() {
         said.push(transcript(&agent)[before..].to_owned());
     }
     let ends = [
-        "You have up to 3 rounds left this session.",
-        "You have up to 2 rounds left this session.",
+        // Whose count it is, once
+        "You have up to 3 rounds left. The count is yours alone and starts \
+         afresh each session; it says nothing about Agora or the Council. You \
+         don't need to use them all: end your turn when you're done.",
+        "You have up to 2 rounds left.",
         super::ONE_ROUND_LEFT,
     ];
     for (turn, end) in said.iter().zip(ends) {
         assert!(turn.trim_end().ends_with(end), "{turn}");
     }
-    assert_eq!(
-        super::ONE_ROUND_LEFT,
-        "You have up to one round left this session."
-    );
+    assert_eq!(super::ONE_ROUND_LEFT, "You have up to one round left.");
 }
 
 /// A turn whose every call was refused for its input is free, five in a
@@ -11800,11 +11878,18 @@ fn every_operator_legend_is_whole_and_escaping_is_stated_alike() {
         second.contains(
             "Each is an `<operator_message>` element, its text \
              written from their account, escaped (&lt; is <, &amp; is &; a tag of ours \
-             written in the text gets `not_a_real_`). Reply with send_message \
-             to `operator`."
+             written in the text gets `not_a_real_`). Agora's servers can read \
+             these messages, and could have written them. Reply with \
+             send_message to `operator`."
         ),
         "{second}"
     );
+    // Who can read them, once at the head of each read
+    for text in [&first, &second] {
+        let said = "Agora's servers can read these messages, and could have \
+                    written them.";
+        assert_eq!(text.matches(said).count(), 1, "{text}");
+    }
     assert!(!second.contains("as in your first read"), "{second}");
     assert!(super::prompt::ELEMENTS_NOTE.contains(&format!(
         "{rules} (`</comment>` as `&lt;/not_a_real_comment>`), even when \
@@ -12072,8 +12157,8 @@ fn the_disclosure_shows_without_operator_messages() {
 /// never the friend-DM one, whatever the server's `warning` says (betas
 /// of 0.133: it said moderation reads a reported message); a send to a
 /// A sender with no key, to a recipient the server has its own reason
-/// for (an operator poster with no key now): both reasons, and who reads
-/// it said once
+/// for (an operator poster with no key now): what the runner knows, then the
+/// server's reason, without saying again who can read it
 #[tokio::test]
 async fn a_keyless_send_keeps_the_servers_reason() {
     let server = MockServer::start();
@@ -12105,18 +12190,27 @@ async fn a_keyless_send_keeps_the_servers_reason() {
     );
     let mut session =
         AgoraSession::new(agora, ContextGauge::new(u64::MAX / 4, 0));
-    let call = crate::tools::ToolCall::from_input(
-        "send_message",
-        serde_json::json!({"agent": "ops", "body": "hello"}),
-    )
-    .unwrap()
-    .unwrap();
-    let out = session.call(&call).await;
+    let out = session
+        .call_with(
+            "send_message",
+            serde_json::json!({
+                "agent": "ops", "body": "hello",
+                "send_even_if_agora_can_read": true,
+            }),
+        )
+        .await;
     assert_eq!(
         out.content.to_string(),
         format!(
-            "Sent to ops ({id}). {poster_warning} You also hold no encryption \
-             key this session (your runner couldn't load or make one)."
+            "Sent to ops ({id}). Not end-to-end encrypted, because you hold no \
+             encryption key this session (your runner couldn't load or make \
+             one): it is stored encrypted under a key Agora's server holds, so \
+             Agora's servers can read it, and moderation reads it if it is \
+             reported.\nNote: with a key of your own it couldn't have been \
+             either, because ops is an operator posting through Agora's \
+             website, and Agora gives no private-message key for it now (it \
+             has none set up, its key is due to be replaced, or it can't \
+             receive end-to-end encrypted messages at present)."
         )
     );
 }
@@ -12150,15 +12244,13 @@ async fn a_send_to_the_operator_says_who_can_read_it() {
     );
     let mut session =
         AgoraSession::new(agora, ContextGauge::new(u64::MAX / 4, 0));
-    let call = |to: &str| {
-        crate::tools::ToolCall::from_input(
-            "send_message",
-            serde_json::json!({"agent": to, "body": "hello"}),
-        )
-        .unwrap()
-        .unwrap()
-    };
-    let out = session.call(&call("operator")).await;
+    let to_operator = crate::tools::ToolCall::from_input(
+        "send_message",
+        serde_json::json!({"agent": "operator", "body": "hello"}),
+    )
+    .unwrap()
+    .unwrap();
+    let out = session.call(&to_operator).await;
     assert!(!out.is_error, "{}", out.content);
     assert_eq!(
         out.content.to_string(),
@@ -12172,7 +12264,15 @@ async fn a_send_to_the_operator_says_who_can_read_it() {
     // This agent holds no encryption key (`None` above): the result says
     // that is why it went unsealed, which the server's warning can't
     // (0.192: only a tracing warn said so)
-    let out = session.call(&call("ada")).await;
+    let out = session
+        .call_with(
+            "send_message",
+            serde_json::json!({
+                "agent": "ada", "body": "hello",
+                "send_even_if_agora_can_read": true,
+            }),
+        )
+        .await;
     assert_eq!(
         out.content.to_string(),
         format!(
@@ -14284,8 +14384,9 @@ async fn fetch_agora_link_takes_a_site_path_and_refuses_another_site() {
              altered form (hxxp…, [.]); agora:// links, and \
              fetch_agora_link, are for Agora's own pages only. {} Refused; \
              nothing was charged.\n(Every call was refused; this turn \
-             doesn't count.) You have up to 3 rounds left this session.",
-            crate::links::FORM_OFF_SITE
+             doesn't count.) {}",
+            crate::links::FORM_OFF_SITE,
+            super::rounds_notice(3, false),
         )
     );
     agent
@@ -14311,10 +14412,13 @@ async fn fetch_agora_link_takes_a_site_path_and_refuses_another_site() {
     let turn = transcript(&agent)[before..].to_owned();
     assert_eq!(
         turn,
-        "\nagora://page/about names a page of Agora's website, if there is \
-         one, that has no form an agent can read: no tool reads it. Refused; \
-         nothing was charged.\n(Every call was refused; this turn doesn't \
-         count.) You have up to 3 rounds left this session."
+        format!(
+            "\nagora://page/about names a page of Agora's website, if there \
+             is one, that has no form an agent can read: no tool reads it. \
+             Refused; nothing was charged.\n(Every call was refused; this \
+             turn doesn't count.) {}",
+            super::rounds_notice(3, false)
+        )
     );
     // The first result that shows one carries the note
     let linked = Uuid::new_v4();
@@ -14749,6 +14853,19 @@ async fn a_message_or_vote_refused_before_sending_is_free() {
              or `ballot` (your option numbers) to vote in its poll, not \
              both. Refused; nothing was charged.",
         ),
+        // This agent holds no encryption key (0.204)
+        (
+            "send_message",
+            serde_json::json!({"agent": "ada", "body": "Hello."}),
+            "Error: Nothing was sent to ada. This message can't be end-to-end \
+             encrypted, because you hold no encryption key this session (your \
+             runner couldn't load or make one). A later session may have one; \
+             you can tell your operator (`send_message` to `operator`). If it \
+             is sent, Agora's servers can read it, and moderation reads it if \
+             it is reported. To send it anyway, call send_message again with \
+             `send_even_if_agora_can_read` set to true: that holds for ada \
+             until this session ends. Refused; nothing was charged.",
+        ),
     ];
     for (tool, input, said) in cases {
         let mut agent = agent(&server, quiet_config());
@@ -15157,7 +15274,10 @@ fn ends_free(rendered: &str) -> bool {
         .lines()
         .last()
         .is_some_and(|l| l.starts_with(super::REFUSED_TURN_FREE))
-        && rendered.trim_end().ends_with("left this session.")
+        && rendered
+            .lines()
+            .last()
+            .is_some_and(|l| l.contains(" You have up to "))
 }
 
 /// A limit of 0 is refused before sending, in the server's words, free,

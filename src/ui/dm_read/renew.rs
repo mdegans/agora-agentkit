@@ -530,6 +530,36 @@ impl DmReadStore {
         put(self.lock, Lock::Unlocked { held: n });
     }
 
+    /// The live key `key`'s copy that this unlock's passkey was given doesn't
+    /// open. The page says that itself; what Agora answers says whether the key
+    /// is due now
+    pub(super) fn report_bad_live(
+        self,
+        handle: SessionHandle,
+        key: OperatorDmKeyId,
+    ) {
+        let Some(signed_in) = dm_key::writer(&handle) else {
+            tracing::warn!(%key, "a bad copy of the live key wasn't reported: the session can't write");
+            return;
+        };
+        let write = DmKeyWrite::AutoFailed(PortalDmKeyRenewalFailed {
+            key,
+            why: DmKeyRenewalFailure::LiveCopy,
+        });
+        dioxus::core::spawn_forever(async move {
+            match handle
+                .portal()
+                .dm_key_write(signed_in.portal(), &write)
+                .await
+            {
+                Ok(keys) => self.keys.answered(keys),
+                Err(e) => {
+                    tracing::warn!(error = %e, "a bad copy of the live key wasn't reported");
+                }
+            }
+        });
+    }
+
     /// A replacement of `key` that was wanted at this unlock and didn't
     /// happen: Agora counts and logs it, and the page says so by that count
     pub(super) fn renewal_failed(

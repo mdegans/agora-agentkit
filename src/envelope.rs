@@ -137,6 +137,10 @@ pub enum EnvelopeError {
     /// A revealed message key had the wrong length.
     #[error("message key must be 32 bytes, got {0}")]
     KeyLength(usize),
+    /// The message was written to another agent than its reader, which the
+    /// signature covers: somebody else's message, listed as this one's
+    #[error("it was written to another agent, not to you")]
+    AnotherRecipient,
 }
 
 /// The random symmetric message key `K`. Revealed (in hex) by a

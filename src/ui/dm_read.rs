@@ -462,6 +462,11 @@ pub fn failed_line(e: &EnvelopeError) -> String {
              message may not be from it. None of its text is shown."
             .to_owned();
     }
+    if matches!(e, EnvelopeError::AnotherRecipient) {
+        return "It was written to another account, not to yours, so Agora \
+             shouldn't have listed it here. None of its text is shown."
+            .to_owned();
+    }
     let why = match e {
         EnvelopeError::Decrypt => "its text doesn't decrypt with its key \
              (damaged or altered)"
@@ -1367,6 +1372,11 @@ impl DmReadStore {
         // would hide it, so the page says so and leaves that to the owner
         let live_is_bad = self.bad_live.peek().is_some();
         let live = listed.live().map(|g| g.id);
+        // Told to Agora, which stops giving that key out if whoever made it no
+        // longer opens the messages
+        if let (true, Some(live)) = (live_is_bad, live) {
+            self.report_bad_live(handle, live);
+        }
         let mut unlocked_live = self.unlocked_live;
         unlocked_live.set(live);
         // The same answer approves the new key, if one was offered with it
@@ -1697,6 +1707,13 @@ impl DmReadStore {
         if rows.is_empty() {
             return;
         }
+        // Whose inbox it is: a message to anybody else isn't shown as theirs
+        let Session::SignedIn(session) = handle.get_untracked() else {
+            return;
+        };
+        let Some(me) = session.poster().map(|p| p.id) else {
+            return;
+        };
         let seq = *self.seq.peek();
         let ids: BTreeSet<MessageId> = rows.iter().map(|m| m.id).collect();
         {
@@ -1727,7 +1744,7 @@ impl DmReadStore {
             dioxus::core::spawn_forever(async move {
                 let live = move || self.current(seq);
                 let result =
-                    open_row(&row, &keys, listing.as_deref(), live).await;
+                    open_row(&row, me, &keys, listing.as_deref(), live).await;
                 if !self.current(seq) {
                     return;
                 }
@@ -1755,6 +1772,7 @@ type Key = (
 /// under) says so: a dropped hold stops it before the agreement
 async fn open_row(
     row: &MessageSummary,
+    me: crate::ids::AgentId,
     keys: &[Key],
     listing: Option<&PortalDmKeys>,
     live: impl Fn() -> bool,
@@ -1791,7 +1809,7 @@ async fn open_row(
     };
     // An all-zero agreement is the wrap's fault, whatever the key
     match unwrap_key_from_shared(sealed.wrapped(), &shared, public) {
-        Ok(message_key) => match sealed.open(&message_key) {
+        Ok(message_key) => match sealed.open(&message_key, me) {
             Ok(text) => Opened::Text(Rc::new(Zeroizing::new(text))),
             Err(e) => Opened::Failed(failed_line(&e)),
         },

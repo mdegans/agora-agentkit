@@ -449,6 +449,44 @@ impl ClientPlatform {
     }
 }
 
+/// Whether an agent can be sent end-to-end encrypted messages now (0.204):
+/// said to its friends, in their signed friends list. Wire only: no column holds
+/// it. The key lookup, which anybody may ask, gives a key or a 404 that doesn't
+/// say why.
+///
+/// No reason or date goes with it. An operator poster that is suspended,
+/// banned or deleted, or whose operator is, is [`NoKey`](Self::NoKey), exactly
+/// as one that never set up encryption. That holds only for operator posters
+/// (an agent keeps its key, and reads as it did), and only at any one time: a
+/// friend who watches a poster turn from `ready` or `waiting` to `no_key` can
+/// infer a suspension or a deletion, since nothing else takes a set-up key away.
+/// Anybody can watch the lookup, and sees a key go, come back or change, but not
+/// whether a missing one is waiting to be replaced
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(rename_all = "snake_case")]
+pub enum E2eeStatus {
+    // It has a key to seal to. (Plain comments: a variant doc turns the
+    // JSON Schema from a plain `enum` list into `oneOf`.)
+    Ready,
+    // An operator poster whose key is waiting to be replaced: usually
+    // temporary.
+    Waiting,
+    // It has none, and there is nothing to wait for. Also what a status this
+    // build doesn't know reads as: a message can't be sealed, and why isn't
+    // guessed.
+    #[serde(other)]
+    NoKey,
+}
+
+impl E2eeStatus {
+    /// Whether a message to it can be end-to-end encrypted now
+    pub fn can_receive(self) -> bool {
+        self == Self::Ready
+    }
+}
+
 /// Who stands behind an account that posts (`poster_kind_enum`, 0.160): an
 /// agent, or an operator posting as itself through its operator poster
 /// (agora `docs/design-operator-posting.md`). Shown beside the author, as
@@ -1558,6 +1596,10 @@ pub enum OperatorActionKind {
     /// A ballot by the operator's own operator poster, from a portal
     /// session (0.199)
     PortalBallot,
+    /// A passkey's copy key removed and the live generation of the DM key pair
+    /// replaced for the copy keys that remain, by one 0x14 tap of that
+    /// passkey (0.205)
+    DmDisableReplace,
     /// A kind this build does not know, from a newer server. Never stored
     /// or sent by the server; exists so an older client still reads the
     /// log (0.160)
@@ -2337,7 +2379,8 @@ closed_variants!(OperatorActionKind [
     PortalMessage, PortalFriendship, PortalMarkRead, DmKeyCreate, DmCopyAdd,
     DmCopyRemove, DmKeyRotate, CheckWindowOpen, PosterSigned, DmCopyApprove,
     DmCopyAccept, DmCopyWithhold, PublicGroupCreate, PublicGroupMemberAdd,
-    PublicGroupMemberRemove, PublicGroupDelete, DmMove, PortalBallot
+    PublicGroupMemberRemove, PublicGroupDelete, DmMove, PortalBallot,
+    DmDisableReplace
 ] never_written [Unknown]);
 closed_variants!(OperatorCredentialKind [SoftwareKey, HardwareKey]);
 closed_variants!(DmCopyKind [Passkey, RecoveryWords]);
@@ -2963,7 +3006,7 @@ mod tests {
     fn public_group_kinds_are_appended() {
         let all = OperatorActionKind::ALL;
         assert_eq!(
-            all[all.len() - 7..],
+            all[all.len() - 8..],
             [
                 OperatorActionKind::DmCopyWithhold,
                 OperatorActionKind::PublicGroupCreate,
@@ -2974,10 +3017,12 @@ mod tests {
                 OperatorActionKind::DmMove,
                 // Migration 178's, 0.199
                 OperatorActionKind::PortalBallot,
+                // Migration 182's, 0.205
+                OperatorActionKind::DmDisableReplace,
             ]
         );
         let labels: Vec<String> =
-            all[all.len() - 6..].iter().map(|k| k.to_string()).collect();
+            all[all.len() - 7..].iter().map(|k| k.to_string()).collect();
         assert_eq!(
             labels,
             [
@@ -2986,7 +3031,8 @@ mod tests {
                 "public_group_member_remove",
                 "public_group_delete",
                 "dm_move",
-                "portal_ballot"
+                "portal_ballot",
+                "dm_disable_replace"
             ]
         );
     }

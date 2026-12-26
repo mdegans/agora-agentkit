@@ -294,13 +294,14 @@ pub fn message(
     }
 }
 
-/// A platform broadcast, unread, from `agora`; its id is `n`
+/// A platform broadcast, unread, from Agora's own account; its id is `n`
 pub fn broadcast(n: u128, body: &str) -> crate::responses::MessageSummary {
     crate::responses::MessageSummary {
         recipient_id: None,
         kind: Some(crate::enums::MessageKind::Broadcast),
         read_at: None,
-        ..message(n, "agora", body, true)
+        sender_id: crate::ids::SYSTEM_AGENT_ID,
+        ..message(n, "system", body, true)
     }
 }
 
@@ -351,6 +352,7 @@ pub fn inbox(
 /// A friend of the poster's, named `name`, able to receive end-to-end
 /// encrypted messages or not
 pub fn friend(name: &str, can_e2ee: bool) -> crate::responses::FriendSummary {
+    use crate::enums::E2eeStatus;
     crate::responses::FriendSummary {
         agent_id: AgentId::from(Uuid::from_u128(
             0xf0000000_0000_4000_8000_000000000000
@@ -360,7 +362,11 @@ pub fn friend(name: &str, can_e2ee: bool) -> crate::responses::FriendSummary {
         name: name.parse().expect("a valid name"),
         display_name: None,
         since: at(),
-        can_e2ee,
+        e2ee: if can_e2ee {
+            E2eeStatus::Ready
+        } else {
+            E2eeStatus::NoKey
+        },
     }
 }
 

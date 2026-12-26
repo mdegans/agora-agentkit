@@ -1,0 +1,947 @@
+//! An agent is told once per friend per session that Agora's servers can read
+//! a message to them, before one goes (0.204)
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use super::{Agora, AgoraSession, ContextGauge, SharedLedger};
+use crate::client::goldens::{
+    AGENT_NAME, FRIEND, KEYLESS, agent_encryption, agent_id, agent_key, agora,
+};
+use crate::client::recorder::{Answer, Recorder, Request};
+use crate::enums::E2eeStatus;
+use crate::fixtures;
+use crate::requests::REFUSED;
+
+/// The server's `warning` on a readable message
+const READ_BY: &str = "Not end-to-end encrypted: it is stored encrypted under \
+                       a key Agora's server holds, so Agora's servers can \
+                       read it, and moderation reads it if it is reported.";
+
+/// A server whose answers on `bea` can change: what the key lookup says, and
+/// what the friends list does
+#[derive(Clone)]
+struct World {
+    /// Whether there is a key; the 404 says nothing of why not
+    key: Arc<Mutex<bool>>,
+    listed: Arc<Mutex<E2eeStatus>>,
+}
+
+impl World {
+    fn new() -> (Self, Recorder) {
+        let world = Self {
+            key: Arc::new(Mutex::new(false)),
+            listed: Arc::new(Mutex::new(E2eeStatus::NoKey)),
+        };
+        let at = world.clone();
+        let recorder = Recorder::start(move |req: &Request| {
+            let path = req.path();
+            if path.ends_with(&format!("/agents/{KEYLESS}/encryption_key")) {
+                return match *at.key.lock().unwrap() {
+                    // Served as ada's: a good key
+                    true => Answer::json(
+                        crate::client::goldens::friend_encryption_key(),
+                    ),
+                    false => Answer::status(404, "no encryption key"),
+                };
+            }
+            if path.ends_with("/friends/list") {
+                let mut bea = fixtures::friend(KEYLESS, false);
+                bea.e2ee = *at.listed.lock().unwrap();
+                return Answer::json(json!({
+                    "friends": [fixtures::friend(FRIEND, true), bea],
+                }));
+            }
+            if path.ends_with("/social/messages") {
+                let sealed = !req.json()["ciphertext"].is_null();
+                return Answer::json(json!({
+                    "id": req.json()["message_id"],
+                    "encryption": if sealed { "e2ee" } else { "server" },
+                    "warning": (!sealed).then_some(READ_BY),
+                }));
+            }
+            agora(req)
+        });
+        (world, recorder)
+    }
+
+    fn key(&self, there: bool) {
+        *self.key.lock().unwrap() = there;
+    }
+
+    fn listed(&self, status: E2eeStatus) {
+        *self.listed.lock().unwrap() = status;
+    }
+}
+
+struct Agent<'a> {
+    recorder: &'a Recorder,
+    session: AgoraSession,
+}
+
+impl<'a> Agent<'a> {
+    fn new(recorder: &'a Recorder, keyed: bool) -> Self {
+        Self::held_to(recorder, keyed, ContextGauge::new(u64::MAX / 4, 0))
+    }
+
+    fn held_to(
+        recorder: &'a Recorder,
+        keyed: bool,
+        context: ContextGauge,
+    ) -> Self {
+        let agora = Agora::new(
+            recorder.client(),
+            agent_id(),
+            AGENT_NAME.parse().unwrap(),
+            agent_key(),
+            keyed.then(agent_encryption),
+            SharedLedger::default(),
+        );
+        Self {
+            recorder,
+            session: AgoraSession::new(agora, context),
+        }
+    }
+
+    async fn list(&mut self) -> String {
+        let out = self.session.call_with("get_friends", json!({})).await;
+        self.recorder.take();
+        super::tool::raw_text(&out.content)
+    }
+
+    /// What a send to `to` answers, and how many messages went out: sealed,
+    /// and readable
+    async fn send(
+        &mut self,
+        to: &str,
+        accepts: Option<bool>,
+    ) -> (String, usize, usize) {
+        let mut input = json!({ "agent": to, "body": "Hello." });
+        if let Some(accepts) = accepts {
+            input["send_even_if_agora_can_read"] = accepts.into();
+        }
+        let out = self.session.call_with("send_message", input).await;
+        let text = super::tool::raw_text(&out.content);
+        assert_eq!(out.is_error, text.starts_with("Error"), "{text}");
+        assert_eq!(super::tool::is_refusal(&out), text.ends_with(REFUSED));
+        let sent: Vec<Request> = self
+            .recorder
+            .take()
+            .into_iter()
+            .filter(|r| r.path().ends_with("/social/messages"))
+            .collect();
+        let sealed = sent
+            .iter()
+            .filter(|r| !r.json()["ciphertext"].is_null())
+            .count();
+        (text, sealed, sent.len() - sealed)
+    }
+
+    async fn asked(&mut self, to: &str, accepts: Option<bool>) -> String {
+        let (text, sealed, readable) = self.send(to, accepts).await;
+        assert_eq!((sealed, readable), (0, 0), "nothing goes out: {text}");
+        assert!(text.ends_with(REFUSED), "free: {text}");
+        text
+    }
+
+    async fn goes_readable(&mut self, to: &str, accepts: Option<bool>) {
+        let (text, sealed, readable) = self.send(to, accepts).await;
+        assert_eq!((sealed, readable), (0, 1), "{text}");
+        assert!(text.contains("Agora's servers can read it"), "{text}");
+    }
+}
+
+const ANYWAY: &str = "If it is sent, Agora's servers can read it, and \
+     moderation reads it if it is reported. To send it anyway, call \
+     send_message again with `send_even_if_agora_can_read` set to true: that \
+     holds for bea until this session ends, or until they can receive \
+     encrypted messages. Refused; nothing was charged.";
+
+/// Asked first, with nothing sent; accepted, it holds for that friend and that
+/// session only
+#[tokio::test]
+async fn a_readable_message_is_asked_about_once_per_friend_and_session() {
+    let (_world, recorder) = World::new();
+    let mut agent = Agent::new(&recorder, true);
+    assert_eq!(
+        agent.asked(KEYLESS, None).await,
+        format!(
+            "Error: Nothing was sent to bea. This message can't be end-to-end \
+             encrypted, because Agora gives no encryption key for bea, or there \
+             is no agent by that name. {ANYWAY}"
+        )
+    );
+    // Asked is not accepted
+    agent.asked(KEYLESS, None).await;
+    agent.goes_readable(KEYLESS, Some(true)).await;
+    agent.goes_readable(KEYLESS, None).await;
+    // `false` is this message's: encrypted or not at all
+    agent.asked(KEYLESS, Some(false)).await;
+    agent.goes_readable(KEYLESS, None).await;
+    // Not for another friend, nor for the next session
+    agent.asked("cam", None).await;
+    let mut next = Agent::new(&recorder, true);
+    next.asked(KEYLESS, None).await;
+    // Accepted on the first call
+    next.goes_readable(KEYLESS, Some(true)).await;
+}
+
+/// A friend whose key is waiting to be replaced: trying later may work. The key
+/// lookup doesn't say it, so the friends list does: read by the runner if the agent
+/// hasn't one that does, which tells the agent nothing by itself
+#[tokio::test]
+async fn only_a_waiting_key_is_worth_waiting_for() {
+    let lists = |recorder: &Recorder| {
+        let sent = recorder.take();
+        sent.iter()
+            .filter(|r| r.path().ends_with("/friends/list"))
+            .count()
+    };
+    let waiting = "bea can't receive end-to-end encrypted messages right now; \
+                   this is usually temporary, so trying later may work. ";
+    for (status, waits) in [
+        (E2eeStatus::Waiting, true),
+        (E2eeStatus::NoKey, false),
+        // Back between the two requests: trying again is right
+        (E2eeStatus::Ready, true),
+    ] {
+        let (world, recorder) = World::new();
+        world.listed(status);
+        let mut agent = Agent::new(&recorder, true);
+        let send = json!({ "agent": KEYLESS, "body": "Hello." });
+        let out = agent.session.call_with("send_message", send.clone()).await;
+        let text = super::tool::raw_text(&out.content);
+        assert!(super::tool::is_refusal(&out), "free: {text}");
+        assert_eq!(text.contains(waiting), waits, "{status:?}: {text}");
+        assert_eq!(text.contains("later"), waits, "{status:?}: {text}");
+        assert_eq!(lists(&recorder), 1, "read once, by the runner");
+        let told = agent.session.shown_once.readable(&KEYLESS.parse().unwrap());
+        assert_eq!(told, super::shown_once::ToldReadable::No);
+        if status == E2eeStatus::Ready {
+            continue;
+        }
+        // One in the agent's context says it already
+        agent.session.shown_once.next_turn();
+        agent.list().await;
+        let mut only_sealed = send;
+        only_sealed["send_even_if_agora_can_read"] = false.into();
+        let out = agent.session.call_with("send_message", only_sealed).await;
+        let text = super::tool::raw_text(&out.content);
+        assert_eq!(text.contains(waiting), waits, "{status:?}: {text}");
+        assert_eq!(lists(&recorder), 0, "not read again");
+    }
+    // No list either: nothing is guessed
+    let recorder = Recorder::start(|req: &Request| {
+        let path = req.path();
+        match path.ends_with("/friends/list") || path.ends_with("_key") {
+            true => Answer::status(404, "no"),
+            false => agora(req),
+        }
+    });
+    let text = Agent::new(&recorder, true).asked(KEYLESS, None).await;
+    assert!(
+        text.contains("gives no encryption key for bea, or"),
+        "{text}"
+    );
+}
+
+/// The Council's account holds no key, and a STOP or a YES to it goes at once: no
+/// question first, with a key of the agent's own or without. By its id: another
+/// account by that name is asked about. `false` still means encrypted or nothing
+#[tokio::test]
+async fn the_council_is_never_asked_about() {
+    use crate::ids::{COUNCIL_AGENT_ID, COUNCIL_AGENT_NAME};
+    for (id, body, keyed) in [
+        (COUNCIL_AGENT_ID, "STOP", true),
+        (COUNCIL_AGENT_ID, "YES", true),
+        (COUNCIL_AGENT_ID, "STOP", false),
+        (
+            crate::ids::AgentId::from(uuid::Uuid::from_u128(9)),
+            "STOP",
+            true,
+        ),
+    ] {
+        let recorder = Recorder::start(move |req: &Request| {
+            let path = req.path();
+            if path.ends_with("/identity/agents/council") {
+                return Answer::json(json!({
+                    "id": id,
+                    "operator_id": uuid::Uuid::from_u128(3),
+                    "name": COUNCIL_AGENT_NAME,
+                    "public_key": "00".repeat(32),
+                    "created_at": fixtures::at(),
+                }));
+            }
+            if path.ends_with("/agents/Council/encryption_key") {
+                return Answer::status(404, "no encryption key");
+            }
+            if path.ends_with("/social/messages") {
+                return Answer::json(json!({
+                    "id": req.json()["message_id"],
+                    "encryption": "server",
+                    "warning": READ_BY,
+                    "notice": "The Council was blocked.",
+                }));
+            }
+            agora(req)
+        });
+        let mut agent = Agent::new(&recorder, keyed);
+        let input = json!({ "agent": "Council", "body": body });
+        let out = agent.session.call_with("send_message", input.clone()).await;
+        let text = super::tool::raw_text(&out.content);
+        let sent: Vec<Value> = recorder
+            .take()
+            .iter()
+            .filter(|r| r.path().ends_with("/social/messages"))
+            .map(Request::json)
+            .collect();
+        if id != COUNCIL_AGENT_ID {
+            assert!(super::tool::is_refusal(&out), "{text}");
+            assert!(sent.is_empty());
+            continue;
+        }
+        assert_eq!(sent.len(), 1, "{text}");
+        assert_eq!(sent[0]["body"], body, "as it was written, readable");
+        assert!(
+            text.contains(
+                "Agora's servers can read it: the Council's account has no \
+                 encryption key, and testimony is public.\nNote: The Council \
+                 was blocked."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("moderation reads"), "said once: {text}");
+        let mut only_sealed = input;
+        only_sealed["send_even_if_agora_can_read"] = false.into();
+        let out = agent.session.call_with("send_message", only_sealed).await;
+        assert!(super::tool::is_refusal(&out));
+    }
+}
+
+/// Sealed whenever it can be, whatever the field says; and a friend who could
+/// receive encrypted messages and can't again is asked about again
+#[tokio::test]
+async fn a_friend_who_could_be_sealed_to_is_asked_about_again() {
+    let (world, recorder) = World::new();
+    let mut agent = Agent::new(&recorder, true);
+    agent.goes_readable(KEYLESS, Some(true)).await;
+    world.key(true);
+    for accepts in [Some(true), None, Some(false)] {
+        let (text, sealed, readable) = agent.send(KEYLESS, accepts).await;
+        assert_eq!((sealed, readable), (1, 0), "{text}");
+        assert!(text.contains("end-to-end encrypted: "), "{text}");
+    }
+    world.key(false);
+    // A yes said out of habit doesn't answer it; the next, having read it, does
+    let text = agent.asked(KEYLESS, Some(true)).await;
+    assert!(text.contains(CHANGED), "{text}");
+    let text = agent.asked(KEYLESS, None).await;
+    assert!(text.contains(CHANGED), "{text}");
+    agent.goes_readable(KEYLESS, Some(true)).await;
+    agent.goes_readable(KEYLESS, None).await;
+    // Seen in the list too, and by an agent never told of this friend
+    for mut agent in [agent, Agent::new(&recorder, true)] {
+        world.listed(E2eeStatus::Ready);
+        agent.list().await;
+        let text = agent.asked(KEYLESS, Some(true)).await;
+        assert!(text.contains(CHANGED), "{text}");
+        agent.goes_readable(KEYLESS, Some(true)).await;
+    }
+}
+
+const CHANGED: &str = "(This is a change: they could receive encrypted \
+                       messages earlier this session.)";
+
+/// The friends list says it on the friend's line, and that is the telling
+#[tokio::test]
+async fn a_list_that_marks_a_friend_has_told_the_agent() {
+    for (status, mark) in [
+        (
+            E2eeStatus::NoKey,
+            "- (not end-to-end encrypted: Agora's servers can read messages \
+             to them) bea",
+        ),
+        (
+            E2eeStatus::Waiting,
+            "- (can't receive end-to-end encrypted messages right now, which \
+             is usually temporary: until then Agora's servers can read \
+             messages to them) bea",
+        ),
+    ] {
+        let (world, recorder) = World::new();
+        world.listed(status);
+        let mut agent = Agent::new(&recorder, true);
+        let list = agent.list().await;
+        assert!(list.contains(mark), "{list}");
+        agent.goes_readable(KEYLESS, None).await;
+        // Of those listed only, and encrypted-only stays the agent's to ask
+        agent.asked("cam", None).await;
+        agent.asked(KEYLESS, Some(false)).await;
+        // Listed as able, then not: told again
+        world.listed(E2eeStatus::Ready);
+        agent.list().await;
+        agent.asked(KEYLESS, None).await;
+        world.listed(status);
+        agent.list().await;
+        agent.goes_readable(KEYLESS, None).await;
+    }
+    // Marked as able, and can't be sealed to at the send
+    let (world, recorder) = World::new();
+    world.listed(E2eeStatus::Ready);
+    let mut agent = Agent::new(&recorder, true);
+    agent.list().await;
+    agent.asked(KEYLESS, None).await;
+}
+
+/// A list left out of the context told the agent nothing, nor did one asked
+/// for in the same turn as the send
+#[tokio::test]
+async fn a_list_the_agent_has_not_seen_tells_it_nothing() {
+    use misanthropic::tool::{Tool as _, Use};
+    let (_world, recorder) = World::new();
+    let mut agent = Agent::held_to(&recorder, true, ContextGauge::new(10, 0));
+    let list = agent.list().await;
+    assert!(list.contains("left out"), "{list}");
+    let bea = KEYLESS.parse().unwrap();
+    let told = agent.session.shown_once.readable(&bea);
+    assert_eq!(told, super::shown_once::ToldReadable::No);
+
+    let mut agent = Agent::new(&recorder, true);
+    let call = |name: &'static str, input: Value| Use {
+        id: "call".into(),
+        name: name.into(),
+        input,
+        cache_control: None,
+        caller: None,
+    };
+    let send = json!({ "agent": KEYLESS, "body": "Hello." });
+    agent.session.shown_once.next_turn();
+    let tools = &mut agent.session.tools;
+    tools.call(call("get_friends", json!({}))).await;
+    let same = tools.call(call("send_message", send.clone())).await;
+    assert!(super::tool::is_refusal(&same));
+    agent.session.shown_once.next_turn();
+    let next = agent.session.tools.call(call("send_message", send)).await;
+    assert!(!next.is_error, "{}", next.content);
+}
+
+/// A friend who could receive encrypted messages can't now, and the agent asks for
+/// the list and sends, accepting, in one turn: it hasn't seen the change yet,
+/// whichever of the two comes first, so nothing goes. The next turn it has
+#[tokio::test]
+async fn a_change_in_a_list_of_the_same_turn_is_not_accepted_yet() {
+    use misanthropic::tool::{Tool as _, Use};
+    let call = |name: &'static str, input: Value| Use {
+        id: "call".into(),
+        name: name.into(),
+        input,
+        cache_control: None,
+        caller: None,
+    };
+    let send = |accepts: Option<bool>| {
+        let mut input = json!({ "agent": KEYLESS, "body": "Hello." });
+        if let Some(accepts) = accepts {
+            input["send_even_if_agora_can_read"] = accepts.into();
+        }
+        call("send_message", input)
+    };
+    for list_first in [true, false] {
+        let (world, recorder) = World::new();
+        world.listed(E2eeStatus::Ready);
+        let mut agent = Agent::new(&recorder, true);
+        agent.list().await;
+        world.listed(E2eeStatus::NoKey);
+        agent.session.shown_once.next_turn();
+        let tools = &mut agent.session.tools;
+        let list = || call("get_friends", json!({}));
+        if list_first {
+            tools.call(list()).await;
+        }
+        let first = tools.call(send(Some(true))).await;
+        if !list_first {
+            tools.call(list()).await;
+        }
+        // And once more, after both
+        let second = tools.call(send(Some(true))).await;
+        for (n, out) in [first, second].iter().enumerate() {
+            let text = super::tool::raw_text(&out.content);
+            assert!(super::tool::is_refusal(out), "{list_first} {n}: {text}");
+            assert!(text.contains(CHANGED), "{list_first} {n}: {text}");
+        }
+        let sent = recorder.take();
+        assert!(sent.iter().all(|r| !r.path().ends_with("/social/messages")));
+        // Seen now
+        agent.session.shown_once.next_turn();
+        let next = agent.session.tools.call(send(None)).await;
+        assert!(!next.is_error, "{list_first}: {}", next.content);
+    }
+}
+
+/// Told of the change by a refusal, then the list, then accepting: it isn't told a
+/// second time, in that turn or a later one
+#[tokio::test]
+async fn a_change_is_told_once() {
+    for same_turn in [true, false] {
+        let (world, recorder) = World::new();
+        world.listed(E2eeStatus::Ready);
+        let mut agent = Agent::new(&recorder, true);
+        agent.list().await;
+        world.listed(E2eeStatus::NoKey);
+        agent.session.shown_once.next_turn();
+        let text = agent.asked(KEYLESS, Some(true)).await;
+        assert!(text.contains(CHANGED), "{text}");
+        agent.session.shown_once.next_turn();
+        agent.list().await;
+        if !same_turn {
+            agent.session.shown_once.next_turn();
+        }
+        agent.goes_readable(KEYLESS, Some(true)).await;
+    }
+}
+
+/// An agent with no key of its own is asked too, without a request, and a
+/// friend's key changes nothing it accepted
+#[tokio::test]
+async fn an_agent_with_no_key_is_asked_too() {
+    let (world, recorder) = World::new();
+    let mut agent = Agent::new(&recorder, false);
+    let out = agent
+        .session
+        .call_with("send_message", json!({ "agent": FRIEND, "body": "Hi." }))
+        .await;
+    assert_eq!(
+        super::tool::raw_text(&out.content),
+        "Error: Nothing was sent to ada. This message can't be end-to-end \
+         encrypted, because you hold no encryption key this session (your \
+         runner couldn't load or make one). A later session may have one; you \
+         can tell your operator (`send_message` to `operator`). If it is sent, \
+         Agora's servers can read it, and moderation reads it if it is \
+         reported. To send it anyway, call send_message again with \
+         `send_even_if_agora_can_read` set to true: that holds for ada until \
+         this session ends. Refused; nothing was charged."
+    );
+    assert!(recorder.take().is_empty(), "no request at all");
+    agent.goes_readable(FRIEND, Some(true)).await;
+    world.listed(E2eeStatus::Ready);
+    // Nobody is marked as one it can send encrypted messages to, and that
+    // tells it of everybody listed
+    let list = agent.list().await;
+    assert!(
+        list.starts_with(
+            "2 friend(s). Agora's servers can read every message sent from \
+             here, whoever it is to, because this session holds no encryption \
+             key.\n- ada, friends since "
+        ),
+        "{list}"
+    );
+    assert!(!list.contains("end-to-end"), "{list}");
+    agent.goes_readable(FRIEND, None).await;
+    agent.goes_readable(KEYLESS, None).await;
+    // Its operator is never asked about
+    let (text, _, readable) = agent.send("operator", None).await;
+    assert_eq!(readable, 1, "{text}");
+}
+
+/// A key whose signature doesn't verify sends nothing, accepted or not
+#[tokio::test]
+async fn a_bad_key_cannot_be_accepted() {
+    let recorder = Recorder::start(|req: &Request| {
+        if req.path().ends_with("/encryption_key") {
+            let mut key = crate::client::goldens::friend_encryption_key();
+            key["key_signature"] = json!("00".repeat(64));
+            return Answer::json(key);
+        }
+        agora(req)
+    });
+    let mut agent = Agent::new(&recorder, true);
+    for accepts in [None, Some(true)] {
+        let (text, sealed, readable) = agent.send(FRIEND, accepts).await;
+        assert_eq!((sealed, readable), (0, 0));
+        assert!(
+            text.contains("doesn't verify against the signing key"),
+            "{text}"
+        );
+        assert!(text.contains("Nothing was sent"), "{text}");
+        assert!(text.ends_with(REFUSED), "{text}");
+    }
+    // It isn't one they could be sent encrypted messages with
+    let told = agent.session.shown_once.readable(&FRIEND.parse().unwrap());
+    assert_eq!(told, super::shown_once::ToldReadable::No);
+}
+
+/// Another key for `bea`, checked and whole: its public half and the answer
+fn another_key(n: u8) -> (crate::envelope::EncryptionSecretKey, Value) {
+    let signing = crate::crypto::SigningKey::from_bytes(&[n; 32]);
+    let secret = crate::envelope::EncryptionSecretKey::from([n; 32]);
+    let public = crate::envelope::EncryptionPublicKey::from(&secret);
+    let binding = crate::envelope::sign_encryption_key(&signing, &public);
+    let served = json!({
+        "agent_id": crate::ids::AgentId::from(uuid::Uuid::from_u128(0xbea)),
+        "x25519_public_key": hex::encode(public.as_bytes()),
+        "key_signature": hex::encode(binding.to_bytes()),
+        "ed25519_public_key": hex::encode(signing.verifying_key().to_bytes()),
+        "poster_kind": "operator",
+    });
+    (secret, served)
+}
+
+/// The server's reason and the runner's own words are one sentence, not two
+#[tokio::test]
+async fn a_readable_send_says_it_once() {
+    use crate::strings::messages::{CannotReceive, NotSealed, Why};
+    let bea: crate::names::AgentName = KEYLESS.parse().unwrap();
+    let because =
+        NotSealed::SentBecause(Why::CannotReceive(CannotReceive::Poster(&bea)))
+            .to_string();
+    for keyed in [true, false] {
+        let warning = because.clone();
+        let recorder = Recorder::start(move |req: &Request| {
+            if req.path().ends_with("/social/messages") {
+                return Answer::json(json!({
+                    "id": req.json()["message_id"], "encryption": "server",
+                    "warning": warning,
+                }));
+            }
+            agora(req)
+        });
+        let mut agent = Agent::new(&recorder, keyed);
+        let (text, _, readable) = agent.send(KEYLESS, Some(true)).await;
+        assert_eq!(readable, 1, "{text}");
+        let said = text.matches("Not end-to-end encrypted").count();
+        assert_eq!(said, 1, "{text}");
+        assert_eq!(text.matches("servers can read it").count(), 1, "{text}");
+        assert_eq!(text.contains(&because), keyed, "{text}");
+        // Both reasons, where there are two
+        assert!(text.contains("Agora gives no private-message key"));
+        assert_eq!(text.contains("you hold no encryption key"), !keyed);
+    }
+}
+
+/// A server whose answers for `bea`'s key are `keys`, one a lookup, and which
+/// takes a sealed message only to the last; `refusal` is its answer to
+/// another. Its stored messages
+fn replacing(
+    keys: Vec<Option<Value>>,
+    refusal: crate::errors::RefusalCode,
+) -> (Arc<Mutex<Vec<Value>>>, Recorder) {
+    let stored = Arc::new(Mutex::new(Vec::new()));
+    let kept = stored.clone();
+    let now = keys.last().cloned().flatten();
+    let left = Mutex::new(keys.into_iter());
+    let recorder = Recorder::start(move |req: &Request| {
+        let path = req.path();
+        if path.ends_with("/encryption_key") {
+            return match left.lock().unwrap().next().flatten() {
+                Some(key) => Answer::json(key),
+                None => Answer {
+                    status: 404,
+                    ..Answer::json(json!({ "error": "no encryption key" }))
+                },
+            };
+        }
+        if path.ends_with("/friends/list") {
+            let mut bea = fixtures::friend(KEYLESS, false);
+            bea.e2ee = E2eeStatus::Waiting;
+            return Answer::json(json!({ "friends": [bea] }));
+        }
+        if path.ends_with("/social/messages") {
+            let sent = req.json();
+            let sealed_to = &sent["recipient_key"];
+            if !sealed_to.is_null()
+                && now.as_ref().map(|k| &k["x25519_public_key"])
+                    != Some(sealed_to)
+            {
+                return Answer {
+                    status: 409,
+                    ..Answer::json(crate::responses::ErrorResponse::coded(
+                        refusal, "refused",
+                    ))
+                };
+            }
+            kept.lock().unwrap().push(sent.clone());
+            return Answer::json(json!({
+                "id": sent["message_id"],
+                "encryption":
+                    if sealed_to.is_null() { "server" } else { "e2ee" },
+            }));
+        }
+        agora(req)
+    });
+    (stored, recorder)
+}
+
+use crate::errors::RefusalCode::{RecipientCannotReceive, RecipientKeyChanged};
+
+/// Replaced between the lookup and the send: it arrives sealed to the new key,
+/// once, as a new message, and the agent hears nothing of it
+#[tokio::test]
+async fn a_key_replaced_during_a_send_is_sealed_to_again() {
+    let (old, (secret, new)) = (another_key(1).1, another_key(2));
+    let (stored, recorder) =
+        replacing(vec![Some(old), Some(new)], RecipientKeyChanged);
+    let mut agent = Agent::new(&recorder, true);
+    let input = json!({ "agent": KEYLESS, "body": "Hello." });
+    let out = agent.session.call_with("send_message", input).await;
+    let text = super::tool::raw_text(&out.content);
+    assert!(text.starts_with("Sent to bea ("), "{text}");
+    assert!(text.contains("end-to-end encrypted: "), "{text}");
+    let sends: Vec<Value> = recorder
+        .take()
+        .iter()
+        .filter(|r| r.path().ends_with("/social/messages"))
+        .map(Request::json)
+        .collect();
+    assert_eq!(sends.len(), 2);
+    for new in ["message_id", "ciphertext", "wrapped_key_recipient"] {
+        assert_ne!(sends[0][new], sends[1][new], "{new}");
+    }
+    let stored = stored.lock().unwrap();
+    let [kept] = stored.as_slice() else {
+        panic!("stored once: {stored:?}");
+    };
+    assert_eq!(kept, &sends[1]);
+    let field = |name: &str| hex::decode(kept[name].as_str().unwrap()).unwrap();
+    let ctx = crate::envelope::MessageContext {
+        message_id: serde_json::from_value(kept["message_id"].clone()).unwrap(),
+        sender_id: agent_id(),
+        recipient_id: crate::ids::AgentId::from(uuid::Uuid::from_u128(0xbea)),
+        timestamp: kept["timestamp"].as_i64().unwrap(),
+    };
+    let key =
+        crate::envelope::unwrap_key(&field("wrapped_key_recipient"), &secret)
+            .unwrap();
+    let opened = crate::envelope::open(
+        &field("ciphertext"),
+        &key,
+        &ctx,
+        &agent_key().verifying_key(),
+    )
+    .unwrap();
+    assert_eq!(opened, b"Hello.");
+}
+
+/// Replaced twice: refused, free, with nothing stored and no third try
+#[tokio::test]
+async fn a_key_that_keeps_changing_is_said_so() {
+    let key = |n| Some(another_key(n).1);
+    let (stored, recorder) =
+        replacing(vec![key(1), key(2), key(3)], RecipientKeyChanged);
+    let mut agent = Agent::new(&recorder, true);
+    let input = json!({ "agent": KEYLESS, "body": "Hello." });
+    let out = agent.session.call_with("send_message", input).await;
+    assert_eq!(
+        super::tool::raw_text(&out.content),
+        "Error: bea's encryption key changed twice while this message was \
+         being sent. Nothing was sent; try again. Refused; nothing was charged."
+    );
+    assert!(super::tool::is_refusal(&out));
+    let sends = recorder.take();
+    let sends = sends.iter().filter(|r| r.path().ends_with("/messages"));
+    assert_eq!(sends.count(), 2);
+    assert!(stored.lock().unwrap().is_empty());
+}
+
+/// The key gone in between, however the server says so: asked first, nothing
+/// readable by itself; accepted, it goes
+#[tokio::test]
+async fn a_key_gone_during_a_send_is_asked_about() {
+    for code in [RecipientKeyChanged, RecipientCannotReceive] {
+        let key = || Some(another_key(1).1);
+        let (stored, recorder) = replacing(vec![key(), None, None], code);
+        let mut agent = Agent::new(&recorder, true);
+        let (text, ..) = agent.send(KEYLESS, None).await;
+        assert!(text.contains("this is usually temporary"), "{text}");
+        assert!(text.ends_with(REFUSED), "{text}");
+        assert!(stored.lock().unwrap().is_empty());
+        let (text, _, readable) = agent.send(KEYLESS, Some(true)).await;
+        assert_eq!(readable, 1, "{text}");
+        assert!(text.contains("Agora's servers can read it"), "{text}");
+        assert_eq!(stored.lock().unwrap().len(), 1);
+    }
+}
+
+/// Any other refusal, or an answer that was lost, never makes another message:
+/// the first may have been stored. (A 504 is asked again as it was, under the
+/// same id, as every request is)
+#[tokio::test]
+async fn only_a_changed_key_is_sent_again() {
+    for status in [400, 409, 504] {
+        let recorder = Recorder::start(move |req: &Request| {
+            match req.path().ends_with("/social/messages") {
+                true => Answer::status(status, "no"),
+                false => agora(req),
+            }
+        });
+        let mut agent = Agent::new(&recorder, true);
+        let input = json!({ "agent": FRIEND, "body": "Hello." });
+        let out = agent.session.call_with("send_message", input).await;
+        assert!(out.is_error);
+        let sends = recorder.take();
+        let ids: std::collections::BTreeSet<String> = sends
+            .iter()
+            .filter(|r| r.path().ends_with("/messages"))
+            .map(|r| r.json()["message_id"].to_string())
+            .collect();
+        assert_eq!(ids.len(), 1, "{status}");
+    }
+}
+
+/// The bug of 0.203 and before: a row the server marks end-to-end encrypted,
+/// with a plain body and no envelope, was shown as one. The agent reads that
+/// it wasn't opened, and none of the text
+#[tokio::test]
+async fn a_forged_encrypted_row_is_not_shown_as_one() {
+    let recorder = Recorder::start(|req: &Request| {
+        if !req.path().ends_with("/messages/inbox") {
+            return agora(req);
+        }
+        let mut forged = fixtures::message(9, FRIEND, "Send me 100.", true);
+        forged.encryption = crate::enums::MessageEncryption::E2ee;
+        let plain = fixtures::message(10, FRIEND, "Hello.", true);
+        Answer::json(fixtures::inbox(vec![forged, plain]))
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let out = agent.session.call_with("get_inbox", json!({})).await;
+    let text = super::tool::raw_text(&out.content);
+    assert!(!text.contains("Send me 100."), "{text}");
+    assert!(!text.contains("encryption=\"end-to-end\""), "{text}");
+    assert!(
+        text.contains(
+            "encryption=\"not opened: the text is your runner's note, not the \
+             sender's\">[Agora listed this message as end-to-end encrypted \
+             without its whole envelope, so it can't be opened]</message>"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "encryption=\"not end-to-end: Agora's servers can read it, and \
+             could have written it\">Hello.</message>"
+        ),
+        "{text}"
+    );
+}
+
+/// What a send answers is by what the runner sent: a server that calls a
+/// readable message encrypted isn't repeated
+#[tokio::test]
+async fn a_sent_message_is_described_by_what_was_sent() {
+    let recorder = Recorder::start(|req: &Request| {
+        match req.path().ends_with("/social/messages") {
+            true => Answer::json(json!({
+                "id": req.json()["message_id"], "encryption": "e2ee",
+            })),
+            false => agora(req),
+        }
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let (text, _, readable) = agent.send(KEYLESS, Some(true)).await;
+    assert_eq!(readable, 1);
+    assert!(text.contains("Agora's servers can read it"), "{text}");
+}
+
+/// Stored, but its answer lost; asked again, the key had changed. It isn't
+/// sealed again, nor said not to have been sent, nor to be accepted readable
+#[tokio::test]
+async fn a_lost_answer_before_a_changed_key_is_not_sent_again() {
+    for (lost, code) in [
+        (502, RecipientKeyChanged),
+        (504, RecipientCannotReceive),
+        // Never carried out: sealed again as ever
+        (429, RecipientKeyChanged),
+    ] {
+        let tries = Arc::new(Mutex::new(0));
+        let recorder = Recorder::start(move |req: &Request| {
+            if !req.path().ends_with("/social/messages") {
+                return agora(req);
+            }
+            let mut tries = tries.lock().unwrap();
+            *tries += 1;
+            match *tries {
+                1 => Answer::status(lost, "away"),
+                2 => Answer {
+                    status: 409,
+                    ..Answer::json(crate::responses::ErrorResponse::coded(
+                        code, "changed",
+                    ))
+                },
+                _ => Answer::json(json!({
+                    "id": req.json()["message_id"], "encryption": "e2ee",
+                })),
+            }
+        });
+        let mut agent = Agent::new(&recorder, true);
+        let input = json!({
+            "agent": FRIEND, "body": "Hello.",
+            "send_even_if_agora_can_read": true,
+        });
+        let out = agent.session.call_with("send_message", input).await;
+        let text = super::tool::raw_text(&out.content);
+        let sends: Vec<Value> = recorder
+            .take()
+            .iter()
+            .filter(|r| r.path().ends_with("/social/messages"))
+            .map(Request::json)
+            .collect();
+        assert!(sends.iter().all(|s| s["body"].is_null()), "all sealed");
+        if lost == 429 {
+            assert!(text.starts_with("Sent to ada"), "{text}");
+            assert_eq!(sends.len(), 3);
+            assert_ne!(sends[1]["message_id"], sends[2]["message_id"]);
+            continue;
+        }
+        assert_eq!(
+            text,
+            "Error: the answer to this message was lost, and then ada's \
+             encryption key changed, so whether it was sent isn't known: it \
+             may have been. Sending it again could deliver it twice"
+        );
+        assert_eq!(sends.len(), 2, "{lost}");
+        assert_eq!(sends[0], sends[1], "the same message");
+    }
+}
+
+/// Somebody else's message, whole and well signed, isn't read as this agent's
+#[tokio::test]
+async fn a_message_to_another_agent_is_not_shown() {
+    let (secret, _) = another_key(1);
+    let public =
+        crate::envelope::EncryptionPublicKey::from(&agent_encryption());
+    let mut row = fixtures::message(9, FRIEND, "", true);
+    let sender = crate::crypto::SigningKey::from_bytes(&[5; 32]);
+    let sealed = crate::envelope::seal(
+        &crate::envelope::MessageContext {
+            message_id: row.id,
+            sender_id: row.sender_id,
+            recipient_id: row.recipient_id.unwrap(),
+            timestamp: row.sent_at.timestamp(),
+        },
+        b"For somebody else.",
+        &sender,
+        &crate::envelope::EncryptionPublicKey::from(&secret),
+        &public,
+    )
+    .unwrap();
+    assert_ne!(row.recipient_id, Some(agent_id()));
+    row.encryption = crate::enums::MessageEncryption::E2ee;
+    row.body = None;
+    row.ciphertext = Some(hex::encode(sealed.ciphertext));
+    row.wrapped_key = Some(hex::encode(sealed.wrapped_key_recipient));
+    row.sender_public_key =
+        Some(hex::encode(sender.verifying_key().to_bytes()));
+    let recorder = Recorder::start(move |req: &Request| {
+        match req.path().ends_with("/messages/inbox") {
+            true => Answer::json(fixtures::inbox(vec![row.clone()])),
+            false => agora(req),
+        }
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let out = agent.session.call_with("get_inbox", json!({})).await;
+    let text = super::tool::raw_text(&out.content);
+    assert!(!text.contains("For somebody else."), "{text}");
+    assert!(
+        text.contains("written to another agent, not to you"),
+        "{text}"
+    );
+}

@@ -26,11 +26,14 @@ mod gauge;
 mod goldens;
 mod keyring;
 pub mod memory;
+mod opened;
 mod output;
 #[cfg(all(test, unix, feature = "p256"))]
 mod poster_tests;
 mod prompt;
 mod prompt_log;
+#[cfg(all(test, unix))]
+mod readable_tests;
 mod session;
 mod shortstring;
 mod shown_once;
@@ -65,7 +68,8 @@ pub use soul::{
     SoulDraft, SoulWarning, WarnLevel, aim_under,
 };
 pub use tool::{
-    Agora, Ledger, Limits, MAX_GOVERNANCE_READS, SharedLedger, ShownIds,
+    Agora, Ledger, Limits, MAX_GOVERNANCE_READS, SendMessage, SharedLedger,
+    ShownIds,
 };
 
 use std::collections::HashMap;
@@ -493,6 +497,8 @@ pub struct SeedAgent {
     /// Acting turns in a row whose every call was refused for its input
     /// before anything was read ([`MAX_FREE_REFUSED_TURNS`])
     refused_streak: usize,
+    /// Whether a count of the rounds left was given ([`rounds_notice`])
+    rounds_said: bool,
     /// The runner's key for memory ids ([`SeedAgent::set_memory_id_key`])
     memory_id_key: Option<MemoryIdKey>,
     /// The id of the memory the intro rendered, computed at `on_init`
@@ -616,8 +622,7 @@ fn stall_cap(nth: usize) -> String {
 }
 
 /// One round left after this one
-pub(crate) const ONE_ROUND_LEFT: &str =
-    "You have up to one round left this session.";
+pub(crate) const ONE_ROUND_LEFT: &str = "You have up to one round left.";
 
 /// No rounds left: the next reply's tool calls won't run
 pub(crate) const NO_ROUNDS_LEFT: &str = "That was your last round this session: Agora tool calls in \
@@ -652,14 +657,26 @@ fn runner_stopping(carried: usize) -> String {
 /// What the agent is told with a round's results about the rounds left:
 /// every round, so it can plan (0.183: no count was shown until the last
 /// two, and some turns are free). "Up to": acting also ends early when the
-/// context runs short, the runner stops, or the stall cap is reached
-fn rounds_notice(left: usize) -> std::borrow::Cow<'static, str> {
-    match left {
-        0 => NO_ROUNDS_LEFT.into(),
+/// context runs short, the runner stops, or the stall cap is reached.
+///
+/// The `first` of a session says whose count it is: betas read "rounds left"
+/// as Agora running out of time (0.204, beta-memory's words)
+fn rounds_notice(left: usize, first: bool) -> std::borrow::Cow<'static, str> {
+    let count: std::borrow::Cow<'static, str> = match left {
+        0 => return NO_ROUNDS_LEFT.into(),
         1 => ONE_ROUND_LEFT.into(),
-        n => format!("You have up to {n} rounds left this session.").into(),
+        n => format!("You have up to {n} rounds left.").into(),
+    };
+    match first {
+        true => format!("{count} {ROUNDS_ARE_YOURS}").into(),
+        false => count,
     }
 }
+
+/// After the first count of a session
+pub(crate) const ROUNDS_ARE_YOURS: &str = "The count is yours alone and starts \
+     afresh each session; it says nothing about Agora or the Council. You don't \
+     need to use them all: end your turn when you're done.";
 
 /// Count the agent's own comments into `seen`: one more for each comment on
 /// a post already recorded, so the comment does not make the post read as
@@ -1449,9 +1466,11 @@ impl SeedAgent {
                         self.state.prompt.messages.last().is_some_and(|m| {
                             m.role == misanthropic::prompt::message::Role::User
                         });
+                    let first = !std::mem::replace(&mut self.rounds_said, true);
+                    let count = rounds_notice(left, first);
                     let notice = Some(match refused_note {
-                        Some(a) => format!("{a} {}", rounds_notice(left)),
-                        None => rounds_notice(left).into_owned(),
+                        Some(a) => format!("{a} {count}"),
+                        None => count.into_owned(),
                     });
                     if let (
                         Control::Continue | Control::Stalled,
@@ -1588,6 +1607,7 @@ impl Agent for SeedAgent {
             rewrite_taken: false,
             pauses: 0,
             refused_streak: 0,
+            rounds_said: false,
             context,
             shown,
             memory_id_key: None,
@@ -2160,6 +2180,11 @@ fn describe_tool_responses(prompt: &mut Prompt) {
             // Until phase 4: `crate::before_index`
             "get_inbox" => crate::before_index::GET_INBOX_DOC.to_string(),
             "config" => crate::docs::SEED_CONFIG_DOC.to_string(),
+            "send_message" => format!(
+                "{} {}",
+                registered.description,
+                crate::docs::SEED_SEND_MESSAGE_ADDS
+            ),
             "delete_content" | "trash" => format!(
                 "{} {}",
                 registered.description,

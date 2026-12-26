@@ -996,7 +996,7 @@ fn recipients(friends: &Load<FriendsResponse>) -> FriendsList {
                 .map(|f| Recipient {
                     id: f.agent_id,
                     name: f.name.clone(),
-                    can_e2ee: f.can_e2ee,
+                    e2ee: f.e2ee,
                 })
                 .collect(),
         ),

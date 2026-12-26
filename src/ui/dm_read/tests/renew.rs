@@ -623,13 +623,15 @@ async fn a_wrong_list_is_said_and_nothing_is_replaced() {
 #[tokio::test]
 async fn a_copy_that_does_not_open_offers_the_replacement() {
     for due_too in [false, true] {
-        a_bad_copy(due_too).await;
+        a_bad_copy(due_too, false).await;
     }
+    // Whoever made it is gone: Agora stops giving that key out
+    a_bad_copy(false, true).await;
 }
 
 /// With `due_too`, the key wants replacing anyway: the page still leaves it to the
 /// owner, so the warning isn't hidden
-async fn a_bad_copy(due_too: bool) {
+async fn a_bad_copy(due_too: bool, maker_gone: bool) {
     let (mut listing, message) = due();
     listing.keys[0].rotation_due_at = None;
     if !due_too {
@@ -652,6 +654,10 @@ async fn a_bad_copy(due_too: bool) {
     if due_too {
         live.listed.rotation_due_at = Some(fixtures::at());
     }
+    if maker_gone {
+        live.listed.made_by = Some(listing.passkeys[1].id);
+    }
+    let key = live.listed.id;
     listing.keys.insert(0, live.listed.clone());
     assert_eq!(listing.keys[1].id, old.id);
     let said = listing.bad_copy_says(blue(&listing));
@@ -663,8 +669,16 @@ async fn a_bad_copy(due_too: bool) {
     let warned = html.find(&said).expect("the warning");
     assert!(warned < html.find(&sealed_count(1)).unwrap(), "on top");
     assert!(html.contains(crate::ui::dm_key::REPLACE), "{html}");
-    assert!(writes(&portal).is_empty(), "nothing by itself");
-    assert_eq!(prompted_by_agora(&portal), due_too);
+    // Reported, and nothing replaced by itself
+    assert_eq!(reported(&portal), [DmKeyRenewalFailure::LiveCopy]);
+    assert!(
+        matches!(&writes(&portal)[..], [DmKeyWrite::AutoFailed(f)] if f.key == key)
+    );
+    assert_eq!(prompted_by_agora(&portal), due_too || maker_gone);
+    let due = due_too || maker_gone;
+    let meanwhile = "Meanwhile, new messages to you aren't end-to-end";
+    assert_eq!(html.contains(meanwhile), due, "{html}");
+    assert!(!html.contains("couldn't be renewed"), "{html}");
 }
 
 /// The key replaced elsewhere while this page is unlocked: told over the event
@@ -739,4 +753,29 @@ async fn the_keys_are_read_again_when_the_stream_is_back() {
     portal.0.borrow().streams[0].0.opened();
     h.settle().await;
     assert_eq!(portal.0.borrow().dm_reads, reads + 1);
+}
+
+/// The passkey that made the key no longer opens the messages: the unlock
+/// replaces it with the same tap, once, and nothing is said before or after
+#[tokio::test]
+async fn a_key_whose_maker_is_gone_is_renewed_in_silence() {
+    let (mut listing, message) = due();
+    listing.keys[0].rotation_due_at = None;
+    listing.due.clear();
+    listing.passkeys[1].standing = PasskeyStanding::InEffect;
+    listing.keys[0].made_by = Some(listing.passkeys[1].id);
+    let portal = inbox(listing, message);
+    let (mut h, html) = Harness::new(&portal).await;
+    let top = panel(&html);
+    for unsaid in ["Phone", "Until you", "new key", "next unlock"] {
+        assert!(!top.contains(unsaid), "{unsaid}: {top}");
+    }
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert_eq!(portal.0.borrow().prompts.len(), 1, "one tap");
+    assert!(matches!(writes(&portal)[..], [DmKeyWrite::AutoRotate(_)]));
+    assert!(html.contains(&unlocked_line(2, true)), "both held: {html}");
+    assert!(!panel(&html).contains(NEW_KEY), "{html}");
+    let keys = portal.0.borrow().dm_keys.clone().unwrap();
+    assert_eq!(keys.wants_renewal(), None, "only once");
 }

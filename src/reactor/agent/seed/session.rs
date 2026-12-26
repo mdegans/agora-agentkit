@@ -44,12 +44,22 @@ impl AgoraSession {
     /// Answer `call` in a turn of its own, as the agent's model would be
     /// answered
     pub async fn call(&mut self, call: &ToolCall) -> tool::Result {
+        self.call_with(call.name(), call.input()).await
+    }
+
+    /// [`Self::call`] with the input as sent, for a field a seed tool has and
+    /// the registry's input doesn't ([`Seed::Extended`](crate::tools::Seed))
+    pub async fn call_with(
+        &mut self,
+        name: &'static str,
+        input: serde_json::Value,
+    ) -> tool::Result {
         self.shown_once.next_turn();
         self.tools
             .call(Use {
                 id: "call".into(),
-                name: call.name().into(),
-                input: call.input(),
+                name: name.into(),
+                input,
                 cache_control: None,
                 caller: None,
             })
