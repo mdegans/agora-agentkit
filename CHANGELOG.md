@@ -32,7 +32,8 @@ What breaks:
   isn't made yet. Without it the disable goes on, and the browser's console says so.
 - It is the plain removal, with its warning beside the button, where a passkey would
   gain access by the new key, the page can't account for a listed copy, the passkey has
-  no copy of the live key, or Agora refused twice (`disables`). A press does what its
+  no copy of the live key, Agora refused twice, or two prompts in a row gave no answer
+  (`disables`). A press does what its
   button said or nothing.
 - An unlock also replaces a key whose maker holds no copy: whoever makes a key can keep
   it. Nothing is said of it but in the history, and the key stays usable until then.

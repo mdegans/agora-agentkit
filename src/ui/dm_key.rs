@@ -45,7 +45,8 @@
 //! can't be ([`disables`]) it is the plain removal ([`DmKeyAction::Remove`]),
 //! with what it costs beside the button. Each is an action of its own, and the
 //! press does the one its button showed or nothing: neither becomes the other.
-//! After [`REFUSALS_BEFORE_PLAIN`] refusals the button offers the plain one.
+//! After [`TRIES_BEFORE_PLAIN`] refusals, or that many prompts in a row that gave no
+//! answer, the button offers the plain one, which asks for no PRF output.
 //!
 //! Repairing one wrap (`…/wraps/replace`) is not built here: it needs a
 //! third tap (an unlock, to make the new wrap before the copy's own
@@ -384,23 +385,39 @@ impl DmKeyAction {
     }
 }
 
-/// How many times a [`DmKeyAction::Disable`] is refused before its button offers
-/// the plain removal
-pub const REFUSALS_BEFORE_PLAIN: u32 = 2;
+/// How many times a [`DmKeyAction::Disable`] is refused, or its prompt fails in a
+/// row, before its button offers the plain removal
+pub const TRIES_BEFORE_PLAIN: u32 = 2;
+
+/// The disables of one copy key that came to nothing: refused by Agora, and
+/// prompts in a row without an answer. A person's own cancel is one of those, as
+/// a browser says the same of both
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Tried {
+    copy: OperatorDmCopyKeyId,
+    refused: u32,
+    prompts: u32,
+}
+
+impl Tried {
+    fn gives_up(self) -> bool {
+        self.refused >= TRIES_BEFORE_PLAIN || self.prompts >= TRIES_BEFORE_PLAIN
+    }
+}
 
 /// What the button that disables copy key `copy` does, from the listing:
 /// [`DmKeyAction::Disable`], unless `copy` has no wrap of the live key, somebody
 /// would gain access by it, nobody would remain, the page can't account for a
-/// listed copy, or it was `refused` too often. The button's words, the tap asked
+/// listed copy, or it was tried in vain too often (`gives_up`). The button's words, the tap asked
 /// for ahead and the press all ask this
 pub fn disables(
     listing: &PortalDmKeys,
     passkeys: &[PortalPasskey],
-    refused: u32,
+    gives_up: bool,
     copy: OperatorDmCopyKeyId,
 ) -> DmKeyAction {
     let listed = Listed(listing);
-    let replaces = refused < REFUSALS_BEFORE_PLAIN
+    let replaces = !gives_up
         && listed
             .live()
             .is_some_and(|live| listed.wrap(live.id, copy).is_some())
@@ -653,8 +670,8 @@ pub struct DmKeyStore {
     /// press. A disable's holds the new key too, for [`READY_FOR`] at most.
     /// Nothing is written until it is used
     ready: CopyValue<Option<Ready>>,
-    /// How often the disable that replaces the key was refused for this copy
-    refused: Signal<Option<(OperatorDmCopyKeyId, u32)>>,
+    /// The disables that replace the key which came to nothing
+    tried: Signal<Option<Tried>>,
     /// The ask for a tap on its way, this one's or a change's, also once the
     /// change is cancelled: one at a time, as Agora keeps only the last tap
     /// asked for
@@ -703,7 +720,7 @@ impl DmKeyStore {
             held: Signal::new_in_scope(None, ScopeId::ROOT),
             concerns: Signal::new_in_scope(None, ScopeId::ROOT),
             ready: CopyValue::new_in_scope(None, ScopeId::ROOT),
-            refused: Signal::new_in_scope(None, ScopeId::ROOT),
+            tried: Signal::new_in_scope(None, ScopeId::ROOT),
             asking: CopyValue::new_in_scope(None, ScopeId::ROOT),
             queued: CopyValue::new_in_scope(None, ScopeId::ROOT),
             opened: CopyValue::new_in_scope(None, ScopeId::ROOT),
@@ -827,6 +844,11 @@ pub const DUE_WAITING: &str = "Your private messages get a new key once a \
 /// now
 pub const DISABLE_CHANGED: &str = "Your passkeys or your key changed \
      meanwhile. Nothing was changed.";
+/// A disable that Agora refused, when the keys can't be read afterwards
+pub const DISABLE_NOT_MADE: &str = "This change wasn't made.";
+/// After a disable that came to nothing, once its button is the plain one
+const PLAIN_INSTEAD: &str = " You can still disable it without a new key: its \
+     button now does that.";
 /// A press on a button whose meaning changed under it
 pub const DISABLE_IS_OTHER: &str = "What this button does has just changed, so \
      nothing was done: read what it says now, then press it again.";
@@ -1140,12 +1162,12 @@ impl DmKeyStore {
             let had = owner.peek().is_some();
             owner.set(now);
             // Asked for as the last account
-            let (mut asking, mut opened, mut refused) =
-                (self.asking, self.opened, self.refused);
+            let (mut asking, mut opened, mut tried) =
+                (self.asking, self.opened, self.tried);
             self.drop_ready();
             asking.set(None);
             opened.set(None);
-            refused.set(None);
+            tried.set(None);
             if self.in_progress() && had {
                 self.end(ACCOUNT_CHANGED.to_owned(), true);
             } else {
@@ -1173,11 +1195,6 @@ impl DmKeyStore {
     /// Reads the keys (again); an answer older than the newest read is
     /// dropped
     pub fn read(self, handle: SessionHandle) {
-        self.read_then(handle, || {});
-    }
-
-    /// [`Self::read`], then `next` if its answer is the one shown
-    fn read_then(self, handle: SessionHandle, next: impl FnOnce() + 'static) {
         let mut listing = self.listing;
         if !matches!(*listing.peek(), Load::Loaded(_)) {
             listing.set(Load::Loading);
@@ -1193,10 +1210,7 @@ impl DmKeyStore {
             }
             let mut listing = self.listing;
             match answer {
-                Ok(keys) => {
-                    self.loaded(keys);
-                    next();
-                }
+                Ok(keys) => self.loaded(keys),
                 Err(e) => listing.set(Load::Failed(format!(
                     "Your private-message keys couldn't be read: {e}."
                 ))),
@@ -1366,46 +1380,125 @@ impl DmKeyStore {
         listing: &PortalDmKeys,
         copy: OperatorDmCopyKeyId,
     ) -> DmKeyAction {
-        let refused = match *self.refused.read() {
-            Some((of, n)) if of == copy => n,
-            _ => 0,
-        };
-        disables(listing, &self.passkeys.read(), refused, copy)
+        let gives_up = self
+            .tried
+            .read()
+            .is_some_and(|t| t.copy == copy && t.gives_up());
+        disables(listing, &self.passkeys.read(), gives_up, copy)
     }
 
     /// Copy key `copy`'s disable was refused, or what it was for changed: nothing
-    /// was written. Says so, reads the keys again and gets the next press ready
+    /// was written. The keys are read again before anything is said, as another
+    /// tab or a suspension may have settled it
     fn disable_refused(
         self,
         handle: SessionHandle,
         copy: OperatorDmCopyKeyId,
         why: &str,
     ) {
-        let kept = self.kept.peek().clone();
-        let name = match &kept {
-            Some(listing) => self.holder_name(listing, copy),
+        // The row it was started from: the listing may have lost the copy already
+        let name = match *self.concerns.peek() {
+            Some(passkey) => self.nickname(passkey),
             None => "This passkey".to_owned(),
         };
-        let mut refused = self.refused;
-        let n = match *refused.peek() {
-            Some((of, n)) if of == copy => n + 1,
-            _ => 1,
-        };
-        refused.set(Some((copy, n)));
-        // A frozen account can do neither, and Agora's words say so
-        let next = if kept.is_some_and(|l| l.frozen) {
-            ""
-        } else if n < REFUSALS_BEFORE_PLAIN {
-            " You can try again."
-        } else {
-            " You can still disable it without a new key: its button now does \
-             that."
-        };
-        self.end(
-            format!("{name} still opens your private messages. {why}{next}"),
-            true,
-        );
-        self.read_then(handle, move || self.ready_the_open_row());
+        let why = why.to_owned();
+        self.drop_held();
+        let (seq, mut step, mut asked) =
+            (*self.seq.peek(), self.step, self.asked);
+        *asked.write() += 1;
+        step.set(Step::Busy {
+            what: LOADING.to_owned(),
+            cancel: false,
+        });
+        let answer = handle.portal().dm_keys();
+        let expired = handle.portal().after(ANSWER_LIMIT);
+        dioxus::core::spawn_forever(async move {
+            let answer = match futures::future::select(answer, expired).await {
+                futures::future::Either::Left((answer, _)) => {
+                    answer.map_err(|e| e.to_string())
+                }
+                futures::future::Either::Right(_) => {
+                    Err("Agora didn't answer in time".to_owned())
+                }
+            };
+            if !self.current(seq) {
+                return;
+            }
+            let keys = match answer {
+                Ok(keys) => keys,
+                Err(e) => {
+                    let mut listing = self.listing;
+                    listing.set(Load::Failed(format!(
+                        "Your private-message keys couldn't be read: {e}."
+                    )));
+                    return self.end(DISABLE_NOT_MADE.to_owned(), true);
+                }
+            };
+            let (there, frozen) =
+                (Listed(&keys).copy(copy).is_some(), keys.frozen);
+            self.answered(keys);
+            if !there {
+                return self.done(
+                    format!(
+                        "{name} no longer opens your private messages: that \
+                         was changed elsewhere."
+                    ),
+                    false,
+                );
+            }
+            let gives_up = self.count(copy, |t| t.refused += 1).gives_up();
+            // A frozen account can do neither, and Agora's words say so
+            let next = match (frozen, gives_up) {
+                (true, _) => "",
+                (false, false) => " You can try again.",
+                (false, true) => PLAIN_INSTEAD,
+            };
+            self.done(
+                format!(
+                    "{name} still opens your private messages. {why}{next}"
+                ),
+                true,
+            );
+        });
+    }
+
+    /// Counts one more disable of `copy` that came to nothing
+    fn count(
+        self,
+        copy: OperatorDmCopyKeyId,
+        one: impl FnOnce(&mut Tried),
+    ) -> Tried {
+        let mut cell = self.tried;
+        let mut now = cell.peek().filter(|t| t.copy == copy).unwrap_or(Tried {
+            copy,
+            refused: 0,
+            prompts: 0,
+        });
+        one(&mut now);
+        cell.set(Some(now));
+        now
+    }
+
+    /// A disable's prompt gave no answer: what to add to that, once the button
+    /// offers the plain one
+    fn prompt_failed(self, copy: OperatorDmCopyKeyId) -> &'static str {
+        match self.count(copy, |t| t.prompts += 1).gives_up() {
+            true => PLAIN_INSTEAD,
+            false => "",
+        }
+    }
+
+    /// A prompt was answered: those that failed before it weren't in a row with
+    /// the next. A button that already offers the plain one stays so
+    fn prompt_answered(self) {
+        let mut cell = self.tried;
+        let now = *cell.peek();
+        if let Some(t) = now
+            && t.prompts > 0
+            && !t.gives_up()
+        {
+            cell.set(Some(Tried { prompts: 0, ..t }));
+        }
     }
 
     /// Ends the change: its key material dropped, the line said
@@ -1577,6 +1670,13 @@ impl DmKeyStore {
             match answer {
                 futures::future::Either::Left((Ok(tap), _)) => {
                     match tap.check(&start, operator, poster) {
+                        // The check lapsed, or the account was suspended or
+                        // frozen out, meanwhile: nothing could use it
+                        Ok(_) if writer(&handle).is_none() => {
+                            tracing::info!(
+                                "a DM-key tap came too late to be used"
+                            );
+                        }
                         Ok(_) => {
                             let holds = matches!(stage, Stage::Disable { .. });
                             let mut ready = self.ready;
@@ -2107,9 +2207,15 @@ impl DmKeyStore {
         let answer = match answer.map_err(|e| e.to_string()).and_then(read) {
             Ok(answer) => answer,
             Err(e) => {
-                return self.done(format!("Nothing was changed: {e}."), true);
+                let offer = match held.stage {
+                    Stage::Disable { copy, .. } => self.prompt_failed(copy),
+                    _ => "",
+                };
+                return self
+                    .done(format!("Nothing was changed: {e}.{offer}"), true);
             }
         };
+        self.prompt_answered();
         if !answer.verified {
             return self.done(NOT_VERIFIED.to_owned(), true);
         }
@@ -2302,7 +2408,12 @@ impl DmKeyStore {
                 }
                 // The key being replaced, opened by the passkey that leaves:
                 // the last tap that can. Nothing uses it yet; it is to sign
-                // `public`, so that friends can tell this key follows theirs
+                // `public`, so that friends' programs can tell that this key
+                // follows the one they know (agora
+                // `docs/design-friend-keys.md`, § 3). From then on, where it
+                // doesn't open this must become a plain disable instead of
+                // going on: a key the old one didn't vouch for would alarm
+                // the owner's friends
                 let old =
                     open_old(&listing, retired, copy, answer.prf.as_ref());
                 // None can be checked: no remaining passkey has tapped
@@ -2597,9 +2708,9 @@ impl DmKeyStore {
                             (STORED_OTHER.to_owned(), true)
                         };
                     self.answered(keys);
-                    let mut refused = self.refused;
-                    if refused.peek().is_some() {
-                        refused.set(None);
+                    let mut tried = self.tried;
+                    if tried.peek().is_some() {
+                        tried.set(None);
                     }
                     self.done(line, failed);
                 }
@@ -2776,7 +2887,7 @@ impl Done {
 
 /// Generation `key`'s private keys, opened by copy key `copy` with its passkey's
 /// PRF output `prf` and checked against the public ones. `None`, logged, where
-/// that can't be: a disable goes on without them
+/// that can't be: a disable goes on without them, until keys vouch for each other
 fn open_old(
     listing: &PortalDmKeys,
     key: OperatorDmKeyId,
@@ -2805,10 +2916,11 @@ fn open_old(
         .ok()
 }
 
-/// Whether `e` is Agora's own answer that it did nothing
+/// Whether `e` is Agora's own answer that it did nothing, and would do nothing
+/// again: not "too many requests", which says only to wait
 fn refuses(e: &ApiError) -> bool {
     match e {
-        ApiError::Status { status, .. } => *status < 500,
+        ApiError::Status { status, .. } => *status < 500 && *status != 429,
         ApiError::Forbidden(_) => true,
         _ => false,
     }
