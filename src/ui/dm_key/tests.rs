@@ -96,6 +96,12 @@ struct Harness {
 
 impl Harness {
     async fn new(portal: &FakePortal, page: DmKeysPage) -> (Self, String) {
+        // As Agora does, the listing names the account's passkeys
+        if let Some(keys) = &mut portal.0.borrow_mut().dm_keys
+            && keys.passkeys.is_empty()
+        {
+            keys.passkeys = page.passkeys.clone();
+        }
         let dom = VirtualDom::new_with_props(DmKeysIsland, page.clone());
         session::provide(&dom, portal.clone());
         provide_store(&dom, &page);
@@ -176,7 +182,7 @@ impl Harness {
                     if *passkey == passkey_id(2))
             });
             match copy {
-                Some(c) => DmKeyAction::Remove(c.id),
+                Some(c) => store.disabling(&kept, c.id),
                 None => DmKeyAction::Give(passkey_id(2)),
             }
         })
@@ -671,9 +677,9 @@ async fn the_servers_refusals_are_said_verbatim() {
     assert_eq!(portal.0.borrow().dm_reads, reads + 1);
 }
 
-/// Removing: its own passkey's tap, the copy named in the request
+/// Disabling: its own passkey's tap, the copy named in the request
 #[tokio::test]
-async fn a_copy_is_removed_by_its_own_tap() {
+async fn a_passkey_is_disabled_by_its_own_tap() {
     let portal = portal_with(no_dm_keys());
     let (mut h, _) =
         Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
@@ -683,19 +689,23 @@ async fn a_copy_is_removed_by_its_own_tap() {
         .copy_of(passkey_id(2))
         .unwrap()
         .id;
-    let html = h.begin(DmKeyAction::Remove(copy2)).await;
+    let html = h.begin(DmKeyAction::Disable(copy2)).await;
     assert!(
         html.contains("Tap iphone to disable it for encrypted messages"),
         "{html}"
     );
-    let html = h.press(&portal, tap_without_prf(2)).await;
     assert!(
-        html.contains("iphone is disabled for encrypted messages."),
+        html.contains(
+            "Only a passkey's own tap disables it. New messages get a new \
+             key, which yubikey opens."
+        ),
         "{html}"
     );
+    let html = h.press(&portal, tap_without_prf(2)).await;
+    assert!(html.contains(REPLACED), "{html}");
     let writes = portal.0.borrow().dm_writes.clone();
-    let DmKeyWrite::Remove(sent) = writes.last().unwrap() else {
-        panic!("a removal");
+    let DmKeyWrite::Disable(sent) = writes.last().unwrap() else {
+        panic!("a disable");
     };
     assert_eq!(sent.copy, copy2);
     assert!(html.contains(&one_copy_warning("yubikey", true)), "{html}");
@@ -890,6 +900,7 @@ async fn the_set_up_prompt_shows_only_without_a_key() {
             created_at: crate::fixtures::at(),
             retired_at: None,
             rotation_due_at: None,
+            made_by: None,
         }],
         copies: Vec::new(),
         wraps: Vec::new(),
@@ -1459,6 +1470,10 @@ async fn a_change_and_its_outcome_are_where_it_was_started() {
     assert!(h.row(1).contains(OTHER_CHANGE), "{}", h.row(1));
 }
 
+/// What the row says once iphone is disabled and the key replaced for yubikey
+const REPLACED: &str = "iphone no longer opens your private messages. New \
+     ones use a new key, which yubikey opens.";
+
 /// Passkeys 1 and 2, the key set up with 1, and 2's row's "Manage" opened
 async fn iphone_opened(portal: &FakePortal, enabled: bool) -> Harness {
     let (mut h, _) =
@@ -1489,7 +1504,7 @@ async fn disable_takes_one_press() {
     let (starts, prompts, writes) = counts(&portal);
     assert!(matches!(
         portal.0.borrow().dm_starts.last(),
-        Some(PortalDmKeyStart::RemoveCopy { .. })
+        Some(PortalDmKeyStart::DisableReplace { .. })
     ));
     assert!(!h.row(1).contains("Asking"), "{}", h.row(1));
     // Shown again: the one ready is kept
@@ -1500,9 +1515,9 @@ async fn disable_takes_one_press() {
     let after = counts(&portal);
     assert_eq!((after.1, after.2), (prompts + 1, writes + 1), "one prompt");
     let row = h.row(1);
-    assert!(row.contains("iphone is disabled for encrypted messages."));
+    assert!(row.contains(REPLACED), "{row}");
     assert!(row.contains(ENABLE), "{row}");
-    assert!(!h.block().contains("iphone is disabled"), "{}", h.block());
+    assert!(!h.block().contains("no longer opens"), "{}", h.block());
 }
 
 /// Enable: one press for its own prompt, one for the approval, which names the
@@ -1603,7 +1618,7 @@ async fn two_steps(h: &mut Harness, portal: &FakePortal) {
     assert_eq!(counts(portal).1, prompts, "no prompt outside a press");
     assert!(h.row(1).contains("Tap iphone to disable"), "{}", h.row(1));
     h.press(portal, tap(2)).await;
-    assert!(h.row(1).contains("iphone is disabled"), "{}", h.row(1));
+    assert!(h.row(1).contains(REPLACED), "{}", h.row(1));
 }
 
 /// Every press through the row as it is drawn, not the store's methods
@@ -1614,7 +1629,10 @@ async fn the_drawn_row_asks_once_at_a_time() {
         Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
     set_up(&mut h, &portal).await;
     give(&mut h, &portal, 2, 1).await;
-    assert!(h.row(1).contains("If you disable it, new messages"));
+    assert!(
+        h.row(1)
+            .contains("New messages get a new key, which yubikey opens.")
+    );
     let (starts, prompts, _) = counts(&portal);
     // Pressed with nothing ready, and cancelled while Agora is asked
     let gate = portal.hold();
@@ -1638,14 +1656,8 @@ async fn the_drawn_row_asks_once_at_a_time() {
     h.fire(1, "click", REMOVE).await;
     assert_eq!(counts(&portal).1, prompts + 1);
     let row = h.row(1);
-    assert!(
-        row.contains(
-            "iphone is disabled for encrypted messages. Until you next \
-             unlock your inbox, new messages to you aren't"
-        ),
-        "{row}"
-    );
-    assert!(h.settle().await.contains(DUE_READABLE));
+    assert!(row.contains(REPLACED), "{row}");
+    assert!(!h.settle().await.contains(DUE_READABLE), "never due");
 }
 
 /// While the prompt is open the row says whose tap it waits for, and why
@@ -1789,7 +1801,7 @@ async fn a_press_during_the_ask_waits_for_it() {
     assert_eq!(counts(&portal), (starts, prompts, counts(&portal).2));
     assert!(h.row(1).contains("Tap iphone to disable"), "{}", h.row(1));
     h.press(&portal, tap(2)).await;
-    assert!(h.row(1).contains("iphone is disabled"), "{}", h.row(1));
+    assert!(h.row(1).contains(REPLACED), "{}", h.row(1));
 }
 
 /// Opening a row beside a change in progress asks for nothing, as Agora would
@@ -1810,7 +1822,7 @@ async fn opening_a_row_leaves_a_change_in_progress_alone() {
     assert!(h.block().contains("The key was replaced"), "{}", h.block());
     assert!(matches!(
         portal.0.borrow().dm_starts.last(),
-        Some(PortalDmKeyStart::RemoveCopy { .. })
+        Some(PortalDmKeyStart::DisableReplace { .. })
     ));
     // Closed: no more asks after a change
     h.in_row(1, |store, handle| {
@@ -2534,4 +2546,420 @@ async fn a_change_started_from_a_row_runs_and_every_row_returns() {
     h.settle().await;
     portal.0.borrow_mut().gate = None;
     idle(&h);
+}
+
+/// Agora's own answer that it did nothing
+fn conflict() -> ApiError {
+    ApiError::Status {
+        status: 409,
+        message: "It changed. Nothing was changed.".into(),
+        code: None,
+    }
+}
+
+fn copy_of(keys: &PortalDmKeys, n: u8) -> OperatorDmCopyKeyId {
+    Listed(keys).copy_of(passkey_id(n)).expect("a copy").id
+}
+
+/// Passkeys 1 to 3 all hold a copy, and 2's row's "Manage" is open
+async fn three_holders(portal: &FakePortal) -> Harness {
+    let passkeys = vec![in_effect(1), in_effect(2), in_effect(3)];
+    let (mut h, _) = Harness::new(portal, page(passkeys)).await;
+    set_up(&mut h, portal).await;
+    give(&mut h, portal, 2, 1).await;
+    give(&mut h, portal, 3, 1).await;
+    h.open_iphone().await;
+    h
+}
+
+/// One press and one prompt disable a passkey and replace the key: both that
+/// remain open the new one, the one that left has no copy of it, the key is
+/// never due, and the row and the history say so
+#[tokio::test]
+async fn disabling_replaces_the_key_for_everyone_else() {
+    let portal = portal_with(no_dm_keys());
+    let mut h = three_holders(&portal).await;
+    let before = the_keys(&portal);
+    let (old, gone) = (before.keys[0].id, copy_of(&before, 2));
+    let (starts, prompts, writes) = counts(&portal);
+    let row = h.row(1);
+    assert!(
+        row.contains(
+            "New messages get a new key, which yubikey and laptop open."
+        ),
+        "{row}"
+    );
+    assert!(!row.contains("Agora's servers can read"), "{row}");
+    h.press_iphone(&portal, Ok(tap(2))).await;
+    let after = counts(&portal);
+    assert_eq!((after.1, after.2), (prompts + 1, writes + 1), "one of each");
+    assert_eq!(after.0, starts, "and nothing more is asked");
+
+    let sent = portal.0.borrow().dm_writes.last().unwrap().clone();
+    assert!(sent.path().ends_with("/dm-key/copies/disable"));
+    let DmKeyWrite::Disable(sent) = sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(sent.check(), Ok(()));
+    let keys = the_keys(&portal);
+    let live = Listed(&keys).live().unwrap();
+    assert_ne!(live.id, old);
+    assert_eq!(live.rotation_due_at, None);
+    assert_eq!(live.made_by, Some(passkey_id(2)));
+    assert_eq!(sent.wraps.len(), 2);
+    for n in [1, 3] {
+        let wrap = Listed(&keys).wrap(live.id, copy_of(&keys, n)).unwrap();
+        assert!(opens_for(n, wrap, &live.public), "passkey {n} opens it");
+        assert!(
+            !opens_for(2, wrap, &live.public),
+            "the one that left doesn't"
+        );
+    }
+    assert!(sent.wraps.iter().all(|w| w.copy != gone));
+    let row = h.row(1);
+    assert!(
+        row.contains(
+            "iphone no longer opens your private messages. New ones use a \
+             new key, which yubikey and laptop open."
+        ),
+        "{row}"
+    );
+    let html = h.settle().await;
+    assert!(
+        html.contains("“iphone” disabled for messages, and the key replaced"),
+        "{html}"
+    );
+    assert!(!html.contains(DUE), "{html}");
+    assert!(
+        matches!(
+            keys.wants_renewal(),
+            Some(crate::operator::RenewalWanted::MakerGone(p)) if p == passkey_id(2)
+        ),
+        "the next unlock replaces it again"
+    );
+}
+
+/// Where the key can't be replaced by the same tap, the button is the plain one,
+/// says what it costs, and its press does only that
+#[tokio::test]
+async fn the_plain_disable_is_its_own_button_with_its_warning() {
+    // Laptop came back and lacks the live key: an unlock says who gains
+    let gains = |keys: &mut PortalDmKeys| {
+        let (live, laptop) = (keys.keys[0].id, copy_of(keys, 3));
+        keys.wraps.retain(|w| !(w.copy == laptop && w.key == live));
+    };
+    // A copy the page can't account for
+    let unshown = |keys: &mut PortalDmKeys| {
+        if let DmCopyOpener::Passkey { passkey, .. } =
+            &mut keys.copies[2].opener
+        {
+            *passkey = passkey_id(9);
+        }
+    };
+    let cases: [&dyn Fn(&mut PortalDmKeys); 2] = [&gains, &unshown];
+    for change in cases {
+        let portal = portal_with(no_dm_keys());
+        let mut h = three_holders(&portal).await;
+        let mut keys = the_keys(&portal);
+        change(&mut keys);
+        portal.0.borrow_mut().dm_keys = Some(keys.clone());
+        h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+        h.settle().await;
+        let copy = copy_of(&keys, 2);
+        assert_eq!(h.iphone_action(), DmKeyAction::Remove(copy));
+        let row = h.row(1);
+        assert!(row.contains("If you disable it, new messages"), "{row}");
+        assert!(!row.contains("a new key"), "{row}");
+        h.open_iphone().await;
+        assert_eq!(
+            portal.0.borrow().dm_starts.last(),
+            Some(&PortalDmKeyStart::RemoveCopy { copy })
+        );
+        h.press_iphone(&portal, Ok(tap(2))).await;
+        assert!(matches!(
+            portal.0.borrow().dm_writes.last(),
+            Some(DmKeyWrite::Remove(_))
+        ));
+        let row = h.row(1);
+        assert!(
+            row.contains(
+                "iphone is disabled for encrypted messages. Until you next \
+                 unlock your inbox, new messages to you aren't"
+            ),
+            "{row}"
+        );
+    }
+}
+
+/// The rest of what decides which of the two a button is
+#[tokio::test]
+async fn what_makes_a_disable_plain() {
+    let portal = portal_with(no_dm_keys());
+    let _h = three_holders(&portal).await;
+    let keys = the_keys(&portal);
+    let shown = vec![in_effect(1), in_effect(2), in_effect(3)];
+    let (live, phone) = (keys.keys[0].id, copy_of(&keys, 2));
+    let is = |keys: &PortalDmKeys, refused| {
+        disables(keys, &shown, refused, phone) == DmKeyAction::Disable(phone)
+    };
+    assert!(is(&keys, 0) && is(&keys, 1));
+    assert!(!is(&keys, REFUSALS_BEFORE_PLAIN));
+    // It has no copy of the live key: nothing would become due
+    let mut lacks = keys.clone();
+    lacks.wraps.retain(|w| !(w.copy == phone && w.key == live));
+    assert!(!is(&lacks, 0));
+    assert_eq!(lacks.disabling_costs(phone), None);
+    // Already due: replaced too, which ends the exposure sooner
+    let at = crate::fixtures::at();
+    let because = |n| crate::operator::DmKeyDue {
+        passkey: passkey_id(n),
+        reason: crate::enums::DmKeyDueReason::Suspended,
+        at,
+    };
+    let mut due = keys.clone();
+    due.keys[0].rotation_due_at = Some(at);
+    assert!(is(&due, 0));
+    // Its own coming back lets nobody else in; another's does
+    due.due = vec![because(2)];
+    assert!(is(&due, 0));
+    due.due = vec![because(2), because(3)];
+    assert!(!is(&due, 0));
+    // Nobody would remain
+    let mut alone = keys;
+    alone.copies.retain(|c| c.id == phone);
+    assert!(!is(&alone, 0));
+}
+
+/// Agora refuses it: nothing is written, the row says the passkey still opens the
+/// messages and is ready again. After the second refusal the button is the plain
+/// one, with its warning, and nothing became plain by itself
+#[tokio::test]
+async fn a_second_refusal_offers_the_plain_disable() {
+    let portal = portal_with(no_dm_keys());
+    let mut h = iphone_opened(&portal, true).await;
+    let copy = copy_of(&the_keys(&portal), 2);
+    for n in 1..=REFUSALS_BEFORE_PLAIN {
+        assert_eq!(h.iphone_action(), DmKeyAction::Disable(copy));
+        let reads = portal.0.borrow().dm_reads;
+        portal
+            .0
+            .borrow_mut()
+            .dm_write_answers
+            .push_back(Err(conflict()));
+        h.press_iphone(&portal, Ok(tap(2))).await;
+        assert_eq!(portal.0.borrow().dm_reads, reads + 1, "read again");
+        let row = h.row(1);
+        assert!(
+            row.contains(
+                "iphone still opens your private messages. It changed. \
+                 Nothing was changed."
+            ),
+            "{row}"
+        );
+        assert_eq!(row.contains("You can try again."), n == 1, "{row}");
+        assert_eq!(row.contains("If you disable it, new"), n == 2, "{row}");
+    }
+    assert!(h.row(1).contains("disable it without a new key"));
+    assert_eq!(h.iphone_action(), DmKeyAction::Remove(copy));
+    assert_eq!(
+        portal.0.borrow().dm_starts.last(),
+        Some(&PortalDmKeyStart::RemoveCopy { copy }),
+        "asked for as what the button now says"
+    );
+    assert!(
+        portal
+            .0
+            .borrow()
+            .dm_writes
+            .iter()
+            .all(|w| !matches!(w, DmKeyWrite::Remove(_)))
+    );
+    h.press_iphone(&portal, Ok(tap(2))).await;
+    assert!(matches!(
+        portal.0.borrow().dm_writes.last(),
+        Some(DmKeyWrite::Remove(_))
+    ));
+}
+
+/// The tap's start refused, and a failure that isn't a refusal: only the first
+/// counts towards the plain one
+#[tokio::test]
+async fn only_agoras_refusals_count() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    give(&mut h, &portal, 2, 1).await;
+    let begin = async |h: &mut Harness, answer| {
+        portal
+            .0
+            .borrow_mut()
+            .dm_start_answers
+            .push_back(Err(answer));
+        let action = h.iphone_action();
+        h.in_row(1, |store, handle| store.begin(handle, action));
+        h.settle().await;
+    };
+    for _ in 0..3 {
+        begin(&mut h, ApiError::Network("offline".into())).await;
+        assert!(!h.row(1).contains("still opens"), "{}", h.row(1));
+    }
+    assert!(matches!(h.iphone_action(), DmKeyAction::Disable(_)));
+    begin(&mut h, conflict()).await;
+    assert!(h.row(1).contains("iphone still opens"), "{}", h.row(1));
+    assert!(matches!(h.iphone_action(), DmKeyAction::Disable(_)));
+}
+
+/// The keys changed after the tap was asked for: a press doesn't use it, and one
+/// whose prompt was open sends nothing
+#[tokio::test]
+async fn a_disable_for_other_keys_sends_nothing() {
+    // Before the press: asked for again, for who is listed now
+    let portal = portal_with(no_dm_keys());
+    let mut h = three_holders(&portal).await;
+    let mut keys = the_keys(&portal);
+    let laptop = copy_of(&keys, 3);
+    keys.copies.retain(|c| c.id != laptop);
+    keys.wraps.retain(|w| w.copy != laptop);
+    portal.0.borrow_mut().dm_keys = Some(keys.clone());
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    h.settle().await;
+    let (starts, prompts, writes) = counts(&portal);
+    let action = h.iphone_action();
+    h.in_row(1, |store, handle| store.begin(handle, action));
+    h.settle().await;
+    assert_eq!(counts(&portal), (starts + 1, prompts, writes));
+    // And changed again before the second press: no prompt either
+    let yubikey = copy_of(&keys, 1);
+    let mut other = keys.clone();
+    other.copies.iter_mut().for_each(|c| {
+        if c.id == yubikey {
+            c.x25519_public = PublicKeyHex::from([9; 32]);
+        }
+    });
+    portal.0.borrow_mut().dm_keys = Some(other);
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    h.settle().await;
+    h.press(&portal, tap(2)).await;
+    portal.0.borrow_mut().passkey_answers.clear();
+    assert_eq!(counts(&portal).1, prompts);
+    assert!(h.row(1).contains(DISABLE_CHANGED), "{}", h.row(1));
+
+    // While the prompt is open
+    let portal = portal_with(no_dm_keys());
+    let mut h = three_holders(&portal).await;
+    let writes = counts(&portal).2;
+    let mut keys = the_keys(&portal);
+    keys.copies
+        .retain(|c| c.id != copy_of(&the_keys(&portal), 3));
+    let action = h.iphone_action();
+    h.in_row(1, |store, handle| {
+        portal.0.borrow_mut().passkey_answers.push_back(Ok(tap(2)));
+        store.begin(handle, action);
+        // Its answer is read after this
+        store.answered(keys);
+    });
+    h.settle().await;
+    assert_eq!(counts(&portal).2, writes, "nothing was sent");
+    let row = h.row(1);
+    assert!(row.contains("iphone still opens"), "{row}");
+    assert!(row.contains(DISABLE_CHANGED), "{row}");
+}
+
+/// A press whose button has changed its meaning since it was drawn does nothing,
+/// in either direction
+#[tokio::test]
+async fn neither_disable_becomes_the_other() {
+    let portal = portal_with(no_dm_keys());
+    let mut h = iphone_opened(&portal, true).await;
+    let copy = copy_of(&the_keys(&portal), 2);
+    let before = counts(&portal);
+    h.in_row(1, |store, handle| {
+        store.begin(handle, DmKeyAction::Remove(copy));
+    });
+    h.settle().await;
+    assert!(h.row(1).contains(DISABLE_IS_OTHER), "{}", h.row(1));
+    h.in_row(1, |store, handle| {
+        let mut refused = store.refused;
+        refused.set(Some((copy, REFUSALS_BEFORE_PLAIN)));
+        store.begin(handle, DmKeyAction::Disable(copy));
+    });
+    h.settle().await;
+    assert!(h.row(1).contains(DISABLE_IS_OTHER), "{}", h.row(1));
+    assert_eq!(counts(&portal), before);
+}
+
+/// The new key made for a press that never came is dropped once its tap is too
+/// old, and when the page's check lapses
+#[tokio::test]
+async fn an_unused_new_key_is_dropped() {
+    let portal = portal_with(no_dm_keys());
+    let mut h = iphone_opened(&portal, true).await;
+    let held = |h: &Harness| {
+        h.dom
+            .in_scope(ScopeId::ROOT, || store().ready.peek().is_some())
+    };
+    assert!(held(&h));
+    let timer = portal
+        .0
+        .borrow()
+        .waits
+        .iter()
+        .rposition(|(d, _)| *d == READY_FOR)
+        .expect("its timer");
+    portal.fire(timer);
+    h.settle().await;
+    assert!(!held(&h));
+    h.open_iphone().await;
+    assert!(held(&h));
+    h.dom.in_scope(ScopeId::ROOT, || store().drop_held());
+    assert!(!held(&h));
+}
+
+/// The disabled passkey's tap opens the key being replaced, by the same prompt. With
+/// no PRF output, one that can't be read, or a copy that doesn't open, it is
+/// disabled and the key replaced all the same
+#[tokio::test]
+async fn the_old_key_is_opened_and_never_needed() {
+    let mut garbled = tap(2);
+    garbled["clientExtensionResults"]["prf"]["results"]["first"] = "+/=".into();
+    for (case, answer) in [
+        ("opens", tap(2)),
+        ("no PRF output", tap_without_prf(2)),
+        ("a garbled one", garbled),
+        ("another's", tap(2)),
+    ] {
+        let portal = portal_with(no_dm_keys());
+        let mut h = iphone_opened(&portal, true).await;
+        let mut keys = the_keys(&portal);
+        let (live, copy) = (keys.keys[0].id, copy_of(&keys, 2));
+        if case == "another's" {
+            // Its copy holds what was made for yubikey's
+            let theirs = copy_of(&keys, 1);
+            let junk = Listed(&keys).wrap(live, theirs).unwrap().clone();
+            let mine = keys.wraps.iter_mut().find(|w| w.copy == copy).unwrap();
+            mine.wrapped_x25519 = junk.wrapped_x25519;
+            mine.wrapped_ed25519 = junk.wrapped_ed25519;
+            portal.0.borrow_mut().dm_keys = Some(keys.clone());
+            h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+            h.settle().await;
+        }
+        let asked = portal.0.borrow().dm_taps.last().unwrap().clone();
+        assert!(matches!(asked, PortalDmKeyTap::DisableReplace { .. }));
+        assert!(asks_prf(asked.tap()), "asked for its PRF output");
+        let prf = ceremony::read_prf_or_not(answer.clone()).unwrap().prf;
+        let old = open_old(&keys, live, copy, prf.as_ref());
+        assert_eq!(old.is_some(), case == "opens", "{case}");
+
+        let (_, prompts, writes) = counts(&portal);
+        h.press_iphone(&portal, Ok(answer)).await;
+        let after = counts(&portal);
+        assert_eq!((after.1, after.2), (prompts + 1, writes + 1), "{case}");
+        assert!(h.row(1).contains(REPLACED), "{case}: {}", h.row(1));
+        let sent = portal.0.borrow().dm_writes.last().unwrap().clone();
+        let DmKeyWrite::Disable(sent) = sent else {
+            panic!("{sent:?}");
+        };
+        no_prf_sent(&sent.assertion);
+    }
 }

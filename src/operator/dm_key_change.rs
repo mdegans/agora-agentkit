@@ -3,7 +3,8 @@
 //!
 //! A replacement happens by itself at an unlock ([`DmKeyRenewal`], tap
 //! purpose [`DmKeysPurpose::AutoRotate`]) when the live key is due or a
-//! passkey that opens the owner's messages lacks it
+//! passkey that opens the owner's messages lacks it, or the passkey that made it
+//! no longer opens them
 //! ([`PortalDmKeys::wants_renewal`]). Every line here is built from what the
 //! server found and logged, never from a guess: a cause it doesn't know is
 //! said as not known.
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{DmCopyOpener, DmKeyGeneration, PortalDmKeys};
 use crate::enums::DmKeyDueReason;
+use crate::govlog::PublicKeyHex;
 use crate::ids::{OperatorDmCopyKeyId, OperatorDmKeyId, OperatorPasskeyId};
 
 /// One reason a live key became due
@@ -33,7 +35,7 @@ pub struct DmKeyDue {
 #[cfg_attr(feature = "schemars", schemars(inline))]
 pub struct DmKeyRenewal {
     /// The key was due. If not, a passkey that opens the owner's messages
-    /// lacked it
+    /// lacked it, or [`Self::maker_gone`]
     pub due: bool,
     /// What made it due; empty where that wasn't recorded (keys marked
     /// before agora's migration 180)
@@ -44,6 +46,10 @@ pub struct DmKeyRenewal {
     /// Passkeys that had the one it replaced and don't open the new one:
     /// suspended, revoked, or withheld for a while
     pub lost: Vec<OperatorPasskeyId>,
+    /// The passkey that made the one it replaced, if it held no usable copy
+    /// (0.205; absent in entries from before)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker_gone: Option<OperatorPasskeyId>,
 }
 
 /// How a key was made
@@ -59,6 +65,9 @@ pub enum DmKeyMade {
     Replaced,
     /// By itself, at an unlock
     Renewed(DmKeyRenewal),
+    /// By the tap that disabled its maker for messages, for the passkeys that
+    /// remained (0.205). Its own entry of the history says both
+    Disabled,
 }
 
 /// One entry of the key's history: a new key
@@ -126,6 +135,9 @@ pub enum RenewalWanted {
     Due,
     /// These passkeys open the owner's messages and lack the live key
     Returned(Vec<OperatorPasskeyId>),
+    /// This passkey made the live key, so its browser may have kept it, and no
+    /// longer opens the owner's messages. The key is still good to receive with
+    MakerGone(OperatorPasskeyId),
 }
 
 /// A replacement that didn't happen, as the page reports it, for the server
@@ -251,8 +263,9 @@ impl PortalDmKeys {
     }
 
     /// Whether the next unlock should replace the key too, and why: it is
-    /// due, or a passkey that opens the owner's messages lacks it. Derived
-    /// from the wraps, as the server derives it; no mark
+    /// due, or a passkey that opens the owner's messages lacks it, or the one
+    /// that made it no longer opens them. The last two are derived from the
+    /// copies and wraps, as the server derives them; no mark
     pub fn wants_renewal(&self) -> Option<RenewalWanted> {
         let live = self.live()?;
         if live.rotation_due_at.is_some() {
@@ -272,7 +285,99 @@ impl PortalDmKeys {
                 DmCopyOpener::RecoveryWords => None,
             })
             .collect();
-        (!lacking.is_empty()).then_some(RenewalWanted::Returned(lacking))
+        if !lacking.is_empty() {
+            return Some(RenewalWanted::Returned(lacking));
+        }
+        live.made_by
+            .filter(|maker| self.copy_of(*maker).is_none())
+            .map(RenewalWanted::MakerGone)
+    }
+
+    /// `passkey`'s copy key, if it has a usable one
+    fn copy_of(
+        &self,
+        passkey: OperatorPasskeyId,
+    ) -> Option<OperatorDmCopyKeyId> {
+        self.copies
+            .iter()
+            .find(|c| {
+                matches!(&c.opener, DmCopyOpener::Passkey { passkey: p, .. }
+                    if *p == passkey)
+            })
+            .map(|c| c.id)
+    }
+
+    /// The copy keys a new key would be made for if `copy` were removed with
+    /// it, by id: what [`super::PortalDmKeyStart::DisableReplace`] is asked with
+    pub fn recipients_without(
+        &self,
+        copy: OperatorDmCopyKeyId,
+    ) -> Vec<(OperatorDmCopyKeyId, PublicKeyHex)> {
+        let mut to: Vec<_> = self
+            .copies
+            .iter()
+            .filter(|c| c.id != copy)
+            .map(|c| (c.id, c.x25519_public))
+            .collect();
+        to.sort_by_key(|(id, _)| *id);
+        to
+    }
+
+    /// The names of the passkeys behind [`Self::recipients_without`], in the
+    /// listing's order
+    pub fn openers_without(&self, copy: OperatorDmCopyKeyId) -> Vec<&str> {
+        self.copies
+            .iter()
+            .filter(|c| c.id != copy)
+            .filter_map(|c| match &c.opener {
+                DmCopyOpener::Passkey { passkey, .. } => {
+                    Some(self.name_of(*passkey))
+                }
+                DmCopyOpener::RecoveryWords => None,
+            })
+            .collect()
+    }
+
+    /// Whether anybody but `copy`'s own passkey would open new messages only
+    /// from a replacement on ([`Self::would_gain`]). Then `copy` isn't removed
+    /// and the key replaced by one tap: an unlock says who gains, and approves
+    /// that
+    pub fn would_gain_without(&self, copy: OperatorDmCopyKeyId) -> bool {
+        let own = self.copies.iter().find(|c| c.id == copy).and_then(|c| {
+            match &c.opener {
+                DmCopyOpener::Passkey { passkey, .. } => Some(*passkey),
+                DmCopyOpener::RecoveryWords => None,
+            }
+        });
+        self.would_gain().iter().any(|p| Some(*p) != own)
+    }
+
+    /// Before the press that disables copy key `copy`'s passkey and replaces
+    /// the key
+    pub fn disabling_replaces(&self, copy: OperatorDmCopyKeyId) -> String {
+        format!(
+            "New messages get a new key, which {}.",
+            open(&self.openers_without(copy))
+        )
+    }
+
+    /// Once that is done, `name` being the passkey disabled
+    pub fn disabled_replaced(&self, name: &str) -> String {
+        let openers: Vec<&str> = self
+            .copies
+            .iter()
+            .filter_map(|c| match &c.opener {
+                DmCopyOpener::Passkey { passkey, .. } => {
+                    Some(self.name_of(*passkey))
+                }
+                DmCopyOpener::RecoveryWords => None,
+            })
+            .collect();
+        format!(
+            "{name} no longer opens your private messages. New ones use a new \
+             key, which {}.",
+            open(&openers)
+        )
     }
 
     /// Each passkey behind `causes`, once, by the last thing that happened to
@@ -333,6 +438,10 @@ impl PortalDmKeys {
     /// passkeys the press lets in. The causes are in the history
     pub fn locked_says(&self, by_message: bool) -> Option<String> {
         let wanted = self.wants_renewal()?;
+        // The owner has nothing to do about it, and misses nothing
+        if matches!(wanted, RenewalWanted::MakerGone(_)) {
+            return None;
+        }
         if self.frozen {
             return Some(self.frozen_says());
         }
@@ -438,6 +547,10 @@ impl PortalDmKeys {
             ),
             DmKeyMade::Reset => format!(
                 "Your messages now use a new key: it was reset with “{by}”."
+            ),
+            DmKeyMade::Disabled => format!(
+                "Your messages now use a new key, because “{by}” was disabled \
+                 for messages."
             ),
             DmKeyMade::SetUp => {
                 format!("Private messages were set up with “{by}”.")
@@ -614,6 +727,20 @@ impl PortalDmKeys {
             DmKeyMade::SetUp => format!("set up with {by}"),
             DmKeyMade::Reset => format!("new key, reset with {by}"),
             DmKeyMade::Replaced => format!("new key, replaced with {by}"),
+            DmKeyMade::Disabled => {
+                format!("{by} disabled for messages, and the key replaced")
+            }
+            DmKeyMade::Renewed(r)
+                if !r.due
+                    && r.gained.is_empty()
+                    && let Some(maker) = r.maker_gone =>
+            {
+                format!(
+                    "renewed when you unlocked with {by}, because {}, which \
+                     made the last one, no longer opens your messages",
+                    self.who(maker)
+                )
+            }
             DmKeyMade::Renewed(r) => {
                 let why = match self.causes_say(&r.causes, &r.gained) {
                     Some(why) if r.due => format!(", because {why}"),
@@ -644,6 +771,13 @@ impl PortalDmKeys {
             }
         }
     }
+}
+
+/// `A opens`, `A and B open`
+fn open(names: &[&str]) -> String {
+    let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    let verb = if names.len() == 1 { "opens" } else { "open" };
+    format!("{} {verb}", listed(&names))
 }
 
 /// The last thing that happened to each passkey in `causes`, in order

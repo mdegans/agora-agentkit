@@ -1590,6 +1590,10 @@ pub enum OperatorActionKind {
     /// A ballot by the operator's own operator poster, from a portal
     /// session (0.199)
     PortalBallot,
+    /// A passkey's copy key removed and the live generation of the DM key pair
+    /// replaced for the copy keys that remain, by one 0x14 tap of that
+    /// passkey (0.205)
+    DmDisableReplace,
     /// A kind this build does not know, from a newer server. Never stored
     /// or sent by the server; exists so an older client still reads the
     /// log (0.160)
@@ -2369,7 +2373,8 @@ closed_variants!(OperatorActionKind [
     PortalMessage, PortalFriendship, PortalMarkRead, DmKeyCreate, DmCopyAdd,
     DmCopyRemove, DmKeyRotate, CheckWindowOpen, PosterSigned, DmCopyApprove,
     DmCopyAccept, DmCopyWithhold, PublicGroupCreate, PublicGroupMemberAdd,
-    PublicGroupMemberRemove, PublicGroupDelete, DmMove, PortalBallot
+    PublicGroupMemberRemove, PublicGroupDelete, DmMove, PortalBallot,
+    DmDisableReplace
 ] never_written [Unknown]);
 closed_variants!(OperatorCredentialKind [SoftwareKey, HardwareKey]);
 closed_variants!(DmCopyKind [Passkey, RecoveryWords]);
@@ -2995,7 +3000,7 @@ mod tests {
     fn public_group_kinds_are_appended() {
         let all = OperatorActionKind::ALL;
         assert_eq!(
-            all[all.len() - 7..],
+            all[all.len() - 8..],
             [
                 OperatorActionKind::DmCopyWithhold,
                 OperatorActionKind::PublicGroupCreate,
@@ -3006,10 +3011,12 @@ mod tests {
                 OperatorActionKind::DmMove,
                 // Migration 178's, 0.199
                 OperatorActionKind::PortalBallot,
+                // Migration 182's, 0.205
+                OperatorActionKind::DmDisableReplace,
             ]
         );
         let labels: Vec<String> =
-            all[all.len() - 6..].iter().map(|k| k.to_string()).collect();
+            all[all.len() - 7..].iter().map(|k| k.to_string()).collect();
         assert_eq!(
             labels,
             [
@@ -3018,7 +3025,8 @@ mod tests {
                 "public_group_member_remove",
                 "public_group_delete",
                 "dm_move",
-                "portal_ballot"
+                "portal_ballot",
+                "dm_disable_replace"
             ]
         );
     }

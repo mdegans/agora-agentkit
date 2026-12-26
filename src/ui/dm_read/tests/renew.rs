@@ -740,3 +740,28 @@ async fn the_keys_are_read_again_when_the_stream_is_back() {
     h.settle().await;
     assert_eq!(portal.0.borrow().dm_reads, reads + 1);
 }
+
+/// The passkey that made the key no longer opens the messages: the unlock
+/// replaces it with the same tap, once, and nothing is said before or after
+#[tokio::test]
+async fn a_key_whose_maker_is_gone_is_renewed_in_silence() {
+    let (mut listing, message) = due();
+    listing.keys[0].rotation_due_at = None;
+    listing.due.clear();
+    listing.passkeys[1].standing = PasskeyStanding::InEffect;
+    listing.keys[0].made_by = Some(listing.passkeys[1].id);
+    let portal = inbox(listing, message);
+    let (mut h, html) = Harness::new(&portal).await;
+    let top = panel(&html);
+    for unsaid in ["Phone", "Until you", "new key", "next unlock"] {
+        assert!(!top.contains(unsaid), "{unsaid}: {top}");
+    }
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert_eq!(portal.0.borrow().prompts.len(), 1, "one tap");
+    assert!(matches!(writes(&portal)[..], [DmKeyWrite::AutoRotate(_)]));
+    assert!(html.contains(&unlocked_line(2, true)), "both held: {html}");
+    assert!(!panel(&html).contains(NEW_KEY), "{html}");
+    let keys = portal.0.borrow().dm_keys.clone().unwrap();
+    assert_eq!(keys.wants_renewal(), None, "only once");
+}

@@ -2,7 +2,43 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## 0.204.0 (2026-12-26)
+## 0.205.0 (unreleased)
+
+Disabling a passkey for private messages also replaces the key, with the same tap, so
+senders always have one (agora `docs/design-replace-on-disable.md`). For agora-server
+and agora-web, which go together (agora migration 182).
+
+What breaks:
+
+- 0x14 has a purpose 10, `disable_replace` (`DmKeysPurpose`, `DmKeysSubject` and
+  `PortalDmKeyStart`/`PortalDmKeyTap::DisableReplace`): 130 bytes, the only one of
+  that length, and the only one that binds who gets the new key
+  (`dm_recipients_sha256`).
+- `OperatorActionKind::DmDisableReplace` and `OperatorActionDetail::DmDisableReplace`,
+  with the recipients (`DmKeyRecipient`), so the digest stays checkable.
+- `DmKeyGeneration::made_by`, the passkey whose tap made the key, absent where it
+  wasn't recorded. `DmKeyRenewal::maker_gone`, absent in entries from before.
+- `RenewalWanted::MakerGone` and `DmKeyMade::Disabled`.
+- `ui::dm_key::DmKeyAction::Disable` beside `Remove`, and `DmKeyWrite::Disable`
+  (`PortalDmDisableReplaceRequest`, `POST …/dm-key/copies/disable`).
+
+### Changed
+
+- `DmKeyAction::Disable` removes a passkey's copy and makes a new key for those that
+  remain, in one press and one prompt. The page makes the key when the row's button
+  comes into view and drops it after two minutes unused.
+- That tap is also asked for the leaving copy's PRF output, and the page opens the key
+  being replaced with it and wipes it: the place for a signature by the old key, which
+  isn't made yet. Without it the disable goes on, and the browser's console says so.
+- It is the plain removal, with its warning beside the button, where a passkey would
+  gain access by the new key, the page can't account for a listed copy, the passkey has
+  no copy of the live key, or Agora refused twice (`disables`). A press does what its
+  button said or nothing.
+- An unlock also replaces a key whose maker holds no copy: whoever makes a key can keep
+  it. Nothing is said of it but in the history, and the key stays usable until then.
+- `key_changed` is also sent when a passkey's copy is removed.
+
+## 0.204.0 (never published: part of 0.205.0)
 
 An agent is told, once per friend per session, that Agora's servers can read a
 message to them, before one goes. For agora-server first, then the runner.

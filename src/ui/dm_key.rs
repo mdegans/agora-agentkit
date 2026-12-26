@@ -27,7 +27,7 @@
 //! **Taps.** Each tap is opened by a press
 //! ([`Portal::passkey`](super::session::Portal::passkey)'s rule),
 //! after the server's `start` answered its options: set-up, reset, rotate
-//! and remove take one tap; giving a passkey a copy (add) and giving a
+//! and disabling take one tap; giving a passkey a copy (add) and giving a
 //! copy what it lacks (fill) take two, the copy's own passkey's and then a
 //! holder's approval, sent in one request as the server requires. The first
 //! tap of a remove or an add is asked for when its row's button comes into
@@ -38,6 +38,15 @@
 //! a prompt opens, the answer is checked against what was asked
 //! ([`PortalDmKeyTap::check`]: the page's own 0x14 bytes, the challenge
 //! derived from them, an approval's poster); a mismatch opens nothing.
+//!
+//! **Disabling replaces the key** (agora `docs/design-replace-on-disable.md`):
+//! the tap that disables a passkey also approves a new key for those that
+//! remain, so senders always have one ([`DmKeyAction::Disable`]). Where that
+//! can't be ([`disables`]) it is the plain removal ([`DmKeyAction::Remove`]),
+//! with what it costs beside the button. Each is an action of its own, and the
+//! press does the one its button showed or nothing: neither becomes the other.
+//! After [`REFUSALS_BEFORE_PLAIN`] refusals the button offers the plain one.
+//!
 //! Repairing one wrap (`…/wraps/replace`) is not built here: it needs a
 //! third tap (an unlock, to make the new wrap before the copy's own
 //! passkey binds its digest), so it doesn't fall out of the fill.
@@ -67,9 +76,14 @@
 //! and redacted in `Debug`:
 //! - a new generation's private keys (set-up, reset, rotate): from the
 //!   press that starts the change until its wraps are made after the tap;
+//! - the new generation's of a disable whose tap is ready before the press
+//!   ([`DmKeyStore::row_opened`]): until the press, another ask, the page's end
+//!   or [`READY_FOR`], whichever is first;
 //! - a new or filled copy key's secret (derived from its own passkey's PRF
 //!   output): from that tap until the holder's tap has made the wraps;
 //! - a PRF output: only while the copy key's secret is derived from it;
+//! - the live generation a disabled passkey's own copy opened ([`open_old`]):
+//!   while the new one is wrapped;
 //! - a holder's opened generations (add, fill): one at a time, while the
 //!   generation is wrapped to the new copy.
 //!
@@ -108,16 +122,17 @@ use crate::dm_key::DmPrivateKeys;
 use crate::envelope::EncryptionSecretKey;
 use crate::govlog::PublicKeyHex;
 use crate::ids::{
-    AgentId, OperatorActionId, OperatorDmCopyKeyId, OperatorId,
-    OperatorPasskeyId, PasskeyCredentialId,
+    AgentId, OperatorActionId, OperatorDmCopyKeyId, OperatorDmKeyId,
+    OperatorId, OperatorPasskeyId, PasskeyCredentialId,
 };
 use crate::operator::{
     DmCopyKey, DmCopyOpener, DmKeyGeneration, DmKeyPublic, LET_IT_OPEN,
     PortalDmCopyAddRequest, PortalDmCopyFillRequest, PortalDmCopyRemoveRequest,
-    PortalDmKeyCreateRequest, PortalDmKeyRenewalFailed,
-    PortalDmKeyRotateRequest, PortalDmKeyStart, PortalDmKeyTap, PortalDmKeys,
-    PortalPasskey, PrfSalt,
+    PortalDmDisableReplaceRequest, PortalDmKeyCreateRequest,
+    PortalDmKeyRenewalFailed, PortalDmKeyRotateRequest, PortalDmKeyStart,
+    PortalDmKeyTap, PortalDmKeys, PortalPasskey, PrfSalt,
 };
+use crate::operator_security::challenge::dm_recipients_sha256;
 
 #[cfg(all(test, feature = "dioxus-ssr"))]
 mod tests;
@@ -241,6 +256,8 @@ pub enum DmKeyWrite {
     /// One of those that didn't happen: counted and logged
     AutoFailed(PortalDmKeyRenewalFailed),
     Remove(PortalDmCopyRemoveRequest),
+    /// A removal that replaces the key too
+    Disable(PortalDmDisableReplaceRequest),
 }
 
 impl DmKeyWrite {
@@ -256,6 +273,9 @@ impl DmKeyWrite {
                 "/agora/api/portal/poster/dm-key/auto/failed"
             }
             Self::Remove(_) => "/agora/api/portal/poster/dm-key/copies/remove",
+            Self::Disable(_) => {
+                "/agora/api/portal/poster/dm-key/copies/disable"
+            }
         }
     }
 }
@@ -346,8 +366,51 @@ pub enum DmKeyAction {
     /// Give this copy key the generations it lacks
     Fill(OperatorDmCopyKeyId),
     Rotate,
-    /// Remove this copy key, its own passkey's
+    /// Remove this copy key, its own passkey's, and replace the key for the
+    /// passkeys that remain, by the same tap
+    Disable(OperatorDmCopyKeyId),
+    /// Remove this copy key, its own passkey's, and nothing else: a key it
+    /// opened is then due
     Remove(OperatorDmCopyKeyId),
+}
+
+impl DmKeyAction {
+    /// The copy key it disables, either way
+    fn disabling(self) -> Option<OperatorDmCopyKeyId> {
+        match self {
+            Self::Disable(copy) | Self::Remove(copy) => Some(copy),
+            _ => None,
+        }
+    }
+}
+
+/// How many times a [`DmKeyAction::Disable`] is refused before its button offers
+/// the plain removal
+pub const REFUSALS_BEFORE_PLAIN: u32 = 2;
+
+/// What the button that disables copy key `copy` does, from the listing:
+/// [`DmKeyAction::Disable`], unless `copy` has no wrap of the live key, somebody
+/// would gain access by it, nobody would remain, the page can't account for a
+/// listed copy, or it was `refused` too often. The button's words, the tap asked
+/// for ahead and the press all ask this
+pub fn disables(
+    listing: &PortalDmKeys,
+    passkeys: &[PortalPasskey],
+    refused: u32,
+    copy: OperatorDmCopyKeyId,
+) -> DmKeyAction {
+    let listed = Listed(listing);
+    let replaces = refused < REFUSALS_BEFORE_PLAIN
+        && listed
+            .live()
+            .is_some_and(|live| listed.wrap(live.id, copy).is_some())
+        && !listing.would_gain_without(copy)
+        && !listing.recipients_without(copy).is_empty()
+        && keys::rotation_refusal(listing, passkeys).is_none();
+    match replaces {
+        true => DmKeyAction::Disable(copy),
+        false => DmKeyAction::Remove(copy),
+    }
 }
 
 /// What the change area draws
@@ -406,6 +469,14 @@ enum Stage {
     Remove {
         copy: OperatorDmCopyKeyId,
     },
+    Disable {
+        copy: OperatorDmCopyKeyId,
+        keys: DmPrivateKeys,
+        public: DmKeyPublic,
+        retired: OperatorDmKeyId,
+        /// Who gets the new key, as the tap binds them
+        recipients: Vec<(OperatorDmCopyKeyId, PublicKeyHex)>,
+    },
     /// An add's first tap: the new passkey's own
     GiveOwn {
         passkey: OperatorPasskeyId,
@@ -455,8 +526,100 @@ struct Approval {
 /// A row's first tap, asked for before the press
 struct Ready {
     start: PortalDmKeyStart,
+    /// What the press goes on with: a disable's holds the new key
+    stage: Stage,
     tap: PortalDmKeyTap,
     asked_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl Ready {
+    /// Whether it is `action`'s, on `listing` as it is now: for a disable, the
+    /// same passkey, live key and recipients
+    fn is_for(&self, action: DmKeyAction, listing: &PortalDmKeys) -> bool {
+        match (action, self.start) {
+            (
+                DmKeyAction::Give(asked),
+                PortalDmKeyStart::AddCopy { passkey },
+            ) => passkey == asked,
+            (
+                DmKeyAction::Remove(asked),
+                PortalDmKeyStart::RemoveCopy { copy },
+            ) => copy == asked,
+            (
+                DmKeyAction::Disable(asked),
+                PortalDmKeyStart::DisableReplace { copy, .. },
+            ) => copy == asked && self.stage.still_stands(listing),
+            _ => false,
+        }
+    }
+}
+
+impl Stage {
+    /// Whether what a disable's tap binds is still so: the key it replaces is
+    /// live, and the copies that remain are the ones it names. True of any other
+    /// change, which binds neither
+    fn still_stands(&self, listing: &PortalDmKeys) -> bool {
+        match self {
+            Self::Disable {
+                copy,
+                retired,
+                recipients,
+                ..
+            } => {
+                Listed(listing).live().is_some_and(|g| g.id == *retired)
+                    && listing.recipients_without(*copy) == *recipients
+            }
+            _ => true,
+        }
+    }
+}
+
+/// The start of a row's change and what goes on with it. A disable makes its new
+/// key here; `None` if there is no key to replace
+fn row_change(
+    listing: &PortalDmKeys,
+    action: DmKeyAction,
+) -> Option<(PortalDmKeyStart, Stage)> {
+    Some(match action {
+        DmKeyAction::Give(passkey) => (
+            PortalDmKeyStart::AddCopy { passkey },
+            Stage::GiveOwn { passkey },
+        ),
+        DmKeyAction::Fill(copy) => (
+            PortalDmKeyStart::AcceptCopy { copy },
+            Stage::FillOwn { copy },
+        ),
+        DmKeyAction::Remove(copy) => (
+            PortalDmKeyStart::RemoveCopy { copy },
+            Stage::Remove { copy },
+        ),
+        DmKeyAction::Disable(copy) => {
+            let retired = Listed(listing).live()?.id;
+            let recipients = listing.recipients_without(copy);
+            let (keys, public) = keys::new_generation();
+            (
+                PortalDmKeyStart::DisableReplace {
+                    copy,
+                    public,
+                    retired,
+                    recipients_sha256: dm_recipients_sha256(
+                        recipients.iter().copied(),
+                    )
+                    .into(),
+                },
+                Stage::Disable {
+                    copy,
+                    keys,
+                    public,
+                    retired,
+                    recipients,
+                },
+            )
+        }
+        DmKeyAction::SetUp | DmKeyAction::Rotate | DmKeyAction::Reset => {
+            return None;
+        }
+    })
 }
 
 /// Whose keys the page shows: an operator and its poster
@@ -487,8 +650,11 @@ pub struct DmKeyStore {
     /// are drawn there. `None`: in the key block
     concerns: Signal<Option<OperatorPasskeyId>>,
     /// The first tap of the change the open row offers, asked for before its
-    /// press. No key material, and nothing is written until it is used
+    /// press. A disable's holds the new key too, for [`READY_FOR`] at most.
+    /// Nothing is written until it is used
     ready: CopyValue<Option<Ready>>,
+    /// How often the disable that replaces the key was refused for this copy
+    refused: Signal<Option<(OperatorDmCopyKeyId, u32)>>,
     /// The ask for a tap on its way, this one's or a change's, also once the
     /// change is cancelled: one at a time, as Agora keeps only the last tap
     /// asked for
@@ -537,6 +703,7 @@ impl DmKeyStore {
             held: Signal::new_in_scope(None, ScopeId::ROOT),
             concerns: Signal::new_in_scope(None, ScopeId::ROOT),
             ready: CopyValue::new_in_scope(None, ScopeId::ROOT),
+            refused: Signal::new_in_scope(None, ScopeId::ROOT),
             asking: CopyValue::new_in_scope(None, ScopeId::ROOT),
             queued: CopyValue::new_in_scope(None, ScopeId::ROOT),
             opened: CopyValue::new_in_scope(None, ScopeId::ROOT),
@@ -656,6 +823,13 @@ pub const STORED_OTHER: &str = "Agora stored something else than this page \
      sent: the new key or copies may not open; do not rely on them.";
 pub const DUE_WAITING: &str = "Your private messages get a new key once a \
      passkey of yours opens them again: see the suspended one below.";
+/// A disable whose tap was for other passkeys, or another key, than are listed
+/// now
+pub const DISABLE_CHANGED: &str = "Your passkeys or your key changed \
+     meanwhile. Nothing was changed.";
+/// A press on a button whose meaning changed under it
+pub const DISABLE_IS_OTHER: &str = "What this button does has just changed, so \
+     nothing was done: read what it says now, then press it again.";
 pub const ROTATE_CHANGED: &str = "Your copies changed while the prompt was \
      open, so the page sent nothing. Nothing was changed: start again.";
 /// The key is due, and the only copy is withheld for a while: its row and the
@@ -954,6 +1128,7 @@ impl DmKeyStore {
             if self.in_progress() {
                 self.end(words.to_owned(), true);
             }
+            self.drop_ready();
             return;
         }
         let now = match &state {
@@ -965,11 +1140,12 @@ impl DmKeyStore {
             let had = owner.peek().is_some();
             owner.set(now);
             // Asked for as the last account
-            let (mut ready, mut asking, mut opened) =
-                (self.ready, self.asking, self.opened);
-            ready.set(None);
+            let (mut asking, mut opened, mut refused) =
+                (self.asking, self.opened, self.refused);
+            self.drop_ready();
             asking.set(None);
             opened.set(None);
+            refused.set(None);
             if self.in_progress() && had {
                 self.end(ACCOUNT_CHANGED.to_owned(), true);
             } else {
@@ -997,6 +1173,11 @@ impl DmKeyStore {
     /// Reads the keys (again); an answer older than the newest read is
     /// dropped
     pub fn read(self, handle: SessionHandle) {
+        self.read_then(handle, || {});
+    }
+
+    /// [`Self::read`], then `next` if its answer is the one shown
+    fn read_then(self, handle: SessionHandle, next: impl FnOnce() + 'static) {
         let mut listing = self.listing;
         if !matches!(*listing.peek(), Load::Loaded(_)) {
             listing.set(Load::Loading);
@@ -1012,7 +1193,10 @@ impl DmKeyStore {
             }
             let mut listing = self.listing;
             match answer {
-                Ok(keys) => self.loaded(keys),
+                Ok(keys) => {
+                    self.loaded(keys);
+                    next();
+                }
                 Err(e) => listing.set(Load::Failed(format!(
                     "Your private-message keys couldn't be read: {e}."
                 ))),
@@ -1164,9 +1348,64 @@ impl DmKeyStore {
         }
         let mut queued = self.queued;
         queued.set(None);
+        self.drop_ready();
         if *step.peek() != Step::Idle {
             step.set(Step::Idle);
         }
+    }
+
+    /// Drops the tap asked for ahead, and the new key it may hold
+    fn drop_ready(self) {
+        let mut ready = self.ready;
+        ready.set(None);
+    }
+
+    /// What copy key `copy`'s button does now ([`disables`]). Subscribes
+    fn disabling(
+        &self,
+        listing: &PortalDmKeys,
+        copy: OperatorDmCopyKeyId,
+    ) -> DmKeyAction {
+        let refused = match *self.refused.read() {
+            Some((of, n)) if of == copy => n,
+            _ => 0,
+        };
+        disables(listing, &self.passkeys.read(), refused, copy)
+    }
+
+    /// Copy key `copy`'s disable was refused, or what it was for changed: nothing
+    /// was written. Says so, reads the keys again and gets the next press ready
+    fn disable_refused(
+        self,
+        handle: SessionHandle,
+        copy: OperatorDmCopyKeyId,
+        why: &str,
+    ) {
+        let kept = self.kept.peek().clone();
+        let name = match &kept {
+            Some(listing) => self.holder_name(listing, copy),
+            None => "This passkey".to_owned(),
+        };
+        let mut refused = self.refused;
+        let n = match *refused.peek() {
+            Some((of, n)) if of == copy => n + 1,
+            _ => 1,
+        };
+        refused.set(Some((copy, n)));
+        // A frozen account can do neither, and Agora's words say so
+        let next = if kept.is_some_and(|l| l.frozen) {
+            ""
+        } else if n < REFUSALS_BEFORE_PLAIN {
+            " You can try again."
+        } else {
+            " You can still disable it without a new key: its button now does \
+             that."
+        };
+        self.end(
+            format!("{name} still opens your private messages. {why}{next}"),
+            true,
+        );
+        self.read_then(handle, move || self.ready_the_open_row());
     }
 
     /// Ends the change: its key material dropped, the line said
@@ -1259,15 +1498,25 @@ impl DmKeyStore {
     /// nothing until it is used
     pub fn row_closed(self, action: DmKeyAction) {
         let mut opened = self.opened;
-        if opened.peek().is_some_and(|(_, a)| a == action) {
+        // One button, whichever way it disables now
+        if opened.peek().is_some_and(|(_, a)| {
+            a == action
+                || (a.disabling().is_some()
+                    && a.disabling() == action.disabling())
+        }) {
             opened.set(None);
         }
     }
 
-    fn usable(&self, handle: SessionHandle, start: &PortalDmKeyStart) -> bool {
+    fn usable(
+        &self,
+        handle: SessionHandle,
+        action: DmKeyAction,
+        listing: &PortalDmKeys,
+    ) -> bool {
         self.ready.peek().as_ref().is_some_and(|r| {
             let age = (handle.portal().now() - r.asked_at).to_std();
-            r.start == *start && age.is_ok_and(|age| age < READY_FOR)
+            r.is_for(action, listing) && age.is_ok_and(|age| age < READY_FOR)
         })
     }
 
@@ -1284,7 +1533,11 @@ impl DmKeyStore {
             return;
         };
         let listed = Listed(listing);
-        let start = match action {
+        let action = match action.disabling() {
+            Some(copy) => self.disabling(listing, copy),
+            None => action,
+        };
+        match action {
             // Not what a change just done has settled
             DmKeyAction::Give(passkey)
                 if self.may_give(listing)
@@ -1292,16 +1545,12 @@ impl DmKeyStore {
                         matches!(&c.opener, DmCopyOpener::Passkey {
                             passkey: p, ..
                         } if *p == passkey)
-                    }) =>
-            {
-                PortalDmKeyStart::AddCopy { passkey }
-            }
-            DmKeyAction::Remove(copy) if listed.copy(copy).is_some() => {
-                PortalDmKeyStart::RemoveCopy { copy }
-            }
+                    }) => {}
+            DmKeyAction::Remove(copy) | DmKeyAction::Disable(copy)
+                if listed.copy(copy).is_some() => {}
             _ => return,
-        };
-        if self.usable(handle, &start) {
+        }
+        if self.usable(handle, action, listing) {
             return;
         }
         let Some(signed_in) = writer(&handle) else {
@@ -1310,8 +1559,10 @@ impl DmKeyStore {
         let Some(poster) = signed_in.poster().map(|p| p.id) else {
             return;
         };
-        let mut ready = self.ready;
-        ready.set(None);
+        let Some((start, stage)) = row_change(listing, action) else {
+            return;
+        };
+        self.drop_ready();
         let this = self.ask_begins();
         let asked_at = handle.portal().now();
         let operator = signed_in.operator().id;
@@ -1327,12 +1578,17 @@ impl DmKeyStore {
                 futures::future::Either::Left((Ok(tap), _)) => {
                     match tap.check(&start, operator, poster) {
                         Ok(_) => {
+                            let holds = matches!(stage, Stage::Disable { .. });
                             let mut ready = self.ready;
                             ready.set(Some(Ready {
                                 start,
+                                stage,
                                 tap,
                                 asked_at,
                             }));
+                            if holds {
+                                self.wipe_unused(handle, start);
+                            }
                         }
                         Err(cause) => tracing::error!(
                             purpose = ?start.purpose(),
@@ -1351,9 +1607,27 @@ impl DmKeyStore {
                 }
             }
             if !self.start_queued(handle)
-                && self.opened.peek().is_some_and(|(_, a)| a != action)
+                && self.opened.peek().is_some_and(|(_, a)| {
+                    match action.disabling() {
+                        // One button, whichever way it disables now
+                        Some(copy) => a.disabling() != Some(copy),
+                        None => a != action,
+                    }
+                })
             {
                 self.ready_the_open_row();
+            }
+        });
+    }
+
+    /// Drops the tap for `start`, and the new key with it, once it is too old to
+    /// be used
+    fn wipe_unused(self, handle: SessionHandle, start: PortalDmKeyStart) {
+        let old = handle.portal().after(READY_FOR);
+        dioxus::core::spawn_forever(async move {
+            old.await;
+            if self.ready.peek().as_ref().is_some_and(|r| r.start == start) {
+                self.drop_ready();
             }
         });
     }
@@ -1362,7 +1636,9 @@ impl DmKeyStore {
     fn row_of(&self, action: DmKeyAction) -> Option<OperatorPasskeyId> {
         match action {
             DmKeyAction::Give(passkey) => Some(passkey),
-            DmKeyAction::Fill(copy) | DmKeyAction::Remove(copy) => {
+            DmKeyAction::Fill(copy)
+            | DmKeyAction::Remove(copy)
+            | DmKeyAction::Disable(copy) => {
                 let kept = self.kept.peek();
                 match Listed(kept.as_ref()?).copy(copy).map(|c| &c.opener) {
                     Some(DmCopyOpener::Passkey { passkey, .. }) => {
@@ -1421,6 +1697,13 @@ impl DmKeyStore {
             self.say(rotate_refusal_words(refusal).to_owned(), true);
             return;
         }
+        // The press does what its button said, or nothing
+        if let Some(copy) = action.disabling()
+            && self.disabling(&listing, copy) != action
+        {
+            self.say(DISABLE_IS_OTHER.to_owned(), true);
+            return;
+        }
         // Started after an ask on its way: Agora keeps the last tap asked for
         if self.asking.peek().is_some() {
             let (mut queued, mut step) = (self.queued, self.step);
@@ -1462,46 +1745,55 @@ impl DmKeyStore {
                     }
                 }
             }
-            DmKeyAction::Give(passkey) => (
-                PortalDmKeyStart::AddCopy { passkey },
-                Stage::GiveOwn { passkey },
-            ),
-            DmKeyAction::Fill(copy) => (
-                PortalDmKeyStart::AcceptCopy { copy },
-                Stage::FillOwn { copy },
-            ),
-            DmKeyAction::Remove(copy) => (
-                PortalDmKeyStart::RemoveCopy { copy },
-                Stage::Remove { copy },
-            ),
+            DmKeyAction::Give(_)
+            | DmKeyAction::Fill(_)
+            | DmKeyAction::Remove(_)
+            | DmKeyAction::Disable(_) => {
+                let usable = self.usable(handle, action, &listing);
+                let mut cell = self.ready;
+                // Used, or replaced at Agora by the ask to come
+                let ready = cell.write().take().filter(|_| usable);
+                if let Some(ready) = ready {
+                    let seq = self.hold(Held {
+                        action_id: OperatorActionId::new(),
+                        asked_at: ready.asked_at,
+                        start: ready.start,
+                        tap: None,
+                        stage: ready.stage,
+                    });
+                    self.offer(handle, seq, ready.tap);
+                    if pressed {
+                        self.press(handle);
+                    }
+                    return;
+                }
+                let Some(change) = row_change(&listing, action) else {
+                    self.say("There is no key to replace.".into(), true);
+                    return;
+                };
+                change
+            }
         };
-        let ready = self.usable(handle, &start);
-        let mut cell = self.ready;
-        // Used, or replaced at Agora by the ask to come
-        let tap = cell.write().take().filter(|_| ready);
+        // Replaced at Agora by the ask to come
+        self.drop_ready();
         let held = Held {
             action_id: OperatorActionId::new(),
-            asked_at: tap
-                .as_ref()
-                .map_or_else(|| handle.portal().now(), |r| r.asked_at),
+            asked_at: handle.portal().now(),
             start,
             tap: None,
             stage,
         };
-        let Some(tap) = tap else {
-            return self.start(handle, signed_in, held);
-        };
-        let seq = self.hold(held);
-        self.offer(handle, seq, tap.tap);
-        if pressed {
-            self.press(handle);
-        }
+        self.start(handle, signed_in, held);
     }
 
     /// Asks the server for `held`'s tap, checks the answer against what
     /// was asked ([`PortalDmKeyTap::check`]), then waits for the press
     fn start(self, handle: SessionHandle, signed_in: SignedIn, held: Held) {
         let start = held.start;
+        let disabling = match held.stage {
+            Stage::Disable { copy, .. } => Some(copy),
+            _ => None,
+        };
         let Some(poster) = signed_in.poster().map(|p| p.id) else {
             drop(held);
             return self.end(NO_POSTER.to_owned(), true);
@@ -1536,7 +1828,13 @@ impl DmKeyStore {
                 Ok(tap) => tap,
                 Err(e) => {
                     handle.note_write_error(&signed_in, &e);
-                    return self.end(refusal(&e, false), true);
+                    let words = refusal(&e, false);
+                    return match disabling {
+                        Some(copy) if refuses(&e) => {
+                            self.disable_refused(handle, copy, &words)
+                        }
+                        _ => self.end(words, true),
+                    };
                 }
             };
             let checked = tap.check(&start, operator, poster);
@@ -1619,7 +1917,7 @@ impl DmKeyStore {
             Stage::Rotate { .. } => {
                 ("an enabled passkey".into(), "replace the key".into())
             }
-            Stage::Remove { copy } => (
+            Stage::Remove { copy } | Stage::Disable { copy, .. } => (
                 name_of(*copy),
                 "disable it for encrypted messages".to_owned(),
             ),
@@ -1685,14 +1983,26 @@ impl DmKeyStore {
                     .map(|l| self.recipients(l))
                     .unwrap_or_default(),
             ),
-            Stage::Remove { copy } => (
-                format!(
-                    "Tap {} to disable it for encrypted messages",
-                    name_of(*copy)
-                ),
-                "Only a passkey's own tap disables it.".into(),
-                Vec::new(),
-            ),
+            Stage::Remove { copy } | Stage::Disable { copy, .. } => {
+                // What the button that was pressed said, still in view
+                let then = listing.as_ref().and_then(|l| match stage {
+                    Stage::Disable { .. } => Some(l.disabling_replaces(*copy)),
+                    _ => l.disabling_costs(*copy),
+                });
+                (
+                    format!(
+                        "Tap {} to disable it for encrypted messages",
+                        name_of(*copy)
+                    ),
+                    std::iter::once(
+                        "Only a passkey's own tap disables it.".to_owned(),
+                    )
+                    .chain(then)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                    Vec::new(),
+                )
+            }
             Stage::GiveOwn { passkey } => (
                 format!("Tap {}", self.nickname(*passkey)),
                 "First its own tap, then an enabled passkey approves.".into(),
@@ -1731,6 +2041,10 @@ impl DmKeyStore {
         if left.is_zero() {
             return self.end(TIMED_OUT.to_owned(), true);
         }
+        // Nobody is asked to tap for what no longer stands
+        if let Some(copy) = self.disable_overtaken() {
+            return self.disable_refused(handle, copy, DISABLE_CHANGED);
+        }
         let (mut options, what) = match &*self.held.peek() {
             Some(Held {
                 tap: Some(tap),
@@ -1757,25 +2071,45 @@ impl DmKeyStore {
         });
     }
 
+    /// The copy key of the disable in progress, if its tap no longer fits the
+    /// keys as they are listed now
+    fn disable_overtaken(&self) -> Option<OperatorDmCopyKeyId> {
+        let held = self.held.peek();
+        let stage = &held.as_ref()?.stage;
+        let Stage::Disable { copy, .. } = stage else {
+            return None;
+        };
+        let Load::Loaded(listing) = &*self.listing.peek() else {
+            return None;
+        };
+        let stands = stage.still_stands(listing)
+            && self.disabling(listing, *copy) == DmKeyAction::Disable(*copy);
+        (!stands).then_some(*copy)
+    }
+
     /// The passkey's answer to the pending change's tap
     fn tapped(
         self,
         handle: SessionHandle,
         answer: Result<serde_json::Value, TapFailed>,
     ) {
+        let overtaken = self.disable_overtaken();
         // Taken out: whatever happens below, its keys go with it
         let mut cell = self.held;
         let Some(held) = cell.write().take() else {
             return;
         };
-        let answer =
-            match answer.map_err(|e| e.to_string()).and_then(ceremony::read) {
-                Ok(answer) => answer,
-                Err(e) => {
-                    return self
-                        .done(format!("Nothing was changed: {e}."), true);
-                }
-            };
+        // Every other change that asks for a PRF output needs it
+        let read = match held.stage {
+            Stage::Disable { .. } => ceremony::read_prf_or_not,
+            _ => ceremony::read,
+        };
+        let answer = match answer.map_err(|e| e.to_string()).and_then(read) {
+            Ok(answer) => answer,
+            Err(e) => {
+                return self.done(format!("Nothing was changed: {e}."), true);
+            }
+        };
         if !answer.verified {
             return self.done(NOT_VERIFIED.to_owned(), true);
         }
@@ -1950,6 +2284,52 @@ impl DmKeyStore {
                         assertion: answer.assertion,
                     }),
                     Done::Removed { name },
+                );
+            }
+            (
+                Stage::Disable {
+                    copy,
+                    keys,
+                    public,
+                    retired,
+                    recipients,
+                },
+                PortalDmKeyTap::DisableReplace { key, .. },
+            ) => {
+                if overtaken.is_some() {
+                    drop(keys);
+                    return self.disable_refused(handle, copy, DISABLE_CHANGED);
+                }
+                // The key being replaced, opened by the passkey that leaves:
+                // the last tap that can. Nothing uses it yet; it is to sign
+                // `public`, so that friends can tell this key follows theirs
+                let old =
+                    open_old(&listing, retired, copy, answer.prf.as_ref());
+                // None can be checked: no remaining passkey has tapped
+                let wraps: Result<Vec<_>, WrapCheck> = recipients
+                    .iter()
+                    .map(|(to, to_public)| {
+                        keys::unchecked_wrap(&keys, *key, *to, to_public)
+                    })
+                    .collect();
+                // Wiped before anything is sent
+                drop((keys, old));
+                let wraps = match wraps {
+                    Ok(wraps) => wraps,
+                    Err(e) => return self.done(check_failed(&e), true),
+                };
+                let name = self.holder_name(&listing, copy);
+                self.write(
+                    handle,
+                    signed_in,
+                    Some(public),
+                    DmKeyWrite::Disable(PortalDmDisableReplaceRequest {
+                        action_id,
+                        copy,
+                        wraps,
+                        assertion: answer.assertion,
+                    }),
+                    Done::Disabled { name },
                 );
             }
             (
@@ -2217,10 +2597,20 @@ impl DmKeyStore {
                             (STORED_OTHER.to_owned(), true)
                         };
                     self.answered(keys);
+                    let mut refused = self.refused;
+                    if refused.peek().is_some() {
+                        refused.set(None);
+                    }
                     self.done(line, failed);
                 }
                 Err(e) => {
                     handle.note_write_error(&signed_in, &e);
+                    if let DmKeyWrite::Disable(r) = &request
+                        && refuses(&e)
+                    {
+                        let words = refusal(&e, true);
+                        return self.disable_refused(handle, r.copy, &words);
+                    }
                     if e.outcome_unknown() {
                         self.read(handle);
                     }
@@ -2246,8 +2636,8 @@ pub(super) fn recipient_set(
 }
 
 /// Agora's answer to `request` holds what the page sent: every wrap byte
-/// for byte, and the new live generation's public keys (`live`) when the
-/// change made one
+/// for byte, no copy a disable removed, and the new live generation's public
+/// keys (`live`) when the change made one
 pub(super) fn stored_as_sent(
     request: &DmKeyWrite,
     live: Option<DmKeyPublic>,
@@ -2258,6 +2648,10 @@ pub(super) fn stored_as_sent(
         DmKeyWrite::AddCopy(r) => &r.wraps,
         DmKeyWrite::Fill(r) => &r.wraps,
         DmKeyWrite::Rotate(r) | DmKeyWrite::AutoRotate(r) => &r.wraps,
+        DmKeyWrite::Disable(r) if Listed(keys).copy(r.copy).is_some() => {
+            return false;
+        }
+        DmKeyWrite::Disable(r) => &r.wraps,
         DmKeyWrite::Remove(_) | DmKeyWrite::AutoFailed(_) => &[],
     };
     let live_ok = match live {
@@ -2302,6 +2696,10 @@ enum Done {
         checked: Option<String>,
     },
     Removed {
+        name: String,
+    },
+    /// Removed, and the key replaced
+    Disabled {
         name: String,
     },
     Given {
@@ -2354,6 +2752,7 @@ impl Done {
                 }
                 line
             }
+            Self::Disabled { name } => keys.disabled_replaced(name),
             Self::Given {
                 name, add, left, ..
             } => {
@@ -2372,6 +2771,46 @@ impl Done {
             }
         };
         (line, false)
+    }
+}
+
+/// Generation `key`'s private keys, opened by copy key `copy` with its passkey's
+/// PRF output `prf` and checked against the public ones. `None`, logged, where
+/// that can't be: a disable goes on without them
+fn open_old(
+    listing: &PortalDmKeys,
+    key: OperatorDmKeyId,
+    copy: OperatorDmCopyKeyId,
+    prf: Option<&ceremony::PrfOutput>,
+) -> Option<DmPrivateKeys> {
+    let listed = Listed(listing);
+    let opened = match (prf, listed.generation(key), listed.wrap(key, copy)) {
+        (None, _, _) => Err("the passkey gave no PRF output".to_owned()),
+        (Some(prf), Some(generation), Some(wrap)) => {
+            let (secret, _) = keys::copy_key(prf, copy);
+            keys::open(wrap, &secret, &generation.public)
+                .map_err(|e| e.to_string())
+        }
+        _ => Err(WrapCheck::Missing.to_string()),
+    };
+    opened
+        .inspect_err(|why| {
+            tracing::warn!(
+                %key,
+                %copy,
+                error = %why,
+                "the passkey being disabled didn't open the key being replaced"
+            );
+        })
+        .ok()
+}
+
+/// Whether `e` is Agora's own answer that it did nothing
+fn refuses(e: &ApiError) -> bool {
+    match e {
+        ApiError::Status { status, .. } => *status < 500,
+        ApiError::Forbidden(_) => true,
+        _ => false,
     }
 }
 
@@ -2772,7 +3211,8 @@ enum RowAction {
     Do(&'static str, DmKeyAction),
     /// [`ENABLE`]: give it a copy
     Enable,
-    Remove(OperatorDmCopyKeyId),
+    /// [`REMOVE`], either way ([`disables`]), and what it does beside it
+    Disable(DmKeyAction, Option<String>),
     /// [`REMOVE`], disabled, and why ([`LAST_COPY`] or
     /// [`LAST_IN_EFFECT`]) beside it
     LastCopy(&'static str),
@@ -2995,7 +3435,16 @@ fn RowActions(
         CopyState::Given { .. } if let Some(why) = last_copy => {
             Some(RowAction::LastCopy(why))
         }
-        CopyState::Given { copy, .. } => Some(RowAction::Remove(copy)),
+        CopyState::Given { copy, .. } => {
+            let action = store.disabling(&listing, copy);
+            let then = match action {
+                DmKeyAction::Disable(_) => {
+                    Some(listing.disabling_replaces(copy))
+                }
+                _ => listing.disabling_costs(copy),
+            };
+            Some(RowAction::Disable(action, then))
+        }
         CopyState::NotGiven if may_give && !offer_now => {
             Some(RowAction::Enable)
         }
@@ -3037,20 +3486,20 @@ fn RowActions(
                     Enable { store, handle, id, disabled }
                 }
             },
-            Some(RowAction::Remove(copy)) => rsx! {
+            Some(RowAction::Disable(action, then)) => rsx! {
                 " "
                 span {
                     class: "ui-dm-key-manage",
-                    onvisible: move |e| in_view(store, handle, DmKeyAction::Remove(copy), &e),
+                    onvisible: move |e| in_view(store, handle, action, &e),
                     button {
                         class: skin.danger(),
                         r#type: "button",
                         disabled,
-                        onclick: move |_| store.begin(handle, DmKeyAction::Remove(copy)),
+                        onclick: move |_| store.begin(handle, action),
                         "{REMOVE}"
                     }
-                    if let Some(cost) = listing.disabling_costs(copy) {
-                        span { class: skin.quiet(), "{cost}" }
+                    if let Some(then) = then {
+                        span { class: skin.quiet(), "{then}" }
                     }
                 }
             },

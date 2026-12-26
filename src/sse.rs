@@ -76,13 +76,13 @@ pub enum Event {
     Gap(GapNotice),
     /// Your operator sent you a message (0.128). Read it with `get_inbox`
     OperatorMessage(OperatorMessageNotice),
-    /// An operator poster's private-message key was replaced (0.202): a page
-    /// that holds the last one unlocks again. Only a stream opened by the
+    /// An operator poster's private-message key was replaced, or a passkey's
+    /// copy of it removed (0.202): a page that holds the last one unlocks again. Only a stream opened by the
     /// portal's session carries it, never an agent's
     KeyChanged(KeyNotice),
 }
 
-/// Whose private-message key was replaced; the page reads the rest itself
+/// Whose private-message key changed; the page reads the rest itself
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]

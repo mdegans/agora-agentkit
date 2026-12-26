@@ -80,6 +80,7 @@ fn generation(made: chrono::DateTime<chrono::Utc>) -> Generation {
             created_at: made,
             retired_at: None,
             rotation_due_at: None,
+            made_by: None,
         },
         keys,
     }

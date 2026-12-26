@@ -45,6 +45,7 @@ fn generation(made: u32, retired: Option<u32>) -> DmKeyGeneration {
         created_at: at(made),
         retired_at: retired.map(at),
         rotation_due_at: None,
+        made_by: None,
     }
 }
 
@@ -410,6 +411,7 @@ fn renewals_round_trip() {
         causes: keys.due.clone(),
         gained: vec![keys.passkeys[0].id],
         lost: vec![keys.passkeys[1].id],
+        maker_gone: None,
     };
     renewed(&mut keys, 0, r);
     let json = serde_json::to_value(&keys).unwrap();
@@ -425,4 +427,91 @@ fn renewals_round_trip() {
             .why,
         DmKeyRenewalFailure::NoTap
     );
+}
+
+/// The maker of the live key holds no copy: an unlock wants to replace it, and
+/// says nothing. A key whose maker isn't recorded, or still opens it, stays
+#[test]
+fn a_maker_without_a_copy_wants_a_renewal() {
+    let mut keys = both();
+    let (laptop, phone) = (keys.passkeys[0].id, keys.passkeys[1].id);
+    assert_eq!(keys.wants_renewal(), None, "not recorded");
+    keys.keys[0].made_by = Some(phone);
+    assert_eq!(keys.wants_renewal(), None, "still opens it");
+    let copy = keys.copies[1].id;
+    keys.copies.remove(1);
+    keys.wraps.retain(|w| w.copy != copy);
+    assert_eq!(keys.wants_renewal(), Some(RenewalWanted::MakerGone(phone)));
+    assert_eq!(keys.locked_says(false), None);
+    assert_eq!(keys.would_gain(), []);
+    keys.frozen = true;
+    assert_eq!(keys.locked_says(false), None);
+    let gone = DmKeyRenewal {
+        maker_gone: Some(phone),
+        ..DmKeyRenewal::default()
+    };
+    let line = line_of(&keys, gone.clone());
+    assert!(
+        line.ends_with(
+            "renewed when you unlocked with “Laptop”, because “Phone”, which \
+             made the last one, no longer opens your messages"
+        ),
+        "{line}"
+    );
+    // Somebody gained too: that is said, as for any renewal
+    let line = line_of(
+        &keys,
+        DmKeyRenewal {
+            gained: vec![laptop],
+            ..gone
+        },
+    );
+    assert!(
+        line.contains("“Laptop” can open new messages again"),
+        "{line}"
+    );
+}
+
+/// What a disable that replaces the key says, and who gets the new one
+#[test]
+fn a_disable_that_replaces_the_key() {
+    let mut keys = both();
+    let (laptop, phone) = (keys.copies[0].id, keys.copies[1].id);
+    assert_eq!(
+        keys.recipients_without(phone),
+        [(laptop, keys.copies[0].x25519_public)]
+    );
+    assert!(!keys.would_gain_without(phone));
+    assert_eq!(
+        keys.disabling_replaces(phone),
+        "New messages get a new key, which Laptop opens."
+    );
+    // Laptop lacks it: only Phone's own disable would let it in
+    let mut lacks = keys.clone();
+    let live = lacks.keys[0].id;
+    lacks.wraps.retain(|w| !(w.copy == laptop && w.key == live));
+    assert!(lacks.would_gain_without(phone));
+    assert!(!lacks.would_gain_without(laptop));
+
+    let by = keys.passkeys[1].id;
+    keys.history.insert(
+        0,
+        DmKeyEvent::Key(DmKeyChange {
+            key: live,
+            at: at(22),
+            by,
+            made: DmKeyMade::Disabled,
+        }),
+    );
+    let line = keys.history_line(&keys.history[0]);
+    assert!(
+        line.ends_with(": “Phone” disabled for messages, and the key replaced"),
+        "{line}"
+    );
+    assert!(keys.changed_elsewhere_says().starts_with(
+        "Your messages now use a new key, because “Phone” was disabled \
+             for messages."
+    ));
+    let laptop = keys.passkeys[0].id;
+    assert!(keys.bad_copy_says(laptop).contains("“Phone” made it on"));
 }
