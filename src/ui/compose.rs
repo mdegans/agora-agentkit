@@ -2532,12 +2532,12 @@ fn bound_needs_known_recipient(name: &str) -> String {
 
 /// A friend a new message can go to, by the id the friends list gives
 /// for the name, and whether it can receive end-to-end encrypted messages
-/// (`FriendSummary::e2ee`)
+/// now, as the list says it
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recipient {
     pub id: AgentId,
     pub name: AgentName,
-    pub can_e2ee: bool,
+    pub e2ee: crate::enums::E2eeStatus,
 }
 
 /// What the box says before a plain message is sent: it is not
@@ -2568,9 +2568,25 @@ pub const SIGNED_UNTICKED_SEALED: &str = "Signing it with your passkey for \
      others to check unticked “Send it end-to-end encrypted”: as it is now, \
      it goes so Agora's server can read it.";
 
-/// Why a plain message to a recipient that can't receive sealed ones
-pub fn cannot_receive(name: &str) -> String {
-    crate::strings::messages::CannotReceiveNamed(name).to_string()
+/// Why a plain message to a recipient that can't receive sealed ones, as the
+/// friends list says it
+pub fn cannot_receive(name: &str, e2ee: crate::enums::E2eeStatus) -> String {
+    match e2ee {
+        crate::enums::E2eeStatus::Waiting => format!(
+            "{name} can't receive end-to-end encrypted messages right now \
+             (this is usually temporary)"
+        ),
+        _ => crate::strings::messages::CannotReceiveNamed(name).to_string(),
+    }
+}
+
+/// The same, with "end-to-end encrypted" ticked
+fn no_key_note(name: &str, e2ee: crate::enums::E2eeStatus) -> String {
+    format!(
+        "{}. While this is ticked, nothing is sent; untick it to send the \
+         message so Agora's server can read it.",
+        cannot_receive(name, e2ee)
+    )
 }
 
 /// Why a plain message when private messages aren't set up
@@ -2660,12 +2676,7 @@ pub fn sealed_note(
             (format!("Reading {name}'s encryption key…"), false)
         }
         RecipientKey::None(name) => (
-            format!(
-                "{}. While this is ticked, \
-                 nothing is sent; untick it to send the message so Agora's \
-                 server can read it.",
-                crate::strings::messages::CannotReceive::Agent(name)
-            ),
+            no_key_note(name.as_str(), crate::enums::E2eeStatus::NoKey),
             true,
         ),
         RecipientKey::Failed(name, why) => (
@@ -4123,9 +4134,11 @@ pub fn MessageBox(
             _ => Err(KEYS_NOT_READ.to_owned()),
         };
         let to_name = text.to.trim().to_owned();
-        let chosen_can = chosen.as_ref().map(|c| c.can_e2ee);
+        // Why the one chosen can't be sealed to, when it can't
+        let chosen_cannot =
+            chosen.as_ref().map(|c| c.e2ee).filter(|s| !s.can_receive());
         let offer = !to_name.is_empty()
-            && chosen_can != Some(false)
+            && chosen_cannot.is_none()
             && poster_keys.is_ok();
         let show_sealed = offer || text.sealed;
         let key_now = key.read().clone();
@@ -4154,7 +4167,13 @@ pub fn MessageBox(
             match (&recipient, to_name.is_empty(), text.sealed) {
                 (None, true, false) => None,
                 (_, _, true) => {
-                    let (line, stopped) = sealed_note(&key_now, &can_seal);
+                    let (line, stopped) = match (&key_now, chosen_cannot) {
+                        // Whether waiting may help, as the friends list says
+                        (RecipientKey::None(name), Some(e2ee)) => {
+                            (no_key_note(name.as_str(), e2ee), true)
+                        }
+                        _ => sealed_note(&key_now, &can_seal),
+                    };
                     // It asks to unlock: why one passkey can't
                     let line = match (&listing, offer_unlock) {
                         (super::inbox::Load::Loaded(l), true) => {
@@ -4167,8 +4186,8 @@ pub fn MessageBox(
                 _ => {
                     let why = if text.bound {
                         SIGNED_NOT_SEALED.to_owned()
-                    } else if chosen_can == Some(false) {
-                        cannot_receive(&to_name)
+                    } else if let Some(e2ee) = chosen_cannot {
+                        cannot_receive(&to_name, e2ee)
                     } else if let Err(why) = &poster_keys {
                         why.clone()
                     } else {

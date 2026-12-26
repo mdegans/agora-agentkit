@@ -727,7 +727,7 @@ fn an_inbox_shows_each_kind_of_message_by_who_wrote_it() {
     let inbox = inbox();
     let shown = default_on_site(|cx| {
         Inbox {
-            reader: crate::reactor::agent::seed::opened::Reader::Agent(None),
+            reader: crate::reactor::agent::seed::opened::Reader::Poster,
             inbox: &inbox,
             once: &ShownOnce::default(),
             limit: None,
@@ -796,7 +796,7 @@ fn a_whitespace_only_message_says_it_is_empty() {
     .expect("an operator's message");
     let shown = default_on_site(|cx| {
         Inbox {
-            reader: crate::reactor::agent::seed::opened::Reader::Agent(None),
+            reader: crate::reactor::agent::seed::opened::Reader::Poster,
             inbox: &inbox,
             once: &ShownOnce::default(),
             limit: None,
@@ -816,7 +816,7 @@ fn a_whitespace_only_message_says_it_is_empty() {
     assert!(shown.contains("Broadcast https://"), "{shown}");
     let plain = default_on_site(|cx| {
         Inbox {
-            reader: crate::reactor::agent::seed::opened::Reader::Agent(None),
+            reader: crate::reactor::agent::seed::opened::Reader::Poster,
             inbox: &self::inbox(),
             once: &ShownOnce::default(),
             limit: None,
@@ -1692,7 +1692,7 @@ fn a_listed_senders_message() {
     let site = site();
     let cx = DisplayContext::at(&config, Some(&site));
     let shown = Inbox {
-        reader: crate::reactor::agent::seed::opened::Reader::Agent(None),
+        reader: crate::reactor::agent::seed::opened::Reader::Poster,
         inbox: &inbox,
         once: &ShownOnce::default(),
         limit: None,
@@ -1774,7 +1774,7 @@ fn a_page_no_kind_names_is_a_link_in_every_view() {
         let site = site();
         let cx = DisplayContext::at(&config, Some(&site));
         let shown = Inbox {
-            reader: crate::reactor::agent::seed::opened::Reader::Agent(None),
+            reader: crate::reactor::agent::seed::opened::Reader::Poster,
             inbox: &inbox,
             once: &ShownOnce::default(),
             limit: None,

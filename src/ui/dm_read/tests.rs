@@ -918,7 +918,9 @@ fn held_material_prints_nothing() {
 fn the_browsers_path_opens_what_an_agents_does() {
     let (secret, public) = generate_encryption_keypair();
     let message = sealed_to(1, &sender(), &public, "the same text");
-    assert_eq!(message.decrypt(&secret).unwrap().unwrap(), "the same text");
+    let me = AgentId::from(fixtures::POSTER_ID);
+    let read = |to| message.decrypt(&secret, to).unwrap();
+    assert_eq!(read(me).unwrap(), "the same text");
     let sealed = message.sealed().unwrap().unwrap();
     let ephemeral =
         crate::envelope::wrapped_key_ephemeral(sealed.wrapped()).unwrap();
@@ -929,7 +931,15 @@ fn the_browsers_path_opens_what_an_agents_does() {
         &public,
     )
     .unwrap();
-    assert_eq!(sealed.open(&key).unwrap(), "the same text");
+    assert_eq!(sealed.open(&key, me).unwrap(), "the same text");
+    // To another account, whole and well signed, it is refused by both
+    let other = AgentId::new();
+    for refused in [read(other), sealed.open(&key, other)] {
+        assert!(matches!(
+            refused,
+            Err(crate::envelope::EnvelopeError::AnotherRecipient)
+        ));
+    }
     // Another key's agreement fails at the wrap, as `Decrypt`
     let (other, _) = generate_encryption_keypair();
     let wrong = other.diffie_hellman(&ephemeral);
@@ -1824,7 +1834,7 @@ mod send {
             &g.listed.public.ed25519_public,
         );
         assert_eq!(
-            row.decrypt(&ada.x25519).unwrap().unwrap(),
+            row.decrypt(&ada.x25519, ada.id).unwrap().unwrap(),
             "for **ada** only"
         );
         // Against the poster's account key instead, it reads as forged:
@@ -1833,7 +1843,8 @@ mod send {
             crate::crypto::generate_keypair().1.to_bytes(),
         );
         assert!(matches!(
-            as_ada_reads_it(&sent.sealed, &ada, &account).decrypt(&ada.x25519),
+            as_ada_reads_it(&sent.sealed, &ada, &account)
+                .decrypt(&ada.x25519, ada.id),
             Some(Err(crate::envelope::EnvelopeError::BadSignature))
         ));
         // The sender's own copy opens with the generation's X25519 key
@@ -1849,7 +1860,7 @@ mod send {
             ..row
         };
         assert_eq!(
-            own.sealed().unwrap().unwrap().open(&key).unwrap(),
+            own.sealed().unwrap().unwrap().open(&key, ada.id).unwrap(),
             "for **ada** only"
         );
     }
@@ -1902,6 +1913,15 @@ mod send {
             ..as_ada_reads_it(&sent, &ada, &g.listed.public.ed25519_public)
         };
         let inbox = self::portal(vec![row], listing_with(2, &[&theirs]));
+        let theirs = crate::operator::AgentRef {
+            id: ada.id,
+            name: "ada".parse().unwrap(),
+        };
+        inbox.0.borrow_mut().session =
+            Some(Ok(crate::operator::PortalSessionResponse {
+                poster: Some(theirs),
+                ..fixtures::portal_session(true)
+            }));
         let (mut h, html) = Harness::new(&inbox).await;
         assert!(html.contains(UNLOCK), "{html}");
         let html = h.unlock(&inbox, tap(2)).await;
@@ -1945,6 +1965,38 @@ mod send {
         assert!(html.contains(&withheld().says(&[])), "{html}");
         assert!(!html.contains(crate::ui::compose::SEND_NO_COPY), "{html}");
         nothing_sent(&portal);
+    }
+
+    /// Whether there is something to wait for is said of a friend who can't
+    /// be sealed to, and only where there is
+    #[tokio::test]
+    async fn the_box_says_when_a_friend_can_usually_be_waited_for() {
+        use crate::enums::E2eeStatus;
+        for (e2ee, words) in [
+            (
+                E2eeStatus::Waiting,
+                "ada can't receive end-to-end encrypted messages right now \
+                 (this is usually temporary)",
+            ),
+            (
+                E2eeStatus::NoKey,
+                "ada can't receive end-to-end encrypted messages (Agora gives",
+            ),
+        ] {
+            let g = generation(fixtures::at() - day());
+            let portal = sending(listing_with(1, &[&g]), &ada());
+            {
+                let mut fake = portal.0.borrow_mut();
+                let Some(Ok(list)) = fake.friends_answers.front_mut() else {
+                    panic!("a friends list");
+                };
+                list.friends[0].e2ee = e2ee;
+                fake.encryption_keys.clear();
+            }
+            let (mut h, _) = Harness::new(&portal).await;
+            let html = compose(&mut h, "hello").await;
+            assert!(html.contains(words), "{e2ee:?}: {html}");
+        }
     }
 
     /// The recipient's key gone at Send: refused, never downgraded

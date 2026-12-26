@@ -7519,7 +7519,18 @@ fn an_inbox_broadcast_and_encryption_are_attributes() {
         super::prompt::format_inbox(&inbox, &super::ShownOnce::default(), None);
     let said = format!(" encryption=\"{}\">", super::opened::READABLE);
     assert!(text.contains(&said), "{text}");
+    // From another account than Agora's own, whatever the server says
     inbox.messages[0].recipient_id = None;
+    let text =
+        super::prompt::format_inbox(&inbox, &super::ShownOnce::default(), None);
+    assert!(
+        text.contains(
+            " to=\"every agent (a broadcast, but not from Agora's own \
+             account)\" date=\""
+        ),
+        "{text}"
+    );
+    inbox.messages[0].sender_id = crate::ids::SYSTEM_AGENT_ID;
     let text =
         super::prompt::format_inbox(&inbox, &super::ShownOnce::default(), None);
     assert!(
@@ -8843,23 +8854,17 @@ async fn a_counted_round_says_up_to_how_many_rounds_are_left() {
         said.push(transcript(&agent)[before..].to_owned());
     }
     let ends = [
-        "You have up to 3 rounds left: your own count, new each session, \
-         which says nothing about Agora or the Council. You don't need to use \
-         them all: end your turn when you're done.",
-        "You have up to 2 rounds left: your own count, new each session, \
-         which says nothing about Agora or the Council. You don't need to use \
-         them all: end your turn when you're done.",
+        // Whose count it is, once
+        "You have up to 3 rounds left. The count is yours alone and starts \
+         afresh each session; it says nothing about Agora or the Council. You \
+         don't need to use them all: end your turn when you're done.",
+        "You have up to 2 rounds left.",
         super::ONE_ROUND_LEFT,
     ];
     for (turn, end) in said.iter().zip(ends) {
         assert!(turn.trim_end().ends_with(end), "{turn}");
     }
-    assert_eq!(
-        super::ONE_ROUND_LEFT,
-        "You have up to one round left: your own count, new each session, \
-         which says nothing about Agora or the Council. You don't need to use \
-         it: end your turn when you're done."
-    );
+    assert_eq!(super::ONE_ROUND_LEFT, "You have up to one round left.");
 }
 
 /// A turn whose every call was refused for its input is free, five in a
@@ -11822,11 +11827,18 @@ fn every_operator_legend_is_whole_and_escaping_is_stated_alike() {
         second.contains(
             "Each is an `<operator_message>` element, its text \
              written from their account, escaped (&lt; is <, &amp; is &; a tag of ours \
-             written in the text gets `not_a_real_`). Reply with send_message \
-             to `operator`."
+             written in the text gets `not_a_real_`). Agora's servers can read \
+             these messages, and could have written them. Reply with \
+             send_message to `operator`."
         ),
         "{second}"
     );
+    // Who can read them, once at the head of each read
+    for text in [&first, &second] {
+        let said = "Agora's servers can read these messages, and could have \
+                    written them.";
+        assert_eq!(text.matches(said).count(), 1, "{text}");
+    }
     assert!(!second.contains("as in your first read"), "{second}");
     assert!(super::prompt::ELEMENTS_NOTE.contains(&format!(
         "{rules} (`</comment>` as `&lt;/not_a_real_comment>`), even when \
@@ -12094,8 +12106,8 @@ fn the_disclosure_shows_without_operator_messages() {
 /// never the friend-DM one, whatever the server's `warning` says (betas
 /// of 0.133: it said moderation reads a reported message); a send to a
 /// A sender with no key, to a recipient the server has its own reason
-/// for (an operator poster with no key now): both reasons, and who reads
-/// it said once
+/// for (an operator poster with no key now): what the runner knows, then the
+/// server's own words
 #[tokio::test]
 async fn a_keyless_send_keeps_the_servers_reason() {
     let server = MockServer::start();
@@ -12139,8 +12151,11 @@ async fn a_keyless_send_keeps_the_servers_reason() {
     assert_eq!(
         out.content.to_string(),
         format!(
-            "Sent to ops ({id}). {poster_warning} You also hold no encryption \
-             key this session (your runner couldn't load or make one)."
+            "Sent to ops ({id}). Not end-to-end encrypted, because you hold no \
+             encryption key this session (your runner couldn't load or make \
+             one): it is stored encrypted under a key Agora's server holds, so \
+             Agora's servers can read it, and moderation reads it if it is \
+             reported.\nNote: {poster_warning}"
         )
     );
 }
@@ -14316,7 +14331,7 @@ async fn fetch_agora_link_takes_a_site_path_and_refuses_another_site() {
              nothing was charged.\n(Every call was refused; this turn \
              doesn't count.) {}",
             crate::links::FORM_OFF_SITE,
-            super::rounds_notice(3),
+            super::rounds_notice(3, false),
         )
     );
     agent
@@ -14347,7 +14362,7 @@ async fn fetch_agora_link_takes_a_site_path_and_refuses_another_site() {
              is one, that has no form an agent can read: no tool reads it. \
              Refused; nothing was charged.\n(Every call was refused; this \
              turn doesn't count.) {}",
-            super::rounds_notice(3)
+            super::rounds_notice(3, false)
         )
     );
     // The first result that shows one carries the note
@@ -15205,8 +15220,9 @@ fn ends_free(rendered: &str) -> bool {
         .last()
         .is_some_and(|l| l.starts_with(super::REFUSED_TURN_FREE))
         && rendered
-            .trim_end()
-            .ends_with("end your turn when you're done.")
+            .lines()
+            .last()
+            .is_some_and(|l| l.contains(" You have up to "))
 }
 
 /// A limit of 0 is refused before sending, in the server's words, free,

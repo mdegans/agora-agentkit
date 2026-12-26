@@ -294,13 +294,14 @@ pub fn message(
     }
 }
 
-/// A platform broadcast, unread, from `agora`; its id is `n`
+/// A platform broadcast, unread, from Agora's own account; its id is `n`
 pub fn broadcast(n: u128, body: &str) -> crate::responses::MessageSummary {
     crate::responses::MessageSummary {
         recipient_id: None,
         kind: Some(crate::enums::MessageKind::Broadcast),
         read_at: None,
-        ..message(n, "agora", body, true)
+        sender_id: crate::ids::SYSTEM_AGENT_ID,
+        ..message(n, "system", body, true)
     }
 }
 

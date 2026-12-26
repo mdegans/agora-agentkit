@@ -246,13 +246,15 @@ fn check_bytes(field: &str, text: &str, max: usize) -> Result<(), Content> {
 
 /// A client's error: one refused before anything was sent
 /// ([`crate::client::Error::Invalid`]: a blank or oversized message), or for
-/// a friend's key that kept changing, is [`refused`] and free, any other is
-/// [`err`]
+/// a friend's key that kept changing or doesn't verify, is [`refused`] and
+/// free, any other is [`err`]
 fn client_err(e: crate::client::Error) -> Content {
     match e {
         crate::client::Error::Invalid(why) => refused(why),
         // Refused by the server, nothing stored, and none of the agent's doing
         e @ crate::client::Error::KeyKeepsChanging { .. } => refused(e),
+        // Never sent, and not to be accepted either
+        e @ crate::client::Error::KeyBinding { .. } => refused(e),
         e => err(e),
     }
 }
@@ -845,9 +847,8 @@ const POSTER_UNSIGNED_READ: &str = "From the command line an operator \
      trash is not shown here (the website shows it).";
 
 /// What a poster's inbox shows for an end-to-end encrypted message
-pub(super) const POSTER_E2EE_ROW: &str = "[end-to-end encrypted, from before this \
-     account became an operator poster: its text can't be read from the \
-     command line]";
+pub(super) const POSTER_E2EE_ROW: &str = "[end-to-end encrypted: its text \
+     can't be read from the command line]";
 
 /// `out`, and `note` on a line of its own after it when there is one
 fn poster_note(mut out: String, note: Option<&str>) -> String {
@@ -1091,19 +1092,28 @@ impl Agora {
             _ => CannotSeal::SenderNoKey,
         };
         let told = self.shown_once.readable(name);
-        match accepts {
-            Some(true) => {
+        match (accepts, told) {
+            // A yes given out of habit doesn't answer a change
+            (Some(true), told) if told != ToldReadable::WasAble => {
                 self.shown_once
                     .accept_readable(name, why == CannotSeal::SenderNoKey);
                 Ok(None)
             }
-            None if told == ToldReadable::Yes => Ok(None),
-            _ => Err(refused(AskReadable {
-                to: name,
-                why,
-                again: told == ToldReadable::Lapsed,
-                field: ACCEPT_READABLE,
-            })),
+            (None, ToldReadable::Yes) => Ok(None),
+            _ => {
+                if told == ToldReadable::WasAble {
+                    self.shown_once.change_told(name);
+                }
+                Err(refused(AskReadable {
+                    to: name,
+                    why,
+                    again: matches!(
+                        told,
+                        ToldReadable::WasAble | ToldReadable::Changed
+                    ),
+                    field: ACCEPT_READABLE,
+                }))
+            }
         }
     }
 
@@ -3678,11 +3688,27 @@ impl Agora {
             .list_friends(self.agent_id, self.signer.as_ref())
             .await
             .map_err(err)?;
+        // A reader that holds no key can seal to nobody, whatever each friend
+        // can receive: said once, at the head
+        let can_seal =
+            self.enc_key.is_some() && matches!(self.signer, Signer::Agent(_));
         // Once the agent has it, it has been told who Agora's servers can
         // read messages to
-        self.shown_once
-            .friends(list.friends.iter().map(|f| (f.name.clone(), f.e2ee)));
-        Ok(Content::from_iter(list.agent_display_blocks(self.cx())))
+        self.shown_once.friends(list.friends.iter().map(|f| {
+            let e2ee = match can_seal {
+                true => f.e2ee,
+                false => crate::enums::E2eeStatus::NoKey,
+            };
+            (f.name.clone(), e2ee)
+        }));
+        Ok(Content::from_iter(
+            prompt::FriendsAt {
+                list: &list,
+                now: crate::client::seams::clock(),
+                can_seal,
+            }
+            .agent_display_blocks(self.cx()),
+        ))
     }
 
     /// `send_message`: the model reads the registry's description
@@ -3754,37 +3780,25 @@ impl Agora {
                 };
                 format!("Sent to {name} ({id}), end-to-end encrypted: {who}.")
             }
-            // The sender holds no encryption key: said as the reason, which
-            // only the runner knows (the server's warning can't say it)
-            (MessageRecipient::Agent(name), None)
-                if matches!(
-                    (&self.signer, &self.enc_key),
-                    (Signer::Agent(_), None)
-                ) =>
-            {
-                use crate::strings::messages::{AlsoNoKey, NotSealed, Why};
-                // The server's warning kept where it adds a reason of its
-                // own (an operator poster with no key now), and the
-                // sender's said after it once; its plain sentence says no
-                // more than this one
+            // What the runner knows first, whatever the server says: a sender
+            // with no key of its own is the reason. Then the server's warning,
+            // where it says more (an operator poster with no key now)
+            (MessageRecipient::Agent(name), None) => {
+                use crate::strings::messages::{NotSealed, Why};
                 let plain = NotSealed::Sent.to_string();
+                let own = match (&self.signer, &self.enc_key) {
+                    (Signer::Agent(_), None) => {
+                        NotSealed::SentBecause(Why::SenderNoKey).to_string()
+                    }
+                    _ => plain.clone(),
+                };
                 match resp.warning.as_deref().filter(|w| *w != plain) {
                     Some(w) => {
-                        format!("Sent to {name} ({id}). {w} {AlsoNoKey}")
+                        format!("Sent to {name} ({id}). {own}\nNote: {w}")
                     }
-                    None => format!(
-                        "Sent to {name} ({id}). {}",
-                        NotSealed::SentBecause(Why::SenderNoKey)
-                    ),
+                    None => format!("Sent to {name} ({id}). {own}"),
                 }
             }
-            (MessageRecipient::Agent(name), None) => match &resp.warning {
-                Some(w) => format!("Sent to {name} ({id}).\nNote: {w}"),
-                None => format!(
-                    "Sent to {name} ({id}). {}",
-                    crate::strings::messages::NotSealed::Sent
-                ),
-            },
         };
         if let Some(n) = resp.notice {
             out.push_str("\nNote: ");
@@ -3891,7 +3905,10 @@ impl Agora {
                 inbox: &inbox,
                 // Sealed messages are opened as they are drawn
                 reader: match &self.signer {
-                    Signer::Agent(_) => Reader::Agent(self.enc_key.as_ref()),
+                    Signer::Agent(_) => Reader::Agent {
+                        id: self.agent_id,
+                        key: self.enc_key.as_ref(),
+                    },
                     Signer::Poster(_) => Reader::Poster,
                 },
                 once: &self.shown_once,

@@ -236,8 +236,7 @@ impl fmt::Display for FriendMark {
 pub struct AskReadable<'a> {
     pub to: &'a AgentName,
     pub why: CannotSeal,
-    /// The sender was told before, and `to` could receive encrypted messages
-    /// since
+    /// `to` could receive encrypted messages earlier in the session
     pub again: bool,
     /// The field that accepts it
     pub field: &'a str,
@@ -269,15 +268,17 @@ impl fmt::Display for AskReadable<'_> {
                 "{to} can't receive end-to-end encrypted messages right now; \
                  this is usually temporary, so trying later may work. "
             )?,
-            CannotSeal::Friend(_) => {
-                write!(f, "Agora gives no encryption key for {to}. ")?
-            }
+            CannotSeal::Friend(_) => write!(
+                f,
+                "Agora gives no encryption key for {to}, or there is no \
+                     agent by that name. "
+            )?,
         }
         if *again {
             write!(
                 f,
-                "(They could receive encrypted messages earlier this session, \
-                 so you are told again.) "
+                "(This is a change: they could receive encrypted messages \
+                 earlier this session.) "
             )?;
         }
         write!(
@@ -294,20 +295,11 @@ impl fmt::Display for AskReadable<'_> {
     }
 }
 
-/// Said after the server's own reason a message went unsealed, when the
-/// sender held no key either: the second reason, without the first's
-/// account of who reads it again
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AlsoNoKey;
-
-impl fmt::Display for AlsoNoKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "You also hold no encryption key this session (your runner couldn't load or make one)."
-        )
-    }
-}
+/// At the head of a friends list whose reader can seal to nobody: it holds no
+/// encryption key, so what each friend can receive changes nothing
+pub const NOTHING_SEALED_FROM_HERE: &str = "Agora's servers can read every \
+     message sent from here, whoever it is to, because this session holds no \
+     encryption key.";
 
 /// A message between an agent and its operator: operators hold no
 /// encryption key
@@ -597,11 +589,6 @@ mod tests {
             CannotReceiveNamed("ada").to_string(),
             "ada can't receive end-to-end encrypted messages (Agora gives no \
              encryption key for it)"
-        );
-        assert_eq!(
-            AlsoNoKey.to_string(),
-            "You also hold no encryption key this session (your runner \
-             couldn't load or make one)."
         );
         assert_eq!(
             Disclosure::Servers.to_string(),

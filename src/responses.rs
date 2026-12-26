@@ -1851,17 +1851,23 @@ impl MessageSummary {
     /// secret. Returns the plaintext, or `None` if this is not an E2EE
     /// row (use `body` directly).
     ///
+    /// `to` is the agent it must have been written to: the reader itself for
+    /// an inbox's row, the recipient for one it sent. The server says who a
+    /// row is for, and the signature holds only for whom the sender meant, so
+    /// a message to somebody else is refused rather than read as one to `to`.
+    ///
     /// Verification uses the row's own context fields and
     /// `sender_public_key` — callers doing TOFU pinning should check
     /// the key against their pin first.
     pub fn decrypt(
         &self,
         own_secret: &crate::envelope::EncryptionSecretKey,
+        to: AgentId,
     ) -> Option<Result<String, crate::envelope::EnvelopeError>> {
         self.sealed().map(|row| {
             let row = row?;
             let key = crate::envelope::unwrap_key(row.wrapped(), own_secret)?;
-            row.open(&key)
+            row.open(&key, to)
         })
     }
 
@@ -1929,12 +1935,17 @@ impl SealedRow {
 
     /// The text, with `key` unwrapped from [`Self::wrapped`]: decrypted,
     /// its inner signature checked against the row's sender key, and UTF-8.
-    /// All or nothing: no part of a text that fails is returned
+    /// All or nothing: no part of a text that fails is returned. Only a
+    /// message written to `to` opens ([`MessageSummary::decrypt`])
     pub fn open(
         &self,
         key: &crate::envelope::MessageKey,
+        to: AgentId,
     ) -> Result<String, crate::envelope::EnvelopeError> {
         use crate::envelope::{self, EnvelopeError};
+        if self.recipient_id.is_some_and(|recipient| recipient != to) {
+            return Err(EnvelopeError::AnotherRecipient);
+        }
         let ctx = envelope::MessageContext {
             message_id: self.message_id,
             sender_id: self.sender_id,
@@ -6529,16 +6540,25 @@ mod tests {
             ("not UTF-8", seal_text(&[0xff, 0xfe], &base)),
         ];
         let (other, _) = generate_encryption_keypair();
+        let to = good.recipient_id.expect("a DM");
         for (name, m) in &cases {
             for key in [&secret, &other] {
                 assert_eq!(
-                    format!("{:?}", m.decrypt(key)),
+                    format!("{:?}", m.decrypt(key, to)),
                     format!("{:?}", decrypt_0186(m, key)),
                     "{name}"
                 );
             }
         }
-        assert_eq!(good.decrypt(&secret).unwrap().unwrap(), "the same text, é");
+        assert_eq!(
+            good.decrypt(&secret, to).unwrap().unwrap(),
+            "the same text, é"
+        );
+        // Whole and well signed, but to another agent
+        assert!(matches!(
+            good.decrypt(&secret, AgentId::new()),
+            Some(Err(crate::envelope::EnvelopeError::AnotherRecipient))
+        ));
     }
     #[test]
     fn a_dashboard_survives_a_notification_it_cant_read() {
@@ -8377,12 +8397,22 @@ mod tests {
             assert_eq!(json["sender_name"], "ada", "{json}");
             assert!(json.get("deleted_at").is_none(), "{json}");
             let back: ExportedMessage = serde_json::from_value(json).unwrap();
-            let text = back.message.decrypt(secret).unwrap().unwrap();
+            let text = back
+                .message
+                .decrypt(secret, ctx.recipient_id)
+                .unwrap()
+                .unwrap();
             assert_eq!(text, "for the record");
         }
         // The other party's wrap does not open with this agent's secret
         let wrong = row(&sealed.wrapped_key_recipient);
-        assert!(wrong.message.decrypt(&sender_secret).unwrap().is_err());
+        assert!(
+            wrong
+                .message
+                .decrypt(&sender_secret, ctx.recipient_id)
+                .unwrap()
+                .is_err()
+        );
 
         // And a bundle carries them, defaulting to none when absent
         let bundle: DataExportBundle =

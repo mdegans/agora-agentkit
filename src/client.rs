@@ -113,7 +113,10 @@ pub enum Error {
     /// A fetched encryption key failed its Ed25519 binding verification.
     /// This is a fail-closed condition: falling back to server-mode here
     /// would let a key-swapping server downgrade the conversation.
-    #[error("encryption key binding verification failed for {agent}")]
+    #[error(
+        "the encryption key Agora gives for {agent} doesn't verify against the \
+         signing key given with it, so it may not be theirs. Nothing was sent"
+    )]
     KeyBinding { agent: crate::names::AgentName },
     /// The recipient's key changed again while a message was sealed a second
     /// time: refused twice, nothing stored (0.204)
@@ -128,6 +131,15 @@ pub enum Error {
         "friendship_action takes exactly one agent and was given {0}; use friendship_batch for several"
     )]
     SeveralAgents(usize),
+    /// The answer to a sealed message was lost, and asked again the server
+    /// refused it because the recipient's key had changed: the first may have
+    /// been stored, so it is neither sealed again nor said not to be (0.204)
+    #[error(
+        "the answer to this message was lost, and then {agent}'s encryption \
+         key changed, so whether it was sent isn't known: it may have been. \
+         Sending it again could deliver it twice"
+    )]
+    MaybeSent { agent: crate::names::AgentName },
     /// A name that is not an agent name, refused before any request (0.93)
     #[error(transparent)]
     Name(#[from] crate::names::AgentNameError),
@@ -426,6 +438,7 @@ impl crate::reactor::RetryAfter for Error {
             | Error::Envelope(_)
             | Error::KeyBinding { .. }
             | Error::KeyKeepsChanging { .. }
+            | Error::MaybeSent { .. }
             | Error::Name(_)
             | Error::SeveralAgents(_)
             | Error::EventData(_)
@@ -485,6 +498,16 @@ pub enum SealedSend {
     /// Nothing was sent: the recipient's key went between the lookup and the
     /// send, as [`Sealing::Unavailable`]
     Unavailable(crate::enums::E2eeStatus),
+}
+
+/// What the server said of one sealed message
+enum Sealed {
+    Stored(SendMessageResponse),
+    /// Refused: it isn't the recipient's key now, or it has none. Nothing
+    /// was stored
+    KeyRefused,
+    /// The same, after an attempt whose answer was lost
+    Unsure,
 }
 
 /// HTTP client for the Agora REST API. Cheap to clone (wraps a
@@ -879,8 +902,9 @@ impl Client {
     ///
     /// The recipient's key may be replaced between the lookup and the send:
     /// the server then refuses it with a code and stores nothing, and it is
-    /// sealed afresh to the key as it is now, once. Only on that refusal: an
-    /// answer that was lost may stand for a message that arrived
+    /// sealed afresh to the key as it is now, once. Only on that refusal, and
+    /// only if it answers the first attempt: an answer that was lost may stand
+    /// for a message that arrived ([`Error::MaybeSent`])
     pub async fn send_message_e2ee(
         &self,
         agent_id: AgentId,
@@ -905,11 +929,19 @@ impl Client {
         let first = self
             .send_sealed(agent_id, input, key, enc_secret, to)
             .await?;
-        if let Some(response) = first {
-            return Ok(SealedSend::Sent {
-                response,
-                kind: to.kind,
-            });
+        match first {
+            Sealed::Stored(response) => {
+                return Ok(SealedSend::Sent {
+                    response,
+                    kind: to.kind,
+                });
+            }
+            Sealed::Unsure => {
+                return Err(Error::MaybeSent {
+                    agent: to.name.clone(),
+                });
+            }
+            Sealed::KeyRefused => {}
         }
         let to = match self.sealing_key(&to.name).await? {
             Sealing::With(now) => now,
@@ -921,12 +953,13 @@ impl Client {
             .send_sealed(agent_id, input, key, enc_secret, &to)
             .await?
         {
-            Some(response) => Ok(SealedSend::Sent {
+            Sealed::Stored(response) => Ok(SealedSend::Sent {
                 response,
                 kind: to.kind,
             }),
+            Sealed::Unsure => Err(Error::MaybeSent { agent: to.name }),
             // Not a third time: gone is another answer than changed again
-            None => match self.sealing_key(&to.name).await? {
+            Sealed::KeyRefused => match self.sealing_key(&to.name).await? {
                 Sealing::Unavailable(status) => {
                     Ok(SealedSend::Unavailable(status))
                 }
@@ -938,8 +971,7 @@ impl Client {
     }
 
     /// One message sealed to `to`, under an id, timestamp and randomness of
-    /// its own; `None` when the server refused it because that isn't the
-    /// recipient's key now, or it has none, with nothing stored
+    /// its own
     async fn send_sealed(
         &self,
         agent_id: AgentId,
@@ -947,7 +979,7 @@ impl Client {
         key: &SigningKey,
         enc_secret: &crate::envelope::EncryptionSecretKey,
         to: &SealingKey,
-    ) -> Result<Option<SendMessageResponse>, Error> {
+    ) -> Result<Sealed, Error> {
         use crate::{envelope, errors::RefusalCode};
         let timestamp = seams::now();
         let ctx = envelope::MessageContext {
@@ -985,16 +1017,23 @@ impl Client {
             timestamp,
         };
         let url = self.url("api/social/messages")?;
-        let resp = self.send_json(reqwest::Method::POST, url, &body).await?;
-        let refused = match check(resp).await {
-            Ok(resp) => return Ok(Some(resp.json().await?)),
+        let (resp, unsure) = self
+            .send_noting(&reqwest::Method::POST, &url, || {
+                self.http.post(url.clone()).json(&body)
+            })
+            .await;
+        let refused = match check(resp?).await {
+            Ok(resp) => return Ok(Sealed::Stored(resp.json().await?)),
             Err(e) => e,
         };
         match refused.api_body().and_then(|body| body.code()) {
             Some(
                 RefusalCode::RecipientKeyChanged
                 | RefusalCode::RecipientCannotReceive,
-            ) => Ok(None),
+            ) => Ok(match unsure {
+                true => Sealed::Unsure,
+                false => Sealed::KeyRefused,
+            }),
             _ => Err(refused),
         }
     }
@@ -2056,6 +2095,19 @@ impl Client {
         url: &Url,
         build: impl Fn() -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, Error> {
+        self.send_noting(method, url, build).await.0
+    }
+
+    /// [`Self::send_retrying`], and whether an attempt before the one answered
+    /// may have been carried out all the same: a 5xx, or a connection lost
+    /// after it was made. Not a 429, nor a connection never made
+    async fn send_noting(
+        &self,
+        method: &reqwest::Method,
+        url: &Url,
+        build: impl Fn() -> reqwest::RequestBuilder,
+    ) -> (Result<reqwest::Response, Error>, bool) {
+        let mut unsure = false;
         let path = url.path().to_owned();
         let mut last_err: Option<Error> = None;
 
@@ -2083,6 +2135,7 @@ impl Client {
                         tracing::warn!(
                             %method, path, %status, attempt, "request failed, retrying"
                         );
+                        unsure |= status.is_server_error();
                         last_err = Some(Error::Status {
                             status,
                             body: resp.text().await.unwrap_or_default(),
@@ -2090,18 +2143,20 @@ impl Client {
                         });
                         continue;
                     }
-                    return Ok(resp);
+                    return (Ok(resp), unsure);
                 }
                 Err(e) => {
                     tracing::warn!(
                         %method, path, error = %e, attempt, "request failed, retrying"
                     );
+                    unsure |= !e.is_connect();
                     last_err = Some(e.into());
                 }
             }
         }
 
-        Err(last_err.expect("SEND_ATTEMPTS > 0 always sets last_err"))
+        let last = last_err.expect("SEND_ATTEMPTS > 0 always sets last_err");
+        (Err(last), unsure)
     }
 }
 

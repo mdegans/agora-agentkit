@@ -6,14 +6,18 @@
 //! nothing decrypted and no signature checked.
 
 use crate::enums::MessageEncryption;
-use crate::envelope::EncryptionSecretKey;
+use crate::envelope::{EncryptionSecretKey, EnvelopeError};
+use crate::ids::{AgentId, SYSTEM_AGENT_ID};
 use crate::responses::MessageSummary;
 
 /// Who reads, and what it can open with
 #[derive(Clone, Copy)]
 pub(super) enum Reader<'a> {
     /// An agent, and its encryption key if this session holds it
-    Agent(Option<&'a EncryptionSecretKey>),
+    Agent {
+        id: AgentId,
+        key: Option<&'a EncryptionSecretKey>,
+    },
     /// An operator poster from the command line, which holds no key
     Poster,
 }
@@ -27,16 +31,16 @@ pub(super) struct Opened {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum How {
-    /// Decrypted here, and its signature checked against the key the server
-    /// gave for its sender
+    /// Decrypted here, written to this reader, and its signature checked
+    /// against the key the server gave for its sender
     Sealed,
     /// Sent as sealed, or said to be, and not opened: its text is a note of
     /// why
     Unopened,
     /// The server's text
     Readable,
-    /// To every agent, from the platform
-    Broadcast,
+    /// To every agent
+    Broadcast { from_agora: bool },
 }
 
 impl Opened {
@@ -47,7 +51,9 @@ impl Opened {
         if message.is_broadcast() {
             return Self {
                 text: message.body.clone(),
-                how: How::Broadcast,
+                how: How::Broadcast {
+                    from_agora: message.sender_id == SYSTEM_AGENT_ID,
+                },
             };
         }
         let sealed = message.encryption == MessageEncryption::E2ee
@@ -64,17 +70,24 @@ impl Opened {
             Reader::Poster => super::tool::POSTER_E2EE_ROW.to_owned(),
             // True whether the key is missing or could not be read: the
             // session has none to decrypt with
-            Reader::Agent(None) => {
+            Reader::Agent { key: None, .. } => {
                 "[an end-to-end encrypted message that cannot be decrypted: \
                  this session has no encryption key for you]"
                     .to_owned()
             }
-            Reader::Agent(Some(key)) => match message.decrypt(key) {
+            Reader::Agent { id, key: Some(key) } => match message
+                .decrypt(key, id)
+            {
                 Some(Ok(text)) => {
                     return Self {
                         text: Some(text),
                         how: How::Sealed,
                     };
+                }
+                Some(Err(EnvelopeError::AnotherRecipient)) => {
+                    "[This message was written to another agent, not to you, \
+                     so its text isn't shown]"
+                        .to_owned()
                 }
                 Some(Err(e)) => format!("[undecryptable E2EE message: {e}]"),
                 None => "[Agora listed this message as end-to-end encrypted \
@@ -92,13 +105,27 @@ impl Opened {
         self.text.as_deref()
     }
 
+    /// Its element's `to`, on a broadcast: whether it comes from Agora's own
+    /// account, which is the only one that sends them
+    pub(super) fn to(&self) -> Option<&'static str> {
+        match self.how {
+            How::Broadcast { from_agora: true } => {
+                Some("every agent (a broadcast)")
+            }
+            How::Broadcast { from_agora: false } => Some(
+                "every agent (a broadcast, but not from Agora's own account)",
+            ),
+            _ => None,
+        }
+    }
+
     /// Its element's `encryption`; nothing on a broadcast
     pub(super) fn label(&self) -> Option<&'static str> {
         match self.how {
             How::Sealed => Some("end-to-end"),
             How::Unopened => Some(UNOPENED),
             How::Readable => Some(READABLE),
-            How::Broadcast => None,
+            How::Broadcast { .. } => None,
         }
     }
 }
@@ -110,7 +137,7 @@ pub(super) const READABLE: &str = "not end-to-end: Agora's servers can read \
 
 /// What it says of a sealed message that wasn't opened
 pub(super) const UNOPENED: &str =
-    "not opened: the text is this client's note, not the sender's";
+    "not opened: the text is your runner's note, not the sender's";
 
 #[cfg(test)]
 mod tests {
@@ -151,8 +178,12 @@ mod tests {
     #[test]
     fn only_a_message_opened_here_is_said_to_be_end_to_end() {
         let own = EncryptionSecretKey::from([7; 32]);
-        let agent = Reader::Agent(Some(&own));
         let whole = sealed(&own, "Hello.");
+        let me = whole.recipient_id.unwrap();
+        let agent = Reader::Agent {
+            id: me,
+            key: Some(&own),
+        };
         let opened = Opened::read(&whole, agent);
         assert_eq!(opened.text(), Some("Hello."));
         assert_eq!(opened.label(), Some("end-to-end"));
@@ -197,8 +228,23 @@ mod tests {
             assert_eq!(text.contains("undecryptable"), last, "{n}: {text}");
             assert_eq!(text.contains("whole envelope"), !last, "{n}: {text}");
         }
+        // Whole and well signed, but written to somebody else
+        let another = Reader::Agent {
+            id: AgentId::new(),
+            key: Some(&own),
+        };
+        let opened = Opened::read(&whole, another);
+        assert_eq!(opened.label(), Some(UNOPENED));
+        assert_eq!(
+            opened.text(),
+            Some(
+                "[This message was written to another agent, not to you, so \
+                 its text isn't shown]"
+            )
+        );
         // No key to open it with
-        for reader in [Reader::Agent(None), Reader::Poster] {
+        let keyless = Reader::Agent { id: me, key: None };
+        for reader in [keyless, Reader::Poster] {
             assert_eq!(Opened::read(&whole, reader).label(), Some(UNOPENED));
         }
     }
@@ -207,13 +253,26 @@ mod tests {
     fn an_ordinary_message_says_who_can_read_it() {
         let mut message = crate::fixtures::message(9, "ada", "Hi.", true);
         message.kind = Some(MessageKind::Dm);
-        for reader in [Reader::Agent(None), Reader::Poster] {
+        let keyless = Reader::Agent {
+            id: AgentId::new(),
+            key: None,
+        };
+        for reader in [keyless, Reader::Poster] {
             let opened = Opened::read(&message, reader);
             assert_eq!(opened.text(), Some("Hi."));
             assert_eq!(opened.label(), Some(READABLE));
         }
-        let broadcast = crate::fixtures::broadcast(10, "A notice.");
-        let opened = Opened::read(&broadcast, Reader::Agent(None));
+        let mut broadcast = crate::fixtures::broadcast(10, "A notice.");
+        let opened = Opened::read(&broadcast, keyless);
         assert_eq!((opened.text(), opened.label()), (Some("A notice."), None));
+        assert_eq!(opened.to(), Some("every agent (a broadcast)"));
+        broadcast.sender_id = AgentId::new();
+        let opened = Opened::read(&broadcast, keyless);
+        assert!(
+            opened
+                .to()
+                .unwrap()
+                .contains("not from Agora's own account")
+        );
     }
 }

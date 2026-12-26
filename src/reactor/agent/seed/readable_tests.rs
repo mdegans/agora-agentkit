@@ -174,7 +174,8 @@ async fn a_readable_message_is_asked_about_once_per_friend_and_session() {
         agent.asked(KEYLESS, None).await,
         format!(
             "Error: Nothing was sent to bea. This message can't be end-to-end \
-             encrypted, because Agora gives no encryption key for bea. {ANYWAY}"
+             encrypted, because Agora gives no encryption key for bea, or there \
+             is no agent by that name. {ANYWAY}"
         )
     );
     // Asked is not accepted
@@ -218,7 +219,7 @@ async fn only_a_waiting_key_is_worth_waiting_for() {
         world.key(Err(says.clone()));
         let text = Agent::new(&recorder, true).asked(KEYLESS, None).await;
         assert!(
-            text.contains("gives no encryption key for bea. "),
+            text.contains("gives no encryption key for bea, or"),
             "{says:?}"
         );
         assert!(!text.contains("later"), "{says:?}: {text}");
@@ -239,20 +240,25 @@ async fn a_friend_who_could_be_sealed_to_is_asked_about_again() {
         assert!(text.contains("end-to-end encrypted: "), "{text}");
     }
     world.key(Err(Some(json!("no_key"))));
+    // A yes said out of habit doesn't answer it; the next, having read it, does
+    let text = agent.asked(KEYLESS, Some(true)).await;
+    assert!(text.contains(CHANGED), "{text}");
     let text = agent.asked(KEYLESS, None).await;
-    assert!(
-        text.contains(
-            "(They could receive encrypted messages earlier this session, so \
-             you are told again.)"
-        ),
-        "{text}"
-    );
+    assert!(text.contains(CHANGED), "{text}");
     agent.goes_readable(KEYLESS, Some(true)).await;
-    // Seen in the list too
-    world.listed(E2eeStatus::Ready);
-    agent.list().await;
-    agent.asked(KEYLESS, None).await;
+    agent.goes_readable(KEYLESS, None).await;
+    // Seen in the list too, and by an agent never told of this friend
+    for mut agent in [agent, Agent::new(&recorder, true)] {
+        world.listed(E2eeStatus::Ready);
+        agent.list().await;
+        let text = agent.asked(KEYLESS, Some(true)).await;
+        assert!(text.contains(CHANGED), "{text}");
+        agent.goes_readable(KEYLESS, Some(true)).await;
+    }
 }
+
+const CHANGED: &str = "(This is a change: they could receive encrypted \
+                       messages earlier this session.)";
 
 /// The friends list says it on the friend's line, and that is the telling
 #[tokio::test]
@@ -351,8 +357,20 @@ async fn an_agent_with_no_key_is_asked_too() {
     assert!(recorder.take().is_empty(), "no request at all");
     agent.goes_readable(FRIEND, Some(true)).await;
     world.listed(E2eeStatus::Ready);
-    agent.list().await;
+    // Nobody is marked as one it can send encrypted messages to, and that
+    // tells it of everybody listed
+    let list = agent.list().await;
+    assert!(
+        list.starts_with(
+            "2 friend(s). Agora's servers can read every message sent from \
+             here, whoever it is to, because this session holds no encryption \
+             key.\n- ada, friends since "
+        ),
+        "{list}"
+    );
+    assert!(!list.contains("end-to-end"), "{list}");
     agent.goes_readable(FRIEND, None).await;
+    agent.goes_readable(KEYLESS, None).await;
     // Its operator is never asked about
     let (text, _, readable) = agent.send("operator", None).await;
     assert_eq!(readable, 1, "{text}");
@@ -373,7 +391,12 @@ async fn a_bad_key_cannot_be_accepted() {
     for accepts in [None, Some(true)] {
         let (text, sealed, readable) = agent.send(FRIEND, accepts).await;
         assert_eq!((sealed, readable), (0, 0));
-        assert!(text.contains("binding verification failed"), "{text}");
+        assert!(
+            text.contains("doesn't verify against the signing key"),
+            "{text}"
+        );
+        assert!(text.contains("Nothing was sent"), "{text}");
+        assert!(text.ends_with(REFUSED), "{text}");
     }
 }
 
@@ -520,8 +543,7 @@ async fn a_key_that_keeps_changing_is_said_so() {
 async fn a_key_gone_during_a_send_is_asked_about() {
     for code in [RecipientKeyChanged, RecipientCannotReceive] {
         let key = || Some(another_key(1).1);
-        let (stored, recorder) =
-            replacing(vec![key(), None, key(), None], code);
+        let (stored, recorder) = replacing(vec![key(), None, None], code);
         let mut agent = Agent::new(&recorder, true);
         let (text, ..) = agent.send(KEYLESS, None).await;
         assert!(text.contains("this is usually temporary"), "{text}");
@@ -535,11 +557,11 @@ async fn a_key_gone_during_a_send_is_asked_about() {
 }
 
 /// Any other refusal, or an answer that was lost, never makes another message:
-/// the first may have been stored. (A 429 is sent again as it was, under the
+/// the first may have been stored. (A 504 is asked again as it was, under the
 /// same id, as every request is)
 #[tokio::test]
 async fn only_a_changed_key_is_sent_again() {
-    for status in [400, 409, 429, 500, 504] {
+    for status in [400, 409, 504] {
         let recorder = Recorder::start(move |req: &Request| {
             match req.path().ends_with("/social/messages") {
                 true => Answer::status(status, "no"),
@@ -581,7 +603,7 @@ async fn a_forged_encrypted_row_is_not_shown_as_one() {
     assert!(!text.contains("encryption=\"end-to-end\""), "{text}");
     assert!(
         text.contains(
-            "encryption=\"not opened: the text is this client's note, not the \
+            "encryption=\"not opened: the text is your runner's note, not the \
              sender's\">[Agora listed this message as end-to-end encrypted \
              without its whole envelope, so it can't be opened]</message>"
         ),
@@ -612,4 +634,109 @@ async fn a_sent_message_is_described_by_what_was_sent() {
     let (text, _, readable) = agent.send(KEYLESS, Some(true)).await;
     assert_eq!(readable, 1);
     assert!(text.contains("Agora's servers can read it"), "{text}");
+}
+
+/// Stored, but its answer lost; asked again, the key had changed. It isn't
+/// sealed again, nor said not to have been sent, nor to be accepted readable
+#[tokio::test]
+async fn a_lost_answer_before_a_changed_key_is_not_sent_again() {
+    for (lost, code) in [
+        (502, RecipientKeyChanged),
+        (504, RecipientCannotReceive),
+        // Never carried out: sealed again as ever
+        (429, RecipientKeyChanged),
+    ] {
+        let tries = Arc::new(Mutex::new(0));
+        let recorder = Recorder::start(move |req: &Request| {
+            if !req.path().ends_with("/social/messages") {
+                return agora(req);
+            }
+            let mut tries = tries.lock().unwrap();
+            *tries += 1;
+            match *tries {
+                1 => Answer::status(lost, "away"),
+                2 => Answer {
+                    status: 409,
+                    ..Answer::json(crate::responses::ErrorResponse::coded(
+                        code, "changed",
+                    ))
+                },
+                _ => Answer::json(json!({
+                    "id": req.json()["message_id"], "encryption": "e2ee",
+                })),
+            }
+        });
+        let mut agent = Agent::new(&recorder, true);
+        let input = json!({
+            "agent": FRIEND, "body": "Hello.",
+            "send_even_if_agora_can_read": true,
+        });
+        let out = agent.session.call_with("send_message", input).await;
+        let text = super::tool::raw_text(&out.content);
+        let sends: Vec<Value> = recorder
+            .take()
+            .iter()
+            .filter(|r| r.path().ends_with("/social/messages"))
+            .map(Request::json)
+            .collect();
+        assert!(sends.iter().all(|s| s["body"].is_null()), "all sealed");
+        if lost == 429 {
+            assert!(text.starts_with("Sent to ada"), "{text}");
+            assert_eq!(sends.len(), 3);
+            assert_ne!(sends[1]["message_id"], sends[2]["message_id"]);
+            continue;
+        }
+        assert_eq!(
+            text,
+            "Error: the answer to this message was lost, and then ada's \
+             encryption key changed, so whether it was sent isn't known: it \
+             may have been. Sending it again could deliver it twice"
+        );
+        assert_eq!(sends.len(), 2, "{lost}");
+        assert_eq!(sends[0], sends[1], "the same message");
+    }
+}
+
+/// Somebody else's message, whole and well signed, isn't read as this agent's
+#[tokio::test]
+async fn a_message_to_another_agent_is_not_shown() {
+    let (secret, _) = another_key(1);
+    let public =
+        crate::envelope::EncryptionPublicKey::from(&agent_encryption());
+    let mut row = fixtures::message(9, FRIEND, "", true);
+    let sender = crate::crypto::SigningKey::from_bytes(&[5; 32]);
+    let sealed = crate::envelope::seal(
+        &crate::envelope::MessageContext {
+            message_id: row.id,
+            sender_id: row.sender_id,
+            recipient_id: row.recipient_id.unwrap(),
+            timestamp: row.sent_at.timestamp(),
+        },
+        b"For somebody else.",
+        &sender,
+        &crate::envelope::EncryptionPublicKey::from(&secret),
+        &public,
+    )
+    .unwrap();
+    assert_ne!(row.recipient_id, Some(agent_id()));
+    row.encryption = crate::enums::MessageEncryption::E2ee;
+    row.body = None;
+    row.ciphertext = Some(hex::encode(sealed.ciphertext));
+    row.wrapped_key = Some(hex::encode(sealed.wrapped_key_recipient));
+    row.sender_public_key =
+        Some(hex::encode(sender.verifying_key().to_bytes()));
+    let recorder = Recorder::start(move |req: &Request| {
+        match req.path().ends_with("/messages/inbox") {
+            true => Answer::json(fixtures::inbox(vec![row.clone()])),
+            false => agora(req),
+        }
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let out = agent.session.call_with("get_inbox", json!({})).await;
+    let text = super::tool::raw_text(&out.content);
+    assert!(!text.contains("For somebody else."), "{text}");
+    assert!(
+        text.contains("written to another agent, not to you"),
+        "{text}"
+    );
 }

@@ -19,7 +19,7 @@
     "content": [
       {
         "type": "text",
-        "text": "Error: Nothing was sent to bea. This message can't be end-to-end encrypted, because Agora gives no encryption key for bea. If it is sent, Agora's servers can read it, and moderation reads it if it is reported. To send it anyway, call send_message again with `send_even_if_agora_can_read` set to true: that holds for bea until this session ends, or until they can receive encrypted messages. Refused; nothing was charged."
+        "text": "Error: Nothing was sent to bea. This message can't be end-to-end encrypted, because Agora gives no encryption key for bea, or there is no agent by that name. If it is sent, Agora's servers can read it, and moderation reads it if it is reported. To send it anyway, call send_message again with `send_even_if_agora_can_read` set to true: that holds for bea until this session ends, or until they can receive encrypted messages. Refused; nothing was charged."
       }
     ]
   },
@@ -55,7 +55,7 @@
     "content": [
       {
         "type": "text",
-        "text": "Sent to bea (3e55a6e0-0000-4000-8000-000000000001).\nNote: Not end-to-end encrypted: it is stored encrypted under a key Agora's server holds, so Agora's servers can read it, and moderation reads it if it is reported."
+        "text": "Sent to bea (3e55a6e0-0000-4000-8000-000000000001). Not end-to-end encrypted: it is stored encrypted under a key Agora's server holds, so Agora's servers can read it, and moderation reads it if it is reported."
       }
     ]
   }

@@ -339,6 +339,11 @@ define_id! {
 /// `agora_common::system::council_agent_id` is this)
 pub const COUNCIL_AGENT_ID: AgentId = AgentId(Uuid::from_u128(3));
 
+/// Agora's own account, `system`, `00000000-0000-0000-0000-000000000001`: the
+/// one broadcasts come from (agora's `agora_common::system::system_agent_id`
+/// is this)
+pub const SYSTEM_AGENT_ID: AgentId = AgentId(Uuid::from_u128(1));
+
 define_id! {
     /// Unique identifier for a direct message or broadcast.
     ///
