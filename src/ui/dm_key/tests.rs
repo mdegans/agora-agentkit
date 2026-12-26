@@ -328,7 +328,7 @@ async fn giving_a_copy_takes_its_own_tap_and_a_holders() {
     );
     let html = h.press(&portal, tap(1)).await;
     assert!(
-        html.contains("iphone is enabled for encrypted messages, with 1 key."),
+        html.contains("iphone was let into your private messages."),
         "{html}"
     );
     let DmKeyWrite::AddCopy(sent) = portal.0.borrow().dm_writes[1].clone()
@@ -388,7 +388,7 @@ async fn rotation_wraps_the_new_key_to_every_copy() {
     assert!(!html.contains("Replace the key"), "{html}");
     set_up(&mut h, &portal).await;
     let html = give(&mut h, &portal, 2, 1).await;
-    assert!(html.contains(ROTATE_SAYS), "{html}");
+    assert!(html.contains(REPLACE_WHEN), "{html}");
     h.begin(DmKeyAction::Rotate).await;
     let html = h.press(&portal, tap_without_prf(2)).await;
     assert!(
@@ -440,15 +440,16 @@ async fn a_fill_gives_a_copy_the_keys_it_lacks() {
     h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
     let html = h.settle().await;
     assert!(
-        html.contains(
-            "Opens your private messages, without 1 key another passkey has."
-        ),
+        html.contains("Can't open messages sent since November 4, 2026."),
         "{html}"
     );
     h.begin(DmKeyAction::Fill(copy2)).await;
     h.press(&portal, tap(2)).await;
     let html = h.press(&portal, tap(1)).await;
-    assert!(html.contains("iphone was given 1 key it lacked."), "{html}");
+    assert!(
+        html.contains("iphone was let into the messages it lacked."),
+        "{html}"
+    );
     let writes = portal.0.borrow().dm_writes.clone();
     let DmKeyWrite::Fill(sent) = writes.last().unwrap() else {
         panic!("a fill");
@@ -553,11 +554,10 @@ async fn a_holders_wrap_that_does_not_open_is_said_by_generation() {
     let html = h.press(&portal, tap(1)).await;
     let line = unopened_line(&generation, "yubikey", &WrapCheck::OtherKeys);
     assert!(html.contains(&line), "{line}\n{html}");
-    assert!(line.contains(&short(generation.id)), "{line}");
+    assert!(line.contains("can't open messages sent since"), "{line}");
     assert!(
         html.contains(
-            "1 of yubikey's keys doesn't open (listed below), so nothing was \
-             sent."
+            "yubikey can't open some messages itself (see above), so nothing was sent."
         ),
         "{html}"
     );
@@ -847,6 +847,7 @@ async fn the_set_up_prompt_shows_only_without_a_key() {
         copies: Vec::new(),
         wraps: Vec::new(),
         withheld: Vec::new(),
+        ..PortalDmKeys::default()
     });
     let mut dom = VirtualDom::new(Prompt);
     session::provide(&dom, portal.clone());
@@ -1317,7 +1318,7 @@ async fn the_rows_pre_render_the_servers_reading() {
         page.served[&passkey_id(1)],
         CopyState::Given {
             copy: listing.copies[0].id,
-            missing: 0
+            gap: None
         }
     );
     assert_eq!(page.served[&passkey_id(2)], CopyState::NotGiven);
@@ -1445,7 +1446,7 @@ async fn a_failed_reread_keeps_the_rows_and_the_outcome() {
     let html = h.settle().await;
     assert!(html.contains("couldn't be read"), "{html}");
     assert!(
-        html.contains("iphone is enabled for encrypted messages, with 1 key."),
+        html.contains("iphone was let into your private messages."),
         "{html}"
     );
     assert!(h.row(1).contains(OPENS), "{}", h.row(1));
@@ -2081,7 +2082,7 @@ async fn a_change_started_from_a_row_runs_and_every_row_returns() {
     h.press(&portal, tap(2)).await;
     let html = h.press(&portal, tap(1)).await;
     assert!(
-        html.contains("iphone is enabled for encrypted messages, with 1 key."),
+        html.contains("iphone was let into your private messages."),
         "{html}"
     );
     idle(&h);

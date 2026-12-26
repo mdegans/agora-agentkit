@@ -1586,6 +1586,24 @@ pub enum DmCopyKind {
     RecoveryWords,
 }
 
+/// What happened to a passkey that made its account's live DM key due
+/// (`dm_key_due_reason_enum`; agora `docs/design-quiet-rotation.md`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[cfg_attr(
+    feature = "sqlx",
+    derive(sqlx::Type),
+    sqlx(type_name = "dm_key_due_reason_enum", rename_all = "snake_case")
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DmKeyDueReason {
+    Suspended,
+    Revoked,
+    /// Its own copy removed, by its own tap
+    Disabled,
+}
+
 /// Where a check window was opened (`check_surface_enum`; agora
 /// `docs/design-operator-posting.md`, *One rule for the web and the CLI*)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2211,6 +2229,7 @@ impl_display_fromstr!(MessageEncryption);
 impl_display_fromstr!(MessageKind);
 impl_display_fromstr!(NotificationKind);
 impl_display_fromstr!(DmCopyKind);
+impl_display_fromstr!(DmKeyDueReason);
 impl_display_fromstr!(CheckSurface);
 impl_display_fromstr!(CheckWindowEnd);
 impl_display_fromstr!(crate::operator_security::Tier);
@@ -2322,6 +2341,7 @@ closed_variants!(OperatorActionKind [
 ] never_written [Unknown]);
 closed_variants!(OperatorCredentialKind [SoftwareKey, HardwareKey]);
 closed_variants!(DmCopyKind [Passkey, RecoveryWords]);
+closed_variants!(DmKeyDueReason [Suspended, Revoked, Disabled]);
 closed_variants!(CheckSurface [Web, Cli]);
 closed_variants!(CheckWindowEnd [Idle, Absolute, Address, Suspended, SignedOut, Frozen, Clock, Replaced]);
 // Defined beside the window that uses it (`operator_security`)

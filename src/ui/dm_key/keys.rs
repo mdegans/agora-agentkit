@@ -63,7 +63,7 @@ pub enum WrapCheck {
     #[error("{0}")]
     DoesNotOpen(crate::dm_key::DmKeyError),
     /// It opened to other keys than the generation's public ones
-    #[error("it opens to other keys than this generation's")]
+    #[error("it opens to another key")]
     OtherKeys,
 }
 
@@ -264,20 +264,6 @@ impl<'a> Listed<'a> {
         (all.into_iter().take(MAX_DM_KEY_WRAPS).collect(), left)
     }
 
-    /// How many generations another listed copy key has a wrap of that
-    /// `copy` lacks: what a fill would give it
-    pub fn missing(&self, copy: OperatorDmCopyKeyId) -> usize {
-        let has = self.opens(copy);
-        let others: BTreeSet<OperatorDmKeyId> = self
-            .0
-            .wraps
-            .iter()
-            .filter(|w| w.copy != copy)
-            .map(|w| w.key)
-            .collect();
-        others.difference(&has).count()
-    }
-
     /// The passkeys whose copy keys are listed
     pub fn holders(&self) -> usize {
         self.0
@@ -296,11 +282,11 @@ impl<'a> Listed<'a> {
 pub enum CopyState {
     /// Private messages aren't set up: no key to hold a copy of
     NoKey,
-    /// Listed: it was given a copy; `missing` generations another holder
-    /// has are not in it (a fill gives them)
+    /// Listed: it was given a copy. `gap`: the messages it can't open and
+    /// another passkey can ([`PortalDmKeys::gap_of`]; a fill gives it them)
     Given {
         copy: OperatorDmCopyKeyId,
-        missing: usize,
+        gap: Option<String>,
     },
     /// In effect, and never given one (or given none of this poster's)
     NotGiven,
@@ -336,7 +322,7 @@ impl CopyState {
         if let Some(copy) = listed.copy_of(passkey.id) {
             return Self::Given {
                 copy: copy.id,
-                missing: listed.missing(copy.id),
+                gap: listing.gap_of(copy.id),
             };
         }
         if let Some(w) =

@@ -15,6 +15,10 @@
 //! refused unless the person was verified and the passkey gave a PRF
 //! output ([`super::dm_key::ceremony::read`]).
 //!
+//! **Unless the key wants replacing** ([`renew`]): then the prompt is one
+//! Agora gave for a new key, with the same passkeys and salts, and the same
+//! tap also approves it.
+//!
 //! **Each row names the key it was sealed to** ([`MessageSummary::sealed_to`],
 //! recorded by Agora when it was sent: agora's B6), so the listing words
 //! every row exactly, locked or not ([`locked_line`]): a row sealed to a key
@@ -68,8 +72,11 @@
 //! is said on the row, and no part of its text is shown. An opened text is drawn through [`Markdown`], as every
 //! other message is.
 
+mod renew;
 #[cfg(all(test, feature = "dioxus-ssr"))]
 mod tests;
+
+pub use renew::{RENEW_ASK, RENEW_ASKING_FOR, RenewalSaid, same_prompt};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -142,6 +149,8 @@ pub const NO_COPY: &str = "No passkey of yours in effect is enabled for \
      encrypted messages, so these can't be opened here.";
 pub const SECURITY_LINK: &str =
     "Your private-message key, on the Security page";
+/// The same page, for its passkeys and its sessions
+pub const SECURITY_AND_SESSIONS: &str = "Security and sessions";
 /// The Security page, where the key is set up and copies are given
 pub const SECURITY_PATH: &str = "/agora/account/security";
 pub const LOCKED_LEDE: &str = "Unlock them with your passkey: your \
@@ -273,11 +282,9 @@ pub const SEND_NO_ED25519: &str = "This browser can't sign with your \
      end-to-end encrypted messages; it can still open them. A current \
      Chrome, Edge, Firefox or Safari can.";
 /// The live generation is marked for rotation: no sealed send with it
-pub const SEND_KEY_DUE: &str = "Your private-message key is due to be \
-     replaced (a passkey that held a copy of it was removed, suspended or \
-     revoked), so this page \
-     won't send end-to-end encrypted messages with it. Replace it on the \
-     Security page, then unlock again.";
+pub const SEND_KEY_DUE: &str = "Your private-message key hasn't been renewed \
+     yet, so this page can't send end-to-end encrypted messages with it. Lock \
+     and unlock to try again.";
 /// The tapped copy has no wrap of the live generation
 pub const SEND_COPY_LACKS_LIVE: &str = "The passkey you unlocked with holds no \
      copy of your current private-message key, so this page can't send \
@@ -784,12 +791,35 @@ pub struct DmReadStore {
     retry: CopyValue<u64>,
     /// The session the panel follows, for a failed drop's retry timer
     handle: CopyValue<Option<SessionHandle>>,
+    /// The page's keys as listed, which a replacement changes
+    keys: super::dm_key::DmKeyStore,
+    /// The replacement ready for the press ([`renew`])
+    ready: CopyValue<Option<renew::Ready>>,
+    /// What is being asked for, and which asking it is
+    asking: CopyValue<Option<renew::Asking>>,
+    ask: CopyValue<u64>,
+    /// Why the last ask gave no tap
+    no_tap: CopyValue<Option<crate::operator::DmKeyRenewalFailure>>,
+    /// Asking has stopped until somebody is back at the page
+    resting: Signal<bool>,
+    /// The last prompt gave no answer: the next asks nothing of Agora's
+    own_prompt: CopyValue<bool>,
+    /// What came of the last replacement
+    renewal: Signal<Option<RenewalSaid>>,
+    /// One is being sent: what it will allow isn't said to be missing
+    renewing: Signal<bool>,
+    /// The live key when this page was last unlocked
+    unlocked_live: CopyValue<Option<OperatorDmKeyId>>,
+    /// The live key whose copy the tapped passkey was given didn't open, and
+    /// what is said of it
+    bad_live: Signal<Option<(OperatorDmKeyId, String)>>,
 }
 
 /// The page's [`DmReadStore`]: the one in context, or a new one provided
 /// at the root
 pub fn use_dm_read_store() -> DmReadStore {
     let found = try_use_context::<DmReadStore>();
+    let keys = use_dm_key_store();
     use_hook(move || {
         found.unwrap_or_else(|| {
             dioxus::core::provide_root_context(DmReadStore {
@@ -806,6 +836,17 @@ pub fn use_dm_read_store() -> DmReadStore {
                 then: CopyValue::new_in_scope(None, ScopeId::ROOT),
                 retry: CopyValue::new_in_scope(0, ScopeId::ROOT),
                 handle: CopyValue::new_in_scope(None, ScopeId::ROOT),
+                keys,
+                ready: CopyValue::new_in_scope(None, ScopeId::ROOT),
+                asking: CopyValue::new_in_scope(None, ScopeId::ROOT),
+                ask: CopyValue::new_in_scope(0, ScopeId::ROOT),
+                no_tap: CopyValue::new_in_scope(None, ScopeId::ROOT),
+                resting: Signal::new_in_scope(false, ScopeId::ROOT),
+                own_prompt: CopyValue::new_in_scope(false, ScopeId::ROOT),
+                renewal: Signal::new_in_scope(None, ScopeId::ROOT),
+                renewing: Signal::new_in_scope(false, ScopeId::ROOT),
+                unlocked_live: CopyValue::new_in_scope(None, ScopeId::ROOT),
+                bad_live: Signal::new_in_scope(None, ScopeId::ROOT),
             })
         })
     })
@@ -855,6 +896,35 @@ impl DmReadStore {
         self.said.read().clone()
     }
 
+    /// What came of the last replacement of the key
+    pub fn renewal(&self) -> Option<RenewalSaid> {
+        self.renewal.read().clone()
+    }
+
+    /// While unlocked: the key was replaced elsewhere since, so these keys
+    /// don't include the live one
+    fn changed_elsewhere(&self, listing: &PortalDmKeys) -> bool {
+        let Some(live) = Listed(listing).live().map(|g| g.id) else {
+            return false;
+        };
+        matches!(*self.lock.read(), Lock::Unlocked { .. })
+            && *self.unlocked_live.peek() != Some(live)
+            && self
+                .held
+                .read()
+                .as_ref()
+                .is_some_and(|h| h.generations.iter().all(|g| g.id != live))
+    }
+
+    /// Lets the held keys go and asks for the passkey again, in one press
+    pub fn unlock_again(self, handle: SessionHandle) {
+        if let Load::Loaded(listing) = self.keys.listing()
+            && self.drop_then(None, Some(handle))
+        {
+            self.unlock(handle, listing);
+        }
+    }
+
     /// What `message` shows, if anything was opened for it
     pub fn opened(&self, message: MessageId) -> Option<Opened> {
         self.opened.read().get(&message).cloned()
@@ -879,6 +949,11 @@ impl DmReadStore {
                 return CanSeal::Busy;
             }
             Lock::Unlocked { .. } => {}
+        }
+        if let Load::Loaded(listing) = self.keys.listing()
+            && self.changed_elsewhere(&listing)
+        {
+            return CanSeal::Cannot(listing.changed_elsewhere_says());
         }
         let held = self.held.read();
         match held.as_ref().map(|h| &h.signer) {
@@ -1050,6 +1125,7 @@ impl DmReadStore {
     /// unreachable), that is said, and still said when the panel is back;
     /// keys that were held are said to have gone
     pub fn gone(self, handle: SessionHandle) {
+        self.stop_preparing();
         self.session_is(handle);
         // Still held after the session's say: the list going is why
         let had_keys = self.held.peek().is_some()
@@ -1117,7 +1193,15 @@ impl DmReadStore {
         }
         put(self.said, None);
         put(self.unopened, Vec::new());
-        let options = unlock_options(&listing);
+        put(self.renewal, None);
+        put(self.bad_live, None);
+        // The page's own prompt; with Agora's challenge for a new key, where
+        // one is wanted and ready
+        let (ready, missed) = self.take_ready(handle, &listing);
+        let options = match &ready {
+            Some(ready) => ready.prompt(&listing),
+            None => unlock_options(&listing),
+        };
         let answer = handle.portal().passkey(&options);
         let seq = self.bump(self.seq);
         put(self.lock, Lock::Asking);
@@ -1130,6 +1214,8 @@ impl DmReadStore {
         dioxus::core::spawn_forever(async move {
             expired.await;
             if self.current(seq) && *self.wait.peek() == wait {
+                let mut own_prompt = self.own_prompt;
+                own_prompt.set(true);
                 self.fail(PROMPT_UNANSWERED.to_owned());
             }
         });
@@ -1139,6 +1225,8 @@ impl DmReadStore {
             // whatever happens next
             let answer =
                 answer.map_err(|e| e.to_string()).and_then(ceremony::read);
+            let mut own_prompt = self.own_prompt;
+            own_prompt.set(answer.is_err());
             if !self.current(seq) {
                 return;
             }
@@ -1158,7 +1246,14 @@ impl DmReadStore {
                 return;
             }
             match fresh {
-                Ok(fresh) => self.tapped(handle, &listing, &fresh, seq, answer),
+                Ok(fresh) => self.tapped(
+                    handle,
+                    &listing,
+                    &fresh,
+                    seq,
+                    answer,
+                    (ready, missed),
+                ),
                 Err(e) => self.fail(format!(
                     "Your private-message keys couldn't be read again ({e}), \
                      so nothing was unlocked: try again."
@@ -1178,6 +1273,10 @@ impl DmReadStore {
         listing: &PortalDmKeys,
         seq: u64,
         answer: Result<ceremony::Answer, String>,
+        (ready, missed): (
+            Option<renew::Ready>,
+            Option<crate::operator::DmKeyRenewalFailure>,
+        ),
     ) {
         let answer = match answer {
             Ok(answer) => answer,
@@ -1235,9 +1334,52 @@ impl DmReadStore {
                     ),
                     crate::dm_key::x25519_pkcs8(&private),
                 )),
-                Err(e) => bad.push(unopened_line(generation, &e)),
+                Err(e) => {
+                    bad.push(unopened_line(generation, &e));
+                    if generation.retired_at.is_none()
+                        && let DmCopyOpener::Passkey { passkey, .. } =
+                            &copy.opener
+                    {
+                        put(
+                            self.bad_live,
+                            Some((
+                                generation.id,
+                                listing.bad_copy_says(*passkey),
+                            )),
+                        );
+                    }
+                }
             }
         }
+        // A copy of the live key that doesn't open: replacing the key by itself
+        // would hide it, so the page says so and leaves that to the owner
+        let live_is_bad = self.bad_live.peek().is_some();
+        let live = listed.live().map(|g| g.id);
+        let mut unlocked_live = self.unlocked_live;
+        unlocked_live.set(live);
+        // The same answer approves the new key, if one was offered with it
+        let renewing = if opened.is_empty() || live_is_bad {
+            None
+        } else {
+            ready.and_then(|ready| {
+                self.renewing(
+                    handle,
+                    ready,
+                    listing,
+                    copy.id,
+                    &secret,
+                    answer.assertion,
+                )
+            })
+        };
+        let missed = missed
+            .filter(|_| {
+                !live_is_bad
+                    && !listing.frozen
+                    && listing.wants_renewal().is_some()
+            })
+            .zip(live)
+            .map(|(why, live)| (live, why));
         // The live generation's Ed25519 seed, for a sealed send: only it,
         // only when it can sign (not due), checked against its public key
         let live_opened = listed
@@ -1344,6 +1486,19 @@ impl DmReadStore {
                     signer,
                 },
             );
+            // The messages are open; whatever comes of the new key now, they
+            // stay so
+            match renewing {
+                Some(Ok(renewing)) => self.renew(handle, seq, renewing),
+                Some(Err((live, why))) => {
+                    self.renewal_failed(handle, live, why)
+                }
+                None => {
+                    if let Some((live, why)) = missed {
+                        self.renewal_failed(handle, live, why);
+                    }
+                }
+            }
         });
     }
 
@@ -1692,6 +1847,36 @@ pub fn SealedPanel(
             store.open_listed(handle, &read, listing);
         }
     });
+    // While locked and the key wants replacing, one is kept ready for the
+    // press that unlocks; nothing is asked if something is wrong with the list
+    use_effect(move || {
+        let writes =
+            matches!(handle.get(), Session::SignedIn(s) if s.can_write());
+        match (store.lock(), keys.listing()) {
+            (Lock::Locked, Load::Loaded(l))
+                if writes
+                    && l.wants_renewal().is_some()
+                    && !l.frozen
+                    && has_passkey_copy(&l)
+                    && keys::rotation_refusal(&l, &l.passkeys).is_none() =>
+            {
+                store.prepare(handle, &l);
+            }
+            // The press has taken what was ready
+            (Lock::Asking | Lock::Opening, _) => {}
+            _ => store.stop_preparing(),
+        }
+    });
+    // Told over the event stream that the key was replaced: read it again
+    let notices = try_use_context::<super::notices::Notices>();
+    let mut keys_seen = use_signal(|| 0u64);
+    use_effect(move || {
+        let changes = notices.map_or(0, |n| n.key_changes());
+        if changes != *keys_seen.peek() {
+            keys_seen.set(changes);
+            keys.read(handle);
+        }
+    });
     use_drop(move || store.gone(handle));
     #[cfg(all(test, feature = "dioxus-ssr"))]
     tests::register(store);
@@ -1701,10 +1886,49 @@ pub fn SealedPanel(
     // With no sealed row, the panel is only the keys' hold (for a sealed
     // send, [`super::compose::MessageBox`]'s): it says nothing while
     // locked, as there is nothing here to open
+    let listing = match keys.listing() {
+        Load::Loaded(l) => Some(l),
+        _ => None,
+    };
+    let renewal = store.renewal();
+    // Something wrong with who would get a new key: said instead of making one
+    let wrong = listing.as_ref().and_then(|l| {
+        l.wants_renewal()?;
+        keys::rotation_refusal(l, &l.passkeys)
+            .map(super::dm_key::rotate_refusal_words)
+    });
+    // What the next unlock is for, while it can also replace the key
+    let wanted = listing
+        .as_ref()
+        .filter(|l| {
+            matches!(lock, Lock::Locked)
+                && wrong.is_none()
+                && has_passkey_copy(l)
+                && !shares_a_credential(l)
+        })
+        .and_then(|l| Some((l.clone(), l.locked_says()?, l.renewal_gives())));
+    let bad_live = store
+        .bad_live
+        .read()
+        .clone()
+        .filter(|(id, _)| {
+            listing
+                .as_ref()
+                .is_some_and(|l| Listed(l).live().is_some_and(|g| g.id == *id))
+        })
+        .map(|(_, line)| line);
+    let elsewhere = listing
+        .as_ref()
+        .filter(|l| store.changed_elsewhere(l))
+        .map(|l| l.changed_elsewhere_says());
     let quiet = sealed == 0
         && matches!(lock, Lock::Locked)
         && said.is_none()
-        && unopened.is_empty();
+        && unopened.is_empty()
+        && renewal.is_none()
+        && wrong.is_none()
+        && wanted.is_none()
+        && bad_live.is_none();
     if quiet {
         return rsx! {};
     }
@@ -1715,6 +1939,21 @@ pub fn SealedPanel(
             let can = store.can_seal();
             let signs = matches!(can, CanSeal::Ready(_));
             let cannot = match can {
+                // Not something another unlock changes
+                CanSeal::Cannot(why)
+                    if why == SEND_KEY_DUE
+                        && listing.as_ref().is_some_and(|l| l.frozen) =>
+                {
+                    listing.as_ref().and_then(|l| l.locked_says())
+                }
+                // The replacement's own line says it, or is about to
+                CanSeal::Cannot(why)
+                    if why == SEND_KEY_DUE
+                        && (*store.renewing.read()
+                            || store.renewal().is_some()) =>
+                {
+                    None
+                }
                 CanSeal::Cannot(why) => Some(why),
                 _ => None,
             };
@@ -1813,6 +2052,28 @@ pub fn SealedPanel(
     };
     rsx! {
         section { class: "ui-sealed", aria_label: "{HEADING}",
+            // Above everything: a passkey was given a copy that doesn't open
+            if let Some(line) = bad_live {
+                p { class: "ui-compose-alert", role: "alert", "{line}" }
+                super::dm_key::ReplaceHere { store: keys, handle }
+            }
+            if let Some(line) = elsewhere {
+                p { class: "ui-note", role: "status", "{line}" }
+                button {
+                    class: skin.button(),
+                    r#type: "button",
+                    onclick: move |_| store.unlock_again(handle),
+                    "{UNLOCK}"
+                }
+            }
+            if let Some((_, line, _)) = &wanted {
+                p { role: "status",
+                    if *store.resting.read() {
+                        "{renew::TAP_FIRST} "
+                    }
+                    "{line}"
+                }
+            }
             if sealed > 0 {
                 p { class: "ui-sealed-count",
                     Icon { glyph: Glyph::Lock }
@@ -1820,6 +2081,43 @@ pub fn SealedPanel(
                 }
             }
             {body}
+            if let Some((listing, _, gives)) = wanted {
+                if sealed == 0 {
+                    details { class: "ui-fold",
+                        summary { "{UNLOCKING}" }
+                        p { class: "ui-note",
+                            "{LOCKED_LEDE}"
+                            if let Some(gives) = gives {
+                                " {gives}"
+                            }
+                        }
+                    }
+                } else if let Some(gives) = gives {
+                    p { class: "ui-note", "{gives}" }
+                }
+                button {
+                    class: skin.button(),
+                    r#type: "button",
+                    onclick: move |_| store.unlock(handle, listing.clone()),
+                    "{UNLOCK}"
+                }
+            }
+            if let Some(why) = wrong {
+                p { class: "ui-compose-alert", role: "alert", "{why} "
+                    a { href: SECURITY_PATH, "{SECURITY_LINK}" }
+                }
+            }
+            if let Some(renewal) = renewal {
+                p {
+                    class: if renewal.failed { "ui-compose-alert" } else { "ui-note" },
+                    role: "status",
+                    "{renewal.line}"
+                    if renewal.link {
+                        " "
+                        a { href: SECURITY_PATH, "{SECURITY_AND_SESSIONS}" }
+                    }
+                }
+            }
             if let Some((line, failed)) = said {
                 p {
                     class: if failed { "ui-compose-alert" } else { "ui-note ui-compose-done" },

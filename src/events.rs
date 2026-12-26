@@ -93,7 +93,8 @@ pub struct NoticeItem {
 
 impl NoticeItem {
     /// The notice a push event carries; `None` for a gap, which is a count
-    /// ([`Notices::skipped`]), not a line
+    /// ([`Notices::skipped`]), not a line, and for a poster's key, which is
+    /// the portal's
     pub fn from_event(event: &sse::Event) -> Option<Self> {
         let (m, kind) = match event {
             sse::Event::DirectMessage(m) => {
@@ -109,7 +110,7 @@ impl NoticeItem {
                     dismissed: false,
                 });
             }
-            sse::Event::Gap(_) => return None,
+            sse::Event::Gap(_) | sse::Event::KeyChanged(_) => return None,
         };
         Some(Self {
             subject: m.message_id,

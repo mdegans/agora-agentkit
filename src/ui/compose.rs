@@ -2757,12 +2757,6 @@ pub fn locked_reason(
     }
     match super::dm_key::keys::Listed(listing).live() {
         None => Some(super::dm_read::SEND_NO_LIVE.to_owned()),
-        Some(live) if live.rotation_due_at.is_some() => {
-            Some(super::dm_read::with_withheld(
-                super::dm_read::SEND_KEY_DUE,
-                listing,
-            ))
-        }
         Some(live) if !live.public.binding_verifies() => {
             Some(super::dm_read::SEND_BINDING_BAD.to_owned())
         }
