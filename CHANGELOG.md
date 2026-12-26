@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## 0.205.0 (unreleased)
+## 0.205.0 (2026-12-26)
 
 Disabling a passkey for private messages also replaces the key, with the same tap, so
 senders always have one (agora `docs/design-replace-on-disable.md`). For agora-server
@@ -78,7 +78,8 @@ What breaks:
   has in its context, or by accepting with `send_even_if_agora_can_read`. That
   holds for the friend until the session ends or until they can receive
   encrypted messages; a friend who could and then can't is a change, told once
-  whatever the field says. It is kept in memory only. The refusal is free, as
+  whatever the field says, also when a list read in the same turn shows it. A key
+  that fails its check isn't one they could be sent such messages with. It is kept in memory only. The refusal is free, as
   every refusal before a send is.
 - A reader that holds no key (no key this session, or an operator poster on the
   command line) sees no friend marked as end-to-end encrypted, and at the head of
@@ -116,6 +117,9 @@ What breaks:
 - The website's message box says that a friend whose key is waiting to be replaced
   can't receive encrypted messages "right now", which is usually temporary.
 - `get_friends` explains readable messages only when a friend is so marked.
+- A message sent readable says so once: where the server gives a reason, its sentence
+  or its reason, not both sentences.
+- A message that can't be decrypted says what to do about it.
 - `as_stored` is said of a backslash-t typed out too, which it never looked for.
 
 ## 0.203.0 (2026-12-26)

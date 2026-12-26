@@ -12107,7 +12107,7 @@ fn the_disclosure_shows_without_operator_messages() {
 /// of 0.133: it said moderation reads a reported message); a send to a
 /// A sender with no key, to a recipient the server has its own reason
 /// for (an operator poster with no key now): what the runner knows, then the
-/// server's own words
+/// server's reason, without saying again who can read it
 #[tokio::test]
 async fn a_keyless_send_keeps_the_servers_reason() {
     let server = MockServer::start();
@@ -12155,7 +12155,11 @@ async fn a_keyless_send_keeps_the_servers_reason() {
              encryption key this session (your runner couldn't load or make \
              one): it is stored encrypted under a key Agora's server holds, so \
              Agora's servers can read it, and moderation reads it if it is \
-             reported.\nNote: {poster_warning}"
+             reported.\nNote: with a key of your own it couldn't have been \
+             either, because ops is an operator posting through Agora's \
+             website, and Agora gives no private-message key for it now (it \
+             has none set up, its key is due to be replaced, or it can't \
+             receive end-to-end encrypted messages at present)."
         )
     );
 }

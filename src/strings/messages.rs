@@ -172,6 +172,14 @@ pub enum NotSealed<'a> {
     ToFriendMarked,
 }
 
+impl NotSealed<'_> {
+    /// The reason in `text`, if it is a [`Self::SentBecause`] in these words
+    pub fn reason_in(text: &str) -> Option<&str> {
+        text.strip_prefix("Not end-to-end encrypted, because ")?
+            .strip_suffix(&format!(": it is {STORED}."))
+    }
+}
+
 impl fmt::Display for NotSealed<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

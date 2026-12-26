@@ -1046,23 +1046,14 @@ impl Agora {
         Content,
     > {
         use super::shown_once::ToldReadable;
-        use crate::client::{Error, SealedSend, Sealing};
+        use crate::client::{SealedSend, Sealing};
         use crate::strings::messages::{AskReadable, CannotSeal};
         // With no key of the agent's own, the friend's changes nothing
         let why = match (&self.signer, &self.enc_key) {
             (Signer::Agent(key), Some(enc)) => {
-                let sealing = match self.client.sealing_key(name).await {
-                    Ok(sealing) => sealing,
-                    // One that fails its check is a key too, and never a
-                    // reason to send it readable
-                    Err(e) => {
-                        if matches!(e, Error::KeyBinding { .. }) {
-                            self.shown_once.can_receive(name);
-                        }
-                        return Err(client_err(e));
-                    }
-                };
-                match sealing {
+                // One that fails its check is never a reason to send it
+                // readable, nor a sign that they could be sealed to
+                match self.client.sealing_key(name).await.map_err(client_err)? {
                     Sealing::Unavailable(status) => CannotSeal::Friend(status),
                     Sealing::With(to) => {
                         self.shown_once.can_receive(name);
@@ -3792,7 +3783,22 @@ impl Agora {
                     }
                     _ => plain.clone(),
                 };
+                let keyless = own != plain;
                 match resp.warning.as_deref().filter(|w| *w != plain) {
+                    // The server's says it all, with a reason
+                    Some(w)
+                        if !keyless && NotSealed::reason_in(w).is_some() =>
+                    {
+                        format!("Sent to {name} ({id}). {w}")
+                    }
+                    // Another reason beside the agent's own: only that
+                    Some(w) if let Some(why) = NotSealed::reason_in(w) => {
+                        format!(
+                            "Sent to {name} ({id}). {own}\nNote: with a key \
+                             of your own it couldn't have been either, \
+                             because {why}."
+                        )
+                    }
                     Some(w) => {
                         format!("Sent to {name} ({id}). {own}\nNote: {w}")
                     }

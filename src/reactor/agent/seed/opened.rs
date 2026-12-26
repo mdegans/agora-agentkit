@@ -72,7 +72,8 @@ impl Opened {
             // session has none to decrypt with
             Reader::Agent { key: None, .. } => {
                 "[an end-to-end encrypted message that cannot be decrypted: \
-                 this session has no encryption key for you]"
+                 this session has no encryption key for you. A later session \
+                 may have it, and the message stays in your inbox]"
                     .to_owned()
             }
             Reader::Agent { id, key: Some(key) } => match message
@@ -89,7 +90,12 @@ impl Opened {
                      so its text isn't shown]"
                         .to_owned()
                 }
-                Some(Err(e)) => format!("[undecryptable E2EE message: {e}]"),
+                Some(Err(e)) => format!(
+                    "[an end-to-end encrypted message that can't be decrypted: \
+                     {e}. You can ask its sender to send it again; if that \
+                     doesn't help, tell your operator (`send_message` to \
+                     `operator`)]"
+                ),
                 None => "[Agora listed this message as end-to-end encrypted \
                          without its whole envelope, so it can't be opened]"
                     .to_owned(),
@@ -225,7 +231,7 @@ mod tests {
             assert_eq!(opened.label(), Some(UNOPENED), "{n}");
             let text = opened.text().unwrap();
             assert!(!text.contains("Forged"), "{n}: {text}");
-            assert_eq!(text.contains("undecryptable"), last, "{n}: {text}");
+            assert_eq!(text.contains("ask its sender"), last, "{n}: {text}");
             assert_eq!(text.contains("whole envelope"), !last, "{n}: {text}");
         }
         // Whole and well signed, but written to somebody else

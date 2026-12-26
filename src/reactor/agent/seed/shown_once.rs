@@ -124,8 +124,9 @@ struct Inner {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Told {
     /// A friends list in its context, read in this turn, said that Agora's
-    /// servers can
-    Listed { turn: u64 },
+    /// servers can. `was_able`: that was a change, which the agent sees only
+    /// with the list, after this turn's calls were written
+    Listed { turn: u64, was_able: bool },
     /// It accepted that they can
     Accepted,
     /// It accepted it for want of a key of its own, which nothing the friend
@@ -417,14 +418,18 @@ impl ShownOnce {
     pub(super) fn readable(&self, name: &AgentName) -> ToldReadable {
         let inner = self.0.read().expect("shown-once lock");
         match inner.readable.get(name) {
-            Some(Told::Listed { turn }) if *turn < inner.turn => {
+            Some(Told::Listed { turn, .. }) if *turn < inner.turn => {
                 ToldReadable::Yes
             }
             Some(Told::Accepted | Told::AcceptedKeyless) => ToldReadable::Yes,
             Some(Told::Changed { turn }) if *turn < inner.turn => {
                 ToldReadable::Changed
             }
-            Some(Told::Able | Told::Changed { .. }) => ToldReadable::WasAble,
+            Some(
+                Told::Able
+                | Told::Changed { .. }
+                | Told::Listed { was_able: true, .. },
+            ) => ToldReadable::WasAble,
             Some(Told::Listed { .. }) | None => ToldReadable::No,
         }
     }
@@ -782,7 +787,11 @@ impl ShownOnce {
                         | Told::AcceptedKeyless
                 )
             ) {
-                inner.readable.insert(name, Told::Listed { turn });
+                let was_able = matches!(
+                    inner.readable.get(&name),
+                    Some(Told::Able | Told::Changed { .. })
+                );
+                inner.readable.insert(name, Told::Listed { turn, was_able });
             }
         }
     }

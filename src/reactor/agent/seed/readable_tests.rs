@@ -333,6 +333,58 @@ async fn a_list_the_agent_has_not_seen_tells_it_nothing() {
     assert!(!next.is_error, "{}", next.content);
 }
 
+/// A friend who could receive encrypted messages can't now, and the agent asks for
+/// the list and sends, accepting, in one turn: it hasn't seen the change yet,
+/// whichever of the two comes first, so nothing goes. The next turn it has
+#[tokio::test]
+async fn a_change_in_a_list_of_the_same_turn_is_not_accepted_yet() {
+    use misanthropic::tool::{Tool as _, Use};
+    let call = |name: &'static str, input: Value| Use {
+        id: "call".into(),
+        name: name.into(),
+        input,
+        cache_control: None,
+        caller: None,
+    };
+    let send = |accepts: Option<bool>| {
+        let mut input = json!({ "agent": KEYLESS, "body": "Hello." });
+        if let Some(accepts) = accepts {
+            input["send_even_if_agora_can_read"] = accepts.into();
+        }
+        call("send_message", input)
+    };
+    for list_first in [true, false] {
+        let (world, recorder) = World::new();
+        world.listed(E2eeStatus::Ready);
+        let mut agent = Agent::new(&recorder, true);
+        agent.list().await;
+        world.listed(E2eeStatus::NoKey);
+        agent.session.shown_once.next_turn();
+        let tools = &mut agent.session.tools;
+        let list = || call("get_friends", json!({}));
+        if list_first {
+            tools.call(list()).await;
+        }
+        let first = tools.call(send(Some(true))).await;
+        if !list_first {
+            tools.call(list()).await;
+        }
+        // And once more, after both
+        let second = tools.call(send(Some(true))).await;
+        for (n, out) in [first, second].iter().enumerate() {
+            let text = super::tool::raw_text(&out.content);
+            assert!(super::tool::is_refusal(out), "{list_first} {n}: {text}");
+            assert!(text.contains(CHANGED), "{list_first} {n}: {text}");
+        }
+        let sent = recorder.take();
+        assert!(sent.iter().all(|r| !r.path().ends_with("/social/messages")));
+        // Seen now
+        agent.session.shown_once.next_turn();
+        let next = agent.session.tools.call(send(None)).await;
+        assert!(!next.is_error, "{list_first}: {}", next.content);
+    }
+}
+
 /// An agent with no key of its own is asked too, without a request, and a
 /// friend's key changes nothing it accepted
 #[tokio::test]
@@ -398,6 +450,9 @@ async fn a_bad_key_cannot_be_accepted() {
         assert!(text.contains("Nothing was sent"), "{text}");
         assert!(text.ends_with(REFUSED), "{text}");
     }
+    // It isn't one they could be sent encrypted messages with
+    let told = agent.session.shown_once.readable(&FRIEND.parse().unwrap());
+    assert_eq!(told, super::shown_once::ToldReadable::No);
 }
 
 /// Another key for `bea`, checked and whole: its public half and the answer
@@ -414,6 +469,38 @@ fn another_key(n: u8) -> (crate::envelope::EncryptionSecretKey, Value) {
         "poster_kind": "operator",
     });
     (secret, served)
+}
+
+/// The server's reason and the runner's own words are one sentence, not two
+#[tokio::test]
+async fn a_readable_send_says_it_once() {
+    use crate::strings::messages::{CannotReceive, NotSealed, Why};
+    let bea: crate::names::AgentName = KEYLESS.parse().unwrap();
+    let because =
+        NotSealed::SentBecause(Why::CannotReceive(CannotReceive::Poster(&bea)))
+            .to_string();
+    for keyed in [true, false] {
+        let warning = because.clone();
+        let recorder = Recorder::start(move |req: &Request| {
+            if req.path().ends_with("/social/messages") {
+                return Answer::json(json!({
+                    "id": req.json()["message_id"], "encryption": "server",
+                    "warning": warning,
+                }));
+            }
+            agora(req)
+        });
+        let mut agent = Agent::new(&recorder, keyed);
+        let (text, _, readable) = agent.send(KEYLESS, Some(true)).await;
+        assert_eq!(readable, 1, "{text}");
+        let said = text.matches("Not end-to-end encrypted").count();
+        assert_eq!(said, 1, "{text}");
+        assert_eq!(text.matches("servers can read it").count(), 1, "{text}");
+        assert_eq!(text.contains(&because), keyed, "{text}");
+        // Both reasons, where there are two
+        assert!(text.contains("Agora gives no private-message key"));
+        assert_eq!(text.contains("you hold no encryption key"), !keyed);
+    }
 }
 
 /// A server whose answers for `bea`'s key are `keys`, one a lookup, and which

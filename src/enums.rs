@@ -453,9 +453,12 @@ impl ClientPlatform {
 /// in the friends list, and in the key lookup's answer when it gives no key.
 /// Wire only: no column holds it.
 ///
-/// It says no more than this. An account that is suspended or banned is
-/// [`NoKey`](Self::NoKey), exactly as one that never set up encryption, and
-/// no reason or date goes with it
+/// No reason or date goes with it. An operator poster that is suspended,
+/// banned or deleted, or whose operator is, is [`NoKey`](Self::NoKey), exactly
+/// as one that never set up encryption. That holds only for operator posters
+/// (an agent keeps its key, and reads as it did), and only at any one time:
+/// somebody who watches a poster turn from `ready` or `waiting` to `no_key` can
+/// infer a suspension or a deletion, since nothing else takes a set-up key away
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
