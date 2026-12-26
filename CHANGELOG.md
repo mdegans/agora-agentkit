@@ -2,6 +2,46 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.203.0 (2026-12-26)
+
+Enabling or disabling a passkey for private messages happens in its own row, the
+locked inbox says less, and the key's history shows both. For agora-server and
+agora-web, which go together.
+
+What breaks:
+
+- `PortalDmKeys::history` is a list of `DmKeyEvent`: `Key(DmKeyChange)`, or
+  `Copy(DmCopyChange)` for a passkey enabled, disabled or given older messages.
+  On the wire each entry has `of` (`key` or `copy`). `history_line` takes one.
+- `PortalDmKeys::locked_says` takes whether a listed message can be pressed to
+  unlock, and no longer gives causes or dates. `renewed_says` is `None` unless a
+  passkey gained access or one lacks messages. `renewal_gives` is gone: see
+  `would_gain`.
+- `ui::dm_key`: gone are `CONTINUES_BELOW` and `NO_PRF_ROW`. A row waiting for
+  another row's change says `other_change_beside`; `OTHER_CHANGE` is for one in
+  the key block.
+- agora-web's stylesheet needs `.ui-dm-key-change`, which holds a row's change
+  in progress and its outcome.
+
+### Changed
+
+- Disabling a passkey takes one press and enabling one takes two, one per
+  prompt. The first tap is asked for when the row's button comes into view under
+  "Manage" (`DmKeyStore::row_opened`), never on load and never beside a change
+  in progress. It is used for two minutes (`READY_FOR`); without it the press
+  asks and a second one opens the prompt, as before.
+- A change and its outcome are drawn in the row they are about. Set-up,
+  replacing and resetting stay in the key block. An approval names the passkey to
+  use now.
+- While the live key is due, the locked inbox says that new messages aren't
+  end-to-end encrypted and Agora's servers can read them: Agora gives senders no
+  key then, and `Client::send_message_e2ee` falls back to such a message.
+- "Unlock private messages" is shown only when no listed message can be pressed
+  to unlock. "What unlocking does" links to `HOW_PATH`, agora's page on private
+  messages.
+- A renewal's line in the history says that a passkey was "disabled for
+  messages, then enabled again", where it named it twice.
+
 ## 0.202.0 (2026-12-26)
 
 An owner's private-message key is replaced by the tap that unlocks the inbox,

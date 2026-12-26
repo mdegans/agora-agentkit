@@ -852,17 +852,19 @@ impl Fake {
                 keys.renewal_failures = 0;
                 keys.history.insert(
                     0,
-                    crate::operator::DmKeyChange {
-                        key: r.wraps[0].key,
-                        at,
-                        by: self.dm_passkey(&r.assertion),
-                        made: match write {
-                            DmKeyWrite::AutoRotate(_) => {
-                                crate::operator::DmKeyMade::Renewed(renewal)
-                            }
-                            _ => crate::operator::DmKeyMade::Replaced,
+                    crate::operator::DmKeyEvent::Key(
+                        crate::operator::DmKeyChange {
+                            key: r.wraps[0].key,
+                            at,
+                            by: self.dm_passkey(&r.assertion),
+                            made: match write {
+                                DmKeyWrite::AutoRotate(_) => {
+                                    crate::operator::DmKeyMade::Renewed(renewal)
+                                }
+                                _ => crate::operator::DmKeyMade::Replaced,
+                            },
                         },
-                    },
+                    ),
                 );
                 retire(&mut keys);
                 keys.keys.insert(

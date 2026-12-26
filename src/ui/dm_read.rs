@@ -153,6 +153,9 @@ pub const SECURITY_LINK: &str =
 pub const SECURITY_AND_SESSIONS: &str = "Security and sessions";
 /// The Security page, where the key is set up and copies are given
 pub const SECURITY_PATH: &str = "/agora/account/security";
+/// The page that explains private messages, linked from [`UNLOCKING`]'s fold
+pub const HOW_PATH: &str = "/agora/private-messages";
+pub const HOW_LINK: &str = "How private messages work";
 pub const LOCKED_LEDE: &str = "Unlock them with your passkey: your \
      private-message key is opened in this browser and held only while this \
      page is open and your passkey check lasts. Nothing of your key or your \
@@ -1897,6 +1900,12 @@ pub fn SealedPanel(
         keys::rotation_refusal(l, &l.passkeys)
             .map(super::dm_key::rotate_refusal_words)
     });
+    // A listed message whose press unlocks ([`offered`]): no button is
+    // needed for it then
+    let by_message = matches!(lock, Lock::Locked)
+        && listing
+            .as_ref()
+            .is_some_and(|l| sealed_to.iter().any(|key| may_open(l, *key)));
     // What the next unlock is for, while it can also replace the key
     let wanted = listing
         .as_ref()
@@ -1906,7 +1915,7 @@ pub fn SealedPanel(
                 && has_passkey_copy(l)
                 && !shares_a_credential(l)
         })
-        .and_then(|l| Some((l.clone(), l.locked_says()?, l.renewal_gives())));
+        .and_then(|l| Some((l.clone(), l.locked_says(by_message)?)));
     let bad_live = store
         .bad_live
         .read()
@@ -1944,7 +1953,7 @@ pub fn SealedPanel(
                     if why == SEND_KEY_DUE
                         && listing.as_ref().is_some_and(|l| l.frozen) =>
                 {
-                    listing.as_ref().and_then(|l| l.locked_says())
+                    listing.as_ref().and_then(|l| l.locked_says(false))
                 }
                 // The replacement's own line says it, or is about to
                 CanSeal::Cannot(why)
@@ -2044,7 +2053,9 @@ pub fn SealedPanel(
                     }
                     details { class: "ui-fold",
                         summary { "{UNLOCKING}" }
-                        p { class: "ui-note", "{openable_count(openable)} {LOCKED_LEDE}" }
+                        p { class: "ui-note", "{openable_count(openable)} {LOCKED_LEDE} "
+                            a { href: HOW_PATH, "{HOW_LINK}" }
+                        }
                     }
                 }
             }
@@ -2057,6 +2068,8 @@ pub fn SealedPanel(
                 p { class: "ui-compose-alert", role: "alert", "{line}" }
                 super::dm_key::ReplaceHere { store: keys, handle }
             }
+            // Already unlocked, so pressing a message asks for nothing: this is
+            // the only way to the new key short of locking first
             if let Some(line) = elsewhere {
                 p { class: "ui-note", role: "status", "{line}" }
                 button {
@@ -2066,7 +2079,7 @@ pub fn SealedPanel(
                     "{UNLOCK}"
                 }
             }
-            if let Some((_, line, _)) = &wanted {
+            if let Some((_, line)) = &wanted {
                 p { role: "status",
                     if *store.resting.read() {
                         "{renew::TAP_FIRST} "
@@ -2081,19 +2094,15 @@ pub fn SealedPanel(
                 }
             }
             {body}
-            if let Some((listing, _, gives)) = wanted {
+            // The only way to unlock, with no message to press
+            if let Some((listing, _)) = wanted && !by_message {
                 if sealed == 0 {
                     details { class: "ui-fold",
                         summary { "{UNLOCKING}" }
-                        p { class: "ui-note",
-                            "{LOCKED_LEDE}"
-                            if let Some(gives) = gives {
-                                " {gives}"
-                            }
+                        p { class: "ui-note", "{LOCKED_LEDE} "
+                            a { href: HOW_PATH, "{HOW_LINK}" }
                         }
                     }
-                } else if let Some(gives) = gives {
-                    p { class: "ui-note", "{gives}" }
                 }
                 button {
                     class: skin.button(),

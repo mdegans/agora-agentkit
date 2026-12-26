@@ -61,7 +61,7 @@ pub enum DmKeyMade {
     Renewed(DmKeyRenewal),
 }
 
-/// One entry of the key's history, from the account's log
+/// One entry of the key's history: a new key
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
@@ -71,6 +71,53 @@ pub struct DmKeyChange {
     /// The passkey whose tap made it
     pub by: OperatorPasskeyId,
     pub made: DmKeyMade,
+}
+
+/// What happened to one passkey's copy of the keys
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(rename_all = "snake_case")]
+pub enum DmCopyChanged {
+    /// Enabled for messages
+    Enabled,
+    /// Disabled for messages, by its own tap
+    Disabled,
+    /// Given the older messages it couldn't open ([`LET_IT_OPEN`])
+    Filled,
+    /// Its copy of a key it already had was made again
+    Replaced,
+}
+
+/// One entry of the key's history: a passkey's copy, with no new key
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct DmCopyChange {
+    pub at: DateTime<Utc>,
+    pub passkey: OperatorPasskeyId,
+    /// The passkey whose tap approved it: its own, for [`DmCopyChanged::Disabled`]
+    pub by: OperatorPasskeyId,
+    pub change: DmCopyChanged,
+}
+
+/// One entry of the key's history, from the account's log
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(tag = "of", rename_all = "snake_case")]
+pub enum DmKeyEvent {
+    Key(DmKeyChange),
+    Copy(DmCopyChange),
+}
+
+impl DmKeyEvent {
+    pub fn at(&self) -> DateTime<Utc> {
+        match self {
+            Self::Key(c) => c.at,
+            Self::Copy(c) => c.at,
+        }
+    }
 }
 
 /// Why an unlock should also replace the key
@@ -217,16 +264,14 @@ impl PortalDmKeys {
     }
 
     /// Each passkey behind `causes`, once, by the last thing that happened to
-    /// it, in order; all of them, so none is made the only reason
-    fn causes_say(&self, causes: &[DmKeyDue], dated: bool) -> Option<String> {
-        let mut last: Vec<&DmKeyDue> = Vec::new();
-        let mut sorted: Vec<&DmKeyDue> = causes.iter().collect();
-        sorted.sort_by_key(|c| c.at);
-        for cause in sorted {
-            last.retain(|c| c.passkey != cause.passkey);
-            last.push(cause);
-        }
-        let parts: Vec<String> = last
+    /// it, in order; all of them, so none is made the only reason. Those in
+    /// `back` open the new key, so what brought them back is said too
+    fn causes_say(
+        &self,
+        causes: &[DmKeyDue],
+        back: &[OperatorPasskeyId],
+    ) -> Option<String> {
+        let parts: Vec<String> = last_causes(causes)
             .into_iter()
             .map(|c| {
                 let what = match c.reason {
@@ -234,68 +279,80 @@ impl PortalDmKeys {
                     DmKeyDueReason::Revoked => "revoked",
                     DmKeyDueReason::Disabled => "disabled for messages",
                 };
-                let on = if dated {
-                    format!(" on {}", day(c.at))
-                } else {
-                    String::new()
-                };
-                format!("“{}” was {what}{on}", self.name_of(c.passkey))
+                let since = back
+                    .contains(&c.passkey)
+                    .then(|| came_back(c.reason))
+                    .flatten()
+                    .unwrap_or_default();
+                format!("“{}” was {what}{since}", self.name_of(c.passkey))
             })
             .collect();
         (!parts.is_empty()).then(|| listed(&parts))
     }
 
-    /// While locked and a renewal is wanted: what the unlock is for, and why.
-    /// Only a due key stops encrypted messages, so only then does it say they
-    /// start again
-    pub fn locked_says(&self) -> Option<String> {
+    /// The passkeys that open new messages only from the next replacement on:
+    /// they open the owner's messages and lack the live key, or are back after
+    /// what made it due. As the server finds [`DmKeyRenewal::gained`]
+    pub fn would_gain(&self) -> Vec<OperatorPasskeyId> {
+        let Some(live) = self.live() else {
+            return Vec::new();
+        };
+        self.copies
+            .iter()
+            .filter_map(|c| match &c.opener {
+                DmCopyOpener::Passkey { passkey, .. } => Some((c.id, *passkey)),
+                DmCopyOpener::RecoveryWords => None,
+            })
+            .filter(|(copy, passkey)| {
+                !self
+                    .wraps
+                    .iter()
+                    .any(|w| w.copy == *copy && w.key == live.id)
+                    || self.due.iter().any(|d| d.passkey == *passkey)
+            })
+            .map(|(_, passkey)| passkey)
+            .collect()
+    }
+
+    /// While locked and a renewal is wanted, the two things its owner should
+    /// know before the press: that new messages come unsealed meanwhile, as
+    /// Agora gives senders no key and their client then sends one Agora can
+    /// read (`by_message`: a listed one can be pressed to unlock); and which
+    /// passkeys the press lets in. The causes are in the history
+    pub fn locked_says(&self, by_message: bool) -> Option<String> {
         let wanted = self.wants_renewal()?;
         if self.frozen {
             return Some(FROZEN.to_owned());
         }
-        Some(match wanted {
-            RenewalWanted::Due => format!(
-                "Unlock to receive encrypted messages again. {}.",
-                self.causes_say(&self.due, true).unwrap_or_else(|| {
-                    "A passkey that opened them was suspended, revoked or \
-                     disabled for messages"
-                        .to_owned()
-                })
-            ),
-            RenewalWanted::Returned(passkeys) => format!(
-                "{} can't open your newest messages yet. Your next unlock \
-                 lets {} open new ones.",
-                named(&self.names_of(&passkeys)),
-                if passkeys.len() == 1 { "it" } else { "them" }
-            ),
-        })
-    }
-
-    /// What an unlock also does while a renewal is wanted
-    pub fn renewal_gives(&self) -> Option<String> {
-        self.wants_renewal().filter(|_| !self.frozen)?;
-        Some(format!(
-            "It also gives your messages a new key, which {} will open.",
-            named(
-                &self.names_of(
-                    &self
-                        .copies
-                        .iter()
-                        .filter_map(|c| match &c.opener {
-                            DmCopyOpener::Passkey { passkey, .. } =>
-                                Some(*passkey),
-                            DmCopyOpener::RecoveryWords => None,
-                        })
-                        .collect::<Vec<_>>()
-                )
+        let due = (wanted == RenewalWanted::Due).then(|| {
+            format!(
+                "Until you {}, new messages to you aren't end-to-end \
+                 encrypted: Agora's servers can read them.",
+                if by_message {
+                    "open one of these"
+                } else {
+                    "unlock"
+                }
             )
-        ))
+        });
+        let gains = self.would_gain();
+        let gains = (!gains.is_empty()).then(|| {
+            format!(
+                "Your next unlock also lets {} open new messages.",
+                named(&self.names_of(&gains))
+            )
+        });
+        let said: Vec<String> = due.into_iter().chain(gains).collect();
+        (!said.is_empty()).then(|| said.join(" "))
     }
 
     /// The history's entry for the live key
     pub fn live_change(&self) -> Option<&DmKeyChange> {
         let live = self.live()?;
-        self.history.iter().find(|c| c.key == live.id)
+        self.history.iter().find_map(|e| match e {
+            DmKeyEvent::Key(c) if c.key == live.id => Some(c),
+            _ => None,
+        })
     }
 
     /// That messages use the key `change` made, and why
@@ -304,7 +361,7 @@ impl PortalDmKeys {
         match &change.made {
             DmKeyMade::Renewed(r) if r.due => format!(
                 "Your messages now use a new key, because {}.",
-                self.causes_say(&r.causes, false).unwrap_or_else(|| {
+                self.causes_say(&r.causes, &[]).unwrap_or_else(|| {
                     "a passkey that opened the old one was suspended, \
                      revoked or disabled for messages"
                         .to_owned()
@@ -403,19 +460,13 @@ impl PortalDmKeys {
         (!said.is_empty()).then(|| said.join(" "))
     }
 
-    /// Just after a renewal: what changed, why, and whether anything is left
-    /// to do
+    /// Just after a renewal: who opens new messages again, and what is left to
+    /// do. Nothing otherwise: the new key is in the history
     pub fn renewed_says(&self) -> Option<String> {
-        let change = self.live_change()?;
-        let mut said = vec![self.uses_new_key(change)];
-        let regained = self.regained(change);
-        let gaps = self.gaps_say();
-        if regained.is_none() && gaps.is_none() {
-            said.push("There is nothing for you to do.".to_owned());
-        }
-        said.extend(regained);
-        said.extend(gaps);
-        Some(said.join(" "))
+        let regained = self.live_change().and_then(|c| self.regained(c));
+        let said: Vec<String> =
+            regained.into_iter().chain(self.gaps_say()).collect();
+        (!said.is_empty()).then(|| said.join(" "))
     }
 
     /// On a page unlocked before the live key was made elsewhere: why it asks
@@ -456,30 +507,102 @@ impl PortalDmKeys {
         )
     }
 
+    /// `passkey`'s quoted name, or what it is when the account no longer
+    /// lists it
+    fn who(&self, passkey: OperatorPasskeyId) -> String {
+        self.passkeys.iter().find(|p| p.id == passkey).map_or_else(
+            || "a passkey no longer listed".to_owned(),
+            |p| format!("“{}”", p.nickname),
+        )
+    }
+
     /// One line of the key's history
-    pub fn history_line(&self, change: &DmKeyChange) -> String {
-        let by = self.name_of(change.by);
-        let what = match &change.made {
-            DmKeyMade::SetUp => format!("set up with “{by}”"),
-            DmKeyMade::Reset => format!("reset with “{by}”"),
-            DmKeyMade::Replaced => format!("replaced with “{by}”"),
+    pub fn history_line(&self, event: &DmKeyEvent) -> String {
+        let what = match event {
+            DmKeyEvent::Key(change) => self.key_line(change),
+            DmKeyEvent::Copy(change) => self.copy_line(change),
+        };
+        format!("{}: {what}", day(event.at()))
+    }
+
+    fn copy_line(&self, change: &DmCopyChange) -> String {
+        let who = self.who(change.passkey);
+        let approved = match change.by == change.passkey {
+            true => String::new(),
+            false => format!(", approved with {}", self.who(change.by)),
+        };
+        match change.change {
+            DmCopyChanged::Enabled => {
+                format!("{who} enabled for messages{approved}")
+            }
+            DmCopyChanged::Disabled => format!("{who} disabled for messages"),
+            DmCopyChanged::Filled => {
+                format!("{who} let into messages it couldn't open{approved}")
+            }
+            DmCopyChanged::Replaced => {
+                format!("{who} given a new copy of a key{approved}")
+            }
+        }
+    }
+
+    fn key_line(&self, change: &DmKeyChange) -> String {
+        let by = self.who(change.by);
+        match &change.made {
+            DmKeyMade::SetUp => format!("set up with {by}"),
+            DmKeyMade::Reset => format!("new key, reset with {by}"),
+            DmKeyMade::Replaced => format!("new key, replaced with {by}"),
             DmKeyMade::Renewed(r) => {
-                let why = match self.causes_say(&r.causes, false) {
+                let why = match self.causes_say(&r.causes, &r.gained) {
                     Some(why) if r.due => format!(", because {why}"),
                     _ => String::new(),
                 };
-                let gained = if r.gained.is_empty() {
+                // Not again those whose cause already said they are back
+                let causes = last_causes(&r.causes);
+                let gained: Vec<_> = r
+                    .gained
+                    .iter()
+                    .copied()
+                    .filter(|p| {
+                        !r.due
+                            || !causes.iter().any(|c| {
+                                c.passkey == *p && came_back(c.reason).is_some()
+                            })
+                    })
+                    .collect();
+                let gained = if gained.is_empty() {
                     String::new()
                 } else {
                     format!(
                         "; {} can open new messages again",
-                        named(&self.names_of(&r.gained))
+                        named(&self.names_of(&gained))
                     )
                 };
-                format!("renewed when you unlocked with “{by}”{why}{gained}")
+                format!("new key when you unlocked with {by}{why}{gained}")
             }
-        };
-        format!("{}: {what}", day(change.at))
+        }
+    }
+}
+
+/// The last thing that happened to each passkey in `causes`, in order
+fn last_causes(causes: &[DmKeyDue]) -> Vec<&DmKeyDue> {
+    let mut sorted: Vec<&DmKeyDue> = causes.iter().collect();
+    sorted.sort_by_key(|c| c.at);
+    let mut last: Vec<&DmKeyDue> = Vec::new();
+    for cause in sorted {
+        last.retain(|c| c.passkey != cause.passkey);
+        last.push(cause);
+    }
+    last
+}
+
+/// What a passkey stopped by `reason` must have had since, to open a new key:
+/// a disabled one gets a copy again only by being enabled, a suspended one
+/// only by its suspension ending. A revoked one never does
+fn came_back(reason: DmKeyDueReason) -> Option<&'static str> {
+    match reason {
+        DmKeyDueReason::Disabled => Some(", then enabled again"),
+        DmKeyDueReason::Suspended => Some(", then in use again"),
+        DmKeyDueReason::Revoked => None,
     }
 }
 
