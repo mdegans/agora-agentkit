@@ -94,113 +94,192 @@ fn due(keys: &mut PortalDmKeys, causes: &[(usize, DmKeyDueReason, u32)]) {
 }
 
 fn renewed(keys: &mut PortalDmKeys, by: usize, renewal: DmKeyRenewal) {
-    keys.history = vec![DmKeyChange {
+    keys.history = vec![DmKeyEvent::Key(DmKeyChange {
         key: keys.keys[0].id,
         at: at(20),
         by: keys.passkeys[by].id,
         made: DmKeyMade::Renewed(renewal),
-    }];
+    })];
 }
 
-const NOTHING: &str = "There is nothing for you to do.";
+const DUE_BY_MESSAGE: &str = "Until you open an encrypted message below, new messages to you aren't \
+     end-to-end encrypted: Agora's servers can read them.";
 
-/// Every cause is named, once a passkey by what last happened to it; one not
-/// recorded is said as not known; and only a due key stops encrypted messages
+/// While due: that new messages are readable by Agora, what ends it, and who
+/// the press lets in, if anybody. No cause, date or other name
 #[test]
-fn a_due_key_says_why_and_never_only_the_first_reason() {
+fn a_due_key_says_what_is_missed_and_who_gets_in() {
     use DmKeyDueReason::{Disabled, Revoked, Suspended};
     let mut keys = both();
     assert_eq!(keys.wants_renewal(), None);
-    assert_eq!(keys.locked_says(), None);
-    due(&mut keys, &[(1, Suspended, 21)]);
-    assert_eq!(keys.wants_renewal(), Some(RenewalWanted::Due));
+    assert_eq!(keys.locked_says(true), None);
+    let phone = keys.passkeys[1].id;
+    // Phone is gone: nobody gains
+    let mut gone = keys.clone();
+    gone.copies.truncate(1);
+    due(&mut gone, &[(1, Suspended, 21)]);
+    assert_eq!(gone.wants_renewal(), Some(RenewalWanted::Due));
+    assert_eq!(gone.locked_says(true).unwrap(), DUE_BY_MESSAGE);
     assert_eq!(
-        keys.locked_says().unwrap(),
-        "Unlock to receive encrypted messages again. “Phone” was suspended \
-         on December 21, 2026."
+        gone.locked_says(false).unwrap(),
+        "Until you unlock, new messages to you aren't end-to-end encrypted: \
+         Agora's servers can read them."
     );
+    // Phone is back: the press lets it in, so it says so
+    due(&mut keys, &[(1, Disabled, 21)]);
+    assert_eq!(keys.would_gain(), [phone]);
     assert_eq!(
-        keys.renewal_gives().unwrap(),
-        "It also gives your messages a new key, which “Laptop” and “Phone” \
-         will open."
+        keys.locked_says(true).unwrap(),
+        format!(
+            "{DUE_BY_MESSAGE} Your next unlock also lets “Phone” open new \
+             messages."
+        )
     );
+    // Frozen, neither happens
+    keys.frozen = true;
+    assert_eq!(
+        keys.locked_says(true).unwrap(),
+        "Your account is frozen, so your messages' key can't be renewed until \
+         it is unfrozen. Until then, new messages to you aren't end-to-end \
+         encrypted: Agora's servers can read them. Unlocking still opens your \
+         messages."
+    );
+    assert_eq!(keys.unlocked_says(true), keys.locked_says(true));
+    keys.frozen = false;
+    // Every reason is named where they are said, once a passkey
     keys.passkeys.push(passkey("Desk"));
     due(
         &mut keys,
         &[(2, Disabled, 23), (1, Suspended, 21), (1, Revoked, 24)],
     );
     assert_eq!(
-        keys.locked_says().unwrap(),
-        "Unlock to receive encrypted messages again. “Desk” was disabled for \
-         messages on December 23, 2026 and “Phone” was revoked on December \
-         24, 2026."
+        keys.causes_say(&keys.due, &[]).unwrap(),
+        "“Desk” was disabled for messages and “Phone” was revoked"
     );
-    due(&mut keys, &[]);
-    let unknown = keys.locked_says().unwrap();
-    assert!(
-        unknown.ends_with("was suspended, revoked or disabled for messages.")
-    );
-    assert!(!unknown.contains('“'), "nobody is named: {unknown}");
 }
 
-/// Nobody gained access and nothing is missing: the only case with nothing to
-/// do
+fn line_of(keys: &PortalDmKeys, renewal: DmKeyRenewal) -> String {
+    let mut keys = keys.clone();
+    renewed(&mut keys, 0, renewal);
+    keys.history_line(&keys.history[0])
+}
+
+/// After the unlock, only who gained access; the rest is the history's
 #[test]
-fn a_renewal_says_what_changed() {
+fn a_renewal_says_who_got_in_and_the_history_why() {
     let mut keys = both();
-    let suspended = DmKeyRenewal {
+    let phone = keys.passkeys[1].id;
+    let because = |reason, gained: &[_]| DmKeyRenewal {
         due: true,
         causes: vec![DmKeyDue {
-            passkey: keys.passkeys[1].id,
-            reason: DmKeyDueReason::Suspended,
+            passkey: phone,
+            reason,
             at: at(19),
         }],
+        gained: gained.to_vec(),
         ..DmKeyRenewal::default()
     };
-    renewed(&mut keys, 0, suspended.clone());
-    assert_eq!(
-        keys.renewed_says().unwrap(),
-        format!(
-            "Your messages now use a new key, because “Phone” was suspended. \
-             {NOTHING}"
-        )
-    );
-    assert_eq!(
-        keys.history_line(&keys.history[0]),
-        "December 20, 2026: renewed when you unlocked with “Laptop”, because \
-         “Phone” was suspended"
-    );
-    renewed(
-        &mut keys,
-        0,
-        DmKeyRenewal {
-            due: true,
-            ..DmKeyRenewal::default()
-        },
-    );
+    renewed(&mut keys, 0, because(DmKeyDueReason::Suspended, &[]));
+    assert_eq!(keys.renewed_says(), None, "nothing for the owner");
     assert!(
-        keys.renewed_says()
-            .unwrap()
-            .contains("because a passkey that opened the old one was")
+        keys.changed_elsewhere_says()
+            .contains("“Phone” was suspended")
     );
+    let unlocked = "December 20, 2026: new key when you unlocked with “Laptop”";
+    for (renewal, rest) in [
+        (
+            because(DmKeyDueReason::Suspended, &[]),
+            ", because “Phone” was suspended",
+        ),
+        // Still disabled at the unlock, and enabled again before it
+        (
+            because(DmKeyDueReason::Disabled, &[]),
+            ", because “Phone” was disabled for messages",
+        ),
+        (
+            because(DmKeyDueReason::Disabled, &[phone]),
+            ", because “Phone” was disabled for messages, then enabled again",
+        ),
+        (
+            because(DmKeyDueReason::Suspended, &[phone]),
+            ", because “Phone” was suspended, then in use again",
+        ),
+        // Not due: it lacked the key
+        (
+            DmKeyRenewal {
+                gained: vec![phone],
+                ..DmKeyRenewal::default()
+            },
+            "; “Phone” can open new messages again",
+        ),
+    ] {
+        assert_eq!(line_of(&keys, renewal), format!("{unlocked}{rest}"));
+    }
     // Phone gained it, by Laptop's tap, then by its own
-    let gained = |keys: &PortalDmKeys, due| DmKeyRenewal {
-        due,
-        gained: vec![keys.passkeys[1].id],
-        ..DmKeyRenewal::default()
-    };
-    let r = gained(&keys, false);
-    renewed(&mut keys, 0, r);
+    renewed(&mut keys, 0, because(DmKeyDueReason::Disabled, &[phone]));
     assert_eq!(
         keys.renewed_says().unwrap(),
-        "Your messages now use a new key. “Phone” can open your new private \
-         messages again. “Laptop” approved it."
+        "“Phone” can open your new private messages again. “Laptop” approved \
+         it."
     );
-    let r = gained(&keys, false);
-    renewed(&mut keys, 1, r);
+    renewed(&mut keys, 1, because(DmKeyDueReason::Disabled, &[phone]));
     let own = keys.renewed_says().unwrap();
     assert!(own.ends_with("It approved that itself."), "{own}");
-    assert!(!own.contains(NOTHING));
+}
+
+/// A passkey enabled, disabled or let into older messages has its own line,
+/// and is never taken for the key's
+#[test]
+fn a_passkeys_changes_are_in_the_history() {
+    let mut keys = both();
+    let (laptop, phone) = (keys.passkeys[0].id, keys.passkeys[1].id);
+    let event = |passkey, by, change| {
+        DmKeyEvent::Copy(DmCopyChange {
+            at: at(22),
+            passkey,
+            by,
+            change,
+        })
+    };
+    let gone = passkey("Gone").id;
+    for (e, line) in [
+        (
+            event(phone, laptop, DmCopyChanged::Enabled),
+            "“Phone” enabled for messages, approved with “Laptop”",
+        ),
+        (
+            event(phone, phone, DmCopyChanged::Disabled),
+            "“Phone” disabled for messages",
+        ),
+        (
+            event(phone, laptop, DmCopyChanged::Filled),
+            "“Phone” let into messages it couldn't open, approved with \
+             “Laptop”",
+        ),
+        (
+            event(phone, laptop, DmCopyChanged::Replaced),
+            "“Phone” given a new copy of a key, approved with “Laptop”",
+        ),
+        (
+            event(gone, laptop, DmCopyChanged::Enabled),
+            "a passkey no longer listed enabled for messages, approved with \
+             “Laptop”",
+        ),
+    ] {
+        assert_eq!(keys.history_line(&e), format!("December 22, 2026: {line}"));
+    }
+    renewed(&mut keys, 0, DmKeyRenewal::default());
+    keys.history
+        .insert(0, event(phone, laptop, DmCopyChanged::Enabled));
+    assert_eq!(keys.live_change().unwrap().key, keys.keys[0].id);
+    let json = serde_json::to_value(&keys.history).unwrap();
+    assert_eq!(json[0]["of"], "copy");
+    assert_eq!(json[0]["change"], "enabled");
+    assert_eq!(json[1]["of"], "key");
+    assert_eq!(
+        serde_json::from_value::<Vec<DmKeyEvent>>(json).unwrap(),
+        keys.history
+    );
 }
 
 /// A passkey that came back still lacks the messages of the time between: the
@@ -219,7 +298,6 @@ fn a_gap_is_named_with_its_dates() {
     };
     renewed(&mut keys, 0, r);
     let said = keys.renewed_says().unwrap();
-    assert!(!said.contains(NOTHING), "{said}");
     assert!(
         said.ends_with(
             "“Phone” can't open messages sent from December 10, 2026 to \
@@ -257,11 +335,9 @@ fn a_gap_is_named_with_its_dates() {
         keys.wants_renewal(),
         Some(RenewalWanted::Returned(vec![keys.passkeys[1].id]))
     );
-    let locked = keys.locked_says().unwrap();
     assert_eq!(
-        locked,
-        "“Phone” can't open your newest messages yet. Your next unlock lets \
-         it open new ones."
+        keys.locked_says(true).unwrap(),
+        "Your next unlock also lets “Phone” open new messages."
     );
 }
 
@@ -269,12 +345,12 @@ fn a_gap_is_named_with_its_dates() {
 #[test]
 fn the_other_lines() {
     let mut keys = both();
-    keys.history = vec![DmKeyChange {
+    keys.history = vec![DmKeyEvent::Key(DmKeyChange {
         key: keys.keys[0].id,
         at: at(20),
         by: keys.passkeys[0].id,
         made: DmKeyMade::Replaced,
-    }];
+    })];
     assert!(
         keys.changed_elsewhere_says()
             .starts_with("Your messages now use a new key: “Laptop” replaced")
@@ -292,6 +368,36 @@ fn the_other_lines() {
     let (twice, link) = renewal_failed_says(2);
     assert!(link && twice.contains("2 times in a row"), "{twice}");
     assert_eq!(named(&["A", "B", "C"]), "“A”, “B” and “C”");
+}
+
+/// What disabling costs, before and after; and with the messages open but the
+/// key still due
+#[test]
+fn what_a_due_key_costs_is_said() {
+    let mut keys = both();
+    let phone = keys.copies[1].id;
+    let live = keys.keys[0].id;
+    assert!(keys.disabling_costs(phone).unwrap().starts_with("If you"));
+    assert_eq!(keys.disabled_costs(), None);
+    assert_eq!(keys.unlocked_says(true), None);
+    // It lacks the live key: nothing becomes due
+    let mut lacks = keys.clone();
+    lacks.wraps.retain(|w| !(w.copy == phone && w.key == live));
+    assert_eq!(lacks.disabling_costs(phone), None);
+    due(&mut keys, &[(1, DmKeyDueReason::Disabled, 21)]);
+    assert_eq!(keys.disabling_costs(phone), None, "said already");
+    assert_eq!(
+        keys.disabled_costs().unwrap(),
+        "Until you next unlock your inbox, new messages to you aren't \
+         end-to-end encrypted: Agora's servers can read them."
+    );
+    assert_eq!(
+        keys.unlocked_says(true).unwrap(),
+        "Your messages are open, but new messages to you aren't end-to-end \
+         encrypted: Agora's servers can read them. Lock and unlock to try \
+         again."
+    );
+    assert!(!keys.unlocked_says(false).unwrap().contains("try again"));
 }
 
 /// The wire's shapes, and the log's entries from before a renewal had one

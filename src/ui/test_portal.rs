@@ -502,7 +502,8 @@ impl FakePortal {
     /// Ends the `n`th wait asked for (a timer firing)
     pub fn fire(&self, n: usize) {
         let sender = self.0.borrow_mut().waits[n].1.take();
-        sender.expect("not fired before").send(()).unwrap();
+        // One whose wait was over already has nobody listening
+        let _ = sender.expect("not fired before").send(());
     }
 
     /// Fires the newest wait asked for (the current probe's timer)
@@ -852,17 +853,19 @@ impl Fake {
                 keys.renewal_failures = 0;
                 keys.history.insert(
                     0,
-                    crate::operator::DmKeyChange {
-                        key: r.wraps[0].key,
-                        at,
-                        by: self.dm_passkey(&r.assertion),
-                        made: match write {
-                            DmKeyWrite::AutoRotate(_) => {
-                                crate::operator::DmKeyMade::Renewed(renewal)
-                            }
-                            _ => crate::operator::DmKeyMade::Replaced,
+                    crate::operator::DmKeyEvent::Key(
+                        crate::operator::DmKeyChange {
+                            key: r.wraps[0].key,
+                            at,
+                            by: self.dm_passkey(&r.assertion),
+                            made: match write {
+                                DmKeyWrite::AutoRotate(_) => {
+                                    crate::operator::DmKeyMade::Renewed(renewal)
+                                }
+                                _ => crate::operator::DmKeyMade::Replaced,
+                            },
                         },
-                    },
+                    ),
                 );
                 retire(&mut keys);
                 keys.keys.insert(
@@ -878,6 +881,17 @@ impl Fake {
                 keys.wraps.extend(r.wraps.iter().cloned());
             }
             DmKeyWrite::Remove(r) => {
+                let opened: Vec<_> = keys
+                    .wraps
+                    .iter()
+                    .filter(|w| w.copy == r.copy)
+                    .map(|w| w.key)
+                    .collect();
+                for g in &mut keys.keys {
+                    if g.retired_at.is_none() && opened.contains(&g.id) {
+                        g.rotation_due_at.get_or_insert(at);
+                    }
+                }
                 keys.copies.retain(|c| c.id != r.copy);
                 keys.wraps.retain(|w| w.copy != r.copy);
             }

@@ -43,6 +43,8 @@ use crate::ui::session::{ApiError, SessionHandle};
 /// How often the page asks Agora for a new tap while one is wanted: half of
 /// what a tap lives ([`TAP_LIVES`]), so the one held has time for a prompt
 pub const RENEW_ASK: Duration = Duration::from_secs(150);
+/// Prompts in a row without an answer, after which the next is the page's own
+const OWN_PROMPT_AFTER: u32 = 2;
 /// How long Agora keeps a tap it was asked for
 pub const TAP_LIVES: Duration = Duration::from_secs(300);
 /// How long the page keeps asking. Past it, it rests until the page is shown
@@ -316,8 +318,9 @@ impl DmReadStore {
         let mut cell = self.ready;
         let ready = cell.write().take();
         self.stop_preparing();
-        // After a prompt that gave no answer, one that owes Agora nothing
-        if *self.own_prompt.peek() {
+        // After two prompts in a row that gave no answer, one that owes Agora
+        // nothing: a first is most often a cancel, and its retry should renew
+        if *self.prompts_failed.peek() >= OWN_PROMPT_AFTER {
             return (None, None);
         }
         let prompt = Duration::from_millis(PROMPT_TIMEOUT_MS);

@@ -10,8 +10,9 @@
 //! the server draws (its forms work without this client). The page has
 //! one island root per passkey in effect ([`DmKeyRow`], in the element
 //! [`row_id`] names, inside the server's row) and one for the key as a
-//! whole ([`DmKeysIsland`], in [`ROOT_ID`]: set-up, replace, reset, the
-//! warnings, the change in progress and its outcome). They are separate
+//! whole ([`DmKeysIsland`], in [`ROOT_ID`]: set-up, replace, reset and the
+//! warnings). A change goes on, and its outcome is said, where it was
+//! started: in the passkey's row, or in the key block. They are separate
 //! `VirtualDom`s sharing one [`DmKeyStore`] and one session
 //! ([`provide_store`], [`row_dom`]): dioxus has no portals, and a node
 //! moved out of its root would lose its clicks, which dioxus delegates to
@@ -28,7 +29,12 @@
 //! after the server's `start` answered its options: set-up, reset, rotate
 //! and remove take one tap; giving a passkey a copy (add) and giving a
 //! copy what it lacks (fill) take two, the copy's own passkey's and then a
-//! holder's approval, sent in one request as the server requires. Before
+//! holder's approval, sent in one request as the server requires. The first
+//! tap of a remove or an add is asked for when its row's button comes into
+//! view, as "Manage" opens ([`DmKeyStore::row_opened`]), so the button's own
+//! press opens the prompt. Without one ready, the press asks for it and a
+//! second one opens the prompt, as it does for a fill and for the add offered
+//! after a registration, whose buttons are outside "Manage". Before
 //! a prompt opens, the answer is checked against what was asked
 //! ([`PortalDmKeyTap::check`]: the page's own 0x14 bytes, the challenge
 //! derived from them, an approval's poster); a mismatch opens nothing.
@@ -133,6 +139,12 @@ pub const ROW_ID_PREFIX: &str = "agora-dm-key-row-";
 /// that its [`DmKeyRow`] is mounted in
 pub fn row_id(passkey: OperatorPasskeyId) -> String {
     format!("{ROW_ID_PREFIX}{passkey}")
+}
+
+/// The id of a passkey's change in progress and its outcome, in its row: what
+/// a waiting button links to. The row's own element has no box to scroll to
+pub fn change_id(passkey: OperatorPasskeyId) -> String {
+    format!("agora-dm-key-change-{passkey}")
 }
 
 /// [`DmKeysIsland`] pre-rendered for `page`, the reader's own data, with
@@ -345,7 +357,7 @@ pub enum Step {
     Idle,
     /// Waiting on Agora or the passkey
     Busy {
-        what: &'static str,
+        what: String,
         /// Whether Cancel is offered: nothing was sent that may have been
         /// written
         cancel: bool,
@@ -371,6 +383,8 @@ pub struct Said {
 /// taken out and the change ends
 struct Held {
     action_id: OperatorActionId,
+    /// When its tap was asked for: Agora counts the tap's time from then
+    asked_at: chrono::DateTime<chrono::Utc>,
     start: PortalDmKeyStart,
     tap: Option<PortalDmKeyTap>,
     stage: Stage,
@@ -404,6 +418,18 @@ enum Stage {
     Approve(Approval),
 }
 
+impl Approval {
+    /// What the holder's tap does, after "to"
+    fn approves(&self) -> String {
+        let name = &self.name;
+        if self.add {
+            format!("approve enabling {name}")
+        } else {
+            format!("approve letting {name} open the messages it lacks")
+        }
+    }
+}
+
 impl std::fmt::Debug for Held {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Held([REDACTED])")
@@ -418,10 +444,19 @@ struct Approval {
     /// The PRF salt the copy's own tap was offered (an add's: checked
     /// against the listing after the write)
     salt: Option<PrfSalt>,
+    /// When the copy's own tap lapses at Agora, which takes both together
+    own_until: chrono::DateTime<chrono::Utc>,
     /// Who is being given the copy, for the tap's words
     name: String,
     secret: EncryptionSecretKey,
     own: serde_json::Value,
+}
+
+/// A row's first tap, asked for before the press
+struct Ready {
+    start: PortalDmKeyStart,
+    tap: PortalDmKeyTap,
+    asked_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// Whose keys the page shows: an operator and its poster
@@ -444,15 +479,24 @@ pub struct DmKeyStore {
     skipped: Signal<bool>,
     step: Signal<Step>,
     said: Signal<Option<Said>>,
-    /// The passkey whose last tap here gave no PRF output
-    no_prf: Signal<Option<OperatorPasskeyId>>,
     /// Wraps a tap here found don't open, said by generation
     unopened: Signal<Vec<String>>,
     held: Signal<Option<Held>>,
-    /// The passkey whose row the change in progress was started from (a
-    /// give, a fill, a remove): its row points to the key block, where the
-    /// change goes on
+    /// The passkey whose row the change in progress, or the last one, was
+    /// started from (a give, a fill, a remove): the change and its outcome
+    /// are drawn there. `None`: in the key block
     concerns: Signal<Option<OperatorPasskeyId>>,
+    /// The first tap of the change the open row offers, asked for before its
+    /// press. No key material, and nothing is written until it is used
+    ready: CopyValue<Option<Ready>>,
+    /// The ask for a tap on its way, this one's or a change's, also once the
+    /// change is cancelled: one at a time, as Agora keeps only the last tap
+    /// asked for
+    asking: CopyValue<Option<u64>>,
+    /// A change pressed while an ask was on its way, started after it
+    queued: CopyValue<Option<DmKeyAction>>,
+    /// The change whose button was last in view in an open row
+    opened: CopyValue<Option<(SessionHandle, DmKeyAction)>>,
     /// Bumped whenever `held` is set or dropped: an answer for an earlier
     /// change (cancelled, timed out, another account's) changes nothing
     seq: CopyValue<u64>,
@@ -489,10 +533,13 @@ impl DmKeyStore {
             skipped: Signal::new_in_scope(false, ScopeId::ROOT),
             step: Signal::new_in_scope(Step::Idle, ScopeId::ROOT),
             said: Signal::new_in_scope(None, ScopeId::ROOT),
-            no_prf: Signal::new_in_scope(None, ScopeId::ROOT),
             unopened: Signal::new_in_scope(Vec::new(), ScopeId::ROOT),
             held: Signal::new_in_scope(None, ScopeId::ROOT),
             concerns: Signal::new_in_scope(None, ScopeId::ROOT),
+            ready: CopyValue::new_in_scope(None, ScopeId::ROOT),
+            asking: CopyValue::new_in_scope(None, ScopeId::ROOT),
+            queued: CopyValue::new_in_scope(None, ScopeId::ROOT),
+            opened: CopyValue::new_in_scope(None, ScopeId::ROOT),
             seq: CopyValue::new_in_scope(0, ScopeId::ROOT),
             wait: CopyValue::new_in_scope(0, ScopeId::ROOT),
             asked: CopyValue::new_in_scope(0, ScopeId::ROOT),
@@ -516,12 +563,13 @@ pub const PENDING: &str = "The private-message key's actions are loading. \
 /// The key block's line on what else can read the page
 pub const EXTENSIONS: &str = "Browser extensions can read what this page \
      handles. Use a browser profile without extensions you don't trust.";
-/// On the row a change was started from, while it goes on in the key block
-pub const CONTINUES_BELOW: &str = "In progress: continue under \
-     “Private-message key” below.";
-/// On a row whose buttons wait for a change started elsewhere
+/// Where other buttons wait for a change going on in the key block
 pub const OTHER_CHANGE: &str = "Waiting: a change is in progress under \
      “Private-message key” below.";
+/// The same, for a change going on in the row of the passkey `name`
+pub fn other_change_beside(name: &str) -> String {
+    format!("Waiting: a change is in progress beside “{name}”.")
+}
 /// On a row whose buttons the account can't use now
 pub const ROW_BLOCKED: &str = "Can't be changed now: see \
      “Private-message key” below.";
@@ -566,8 +614,6 @@ pub const NOT_VERIFIED: &str = "Your passkey didn't verify you (a PIN or \
      Nothing was changed.";
 pub const NO_PRF: &str = "That passkey gave no PRF output, so it can't be \
      enabled for encrypted messages in this browser. Nothing was changed.";
-pub const NO_PRF_ROW: &str = "Its last tap here gave no PRF output, so it \
-     couldn't be enabled for encrypted messages in this browser.";
 pub const NOT_A_HOLDER_HERE: &str = "The passkey you tapped isn't enabled for \
      encrypted messages. Nothing was changed.";
 pub const LISTED_COPY_DIFFERS: &str = "This passkey's answer doesn't give the \
@@ -635,12 +681,16 @@ pub const UNREACHABLE: &str = "Agora couldn't say who is signed in, so the \
      change in progress was dropped. Nothing was changed.";
 pub const CHECK_LINE: &str = "Agora needs a recent passkey check before this \
      panel can show or change your private-message key.";
+const ASKING_TAP: &str = "Asking Agora for the passkey tap…";
 pub const LOADING: &str = "Reading your private-message keys…";
 /// How long the page waits on Agora with key material held: the web
 /// client's 30-second request timeout, and a margin
 pub const ANSWER_LIMIT: Duration = Duration::from_secs(45);
 /// The longest a tap step stays open, whatever the options say
 pub const TAP_LIMIT: Duration = Duration::from_secs(600);
+/// How old a tap asked for before the press may be at the press. Agora keeps
+/// one five minutes, and an add's must outlast the approval's prompt too
+pub const READY_FOR: Duration = Duration::from_secs(120);
 
 /// The refusal for each [`keys::RotateRefusal`]
 pub fn rotate_refusal_words(refusal: keys::RotateRefusal) -> &'static str {
@@ -657,6 +707,8 @@ pub const RESET_SAYS: &str = "Reset the key: no passkey in effect opens your \
      opens. Messages sealed to the old key stay unreadable.";
 pub const DUE: &str = "Your private messages get a new key when you next \
      unlock your inbox.";
+/// After each line that says the key waits for something
+pub const DUE_READABLE: &str = "Until then, Agora's servers can read new ones.";
 pub const UNSHOWN_PASSKEY: &str = "A copy held by a passkey not listed here.";
 
 /// Where the inbox is unlocked
@@ -792,6 +844,29 @@ fn offered_salt(
     PrfSalt::try_from(crate::base64url::decode(first)?).ok()
 }
 
+/// When `tap`, asked for at `asked_at`, lapses
+fn lapses(
+    asked_at: chrono::DateTime<chrono::Utc>,
+    tap: &PortalDmKeyTap,
+) -> chrono::DateTime<chrono::Utc> {
+    asked_at + tap_timeout(tap.tap())
+}
+
+/// The prompt closes when the tap lapses, if its own time is longer
+fn cap_timeout(options: &mut serde_json::Value, left: Duration) {
+    let wrapped = options.get("publicKey").is_some();
+    let options = if wrapped {
+        &mut options["publicKey"]
+    } else {
+        options
+    };
+    let left = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+    let given = options.get("timeout").and_then(|t| t.as_u64());
+    if given.is_none_or(|given| given > left) {
+        options["timeout"] = left.into();
+    }
+}
+
 /// How long the tap's prompt is offered: the options' `timeout`, 5 minutes
 /// when they give none
 fn tap_timeout(options: &serde_json::Value) -> Duration {
@@ -876,7 +951,7 @@ impl DmKeyStore {
             Session::SignedIn(_) | Session::SignedOut => None,
         };
         if let Some(words) = transient {
-            if self.held.peek().is_some() {
+            if self.in_progress() {
                 self.end(words.to_owned(), true);
             }
             return;
@@ -889,20 +964,25 @@ impl DmKeyStore {
         if *owner.peek() != now {
             let had = owner.peek().is_some();
             owner.set(now);
-            if self.held.peek().is_some() && had {
+            // Asked for as the last account
+            let (mut ready, mut asking, mut opened) =
+                (self.ready, self.asking, self.opened);
+            ready.set(None);
+            asking.set(None);
+            opened.set(None);
+            if self.in_progress() && had {
                 self.end(ACCOUNT_CHANGED.to_owned(), true);
             } else {
                 self.drop_held();
             }
             let mut asked = self.asked;
             *asked.write() += 1;
-            let (mut listing, mut unopened, mut no_prf, mut skipped) =
-                (self.listing, self.unopened, self.no_prf, self.skipped);
+            let (mut listing, mut unopened, mut skipped) =
+                (self.listing, self.unopened, self.skipped);
             listing.set(Load::NotAsked);
             let mut kept = self.kept;
             kept.set(None);
             unopened.set(Vec::new());
-            no_prf.set(None);
             skipped.set(false);
             if !had {
                 let mut said = self.said;
@@ -1069,6 +1149,11 @@ impl DmKeyStore {
         said.set(Some(Said { line, failed }));
     }
 
+    /// Whether a change is held, or waits for an ask on its way
+    fn in_progress(&self) -> bool {
+        self.held.peek().is_some() || self.queued.peek().is_some()
+    }
+
     /// Drops the change in progress and its keys, saying nothing
     pub fn drop_held(self) {
         let (mut held, mut step) = (self.held, self.step);
@@ -1077,10 +1162,8 @@ impl DmKeyStore {
         if held.peek().is_some() {
             held.set(None);
         }
-        let mut concerns = self.concerns;
-        if concerns.peek().is_some() {
-            concerns.set(None);
-        }
+        let mut queued = self.queued;
+        queued.set(None);
         if *step.peek() != Step::Idle {
             step.set(Step::Idle);
         }
@@ -1090,6 +1173,48 @@ impl DmKeyStore {
     fn end(self, line: String, failed: bool) {
         self.drop_held();
         self.say(line, failed);
+    }
+
+    /// Ends the change by something the operator did (a prompt answered, a
+    /// cancel): the open row's next press has a tap ready again. Never after
+    /// a wait that ran out, or a page left alone would keep asking
+    fn done(self, line: String, failed: bool) {
+        self.end(line, failed);
+        self.ready_the_open_row();
+    }
+
+    /// Marks an ask for a tap as on its way
+    fn ask_begins(self) -> u64 {
+        let (mut asking, mut wait) = (self.asking, self.wait);
+        *wait.write() += 1;
+        let this = *wait.peek();
+        asking.set(Some(this));
+        this
+    }
+
+    /// Ask `this` is answered, or given up: whether it was still the one on
+    /// its way (not another account's)
+    fn ask_ended(self, this: u64) -> bool {
+        let mut asking = self.asking;
+        let ours = *asking.peek() == Some(this);
+        if ours {
+            asking.set(None);
+        }
+        ours
+    }
+
+    /// With no ask on its way any more: the change pressed meanwhile is
+    /// started, its prompt waiting for a press of its own
+    fn start_queued(self, handle: SessionHandle) -> bool {
+        let mut queued = self.queued;
+        let pressed = queued.write().take();
+        let Some(pressed) = pressed else {
+            return false;
+        };
+        let mut step = self.step;
+        step.set(Step::Idle);
+        self.go(handle, pressed, false);
+        true
     }
 
     /// Sets the change in progress, as a new step of it
@@ -1115,22 +1240,161 @@ impl DmKeyStore {
 
     /// Cancels the change in progress: nothing sent, its keys dropped
     pub fn cancel(self) {
-        if self.held.peek().is_some() {
-            self.end("Cancelled. Nothing was changed.".to_owned(), false);
+        if !self.in_progress() {
+            return;
+        }
+        self.done("Cancelled. Nothing was changed.".to_owned(), false);
+    }
+
+    /// The button for `action` is in view in its row, whose "Manage" is open:
+    /// its first tap is asked for, so the press can open the prompt itself.
+    /// Nothing is said of it, and a change in progress goes on undisturbed
+    pub fn row_opened(self, handle: SessionHandle, action: DmKeyAction) {
+        let mut opened = self.opened;
+        opened.set(Some((handle, action)));
+        self.ready_the_open_row();
+    }
+
+    /// It is out of view again. A tap already asked for is kept: it does
+    /// nothing until it is used
+    pub fn row_closed(self, action: DmKeyAction) {
+        let mut opened = self.opened;
+        if opened.peek().is_some_and(|(_, a)| a == action) {
+            opened.set(None);
         }
     }
 
-    /// Starts `action`: its tap's options asked for, its keys made where it
-    /// makes a generation. The press after opens the prompt ([`Self::press`])
+    fn usable(&self, handle: SessionHandle, start: &PortalDmKeyStart) -> bool {
+        self.ready.peek().as_ref().is_some_and(|r| {
+            let age = (handle.portal().now() - r.asked_at).to_std();
+            r.start == *start && age.is_ok_and(|age| age < READY_FOR)
+        })
+    }
+
+    fn ready_the_open_row(self) {
+        let Some((handle, action)) = *self.opened.peek() else {
+            return;
+        };
+        // Agora keeps one tap of a session's, the last asked for: never ask
+        // beside a change in progress, nor beside another ask
+        if *self.step.peek() != Step::Idle || self.asking.peek().is_some() {
+            return;
+        }
+        let Load::Loaded(listing) = &*self.listing.peek() else {
+            return;
+        };
+        let listed = Listed(listing);
+        let start = match action {
+            // Not what a change just done has settled
+            DmKeyAction::Give(passkey)
+                if self.may_give(listing)
+                    && !listing.copies.iter().any(|c| {
+                        matches!(&c.opener, DmCopyOpener::Passkey {
+                            passkey: p, ..
+                        } if *p == passkey)
+                    }) =>
+            {
+                PortalDmKeyStart::AddCopy { passkey }
+            }
+            DmKeyAction::Remove(copy) if listed.copy(copy).is_some() => {
+                PortalDmKeyStart::RemoveCopy { copy }
+            }
+            _ => return,
+        };
+        if self.usable(handle, &start) {
+            return;
+        }
+        let Some(signed_in) = writer(&handle) else {
+            return;
+        };
+        let Some(poster) = signed_in.poster().map(|p| p.id) else {
+            return;
+        };
+        let mut ready = self.ready;
+        ready.set(None);
+        let this = self.ask_begins();
+        let asked_at = handle.portal().now();
+        let operator = signed_in.operator().id;
+        let answer = handle.portal().dm_key_start(signed_in.portal(), &start);
+        let expired = handle.portal().after(ANSWER_LIMIT);
+        dioxus::core::spawn_forever(async move {
+            let answer = futures::future::select(answer, expired).await;
+            if !self.ask_ended(this) {
+                return;
+            }
+            // A failure is only logged: the press asks again, and says it
+            match answer {
+                futures::future::Either::Left((Ok(tap), _)) => {
+                    match tap.check(&start, operator, poster) {
+                        Ok(_) => {
+                            let mut ready = self.ready;
+                            ready.set(Some(Ready {
+                                start,
+                                tap,
+                                asked_at,
+                            }));
+                        }
+                        Err(cause) => tracing::error!(
+                            purpose = ?start.purpose(),
+                            cause = %cause,
+                            "refused a DM-key tap: it is for another change"
+                        ),
+                    }
+                }
+                futures::future::Either::Left((Err(e), _)) => {
+                    tracing::warn!(error = %e, "no DM-key tap ready before the press");
+                }
+                futures::future::Either::Right(_) => {
+                    tracing::warn!(
+                        "no DM-key tap ready before the press: no answer"
+                    );
+                }
+            }
+            if !self.start_queued(handle)
+                && self.opened.peek().is_some_and(|(_, a)| a != action)
+            {
+                self.ready_the_open_row();
+            }
+        });
+    }
+
+    /// The passkey whose row `action` is started from
+    fn row_of(&self, action: DmKeyAction) -> Option<OperatorPasskeyId> {
+        match action {
+            DmKeyAction::Give(passkey) => Some(passkey),
+            DmKeyAction::Fill(copy) | DmKeyAction::Remove(copy) => {
+                let kept = self.kept.peek();
+                match Listed(kept.as_ref()?).copy(copy).map(|c| &c.opener) {
+                    Some(DmCopyOpener::Passkey { passkey, .. }) => {
+                        Some(*passkey)
+                    }
+                    _ => None,
+                }
+            }
+            DmKeyAction::SetUp | DmKeyAction::Rotate | DmKeyAction::Reset => {
+                None
+            }
+        }
+    }
+
+    /// Starts `action`, in its button's press: the prompt opens now if its tap
+    /// is ready ([`Self::row_opened`]). Otherwise its tap's options are asked
+    /// for, its keys made where it makes a generation, and the press after
+    /// opens the prompt ([`Self::press`])
     pub fn begin(self, handle: SessionHandle, action: DmKeyAction) {
+        self.go(handle, action, true);
+    }
+
+    /// `pressed`: inside a press, where a prompt may open
+    fn go(self, handle: SessionHandle, action: DmKeyAction, pressed: bool) {
         if *self.step.peek() != Step::Idle {
             return;
         }
-        let (mut unopened, mut said, mut no_prf) =
-            (self.unopened, self.said, self.no_prf);
+        let (mut unopened, mut said, mut concerns) =
+            (self.unopened, self.said, self.concerns);
         unopened.set(Vec::new());
         said.set(None);
-        no_prf.set(None);
+        concerns.set(self.row_of(action));
         let Some(signed_in) = writer(&handle) else {
             self.say(cannot_write(&handle), true);
             return;
@@ -1157,21 +1421,16 @@ impl DmKeyStore {
             self.say(rotate_refusal_words(refusal).to_owned(), true);
             return;
         }
-        // The row it was started from, which points to the key block
-        let row = match action {
-            DmKeyAction::Give(passkey) => Some(passkey),
-            DmKeyAction::Fill(copy) | DmKeyAction::Remove(copy) => {
-                match Listed(&listing).copy(copy).map(|c| &c.opener) {
-                    Some(DmCopyOpener::Passkey { passkey, .. }) => {
-                        Some(*passkey)
-                    }
-                    _ => None,
-                }
-            }
-            DmKeyAction::SetUp | DmKeyAction::Rotate | DmKeyAction::Reset => {
-                None
-            }
-        };
+        // Started after an ask on its way: Agora keeps the last tap asked for
+        if self.asking.peek().is_some() {
+            let (mut queued, mut step) = (self.queued, self.step);
+            queued.set(Some(action));
+            step.set(Step::Busy {
+                what: ASKING_TAP.to_owned(),
+                cancel: true,
+            });
+            return;
+        }
         let (start, stage) = match action {
             DmKeyAction::SetUp | DmKeyAction::Rotate | DmKeyAction::Reset => {
                 let (keys, public) = keys::new_generation();
@@ -1216,18 +1475,27 @@ impl DmKeyStore {
                 Stage::Remove { copy },
             ),
         };
-        let mut concerns = self.concerns;
-        concerns.set(row);
-        self.start(
-            handle,
-            signed_in,
-            Held {
-                action_id: OperatorActionId::new(),
-                start,
-                tap: None,
-                stage,
-            },
-        );
+        let ready = self.usable(handle, &start);
+        let mut cell = self.ready;
+        // Used, or replaced at Agora by the ask to come
+        let tap = cell.write().take().filter(|_| ready);
+        let held = Held {
+            action_id: OperatorActionId::new(),
+            asked_at: tap
+                .as_ref()
+                .map_or_else(|| handle.portal().now(), |r| r.asked_at),
+            start,
+            tap: None,
+            stage,
+        };
+        let Some(tap) = tap else {
+            return self.start(handle, signed_in, held);
+        };
+        let seq = self.hold(held);
+        self.offer(handle, seq, tap.tap);
+        if pressed {
+            self.press(handle);
+        }
     }
 
     /// Asks the server for `held`'s tap, checks the answer against what
@@ -1241,18 +1509,29 @@ impl DmKeyStore {
         let seq = self.hold(held);
         let mut step = self.step;
         step.set(Step::Busy {
-            what: "Asking Agora for the passkey tap…",
+            what: ASKING_TAP.to_owned(),
             cancel: true,
         });
-        let asking = self.next_wait();
-        self.bound(handle, seq, asking, ASK_TIMED_OUT, false);
+        // Its own wait, which a cancel ends while the ask is still on its way
+        let asking = self.ask_begins();
         let answer = handle.portal().dm_key_start(signed_in.portal(), &start);
+        let expired = handle.portal().after(ANSWER_LIMIT);
         let operator = signed_in.operator().id;
         dioxus::core::spawn_forever(async move {
-            let answer = answer.await;
+            let answer = futures::future::select(answer, expired).await;
+            let ours = self.ask_ended(asking);
             if !self.waiting(seq, asking) {
+                if ours && !self.start_queued(handle) {
+                    self.ready_the_open_row();
+                }
                 return;
             }
+            let answer = match answer {
+                futures::future::Either::Left((answer, _)) => answer,
+                futures::future::Either::Right(_) => {
+                    return self.end(ASK_TIMED_OUT.to_owned(), true);
+                }
+            };
             let tap = match answer {
                 Ok(tap) => tap,
                 Err(e) => {
@@ -1269,39 +1548,116 @@ impl DmKeyStore {
                 );
                 return self.end(TAP_MISMATCH.to_owned(), true);
             }
-            let timeout = tap_timeout(tap.tap());
-            let mut cell = self.held;
-            let (button, note, lines) = {
-                let mut held = cell.write();
-                let Some(held) = held.as_mut() else {
-                    return;
-                };
-                held.tap = Some(tap);
-                // A rotation's recipients, as the tap step shows them
-                if let (Stage::Rotate { shown, .. }, Load::Loaded(listing)) =
-                    (&mut held.stage, &*self.listing.peek())
-                {
-                    *shown = recipient_set(listing);
-                }
-                self.tap_words(&held.stage)
-            };
-            let tapping = self.next_wait();
-            let mut step = self.step;
-            step.set(Step::Tap {
-                button,
-                note,
-                lines,
-            });
-            // The prompt's own time: a tap step left open past it holds
-            // nothing
-            let expired = handle.portal().after(timeout);
-            dioxus::core::spawn_forever(async move {
-                expired.await;
-                if self.waiting(seq, tapping) {
-                    self.end(TIMED_OUT.to_owned(), true);
-                }
-            });
+            self.offer(handle, seq, tap);
         });
+    }
+
+    /// `tap` is the held change's: its button waits for the press
+    fn offer(self, handle: SessionHandle, seq: u64, tap: PortalDmKeyTap) {
+        let mut cell = self.held;
+        let (button, note, lines) = {
+            let mut held = cell.write();
+            let Some(held) = held.as_mut() else {
+                return;
+            };
+            held.tap = Some(tap);
+            // A rotation's recipients, as the tap step shows them
+            if let (Stage::Rotate { shown, .. }, Load::Loaded(listing)) =
+                (&mut held.stage, &*self.listing.peek())
+            {
+                *shown = recipient_set(listing);
+            }
+            self.tap_words(&held.stage)
+        };
+        let tapping = self.next_wait();
+        let mut step = self.step;
+        step.set(Step::Tap {
+            button,
+            note,
+            lines,
+        });
+        // The tap's own time: a tap step left open past it holds nothing
+        let expired = handle.portal().after(self.tap_time_left(handle));
+        dioxus::core::spawn_forever(async move {
+            expired.await;
+            if self.waiting(seq, tapping) {
+                self.end(TIMED_OUT.to_owned(), true);
+            }
+        });
+    }
+
+    /// How long the held change's tap can still be used: its own time since it
+    /// was asked for and, for an approval, the copy's own tap's too
+    fn tap_time_left(&self, handle: SessionHandle) -> Duration {
+        let held = self.held.peek();
+        let Some(Held {
+            tap: Some(tap),
+            asked_at,
+            stage,
+            ..
+        }) = &*held
+        else {
+            return Duration::ZERO;
+        };
+        let until = lapses(*asked_at, tap);
+        let until = match stage {
+            Stage::Approve(approval) => until.min(approval.own_until),
+            _ => until,
+        };
+        (until - handle.portal().now()).to_std().unwrap_or_default()
+    }
+
+    /// What the page waits for while the passkey prompt is open
+    fn waiting_words(&self, stage: &Stage) -> String {
+        let listing = self.kept.peek().clone();
+        let name_of = |copy| match &listing {
+            Some(l) => self.holder_name(l, copy),
+            None => "a passkey".to_owned(),
+        };
+        let (whose, to) = match stage {
+            Stage::New { .. } => ("a passkey".into(), "make the key".into()),
+            Stage::Rotate { .. } => {
+                ("an enabled passkey".into(), "replace the key".into())
+            }
+            Stage::Remove { copy } => (
+                name_of(*copy),
+                "disable it for encrypted messages".to_owned(),
+            ),
+            Stage::GiveOwn { passkey } => (
+                self.nickname(*passkey),
+                "enable it for encrypted messages".to_owned(),
+            ),
+            Stage::FillOwn { copy } => (
+                name_of(*copy),
+                "let it open the messages it lacks".to_owned(),
+            ),
+            Stage::Approve(approval) => {
+                (self.approvers(approval.copy).0, approval.approves())
+            }
+        };
+        format!("Waiting for {whose}'s tap, to {to}…")
+    }
+
+    /// Who can approve a copy for `copy`: the one, or "an enabled passkey";
+    /// and all their names
+    fn approvers(&self, copy: OperatorDmCopyKeyId) -> (String, Vec<String>) {
+        let kept = self.kept.peek().clone();
+        let names: Vec<String> = kept
+            .iter()
+            .flat_map(|l| &l.copies)
+            .filter(|c| c.id != copy)
+            .filter_map(|c| match &c.opener {
+                DmCopyOpener::Passkey { passkey, .. } => {
+                    Some(self.nickname(*passkey))
+                }
+                DmCopyOpener::RecoveryWords => None,
+            })
+            .collect();
+        let who = match names.as_slice() {
+            [one] => one.clone(),
+            _ => "an enabled passkey".to_owned(),
+        };
+        (who, names)
     }
 
     fn tap_words(&self, stage: &Stage) -> (String, String, Vec<String>) {
@@ -1348,31 +1704,17 @@ impl DmKeyStore {
                 Vec::new(),
             ),
             Stage::Approve(approval) => {
-                let holders: Vec<String> = listing
-                    .as_ref()
-                    .map(|l| {
-                        l.copies
-                            .iter()
-                            .filter(|c| c.id != approval.copy)
-                            .filter_map(|c| match &c.opener {
-                                DmCopyOpener::Passkey { passkey, .. } => {
-                                    Some(self.nickname(*passkey))
-                                }
-                                DmCopyOpener::RecoveryWords => None,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let holder = match holders.as_slice() {
-                    [one] => one.clone(),
-                    _ => "an enabled passkey".to_owned(),
+                let (holder, names) = self.approvers(approval.copy);
+                let now = match names.as_slice() {
+                    [one] => format!("Now use {one}: it"),
+                    _ => format!(
+                        "Now use one that opens your messages already ({}): it",
+                        names.join(", ")
+                    ),
                 };
                 (
-                    format!(
-                        "Tap {holder} to approve enabling {}",
-                        approval.name
-                    ),
-                    "Its tap approves, and opens the key to share.".into(),
+                    format!("Tap {holder} to {}", approval.approves()),
+                    format!("{now} approves, and opens the key to share."),
                     Vec::new(),
                 )
             }
@@ -1385,17 +1727,26 @@ impl DmKeyStore {
         if !matches!(*self.step.peek(), Step::Tap { .. }) {
             return;
         }
-        let options = match &*self.held.peek() {
-            Some(Held { tap: Some(tap), .. }) => tap.tap().clone(),
+        let left = self.tap_time_left(handle);
+        if left.is_zero() {
+            return self.end(TIMED_OUT.to_owned(), true);
+        }
+        let (mut options, what) = match &*self.held.peek() {
+            Some(Held {
+                tap: Some(tap),
+                stage,
+                ..
+            }) => (tap.tap().clone(), self.waiting_words(stage)),
             _ => return,
         };
+        cap_timeout(&mut options, left);
         let seq = *self.seq.peek();
         // The prompt has its own timeout: no timer of ours ends it
         self.next_wait();
         let answer = handle.portal().passkey(&options);
         let mut step = self.step;
         step.set(Step::Busy {
-            what: "Waiting for your passkey…",
+            what,
             cancel: false,
         });
         dioxus::core::spawn_forever(async move {
@@ -1422,29 +1773,31 @@ impl DmKeyStore {
                 Ok(answer) => answer,
                 Err(e) => {
                     return self
-                        .end(format!("Nothing was changed: {e}."), true);
+                        .done(format!("Nothing was changed: {e}."), true);
                 }
             };
         if !answer.verified {
-            return self.end(NOT_VERIFIED.to_owned(), true);
+            return self.done(NOT_VERIFIED.to_owned(), true);
         }
         let Some(signed_in) = writer(&handle) else {
-            return self.end(cannot_write(&handle), true);
+            return self.done(cannot_write(&handle), true);
         };
         let Load::Loaded(listing) = self.listing() else {
-            return self.end("Your keys haven't been read.".into(), true);
+            return self.done("Your keys haven't been read.".into(), true);
         };
         let Held {
             action_id,
+            asked_at,
             tap,
             stage,
             ..
         } = held;
         let Some(tap) = tap else {
-            return self.end("No tap was asked for.".into(), true);
+            return self.done("No tap was asked for.".into(), true);
         };
         let reset = matches!(tap, PortalDmKeyTap::Reset { .. });
         let salt = offered_salt(tap.tap(), &answer.credential);
+        let own_until = lapses(asked_at, &tap);
         match (stage, &tap) {
             (
                 Stage::New { keys, public },
@@ -1453,7 +1806,7 @@ impl DmKeyStore {
             ) => {
                 let (key, copy) = (*key, *copy);
                 let Some(prf) = answer.prf else {
-                    return self.no_prf(&listing, &answer.credential, None);
+                    return self.done(NO_PRF.to_owned(), true);
                 };
                 let (secret, copy_public) = keys::copy_key(&prf, copy);
                 drop(prf);
@@ -1466,7 +1819,7 @@ impl DmKeyStore {
                     &secret,
                 ) {
                     Ok(wrap) => wrap,
-                    Err(e) => return self.end(check_failed(&e), true),
+                    Err(e) => return self.done(check_failed(&e), true),
                 };
                 drop((keys, secret));
                 self.write(
@@ -1501,7 +1854,7 @@ impl DmKeyStore {
                 // The recipients are the ones the tap step showed
                 if recipient_set(&listing) != shown {
                     drop(keys);
-                    return self.end(ROTATE_CHANGED.to_owned(), true);
+                    return self.done(ROTATE_CHANGED.to_owned(), true);
                 }
                 // Checked again on the listing as it is now
                 if let Some(refusal) =
@@ -1509,7 +1862,7 @@ impl DmKeyStore {
                 {
                     drop(keys);
                     return self
-                        .end(rotate_refusal_words(refusal).to_owned(), true);
+                        .done(rotate_refusal_words(refusal).to_owned(), true);
                 }
                 // The tapping holder's own new copy is checked when Agora
                 // offers the holders' salts and the tap gave its PRF
@@ -1523,7 +1876,7 @@ impl DmKeyStore {
                     let Some(holder) =
                         Listed(&listing).copy_by_credential(&answer.credential)
                     else {
-                        return self.end(
+                        return self.done(
                             super::dm_read::with_withheld(
                                 NOT_A_HOLDER_HERE,
                                 &listing,
@@ -1536,7 +1889,7 @@ impl DmKeyStore {
                     drop(prf);
                     if holder_public != holder.x25519_public {
                         let name = self.holder_name(&listing, holder.id);
-                        return self.end(holder_differs(&name), true);
+                        return self.done(holder_differs(&name), true);
                     }
                     Some((holder.id, secret))
                 } else {
@@ -1569,7 +1922,7 @@ impl DmKeyStore {
                     checked.map(|(id, _secret)| self.holder_name(&listing, id));
                 let wraps = match wraps {
                     Ok(wraps) => wraps,
-                    Err(e) => return self.end(check_failed(&e), true),
+                    Err(e) => return self.done(check_failed(&e), true),
                 };
                 self.write(
                     handle,
@@ -1605,11 +1958,7 @@ impl DmKeyStore {
             ) => {
                 let copy = *copy;
                 let Some(prf) = answer.prf else {
-                    return self.no_prf(
-                        &listing,
-                        &answer.credential,
-                        Some(passkey),
-                    );
+                    return self.done(NO_PRF.to_owned(), true);
                 };
                 let (secret, copy_public) = keys::copy_key(&prf, copy);
                 drop(prf);
@@ -1622,6 +1971,7 @@ impl DmKeyStore {
                         copy,
                         copy_public,
                         salt,
+                        own_until,
                         name: self.nickname(passkey),
                         secret,
                         own: answer.assertion,
@@ -1630,7 +1980,7 @@ impl DmKeyStore {
             }
             (Stage::FillOwn { copy }, PortalDmKeyTap::AcceptCopy { .. }) => {
                 let Some(prf) = answer.prf else {
-                    return self.no_prf(&listing, &answer.credential, None);
+                    return self.done(NO_PRF.to_owned(), true);
                 };
                 let (secret, copy_public) = keys::copy_key(&prf, copy);
                 drop(prf);
@@ -1638,7 +1988,7 @@ impl DmKeyStore {
                 if listed.copy(copy).map(|c| c.x25519_public)
                     != Some(copy_public)
                 {
-                    return self.end(LISTED_COPY_DIFFERS.to_owned(), true);
+                    return self.done(LISTED_COPY_DIFFERS.to_owned(), true);
                 }
                 // Its own wraps, tested now that its secret is at hand
                 let name = self.holder_name(&listing, copy);
@@ -1652,6 +2002,7 @@ impl DmKeyStore {
                         copy,
                         copy_public,
                         salt,
+                        own_until,
                         name,
                         secret,
                         own: answer.assertion,
@@ -1663,30 +2014,8 @@ impl DmKeyStore {
                     handle, signed_in, &listing, action_id, approval, answer,
                 )
             }
-            _ => self.end(TAP_MISMATCH.to_owned(), true),
+            _ => self.done(TAP_MISMATCH.to_owned(), true),
         }
-    }
-
-    /// A passkey whose tap gave no PRF output: said on its row until the
-    /// next change starts
-    fn no_prf(
-        self,
-        listing: &PortalDmKeys,
-        credential: &PasskeyCredentialId,
-        passkey: Option<OperatorPasskeyId>,
-    ) {
-        let passkey = passkey.or_else(|| {
-            match Listed(listing)
-                .copy_by_credential(credential)
-                .map(|c| &c.opener)
-            {
-                Some(DmCopyOpener::Passkey { passkey, .. }) => Some(*passkey),
-                _ => None,
-            }
-        });
-        self.end(NO_PRF.to_owned(), true);
-        let mut no_prf = self.no_prf;
-        no_prf.set(passkey);
     }
 
     /// Opens each of `copy`'s listed wraps with `secret`, reporting the
@@ -1728,6 +2057,7 @@ impl DmKeyStore {
             signed_in,
             Held {
                 action_id,
+                asked_at: handle.portal().now(),
                 start: PortalDmKeyStart::ApproveCopy {
                     copy: approval.copy,
                     copy_public: approval.copy_public,
@@ -1751,19 +2081,19 @@ impl DmKeyStore {
     ) {
         let listed = Listed(listing);
         let Some(holder) = listed.copy_by_credential(&answer.credential) else {
-            return self.end(
+            return self.done(
                 super::dm_read::with_withheld(NOT_A_HOLDER_HERE, listing),
                 true,
             );
         };
+        let holder_name = self.holder_name(listing, holder.id);
         let Some(prf) = answer.prf else {
-            return self.no_prf(listing, &answer.credential, None);
+            return self.done(approver_no_prf(&holder_name), true);
         };
         let (holder_secret, holder_public) = keys::copy_key(&prf, holder.id);
         drop(prf);
-        let holder_name = self.holder_name(listing, holder.id);
         if holder_public != holder.x25519_public {
-            return self.end(holder_differs(&holder_name), true);
+            return self.done(holder_differs(&holder_name), true);
         }
         let has = if approval.add {
             BTreeSet::new()
@@ -1792,7 +2122,7 @@ impl DmKeyStore {
                     Err(e) => {
                         let mut unopened = self.unopened;
                         unopened.write().extend(bad);
-                        return self.end(check_failed(&e), true);
+                        return self.done(check_failed(&e), true);
                     }
                 },
                 Err(e) => bad.push(unopened_line(generation, &holder_name, &e)),
@@ -1802,7 +2132,7 @@ impl DmKeyStore {
         if !bad.is_empty() {
             let mut unopened = self.unopened;
             unopened.write().extend(bad);
-            return self.end(
+            return self.done(
                 format!(
                     "{holder_name} can't open some messages itself (see \
                      above), so nothing was sent. Nothing was changed."
@@ -1815,6 +2145,7 @@ impl DmKeyStore {
             copy,
             copy_public,
             salt,
+            own_until: _,
             name,
             secret,
             own,
@@ -1865,7 +2196,7 @@ impl DmKeyStore {
     ) {
         let mut step = self.step;
         step.set(Step::Busy {
-            what: "Sending…",
+            what: "Sending…".to_owned(),
             cancel: false,
         });
         let seq = *self.seq.peek();
@@ -1886,14 +2217,14 @@ impl DmKeyStore {
                             (STORED_OTHER.to_owned(), true)
                         };
                     self.answered(keys);
-                    self.end(line, failed);
+                    self.done(line, failed);
                 }
                 Err(e) => {
                     handle.note_write_error(&signed_in, &e);
                     if e.outcome_unknown() {
                         self.read(handle);
                     }
-                    self.end(refusal(&e, true), true);
+                    self.done(refusal(&e, true), true);
                 }
             }
         });
@@ -2015,15 +2346,21 @@ impl Done {
                  here."
                 .to_owned(),
             Self::Removed { name } => {
-                format!("{name} is disabled for encrypted messages.")
+                let mut line =
+                    format!("{name} is disabled for encrypted messages.");
+                if let Some(cost) = keys.disabled_costs() {
+                    line.push(' ');
+                    line.push_str(&cost);
+                }
+                line
             }
             Self::Given {
                 name, add, left, ..
             } => {
                 let mut line = if *add {
-                    format!("{name} was let into your private messages.")
+                    format!("{name} now opens your private messages.")
                 } else {
-                    format!("{name} was let into the messages it lacked.")
+                    format!("{name} now opens the messages it lacked.")
                 };
                 if *left > 0 {
                     line.push_str(&format!(
@@ -2042,6 +2379,13 @@ fn check_failed(e: &WrapCheck) -> String {
     format!(
         "The page's own check of the copy it made failed ({e}), so it sent \
          nothing. Nothing was changed."
+    )
+}
+
+fn approver_no_prf(name: &str) -> String {
+    format!(
+        "“{name}” gave no PRF output here, so it can't approve this in this \
+         browser. Nothing was changed."
     )
 }
 
@@ -2216,6 +2560,16 @@ pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
             if let Some((listing, handle)) = acting {
                 RowActions { store, handle, listing, id, state }
             }
+            // Beside the row's own actions, whether "Manage" is open or not,
+            // and also while the keys can't be read
+            if let Some(handle) = showing
+                && *store.concerns.read() == Some(id)
+                && (store.step() != Step::Idle || store.said().is_some())
+            {
+                div { class: "ui-dm-key-change", id: change_id(id),
+                    ChangeArea { store, handle, row: id }
+                }
+            }
             if unread {
                 " "
                 span { class: skin.quiet(), role: "status",
@@ -2233,6 +2587,7 @@ pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
 #[allow(non_snake_case)]
 pub fn DmKeyAttention(page: DmKeysPage) -> Element {
     let store = use_dm_key_store();
+    let session = try_use_context::<SessionHandle>();
     let mut mounted = use_signal(|| false);
     use_effect(move || mounted.set(true));
     let live = if mounted() {
@@ -2272,8 +2627,22 @@ pub fn DmKeyAttention(page: DmKeysPage) -> Element {
                 (false, true) => DUE_WORDS,
                 (false, false) => DUE_WAITING,
             });
-            due.map(str::to_owned)
-                .into_iter()
+            let suspended = session.is_some_and(|handle| {
+                matches!(
+                    handle.get(),
+                    Session::SignedIn(s) if s.suspension().is_some()
+                )
+            });
+            let due = due.map(|due| {
+                if suspended {
+                    crate::operator::suspended_says()
+                } else if listing.frozen {
+                    listing.locked_says(false).unwrap_or_default()
+                } else {
+                    format!("{due} {DUE_READABLE}")
+                }
+            });
+            due.into_iter()
                 .chain(
                     (holders.len() == 1)
                         .then(|| one_copy_warning(&holders[0], others)),
@@ -2307,7 +2676,7 @@ pub fn DmKeyAttention(page: DmKeysPage) -> Element {
         div { class: "ui-attention",
             for line in lines {
                 p { key: "{line}", role: "status", "{line}"
-                    if line == DUE {
+                    if line.starts_with(DUE) {
                         " "
                         a { href: INBOX_PATH, "{OPEN_INBOX}" }
                     }
@@ -2410,8 +2779,8 @@ enum RowAction {
 }
 
 /// The key as a whole, once the session shows it: the set-up, the copies
-/// no row shows, the warnings, replace and reset, the change in progress
-/// and its outcome. Each passkey's copy is on its own row ([`DmKeyRow`])
+/// no row shows, the warnings, and replace and reset with their change in
+/// progress and its outcome. Each passkey's copy is on its own row ([`DmKeyRow`])
 #[component]
 fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
     let skin = use_skin();
@@ -2477,7 +2846,22 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
     let reset = keys::may_reset(&listing, &passkeys);
     // Neither, for a while: why, where they would be
     let withheld = (!rotate).then(|| listing.withheld_says()).flatten();
-    let unopened = store.unopened();
+    let mut history: Vec<String> = listing
+        .history
+        .iter()
+        .map(|e| listing.history_line(e))
+        .collect();
+    if listing.history_gap > 0 {
+        history.insert(
+            history.len().saturating_sub(1),
+            format!(
+                "{} more here: see your account's log.",
+                listing.history_gap
+            ),
+        );
+    }
+    // The change that holds up the buttons here, when it is a row's
+    let elsewhere = (*store.concerns.read()).filter(|_| busy);
     rsx! {
         if listing.keys.is_empty() {
             SetUpPrompt { store, handle }
@@ -2499,14 +2883,18 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
         if on > 1 {
             p { class: skin.quiet(), "{holders_line(on, in_effect.len())}" }
         }
-        for line in unopened {
-            p { class: skin.error(), "{line}" }
-        }
         if let Some(why) = withheld {
             p { role: "status", "{why}" }
         }
         if rotate || reset {
             div { class: "ui-dm-key-whole",
+                if let Some(row) = elsewhere {
+                    p { class: skin.quiet(), role: "status",
+                        a { href: "#{change_id(row)}",
+                            "{other_change_beside(&store.nickname(row))}"
+                        }
+                    }
+                }
                 if rotate {
                     details { class: "ui-fold",
                         summary { "{MANAGE_KEY}" }
@@ -2542,15 +2930,13 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
             details { class: "ui-fold",
                 summary { "{HISTORY}" }
                 ul {
-                    for change in &listing.history {
-                        li { key: "{change.key}", class: skin.quiet(),
-                            "{listing.history_line(change)}"
-                        }
+                    for (i, line) in history.iter().enumerate() {
+                        li { key: "{i}", class: skin.quiet(), "{line}" }
                     }
                 }
-                if listing.history_left_out > 0 {
+                if listing.history_left_out > listing.history_gap {
                     p { class: skin.quiet(),
-                        "{listing.history_left_out} earlier: see your account's log."
+                        "{listing.history_left_out - listing.history_gap} more: see your account's log."
                     }
                 }
             }
@@ -2562,8 +2948,8 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
 
 /// A passkey row's actions on its copy, from the listing: give it a copy
 /// (and the offer after a registration), give it the keys it lacks, remove
-/// it (disabled, saying why, on the last copy), and the note when its last
-/// tap here gave no PRF output. The change itself goes on in the key block
+/// it (disabled, saying why, on the last copy). While its own change goes on
+/// ([`ChangeArea`], in the row), that takes their place
 #[component]
 fn RowActions(
     store: DmKeyStore,
@@ -2574,7 +2960,6 @@ fn RowActions(
 ) -> Element {
     let skin = use_skin();
     let passkeys = store.passkeys.read().clone();
-    let no_prf = *store.no_prf.read();
     let busy = store.step() != Step::Idle;
     // Read tracked: the props don't change when the account's standing does
     let can_write = matches!(
@@ -2595,12 +2980,14 @@ fn RowActions(
         1 => Some(LAST_IN_EFFECT),
         _ => None,
     };
-    let here = busy && *store.concerns.read() == Some(id);
+    let concerns = *store.concerns.read();
+    if busy && concerns == Some(id) {
+        return rsx! {};
+    }
     let offer_now = just_added == Some(id)
         && !skipped
         && state == CopyState::NotGiven
         && may_give;
-    let no_prf_note = no_prf == Some(id) && state == CopyState::NotGiven;
     let action = match state {
         CopyState::Given { copy, gap: Some(_) } => {
             Some(RowAction::Do(LET_IT_OPEN, DmKeyAction::Fill(copy)))
@@ -2615,23 +3002,22 @@ fn RowActions(
         _ => None,
     };
     let disabled = busy || !can_write;
-    let pointer = if here {
-        Some(CONTINUES_BELOW)
-    } else if busy && (action.is_some() || offer_now) {
-        Some(OTHER_CHANGE)
-    } else if !can_write && (action.is_some() || offer_now) {
-        Some(ROW_BLOCKED)
-    } else {
-        None
+    // Why the row's buttons wait, and where it goes on
+    let waits = action.is_some() || offer_now;
+    let pointer = match concerns {
+        _ if !waits => None,
+        Some(row) if busy => {
+            Some((change_id(row), other_change_beside(&store.nickname(row))))
+        }
+        None if busy => Some((ROOT_ID.to_owned(), OTHER_CHANGE.to_owned())),
+        _ if !can_write => Some((ROOT_ID.to_owned(), ROW_BLOCKED.to_owned())),
+        _ => None,
     };
     let reason_id = last_copy_id(id);
     rsx! {
-        if no_prf_note {
-            " "
-            span { class: skin.quiet(), "{NO_PRF_ROW}" }
-        }
         // The page shows what is in `ui-dm-key-manage` once the row's
-        // "Manage" is open
+        // "Manage" is open: then it comes into view, and only then is its
+        // tap asked for
         match action {
             Some(RowAction::Do(label, action)) => rsx! {
                 " "
@@ -2645,19 +3031,26 @@ fn RowActions(
             },
             Some(RowAction::Enable) => rsx! {
                 " "
-                span { class: "ui-dm-key-manage",
+                span {
+                    class: "ui-dm-key-manage",
+                    onvisible: move |e| in_view(store, handle, DmKeyAction::Give(id), &e),
                     Enable { store, handle, id, disabled }
                 }
             },
             Some(RowAction::Remove(copy)) => rsx! {
                 " "
-                span { class: "ui-dm-key-manage",
+                span {
+                    class: "ui-dm-key-manage",
+                    onvisible: move |e| in_view(store, handle, DmKeyAction::Remove(copy), &e),
                     button {
                         class: skin.danger(),
                         r#type: "button",
                         disabled,
                         onclick: move |_| store.begin(handle, DmKeyAction::Remove(copy)),
                         "{REMOVE}"
+                    }
+                    if let Some(cost) = listing.disabling_costs(copy) {
+                        span { class: skin.quiet(), "{cost}" }
                     }
                 }
             },
@@ -2681,15 +3074,14 @@ fn RowActions(
             },
             None => rsx! {},
         }
-        // Why the row's buttons wait, where they do, linked to the block
-        if let Some(why) = pointer {
+        if let Some((to, why)) = pointer {
             " "
             span { class: skin.quiet(), role: "status",
-                a { href: "#{ROOT_ID}", "{why}" }
+                a { href: "#{to}", "{why}" }
             }
         }
         if offer_now {
-            div { class: "ui-dm-key-manageer",
+            div { class: "ui-dm-key-offer",
                 p {
                     "Let this passkey open private messages? It takes its own tap, then one by an enabled passkey."
                 }
@@ -2704,6 +3096,21 @@ fn RowActions(
                 }
             }
         }
+    }
+}
+
+/// `action`'s button came into view, or went out of it
+fn in_view(
+    store: DmKeyStore,
+    handle: SessionHandle,
+    action: DmKeyAction,
+    e: &Event<VisibleData>,
+) {
+    // A browser that can't say is one where the press asks for its tap
+    if e.is_intersecting().unwrap_or(false) {
+        store.row_opened(handle, action);
+    } else {
+        store.row_closed(action);
     }
 }
 
@@ -2727,17 +3134,29 @@ fn Enable(
     }
 }
 
-/// The change in progress, and the last one's outcome
+/// The change in progress, and the last one's outcome, if it is `row`'s
+/// (without one, the key's as a whole)
 #[component]
-fn ChangeArea(store: DmKeyStore, handle: SessionHandle) -> Element {
+fn ChangeArea(
+    store: DmKeyStore,
+    handle: SessionHandle,
+    row: Option<OperatorPasskeyId>,
+) -> Element {
     let skin = use_skin();
+    if *store.concerns.read() != row {
+        return rsx! {};
+    }
     let step = store.step();
     let said = store.said();
+    let unopened = store.unopened();
     rsx! {
+        for line in unopened {
+            p { class: skin.error(), "{line}" }
+        }
         match step {
             Step::Idle => rsx! {},
             Step::Busy { what, cancel } => rsx! {
-                p { class: skin.quiet(),
+                p { class: skin.quiet(), role: "status",
                     "{what}"
                     if cancel {
                         " "
@@ -2779,6 +3198,7 @@ fn ChangeArea(store: DmKeyStore, handle: SessionHandle) -> Element {
         if let Some(said) = said {
             p {
                 class: if said.failed { skin.error() } else { skin.notice() },
+                role: if said.failed { "alert" } else { "status" },
                 "{said.line}"
             }
         }

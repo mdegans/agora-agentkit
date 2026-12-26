@@ -174,6 +174,8 @@ pub mod session;
 pub mod ssr;
 pub mod style;
 #[cfg(all(test, feature = "dioxus-ssr"))]
+mod test_event;
+#[cfg(all(test, feature = "dioxus-ssr"))]
 mod test_portal;
 pub mod thread;
 
