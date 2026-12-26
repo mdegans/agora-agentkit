@@ -108,8 +108,9 @@ use crate::ids::{
 use crate::operator::{
     DmCopyKey, DmCopyOpener, DmKeyGeneration, DmKeyPublic,
     PortalDmCopyAddRequest, PortalDmCopyFillRequest, PortalDmCopyRemoveRequest,
-    PortalDmKeyCreateRequest, PortalDmKeyRotateRequest, PortalDmKeyStart,
-    PortalDmKeyTap, PortalDmKeys, PortalPasskey, PrfSalt,
+    PortalDmKeyCreateRequest, PortalDmKeyRenewalFailed,
+    PortalDmKeyRotateRequest, PortalDmKeyStart, PortalDmKeyTap, PortalDmKeys,
+    PortalPasskey, PrfSalt,
 };
 
 #[cfg(all(test, feature = "dioxus-ssr"))]
@@ -210,8 +211,7 @@ fn share(key: &VirtualDom, dom: VirtualDom) -> VirtualDom {
 
 /// `GET` the poster's DM keys
 pub const DM_KEY_PATH: &str = "/agora/api/portal/poster/dm-key";
-/// `POST` a 0x14 tap's start
-pub const DM_KEY_START_PATH: &str = "/agora/api/portal/poster/dm-key/start";
+pub use crate::operator::DM_KEY_START_PATH;
 
 /// A DM-key change, as [`Portal::dm_key_write`] sends it
 ///
@@ -224,6 +224,10 @@ pub enum DmKeyWrite {
     AddCopy(PortalDmCopyAddRequest),
     Fill(PortalDmCopyFillRequest),
     Rotate(PortalDmKeyRotateRequest),
+    /// The same, by itself at an unlock ([`super::dm_read`])
+    AutoRotate(PortalDmKeyRotateRequest),
+    /// One of those that didn't happen: counted and logged
+    AutoFailed(PortalDmKeyRenewalFailed),
     Remove(PortalDmCopyRemoveRequest),
 }
 
@@ -235,6 +239,10 @@ impl DmKeyWrite {
             Self::AddCopy(_) => "/agora/api/portal/poster/dm-key/copies",
             Self::Fill(_) => "/agora/api/portal/poster/dm-key/copies/fill",
             Self::Rotate(_) => "/agora/api/portal/poster/dm-key/rotate",
+            Self::AutoRotate(_) => "/agora/api/portal/poster/dm-key/auto",
+            Self::AutoFailed(_) => {
+                "/agora/api/portal/poster/dm-key/auto/failed"
+            }
             Self::Remove(_) => "/agora/api/portal/poster/dm-key/copies/remove",
         }
     }
@@ -573,10 +581,8 @@ pub const ACCOUNT_CHANGED: &str = "The account on this page changed, so the \
 pub const COPY_MAY_NOT_OPEN: &str = "Agora lists the copy just made with \
      another key or PRF salt than this page used: the copy just made may not \
      open; do not rely on it.";
-pub const ROTATE_SAYS: &str = "Replace the key: a new key for new messages, which \
-     every passkey enabled for encrypted messages opens. Old messages stay \
-     readable. One tap by an enabled passkey. The page can't check that the \
-     others open the new key.";
+/// The manual replacement's button
+pub const REPLACE: &str = "Replace the key";
 pub const ROTATE_UNSHOWN: &str = "Agora lists a copy of the key held by a \
      passkey that isn't on this page, so the page won't replace the key: the \
      new key would be given to it too. Don't replace the key. Reload the \
@@ -602,15 +608,14 @@ pub const SEND_TIMED_OUT: &str = "Agora didn't answer in time: the change may \
      or may not have been made. The list was read again.";
 pub const STORED_OTHER: &str = "Agora stored something else than this page \
      sent: the new key or copies may not open; do not rely on them.";
-pub const DUE_WAITING: &str = "The key must be replaced, but no passkey of \
-     yours in effect holds a copy and a suspended one does: it can be \
-     replaced or reset once that suspension is decided.";
+pub const DUE_WAITING: &str = "Your private messages get a new key once a \
+     passkey of yours opens them again: see the suspended one below.";
 pub const ROTATE_CHANGED: &str = "Your copies changed while the prompt was \
      open, so the page sent nothing. Nothing was changed: start again.";
 /// The key is due, and the only copy is withheld for a while: its row and the
 /// key block say why, and until when
-pub const DUE_WITHHELD: &str = "The private-message key must be replaced, once \
-     a passkey of yours opens it again: see that passkey below.";
+pub const DUE_WITHHELD: &str = "Your private messages get a new key once a \
+     passkey of yours opens them again: see that passkey below.";
 // Recovery words: no flow makes a words copy yet, so one listed wasn't put
 // there by this operator. When a recovery-words set-up exists, they become
 // a known kind and a rotation's recipient
@@ -650,10 +655,23 @@ pub fn rotate_refusal_words(refusal: keys::RotateRefusal) -> &'static str {
 pub const RESET_SAYS: &str = "Reset the key: no passkey in effect opens your \
      private messages. A new key for new messages, which the passkey you tap \
      opens. Messages sealed to the old key stay unreadable.";
-pub const DUE: &str = "The private-message key must be replaced: a passkey that \
-     opened it was disabled for encrypted messages, suspended or revoked. \
-     Replace it below.";
+pub const DUE: &str = "Your private messages get a new key when you next \
+     unlock your inbox.";
 pub const UNSHOWN_PASSKEY: &str = "A copy held by a passkey not listed here.";
+
+/// Where the inbox is unlocked
+pub const INBOX_PATH: &str = "/agora/inbox";
+pub const OPEN_INBOX: &str = "Open your inbox";
+
+/// What the manual replacement is for. True whoever is suspended or withheld:
+/// it names only those that open the messages now
+pub const REPLACE_WHEN: &str = "Use this if you think someone copied your key. \
+     The passkeys that open your messages now will open the new key too, and \
+     you can still read your old messages.";
+/// What folds the manual replacement away
+pub const MANAGE_KEY: &str = "Manage the key";
+/// What folds the key's history away
+pub const HISTORY: &str = "Key history";
 
 /// While only `holder` holds a usable copy
 ///
@@ -916,12 +934,7 @@ impl DmKeyStore {
             }
             let mut listing = self.listing;
             match answer {
-                Ok(keys) => {
-                    let keys = Rc::new(keys);
-                    let mut kept = self.kept;
-                    kept.set(Some(keys.clone()));
-                    listing.set(Load::Loaded(keys));
-                }
+                Ok(keys) => self.loaded(keys),
                 Err(e) => listing.set(Load::Failed(format!(
                     "Your private-message keys couldn't be read: {e}."
                 ))),
@@ -930,9 +943,18 @@ impl DmKeyStore {
     }
 
     /// The keys as a write answered them: newer than any read in flight
-    fn answered(self, keys: PortalDmKeys) {
+    pub(super) fn answered(self, keys: PortalDmKeys) {
         let mut asked = self.asked;
         *asked.write() += 1;
+        self.loaded(keys);
+    }
+
+    /// The listing is `keys`, and the account's passkeys are the ones it names
+    fn loaded(self, keys: PortalDmKeys) {
+        let mut passkeys = self.passkeys;
+        if !keys.passkeys.is_empty() && *passkeys.peek() != keys.passkeys {
+            passkeys.set(keys.passkeys.clone());
+        }
         let mut listing = self.listing;
         let keys = Rc::new(keys);
         let mut kept = self.kept;
@@ -1886,7 +1908,7 @@ impl DmKeyStore {
 
 /// A rotation's recipients in `listing`, by copy key and public key,
 /// sorted
-fn recipient_set(
+pub(super) fn recipient_set(
     listing: &PortalDmKeys,
 ) -> Vec<(OperatorDmCopyKeyId, PublicKeyHex)> {
     let mut set: Vec<_> = listing
@@ -1901,7 +1923,7 @@ fn recipient_set(
 /// Agora's answer to `request` holds what the page sent: every wrap byte
 /// for byte, and the new live generation's public keys (`live`) when the
 /// change made one
-fn stored_as_sent(
+pub(super) fn stored_as_sent(
     request: &DmKeyWrite,
     live: Option<DmKeyPublic>,
     keys: &PortalDmKeys,
@@ -1910,8 +1932,8 @@ fn stored_as_sent(
         DmKeyWrite::Create(r) => std::slice::from_ref(&r.wrap),
         DmKeyWrite::AddCopy(r) => &r.wraps,
         DmKeyWrite::Fill(r) => &r.wraps,
-        DmKeyWrite::Rotate(r) => &r.wraps,
-        DmKeyWrite::Remove(_) => &[],
+        DmKeyWrite::Rotate(r) | DmKeyWrite::AutoRotate(r) => &r.wraps,
+        DmKeyWrite::Remove(_) | DmKeyWrite::AutoFailed(_) => &[],
     };
     let live_ok = match live {
         Some(public) => Listed(keys).live().is_some_and(|g| g.public == public),
@@ -2049,7 +2071,7 @@ fn holder_differs(name: &str) -> String {
     )
 }
 
-fn writer(handle: &SessionHandle) -> Option<SignedIn> {
+pub(super) fn writer(handle: &SessionHandle) -> Option<SignedIn> {
     match handle.get_untracked() {
         Session::SignedIn(s) if s.can_write() && s.poster().is_some() => {
             Some(s)
@@ -2303,7 +2325,12 @@ pub fn DmKeyAttention(page: DmKeysPage) -> Element {
     rsx! {
         div { class: "ui-attention",
             for line in lines {
-                p { key: "{line}", role: "status", "{line}" }
+                p { key: "{line}", role: "status", "{line}"
+                    if line == DUE {
+                        " "
+                        a { href: INBOX_PATH, "{OPEN_INBOX}" }
+                    }
+                }
             }
         }
     }
@@ -2500,18 +2527,21 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
         if rotate || reset {
             div { class: "ui-dm-key-whole",
                 if rotate {
-                    p { "{ROTATE_SAYS}" }
-                    if let Some(refusal) = refusal {
-                        p { class: skin.warning(), role: "status",
-                            "{rotate_refusal_words(refusal)}"
+                    details { class: "ui-fold",
+                        summary { "{MANAGE_KEY}" }
+                        p { "{REPLACE_WHEN}" }
+                        if let Some(refusal) = refusal {
+                            p { class: skin.warning(), role: "status",
+                                "{rotate_refusal_words(refusal)}"
+                            }
                         }
-                    }
-                    button {
-                        class: skin.button(),
-                        r#type: "button",
-                        disabled: busy || !can_write,
-                        onclick: move |_| store.begin(handle, DmKeyAction::Rotate),
-                        "Replace the key"
+                        button {
+                            class: skin.button(),
+                            r#type: "button",
+                            disabled: busy || !can_write,
+                            onclick: move |_| store.begin(handle, DmKeyAction::Rotate),
+                            "{REPLACE}"
+                        }
                     }
                 }
                 if reset {
@@ -2527,6 +2557,23 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
             }
         }
         ChangeArea { store, handle }
+        if !listing.history.is_empty() {
+            details { class: "ui-fold",
+                summary { "{HISTORY}" }
+                ul {
+                    for change in &listing.history {
+                        li { key: "{change.key}", class: skin.quiet(),
+                            "{listing.history_line(change)}"
+                        }
+                    }
+                }
+                if listing.history_left_out > 0 {
+                    p { class: skin.quiet(),
+                        "{listing.history_left_out} earlier: see your account's log."
+                    }
+                }
+            }
+        }
         p { class: skin.quiet(), "{HOLDS_NOTHING}" }
         p { class: skin.quiet(), "{EXTENSIONS}" }
     }
@@ -2754,6 +2801,25 @@ fn ChangeArea(store: DmKeyStore, handle: SessionHandle) -> Element {
                 "{said.line}"
             }
         }
+    }
+}
+
+/// The manual replacement where it is needed at once: the inbox's, for a
+/// passkey whose copy of the live key doesn't open. The change goes on here
+#[component]
+pub(super) fn ReplaceHere(store: DmKeyStore, handle: SessionHandle) -> Element {
+    let skin = use_skin();
+    let idle = store.step() == Step::Idle;
+    rsx! {
+        if idle {
+            button {
+                class: skin.button(),
+                r#type: "button",
+                onclick: move |_| store.begin(handle, DmKeyAction::Rotate),
+                "{REPLACE}"
+            }
+        }
+        ChangeArea { store, handle }
     }
 }
 

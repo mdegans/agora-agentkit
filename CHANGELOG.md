@@ -2,6 +2,44 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.202.0 (2026-12-26)
+
+An owner's private-message key is replaced by the tap that unlocks the inbox,
+when it is due or a passkey that opens their messages lacks it (agora
+`docs/design-quiet-rotation.md`). For agora-server and agora-web, which go
+together.
+
+What breaks:
+
+- `PortalDmKeys` has `passkeys`, `due`, `history`, `history_left_out` and
+  `renewal_failures`, all required on the wire. It has a `Default`.
+- `OperatorActionDetail::DmKeyRotate` has `renewal`, absent on entries from
+  before and on a manual replacement: a pattern or a literal of it must name it.
+- New variants: `DmKeysPurpose::AutoRotate` (9), `DmKeysSubject::AutoRotate`,
+  `PortalDmKeyStart::AutoRotate`, `PortalDmKeyTap::AutoRotate`,
+  `DmKeyWrite::{AutoRotate, AutoFailed}`, `sse::Event::KeyChanged`,
+  `notices::Shown::Keys`.
+- `PortalDmKeyStart` is `POST`ed to its `path()`: an `AutoRotate` has a route of
+  its own.
+- Gone: `ui::dm_key::ROTATE_SAYS` (now `REPLACE_WHEN`).
+
+### Added
+
+- `ui::dm_read` keeps a replacement ready while the inbox is locked, uses
+  Agora's prompt only if it offers what the page's own would, and sends the new
+  key after the messages are open. The unlock never depends on it.
+- `DmKeyRenewal`, `DmKeyDue` and `DmKeyDueReason`: why a key was replaced and
+  who gained and lost access, as the server found it. Every line about it is
+  built from these, in `operator::dm_key_change`.
+- A copy of the live key that doesn't open is said above everything else, with
+  "Replace the key" there. A page unlocked before the key was replaced elsewhere
+  is told over the event stream and asks for one unlock.
+
+### Changed
+
+- The Security page has the key's history, and "Replace the key" is folded away
+  with what it is for. "The private-message key must be replaced" is gone.
+
 ## 0.201.0 (2026-12-25)
 
 A suspended passkey can be restored with a second one (agora

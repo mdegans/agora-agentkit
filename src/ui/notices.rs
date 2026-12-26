@@ -17,6 +17,8 @@
 //!   again;
 //! - [`Event::Gap`]: no toast; the inbox read again, once (the stream
 //!   missed some, and the inbox has them all);
+//! - [`Event::KeyChanged`]: no toast; the private-message keys read again
+//!   ([`Notices::key_changes`]), so a page that holds the last one says so;
 //! - [`Event::OperatorMessage`]: nothing. The poster *is* its operator: an
 //!   operator's message to its own poster is not listed in the portal's
 //!   inbox (agora `portal_api`, "its operator's messages to it as an agent
@@ -239,6 +241,8 @@ pub enum Shown {
     Toast(String),
     /// The inbox read again, no toast
     Refresh,
+    /// The private-message keys read again, no toast
+    Keys,
     /// Nothing: not an event a poster's page shows
     Nothing,
 }
@@ -255,6 +259,7 @@ pub fn shown_for(event: &Event, poster: AgentId) -> Shown {
         }
         Event::Broadcast(_) => Shown::Toast(NEW_BROADCAST.to_owned()),
         Event::Gap(_) => Shown::Refresh,
+        Event::KeyChanged(_) => Shown::Keys,
         Event::OperatorMessage(_) => Shown::Nothing,
     }
 }
@@ -301,6 +306,8 @@ pub struct Notices {
     /// Bumped by every arrival counted in `more`, so only the last one's
     /// timer takes the line away
     more_counted: CopyValue<u64>,
+    /// How often the private-message key was said to have been replaced
+    key_changes: Signal<u64>,
     openings: CopyValue<u64>,
     reopen: CopyValue<Reopen>,
     inbox: InboxStore,
@@ -329,6 +336,7 @@ impl Notices {
             open: CopyValue::new_in_scope(None, ScopeId::ROOT),
             owner: CopyValue::new_in_scope(None, ScopeId::ROOT),
             more_counted: CopyValue::new_in_scope(0, ScopeId::ROOT),
+            key_changes: Signal::new_in_scope(0, ScopeId::ROOT),
             openings: CopyValue::new_in_scope(0, ScopeId::ROOT),
             reopen: CopyValue::new_in_scope(Reopen::default(), ScopeId::ROOT),
             inbox,
@@ -343,6 +351,12 @@ impl Notices {
     /// How many arrived past [`MAX_TOASTS`], subscribing the caller
     pub fn more(&self) -> u32 {
         *self.more.read()
+    }
+
+    /// How often the stream said the private-message key was replaced,
+    /// subscribing the caller
+    pub fn key_changes(&self) -> u64 {
+        *self.key_changes.read()
     }
 
     /// Whether a stream is open (for the tests and the client's checks)
@@ -447,6 +461,10 @@ impl Notices {
                     self.inbox.notice_arrived(handle);
                 }
                 Shown::Refresh => self.inbox.notice_arrived(handle),
+                Shown::Keys => {
+                    let mut changes = self.key_changes;
+                    *changes.write() += 1;
+                }
                 Shown::Nothing => {}
             },
             Arrival::Unreadable(_) => self.inbox.notice_arrived(handle),

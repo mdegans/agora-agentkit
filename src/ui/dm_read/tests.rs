@@ -1,5 +1,7 @@
 use std::{cell::Cell, time::Duration};
 
+mod renew;
+
 use super::*;
 use crate::{
     envelope::{
@@ -124,6 +126,7 @@ fn listing_with(n: u8, generations: &[&Generation]) -> PortalDmKeys {
         }],
         wraps,
         withheld: Vec::new(),
+        ..PortalDmKeys::default()
     }
 }
 
@@ -2507,8 +2510,8 @@ mod send {
         assert!(portal.0.borrow().signers.is_empty());
     }
 
-    /// Locked reasons before any tap: two copies for one credential, a due
-    /// key: said, and no unlock offered
+    /// Locked reasons before any tap: two copies for one credential is said,
+    /// with no unlock offered; a due key offers it
     #[tokio::test]
     async fn a_box_that_cant_unlock_says_why_before_any_tap() {
         let g = generation(fixtures::at() - day());
@@ -2532,11 +2535,10 @@ mod send {
         let portal = sending(listing_with(1, &[&due]), &ada);
         let (mut h, _) = Harness::new(&portal).await;
         let html = compose(&mut h, "hello").await;
-        assert!(html.contains(SEND_KEY_DUE), "{html}");
-        assert!(!html.contains(UNLOCK_TO_SEND), "{html}");
+        // The unlock replaces it, so it is offered
+        assert!(html.contains(UNLOCK_TO_SEND), "{html}");
         let html = press(&mut h, |m| m.send()).await;
-        assert!(html.contains(SEND_KEY_DUE), "{html}");
-        assert!(!html.contains(SEAL_LOCKED), "{html}");
+        assert!(html.contains(SEAL_LOCKED), "{html}");
         assert!(portal.0.borrow().prompts.is_empty(), "no tap asked");
         nothing_sent(&portal);
     }

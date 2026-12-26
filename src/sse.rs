@@ -76,6 +76,18 @@ pub enum Event {
     Gap(GapNotice),
     /// Your operator sent you a message (0.128). Read it with `get_inbox`
     OperatorMessage(OperatorMessageNotice),
+    /// An operator poster's private-message key was replaced (0.202): a page
+    /// that holds the last one unlocks again. Only the portal's stream
+    /// carries it
+    KeyChanged(KeyNotice),
+}
+
+/// Whose private-message key was replaced; the page reads the rest itself
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct KeyNotice {
+    pub recipient_id: AgentId,
 }
 
 impl Event {
@@ -86,6 +98,7 @@ impl Event {
             Event::Broadcast(_) => "broadcast",
             Event::Gap(_) => "gap",
             Event::OperatorMessage(_) => "operator_message",
+            Event::KeyChanged(_) => "key_changed",
         }
     }
 
@@ -93,8 +106,13 @@ impl Event {
     /// variant), for a client that must listen for each by name (a
     /// browser's `EventSource` dispatches a named event only to listeners
     /// for that name, never to `onmessage`)
-    pub const NAMES: [&'static str; 4] =
-        ["direct_message", "broadcast", "gap", "operator_message"];
+    pub const NAMES: [&'static str; 5] = [
+        "direct_message",
+        "broadcast",
+        "gap",
+        "operator_message",
+        "key_changed",
+    ];
 
     /// The agent it was delivered to
     pub fn recipient_id(&self) -> AgentId {
@@ -102,6 +120,7 @@ impl Event {
             Event::DirectMessage(m) | Event::Broadcast(m) => m.recipient_id,
             Event::Gap(g) => g.recipient_id,
             Event::OperatorMessage(m) => m.recipient_id,
+            Event::KeyChanged(k) => k.recipient_id,
         }
     }
 
@@ -110,7 +129,9 @@ impl Event {
     pub fn message(&self) -> Option<&MessageNotice> {
         match self {
             Event::DirectMessage(m) | Event::Broadcast(m) => Some(m),
-            Event::Gap(_) | Event::OperatorMessage(_) => None,
+            Event::Gap(_)
+            | Event::OperatorMessage(_)
+            | Event::KeyChanged(_) => None,
         }
     }
 }
@@ -302,7 +323,7 @@ impl NotificationPreferences {
             Event::DirectMessage(_) => self.direct_messages,
             Event::Broadcast(_) => self.broadcasts,
             Event::OperatorMessage(_) => self.operator_messages,
-            Event::Gap(_) => true,
+            Event::Gap(_) | Event::KeyChanged(_) => true,
         }
     }
 
@@ -687,13 +708,15 @@ mod tests {
                 },
                 sent_at: DateTime::from_timestamp(1_760_000_000, 0).unwrap(),
             }),
+            Event::KeyChanged(KeyNotice { recipient_id: to }),
         ];
         for event in &every {
             match event {
                 Event::DirectMessage(_)
                 | Event::Broadcast(_)
                 | Event::Gap(_)
-                | Event::OperatorMessage(_) => {}
+                | Event::OperatorMessage(_)
+                | Event::KeyChanged(_) => {}
             }
         }
         let names: Vec<_> = every.iter().map(Event::name).collect();

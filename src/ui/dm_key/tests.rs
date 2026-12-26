@@ -388,7 +388,7 @@ async fn rotation_wraps_the_new_key_to_every_copy() {
     assert!(!html.contains("Replace the key"), "{html}");
     set_up(&mut h, &portal).await;
     let html = give(&mut h, &portal, 2, 1).await;
-    assert!(html.contains(ROTATE_SAYS), "{html}");
+    assert!(html.contains(REPLACE_WHEN), "{html}");
     h.begin(DmKeyAction::Rotate).await;
     let html = h.press(&portal, tap_without_prf(2)).await;
     assert!(
@@ -847,6 +847,7 @@ async fn the_set_up_prompt_shows_only_without_a_key() {
         copies: Vec::new(),
         wraps: Vec::new(),
         withheld: Vec::new(),
+        ..PortalDmKeys::default()
     });
     let mut dom = VirtualDom::new(Prompt);
     session::provide(&dom, portal.clone());

@@ -576,6 +576,7 @@ pub fn no_dm_keys() -> PortalDmKeys {
         copies: Vec::new(),
         wraps: Vec::new(),
         withheld: Vec::new(),
+        ..PortalDmKeys::default()
     }
 }
 
@@ -618,6 +619,19 @@ impl Fake {
             },
             PortalDmKeyStart::Rotate { .. } => PortalDmKeyTap::Rotate {
                 key,
+                tap: placeholder(),
+                approves: approves(),
+            },
+            PortalDmKeyStart::AutoRotate { .. } => PortalDmKeyTap::AutoRotate {
+                key,
+                retired: self
+                    .dm_keys
+                    .as_ref()
+                    .and_then(|k| {
+                        k.keys.iter().find(|g| g.retired_at.is_none())
+                    })
+                    .expect("a live key")
+                    .id,
                 tap: placeholder(),
                 approves: approves(),
             },
@@ -700,10 +714,19 @@ impl Fake {
             options["extensions"] =
                 serde_json::json!({"prf": {"evalByCredential": by}});
         }
+        // Agora's: who may tap, and each one's stored salt
+        if let (PortalDmKeyStart::AutoRotate { .. }, Some(listing)) =
+            (start, &self.dm_keys)
+        {
+            options = super::dm_read::unlock_options(listing);
+            options["challenge"] = crate::base64url::encode(&challenge).into();
+            options["purpose"] = format!("{:?}", start.purpose()).into();
+        }
         let (tap_field, approves_field) = match &mut tap {
             PortalDmKeyTap::Create { tap, approves, .. }
             | PortalDmKeyTap::Reset { tap, approves, .. }
             | PortalDmKeyTap::Rotate { tap, approves, .. }
+            | PortalDmKeyTap::AutoRotate { tap, approves, .. }
             | PortalDmKeyTap::AddCopy { tap, approves, .. }
             | PortalDmKeyTap::ApproveCopy { tap, approves, .. }
             | PortalDmKeyTap::RemoveCopy { tap, approves, .. }
@@ -766,6 +789,7 @@ impl Fake {
                 .find_map(|s| match *s {
                     PortalDmKeyStart::Create { public }
                     | PortalDmKeyStart::Rotate { public }
+                    | PortalDmKeyStart::AutoRotate { public }
                     | PortalDmKeyStart::Reset { public, .. } => Some(public),
                     _ => None,
                 })
@@ -806,7 +830,36 @@ impl Fake {
                 keys.wraps.extend(r.wraps.iter().cloned());
             }
             DmKeyWrite::Fill(r) => keys.wraps.extend(r.wraps.iter().cloned()),
-            DmKeyWrite::Rotate(r) => {
+            DmKeyWrite::AutoFailed(_) => keys.renewal_failures += 1,
+            DmKeyWrite::Rotate(r) | DmKeyWrite::AutoRotate(r) => {
+                // As Agora finds it in its rows, before it changes them
+                let lacking = match keys.wants_renewal() {
+                    Some(crate::operator::RenewalWanted::Returned(p)) => p,
+                    _ => Vec::new(),
+                };
+                let renewal = crate::operator::DmKeyRenewal {
+                    due: keys.keys.iter().any(|g| {
+                        g.retired_at.is_none() && g.rotation_due_at.is_some()
+                    }),
+                    causes: std::mem::take(&mut keys.due),
+                    gained: lacking,
+                    lost: Vec::new(),
+                };
+                keys.renewal_failures = 0;
+                keys.history.insert(
+                    0,
+                    crate::operator::DmKeyChange {
+                        key: r.wraps[0].key,
+                        at,
+                        by: self.dm_passkey(&r.assertion),
+                        made: match write {
+                            DmKeyWrite::AutoRotate(_) => {
+                                crate::operator::DmKeyMade::Renewed(renewal)
+                            }
+                            _ => crate::operator::DmKeyMade::Replaced,
+                        },
+                    },
+                );
                 retire(&mut keys);
                 keys.keys.insert(
                     0,

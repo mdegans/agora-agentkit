@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "agora-agentkit"
-version = "0.201.0"
+version = "0.202.0"
 dependencies = [
  "anyhow",
  "async-trait",

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::enums::{
     CheckSurface, CheckWindowEnd, DmCopyKind, MessageKind, PosterKind,
 };
+mod dm_key_change;
 pub use crate::enums::{OperatorActionKind, OperatorCredentialKind};
 use crate::govlog::{HexLengthError, PublicKeyHex, Sha256Hex, SignatureHex};
 use crate::ids::{
@@ -39,6 +40,11 @@ pub use crate::requests::{
 };
 use crate::signing::poster_cli::{
     PosterCliError, PosterCliRequest, PosterRoute, RequestClass,
+};
+pub use dm_key_change::{
+    DmKeyChange, DmKeyDue, DmKeyMade, DmKeyRenewal, DmKeyRenewalFailure,
+    PortalDmKeyRenewalFailed, RenewalWanted, named, regained_says,
+    renewal_failed_says,
 };
 
 // ---------------------------------------------------------------------------
@@ -1114,6 +1120,10 @@ pub enum OperatorActionDetail {
         key: OperatorDmKeyId,
         public: DmKeyPublic,
         retired: OperatorDmKeyId,
+        /// Present when it happened by itself at an unlock (0.202): why, and
+        /// who gained and lost access, as the server found it
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        renewal: Option<DmKeyRenewal>,
     },
     /// A check window opened, for `passkey`. The network it is tied to is
     /// not recorded here: the log can be made public, and an address is
@@ -2685,7 +2695,7 @@ pub struct DmUnopened {
 /// can open them and every wrap, for the page to unlock with (its
 /// passkeys' credentials and salts are on [`DmCopyOpener::Passkey`]).
 /// Public material and ciphertext only
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct PortalDmKeys {
     /// Every generation, newest first; the live one has no `retired_at`
@@ -2696,6 +2706,18 @@ pub struct PortalDmKeys {
     /// not in `copies`, and nothing of theirs is in `wraps`. The first to
     /// come back is first
     pub withheld: Vec<DmCopyWithheld>,
+    /// Every passkey of the account, in effect, suspended or revoked: the
+    /// names the other lists' ids stand for
+    pub passkeys: Vec<PortalPasskey>,
+    /// Why the live key is due, if it is; empty where that wasn't recorded
+    pub due: Vec<DmKeyDue>,
+    /// How each key was made, the newest first, from the account's log
+    pub history: Vec<DmKeyChange>,
+    /// Older ones that `history` leaves out
+    pub history_left_out: u32,
+    /// How many times in a row the live key should have been replaced at an
+    /// unlock and wasn't
+    pub renewal_failures: u32,
 }
 
 impl PortalDmKeys {
@@ -2885,9 +2907,28 @@ pub enum PortalDmKeyStart {
         key: OperatorDmKeyId,
         wrap_sha256: Sha256Hex,
     },
+    /// A new generation at an unlock, wrapped to every usable copy key, while
+    /// [`PortalDmKeys::wants_renewal`]. Its own route
+    /// ([`Self::path`]), which takes no other purpose (0.202)
+    AutoRotate { public: DmKeyPublic },
 }
 
+/// `POST` a 0x14 tap's start
+pub const DM_KEY_START_PATH: &str = "/agora/api/portal/poster/dm-key/start";
+/// `POST` [`PortalDmKeyStart::AutoRotate`]: asked before any press, so it is
+/// checked as a status read and never counts as a use of the check window
+pub const DM_KEY_AUTO_START_PATH: &str =
+    "/agora/api/portal/poster/dm-key/auto/start";
+
 impl PortalDmKeyStart {
+    /// Where it is `POST`ed
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::AutoRotate { .. } => DM_KEY_AUTO_START_PATH,
+            _ => DM_KEY_START_PATH,
+        }
+    }
+
     pub fn purpose(&self) -> DmKeysPurpose {
         match self {
             Self::Create { .. } => DmKeysPurpose::Create,
@@ -2899,6 +2940,7 @@ impl PortalDmKeyStart {
             Self::AcceptCopy { .. } => DmKeysPurpose::AcceptCopy,
             Self::ReplaceWrap { .. } => DmKeysPurpose::ReplaceWrap,
             Self::AcceptReplace { .. } => DmKeysPurpose::AcceptReplace,
+            Self::AutoRotate { .. } => DmKeysPurpose::AutoRotate,
         }
     }
 
@@ -2908,6 +2950,7 @@ impl PortalDmKeyStart {
         match self {
             Self::Create { public }
             | Self::Rotate { public }
+            | Self::AutoRotate { public }
             | Self::Reset { public, .. } => public.check(),
             Self::ApproveCopy { copy_public, .. } => {
                 check_x25519("copy_public", copy_public)
@@ -2984,6 +3027,14 @@ pub enum PortalDmKeyTap {
     AcceptReplace {
         copy: OperatorDmCopyKeyId,
         key: OperatorDmKeyId,
+        tap: serde_json::Value,
+        approves: TapApproval,
+    },
+    /// `retired` is the live generation the server read, which the page
+    /// checks against its own listing
+    AutoRotate {
+        key: OperatorDmKeyId,
+        retired: OperatorDmKeyId,
         tap: serde_json::Value,
         approves: TapApproval,
     },
@@ -3074,6 +3125,14 @@ impl PortalDmKeyTap {
                     wrap_sha256: *wrap_sha256.as_bytes(),
                 })
             }
+            (
+                Self::AutoRotate { key, retired, .. },
+                PortalDmKeyStart::AutoRotate { public },
+            ) => Ok(DmKeysSubject::AutoRotate {
+                key: *key,
+                public_sha256: public.sha256(),
+                retired: *retired,
+            }),
             _ => Err(format!(
                 "the tap's purpose or copy key doesn't match the start's ({:?})",
                 start.purpose()
@@ -3092,7 +3151,8 @@ impl PortalDmKeyTap {
             | Self::Reset { approves, .. }
             | Self::AcceptCopy { approves, .. }
             | Self::ReplaceWrap { approves, .. }
-            | Self::AcceptReplace { approves, .. } => approves,
+            | Self::AcceptReplace { approves, .. }
+            | Self::AutoRotate { approves, .. } => approves,
         }
     }
 
@@ -3153,7 +3213,8 @@ impl PortalDmKeyTap {
             | Self::Reset { tap, .. }
             | Self::AcceptCopy { tap, .. }
             | Self::ReplaceWrap { tap, .. }
-            | Self::AcceptReplace { tap, .. } => tap,
+            | Self::AcceptReplace { tap, .. }
+            | Self::AutoRotate { tap, .. } => tap,
         }
     }
 }
@@ -4376,6 +4437,7 @@ mod tests {
                 key: OperatorDmKeyId::new(),
                 public,
                 retired: OperatorDmKeyId::new(),
+                renewal: None,
             },
         ] {
             let json = serde_json::to_value(&detail).unwrap();
@@ -4432,6 +4494,7 @@ mod tests {
                 key,
                 wrap_sha256: Sha256Hex::from(dm_wrap(key, copy).sha256()),
             },
+            PortalDmKeyStart::AutoRotate { public },
         ];
         let tap = serde_json::json!({"challenge": "x"});
         let approves = TapApproval {
@@ -4487,6 +4550,12 @@ mod tests {
             PortalDmKeyTap::AcceptReplace {
                 copy,
                 key,
+                tap: tap.clone(),
+                approves: approves.clone(),
+            },
+            PortalDmKeyTap::AutoRotate {
+                key,
+                retired,
                 tap: tap.clone(),
                 approves: approves.clone(),
             },
@@ -4608,6 +4677,12 @@ mod tests {
         // A purpose that isn't the start's, or another copy key or
         // generation
         assert!(taps[0].subject(&starts[2]).is_err());
+        // A manual replacement and one at an unlock never stand for each
+        // other, and each has its own route
+        assert!(taps[2].subject(&starts[9]).is_err());
+        assert!(taps[9].subject(&starts[2]).is_err());
+        assert_eq!(starts[2].path(), DM_KEY_START_PATH);
+        assert_eq!(starts[9].path(), DM_KEY_AUTO_START_PATH);
         assert!(taps[1].subject(&starts[3]).is_err());
         assert!(taps[0].subject(&starts[5]).is_err());
         assert!(taps[5].subject(&starts[0]).is_err());
@@ -4785,6 +4860,7 @@ mod tests {
             copies: Vec::new(),
             wraps: Vec::new(),
             withheld: vec![withheld("Later", "2027-01-03T00:00:00Z"), phone],
+            ..PortalDmKeys::default()
         };
         assert_eq!(
             serde_json::from_value::<PortalDmKeys>(

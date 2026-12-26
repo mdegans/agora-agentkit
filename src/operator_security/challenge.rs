@@ -160,10 +160,13 @@ pub enum DmKeysPurpose {
     /// A copy key's own passkey consents to one of its wraps being replaced
     /// by the one named (0.184)
     AcceptReplace = 8,
+    /// A new live generation at an unlock, replacing the one named, which was
+    /// due or which a usable copy lacked (0.202)
+    AutoRotate = 9,
 }
 
 impl DmKeysPurpose {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Create,
         Self::AddCopy,
         Self::Rotate,
@@ -173,6 +176,7 @@ impl DmKeysPurpose {
         Self::AcceptCopy,
         Self::ReplaceWrap,
         Self::AcceptReplace,
+        Self::AutoRotate,
     ];
 
     /// How many bytes a 0x14 tap of this purpose has: the tag, the
@@ -184,7 +188,8 @@ impl DmKeysPurpose {
             Self::ApproveCopy
             | Self::Reset
             | Self::ReplaceWrap
-            | Self::AcceptReplace => 82,
+            | Self::AcceptReplace
+            | Self::AutoRotate => 82,
         }
     }
 
@@ -251,6 +256,14 @@ pub enum DmKeysSubject {
         key: OperatorDmKeyId,
         wrap_sha256: [u8; 32],
     },
+    /// The new generation, replacing `retired` at an unlock. The server takes
+    /// it only while `retired` is live and wants replacing, so the stored tap
+    /// says which replacements were automatic
+    AutoRotate {
+        key: OperatorDmKeyId,
+        public_sha256: [u8; 32],
+        retired: OperatorDmKeyId,
+    },
 }
 
 impl DmKeysSubject {
@@ -265,6 +278,7 @@ impl DmKeysSubject {
             Self::AcceptCopy(_) => DmKeysPurpose::AcceptCopy,
             Self::ReplaceWrap { .. } => DmKeysPurpose::ReplaceWrap,
             Self::AcceptReplace { .. } => DmKeysPurpose::AcceptReplace,
+            Self::AutoRotate { .. } => DmKeysPurpose::AutoRotate,
         }
     }
 
@@ -304,6 +318,11 @@ impl DmKeysSubject {
                 out.extend(uuid_bytes(poster));
             }
             Self::Reset {
+                key,
+                public_sha256,
+                retired,
+            }
+            | Self::AutoRotate {
                 key,
                 public_sha256,
                 retired,
@@ -1349,6 +1368,15 @@ mod tests {
                 8,
                 "548d850983b1abd8576e31e68597e5a3a0c5b769bc76e4ac5eec946c1fe77bb5",
             ),
+            (
+                DmKeysSubject::AutoRotate {
+                    key: id(B),
+                    public_sha256,
+                    retired: id(C),
+                },
+                9,
+                "8a89fff41dcf7bdc4bed0df39774ef83a2bb5a5b26b7ce907b1562ce86cf5174",
+            ),
         ];
         assert_eq!(
             hex::encode(dm_copy_public_sha256(&[0x33; 32])),
@@ -1377,7 +1405,8 @@ mod tests {
                     );
                     assert_eq!(&bytes[66..], &uuid_bytes(id::<AgentId>(C)));
                 }
-                DmKeysSubject::Reset { .. } => {
+                DmKeysSubject::Reset { .. }
+                | DmKeysSubject::AutoRotate { .. } => {
                     assert_eq!(bytes.len(), 82);
                     assert_eq!(&bytes[34..66], &public_sha256);
                     assert_eq!(
@@ -1435,7 +1464,8 @@ mod tests {
                 "reset",
                 "accept_copy",
                 "replace_wrap",
-                "accept_replace"
+                "accept_replace",
+                "auto_rotate"
             ]
         );
         // A reset of another generation is another challenge

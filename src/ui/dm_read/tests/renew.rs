@@ -1,0 +1,480 @@
+//! The key replaced by the tap that unlocks: the prompt, what is sent, what is
+//! said, and everything that can go wrong with the messages still opened
+use super::super::renew::{RENEW_ASK, RENEW_ASKING_FOR};
+use super::*;
+use crate::enums::DmKeyDueReason;
+use crate::operator::{
+    DmKeyChange, DmKeyDue, DmKeyMade, DmKeyRenewalFailure, PasskeyStanding,
+    PortalPasskey, renewal_failed_says,
+};
+use crate::sse::{Event, KeyNotice, SignedEvent};
+use crate::ui::dm_key::DmKeyWrite;
+use crate::ui::session::ApiError;
+
+const NOTHING_TO_DO: &str = "There is nothing for you to do.";
+
+/// "Blue"'s copy of a key that is due since "Phone" was suspended, and a message
+/// sealed to it
+fn due() -> (PortalDmKeys, MessageSummary) {
+    let mut g = generation(fixtures::at() - day());
+    g.listed.rotation_due_at = Some(fixtures::at());
+    let mut listing = listing_with(1, &[&g]);
+    let DmCopyOpener::Passkey { passkey: blue, .. } = listing.copies[0].opener
+    else {
+        panic!("a passkey's");
+    };
+    let named = |id, nickname: &str, standing| PortalPasskey {
+        id,
+        nickname: nickname.to_owned(),
+        created_at: fixtures::at(),
+        standing,
+        dm_copy_withheld: false,
+    };
+    let phone = OperatorPasskeyId::new();
+    let since = fixtures::at();
+    listing.passkeys = vec![
+        named(blue, "Blue", PasskeyStanding::InEffect),
+        named(phone, "Phone", PasskeyStanding::Suspended { since }),
+    ];
+    listing.due = vec![DmKeyDue {
+        passkey: phone,
+        reason: DmKeyDueReason::Suspended,
+        at: since,
+    }];
+    (listing, sealed_to(1, &sender(), public_of(&g), "the words"))
+}
+
+fn blue(listing: &PortalDmKeys) -> OperatorPasskeyId {
+    listing.passkeys[0].id
+}
+
+/// Its inbox, looked at
+fn inbox(listing: PortalDmKeys, message: MessageSummary) -> FakePortal {
+    let known = vec![(credential(1), blue(&listing))];
+    let portal = portal(vec![message], listing);
+    let mut fake = portal.0.borrow_mut();
+    fake.dm_passkeys = known;
+    fake.attention.visible = true;
+    drop(fake);
+    portal
+}
+
+fn writes(portal: &FakePortal) -> Vec<DmKeyWrite> {
+    portal.0.borrow().dm_writes.clone()
+}
+
+/// Why the page said a replacement failed
+fn reported(portal: &FakePortal) -> Vec<DmKeyRenewalFailure> {
+    writes(portal)
+        .iter()
+        .filter_map(|w| match w {
+            DmKeyWrite::AutoFailed(f) => Some(f.why),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the last prompt was Agora's (its challenge) or the page's own
+fn prompted_by_agora(portal: &FakePortal) -> bool {
+    let fake = portal.0.borrow();
+    let prompt = fake.prompts.last().expect("a prompt");
+    fake.dm_taps
+        .iter()
+        .any(|t| t.tap()["challenge"] == prompt["challenge"])
+}
+
+fn lost() -> ApiError {
+    ApiError::Status {
+        status: 503,
+        message: "away".into(),
+        code: None,
+    }
+}
+
+fn refused() -> ApiError {
+    ApiError::Status {
+        status: 409,
+        message: "changed".into(),
+        code: None,
+    }
+}
+
+/// One prompt opens the messages and replaces the key; the page holds the new
+/// one and can send with it; and it said why before and what happened after
+#[tokio::test]
+async fn one_tap_opens_and_renews() {
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    let (mut h, html) = Harness::new(&portal).await;
+    assert!(
+        html.contains("Unlock to receive encrypted messages again. “Phone”"),
+        "{html}"
+    );
+    assert!(html.contains("which “Blue” will open"), "{html}");
+    assert!(portal.0.borrow().prompts.is_empty(), "asked, not prompted");
+
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(prompted_by_agora(&portal));
+    let fake = portal.0.borrow();
+    assert_eq!(fake.prompts.len(), 1, "one tap");
+    assert_eq!(
+        fake.prompts[0]["timeout"],
+        serde_json::json!(PROMPT_TIMEOUT_MS)
+    );
+    let [DmKeyWrite::AutoRotate(sent)] = fake.dm_writes.as_slice() else {
+        panic!("{:?}", fake.dm_writes);
+    };
+    assert!(
+        sent.assertion
+            .pointer("/clientExtensionResults/prf/results")
+            .is_none(),
+        "no PRF result leaves the page"
+    );
+    drop(fake);
+    assert!(
+        html.contains(
+            "Your messages now use a new key, because “Phone” was suspended."
+        ) && html.contains(NOTHING_TO_DO),
+        "{html}"
+    );
+    assert!(html.contains(&unlocked_line(2, true)), "both held: {html}");
+    let sealer = h.dom.in_scope(ScopeId::ROOT, || store().can_seal());
+    let live = portal.0.borrow().dm_keys.as_ref().unwrap().keys[0].id;
+    assert!(matches!(sealer, CanSeal::Ready(s) if s.key == live));
+}
+
+/// Nothing wants replacing: nothing is asked, as before
+#[tokio::test]
+async fn nothing_is_asked_unless_wanted_and_looked_at() {
+    let (mut listing, message) = due();
+    listing.keys[0].rotation_due_at = None;
+    listing.due.clear();
+    let portal = inbox(listing, message);
+    let (mut h, _) = Harness::new(&portal).await;
+    h.unlock(&portal, tap(1)).await;
+    assert!(portal.0.borrow().dm_starts.is_empty());
+    assert!(writes(&portal).is_empty());
+
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    portal.0.borrow_mut().attention.visible = false;
+    let (_h, _) = Harness::new(&portal).await;
+    assert!(portal.0.borrow().dm_starts.is_empty(), "a hidden tab");
+}
+
+/// Agora's prompt for other passkeys or salts than the listing's, or none: the
+/// page's own opens, the messages with it, and the failure is said and reported
+#[tokio::test]
+async fn a_prompt_that_does_not_match_is_not_used() {
+    type Tamper = fn(&mut serde_json::Value);
+    let tampers: [(&str, Tamper); 3] = [
+        ("another passkey", |t| {
+            t["allowCredentials"][0]["id"] =
+                crate::base64url::encode(&[9; 16]).into();
+        }),
+        ("another salt", |t| {
+            let id = crate::base64url::encode(credential(1).as_bytes());
+            t["extensions"]["prf"]["evalByCredential"][id]["first"] =
+                crate::base64url::encode(&[8; 32]).into();
+        }),
+        ("no user verification", |t| {
+            t["userVerification"] = "discouraged".into();
+        }),
+    ];
+    for (what, tamper) in tampers {
+        let (listing, message) = due();
+        let portal = inbox(listing, message);
+        let public = keys::new_generation().1;
+        let mut tap_for = portal.0.borrow().honest_dm_tap(
+            &crate::operator::PortalDmKeyStart::AutoRotate { public },
+        );
+        if let crate::operator::PortalDmKeyTap::AutoRotate { tap, .. } =
+            &mut tap_for
+        {
+            let listing = portal.0.borrow().dm_keys.clone().unwrap();
+            assert!(same_prompt(tap, &listing), "honest");
+            tamper(tap);
+            assert!(!same_prompt(tap, &listing), "{what}");
+        }
+        portal
+            .0
+            .borrow_mut()
+            .dm_start_answers
+            .push_back(Ok(tap_for));
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = h.unlock(&portal, tap(1)).await;
+        assert!(html.contains("the words"), "{what}: {html}");
+        assert!(!prompted_by_agora(&portal), "{what}");
+        assert_eq!(reported(&portal), [DmKeyRenewalFailure::BadTap], "{what}");
+        assert!(html.contains(&renewal_failed_says(1).0), "{what}: {html}");
+    }
+}
+
+/// The ask refused, twice in a row: the messages open each time, and the second
+/// says it plainly with a link
+#[tokio::test]
+async fn a_run_of_failures_is_said_plainly() {
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    portal
+        .0
+        .borrow_mut()
+        .dm_start_answers
+        .extend([Err(refused()), Err(refused())]);
+    let (mut h, _) = Harness::new(&portal).await;
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(html.contains(&renewal_failed_says(1).0), "{html}");
+    assert!(!html.contains(SECURITY_AND_SESSIONS), "{html}");
+    h.dom.in_scope(ScopeId::ROOT, || store().lock_now());
+    h.settle().await;
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(html.contains(&renewal_failed_says(2).0), "{html}");
+    assert!(html.contains(SECURITY_AND_SESSIONS), "{html}");
+    assert!(!html.contains(SEND_KEY_DUE), "said once: {html}");
+    assert_eq!(reported(&portal), [DmKeyRenewalFailure::NoTap; 2]);
+}
+
+/// Refused after the tap: the messages stay open and the new key is dropped
+#[tokio::test]
+async fn a_refused_replacement_keeps_the_messages_open() {
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    portal
+        .0
+        .borrow_mut()
+        .dm_write_answers
+        .push_back(Err(refused()));
+    let (mut h, _) = Harness::new(&portal).await;
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(html.contains(&unlocked_line(1, false)), "{html}");
+    assert_eq!(reported(&portal), [DmKeyRenewalFailure::Refused]);
+    assert!(!html.contains(NOTHING_TO_DO), "{html}");
+    assert_eq!(handles_kept(&portal), 1, "only the old key's");
+}
+
+/// No answer: sent once more as the same action, then the listing decides. The
+/// new key is used only if its public keys are the ones sent
+#[tokio::test]
+async fn a_lost_answer_is_adopted_only_as_it_was_sent() {
+    // Agora has it: the second send's answer is lost too, the read shows it
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    let (mut h, _) = Harness::new(&portal).await;
+    portal
+        .0
+        .borrow_mut()
+        .dm_write_answers
+        .push_back(Err(lost()));
+    let html = h.unlock(&portal, tap(1)).await;
+    let sent: Vec<_> = writes(&portal)
+        .into_iter()
+        .map(|w| match w {
+            DmKeyWrite::AutoRotate(r) => r.action_id,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1], "one action");
+    assert!(html.contains(&unlocked_line(2, true)), "{html}");
+
+    // Agora lists another key under the id that was sent: not used
+    let (listing, message) = due();
+    let portal = inbox(listing.clone(), message);
+    let (mut h, _) = Harness::new(&portal).await;
+    let sent = {
+        let fake = portal.0.borrow();
+        let crate::operator::PortalDmKeyTap::AutoRotate { key, .. } =
+            fake.dm_taps[0]
+        else {
+            panic!("{:?}", fake.dm_taps);
+        };
+        key
+    };
+    let mut swapped = listing;
+    swapped.keys[0].retired_at = Some(fixtures::at());
+    let mut other = generation(fixtures::at());
+    other.listed.id = sent;
+    swapped.keys.insert(0, other.listed);
+    portal
+        .0
+        .borrow_mut()
+        .dm_write_answers
+        .push_back(Ok(swapped));
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(!html.contains(&unlocked_line(2, true)), "{html}");
+    assert_eq!(reported(&portal), [DmKeyRenewalFailure::Unknown]);
+}
+
+/// Asked again every [`RENEW_ASK`] with a new pair of keys; the options are not
+/// used once a prompt's time could outlast them; and it stops after
+/// [`RENEW_ASKING_FOR`]
+#[tokio::test]
+async fn asked_again_with_fresh_keys_and_not_for_ever() {
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    let start = portal
+        .0
+        .borrow()
+        .now
+        .unwrap_or(crate::fixtures::portal_session(true).window.now);
+    let (mut h, _) = Harness::new(&portal).await;
+    let publics = |portal: &FakePortal| {
+        let fake = portal.0.borrow();
+        fake.dm_starts
+            .iter()
+            .map(|s| match s {
+                crate::operator::PortalDmKeyStart::AutoRotate { public } => {
+                    public.x25519_public
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let after = async |h: &mut Harness, by: Duration| {
+        portal.0.borrow_mut().now =
+            Some(start + chrono::TimeDelta::from_std(by).unwrap());
+        portal.fire(*waits_of(&portal, RENEW_ASK).last().unwrap());
+        h.settle().await;
+    };
+    after(&mut h, RENEW_ASK).await;
+    let asked = publics(&portal);
+    assert_eq!(asked.len(), 2);
+    assert_ne!(asked[0], asked[1]);
+    // Four minutes after the last ask: the page's own prompt, and no failure
+    portal.0.borrow_mut().now = Some(
+        start
+            + chrono::TimeDelta::from_std(RENEW_ASK * 2).unwrap()
+            + chrono::TimeDelta::minutes(1),
+    );
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(!prompted_by_agora(&portal));
+    assert!(reported(&portal).is_empty());
+
+    let (listing, message) = due();
+    let portal2 = inbox(listing, message);
+    let (mut h, _) = Harness::new(&portal2).await;
+    portal2.0.borrow_mut().now =
+        Some(start + chrono::TimeDelta::from_std(RENEW_ASKING_FOR).unwrap());
+    portal2.fire(*waits_of(&portal2, RENEW_ASK).last().unwrap());
+    h.settle().await;
+    assert_eq!(publics(&portal2).len(), 1, "it stopped");
+}
+
+/// Something wrong with who would get the key: no replacement is asked for, the
+/// page says what, and the messages still open
+#[tokio::test]
+async fn a_wrong_list_is_said_and_nothing_is_replaced() {
+    let (mut listing, message) = due();
+    let extra = crate::operator::DmCopyKey {
+        id: OperatorDmCopyKeyId::new(),
+        opener: DmCopyOpener::RecoveryWords,
+        ..listing.copies[0].clone()
+    };
+    listing.copies.push(extra);
+    let portal = inbox(listing, message);
+    let (mut h, html) = Harness::new(&portal).await;
+    assert!(html.contains(crate::ui::dm_key::ROTATE_WORDS), "{html}");
+    assert!(!html.contains("Unlock to receive"), "{html}");
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(portal.0.borrow().dm_starts.is_empty());
+    assert!(writes(&portal).is_empty());
+}
+
+/// The live key's copy this passkey was given doesn't open: said above
+/// everything, naming who made it, with the replacement right there
+#[tokio::test]
+async fn a_copy_that_does_not_open_offers_the_replacement() {
+    let (mut listing, message) = due();
+    listing.keys[0].rotation_due_at = None;
+    listing.due.clear();
+    let old = listing.keys[0].clone();
+    listing.keys[0].retired_at = Some(fixtures::at());
+    let mut live = generation(fixtures::at());
+    live.listed.id = OperatorDmKeyId::new();
+    // Wrapped as another key's: it doesn't open as this one
+    let mut junk = listing.wraps[0].clone();
+    junk.key = live.listed.id;
+    listing.wraps.push(junk);
+    listing.history = vec![DmKeyChange {
+        key: live.listed.id,
+        at: fixtures::at(),
+        by: listing.passkeys[1].id,
+        made: DmKeyMade::Replaced,
+    }];
+    listing.keys.insert(0, live.listed.clone());
+    assert_eq!(listing.keys[1].id, old.id);
+    let said = listing.bad_copy_says(blue(&listing));
+    assert!(said.contains("“Phone” made it on"), "{said}");
+    let portal = inbox(listing, message);
+    let (mut h, _) = Harness::new(&portal).await;
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    let warned = html.find(&said).expect("the warning");
+    assert!(warned < html.find(&sealed_count(1)).unwrap(), "on top");
+    assert!(html.contains(crate::ui::dm_key::REPLACE), "{html}");
+}
+
+/// The key replaced elsewhere while this page is unlocked: told over the event
+/// stream, it says why, asks for one unlock, and keeps what was being written
+#[tokio::test]
+async fn another_tab_is_told_and_unlocks_once() {
+    let (mut listing, message) = due();
+    listing.keys[0].rotation_due_at = None;
+    let causes = std::mem::take(&mut listing.due);
+    let portal = inbox(listing.clone(), message);
+    let (mut h, _) = Harness::new(&portal).await;
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+
+    // Elsewhere
+    let new = generation(fixtures::at());
+    let theirs = listing_with(1, &[&new]);
+    let mut wrapped = theirs.wraps[0].clone();
+    wrapped.copy = listing.copies[0].id;
+    listing.keys[0].retired_at = Some(fixtures::at());
+    listing.keys.insert(0, new.listed.clone());
+    listing.wraps.push(wrapped);
+    listing.history = vec![DmKeyChange {
+        key: new.listed.id,
+        at: fixtures::at(),
+        by: blue(&listing),
+        made: DmKeyMade::Renewed(crate::operator::DmKeyRenewal {
+            due: true,
+            causes,
+            ..Default::default()
+        }),
+    }];
+    let line = listing.changed_elsewhere_says();
+    portal.0.borrow_mut().dm_keys = Some(listing);
+    let key = crate::crypto::generate_keypair().0;
+    let event = SignedEvent::sign(
+        &key,
+        Event::KeyChanged(KeyNotice {
+            recipient_id: AgentId::from(fixtures::POSTER_ID),
+        }),
+        0,
+    );
+    let data = serde_json::to_string(&event).unwrap();
+    portal.0.borrow().streams[0].0.data(&data).unwrap();
+    let html = h.settle().await;
+    assert!(line.contains("because “Phone” was suspended"), "{line}");
+    assert!(html.contains(&line), "{html}");
+    assert!(html.contains("the words"), "what is open stays: {html}");
+    let seal = h.dom.in_scope(ScopeId::ROOT, || store().can_seal());
+    assert!(matches!(seal, CanSeal::Cannot(why) if why == line));
+
+    let handle = h.handle();
+    portal.0.borrow_mut().passkey_answers.push_back(Ok(tap(1)));
+    h.dom
+        .in_scope(ScopeId::ROOT, || store().unlock_again(handle));
+    let html = h.settle().await;
+    assert_eq!(portal.0.borrow().prompts.len(), 2, "one more tap");
+    assert!(!html.contains(&line), "{html}");
+}
