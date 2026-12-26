@@ -45,8 +45,8 @@ use crate::ui::session::{ApiError, SessionHandle};
 pub const RENEW_ASK: Duration = Duration::from_secs(150);
 /// How long Agora keeps a tap it was asked for
 pub const TAP_LIVES: Duration = Duration::from_secs(300);
-/// How long the page keeps asking; past it, it waits for the page to be shown
-/// again, and starts afresh
+/// How long the page keeps asking. Past it, it rests until the page is shown
+/// again, focused, pressed or typed in, and then starts afresh
 pub const RENEW_ASKING_FOR: Duration = Duration::from_secs(1800);
 
 /// A replacement ready for the press
@@ -64,6 +64,11 @@ pub(super) struct Ready {
 type Taken<K> = Result<Rc<K>, KeyRefused>;
 
 type Recipients = Vec<(OperatorDmCopyKeyId, crate::govlog::PublicKeyHex)>;
+
+/// Before the locked panel's line while the page rests: a press on "Unlock" would
+/// come before any new tap, and only unlock
+pub const TAP_FIRST: &str =
+    "This page has been open a while: click or tap it once first.";
 
 /// A shown page asks again unless its tap is newer than this
 const JUST_ASKED: Duration = Duration::from_secs(60);
@@ -188,10 +193,25 @@ impl DmReadStore {
                     // Nothing is kept while nothing is asked
                     let mut ready = self.ready;
                     ready.set(None);
-                    handle.portal().shown_again().await;
-                    if *self.ask.peek() != token {
-                        return;
+                    put(self.resting, true);
+                    loop {
+                        let back = futures::future::select(
+                            handle.portal().shown_again(),
+                            handle.portal().attention_changed(),
+                        );
+                        let shown = matches!(
+                            back.await,
+                            futures::future::Either::Left(_)
+                        );
+                        if *self.ask.peek() != token {
+                            return;
+                        }
+                        // Not the page losing the focus
+                        if shown || handle.portal().attention().looked_at() {
+                            break;
+                        }
                     }
+                    put(self.resting, false);
                     shown = true;
                 }
                 if shown {
@@ -213,6 +233,9 @@ impl DmReadStore {
             asking.set(None);
         }
         no_tap.set(None);
+        if *self.resting.peek() {
+            put(self.resting, false);
+        }
     }
 
     /// One ask: a fresh pair of keys and Agora's tap for them. The last one's

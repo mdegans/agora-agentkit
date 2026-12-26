@@ -447,7 +447,7 @@ async fn a_fill_gives_a_copy_the_keys_it_lacks() {
     h.press(&portal, tap(2)).await;
     let html = h.press(&portal, tap(1)).await;
     assert!(
-        html.contains("iphone was let into the older messages it lacked."),
+        html.contains("iphone was let into the messages it lacked."),
         "{html}"
     );
     let writes = portal.0.borrow().dm_writes.clone();

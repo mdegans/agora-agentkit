@@ -2023,7 +2023,7 @@ impl Done {
                 let mut line = if *add {
                     format!("{name} was let into your private messages.")
                 } else {
-                    format!("{name} was let into the older messages it lacked.")
+                    format!("{name} was let into the messages it lacked.")
                 };
                 if *left > 0 {
                     line.push_str(&format!(

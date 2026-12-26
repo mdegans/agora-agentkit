@@ -1,6 +1,6 @@
 //! The key replaced by the tap that unlocks: the prompt, what is sent, what is
 //! said, and everything that can go wrong with the messages still opened
-use super::super::renew::{RENEW_ASK, RENEW_ASKING_FOR};
+use super::super::renew::{RENEW_ASK, RENEW_ASKING_FOR, TAP_FIRST};
 use super::*;
 use crate::enums::DmKeyDueReason;
 use crate::operator::{
@@ -365,6 +365,39 @@ async fn asked_again_with_fresh_keys_and_not_for_ever() {
     portal2.fire(*waits_of(&portal2, RENEW_ASK).last().unwrap());
     h.settle().await;
     assert_eq!(publics(&portal2).len(), 1, "it stopped");
+}
+
+/// Visible all along, past the time it asks: it says to tap the page first, and an
+/// input (or the focus) is enough to have a new tap ready for the press
+#[tokio::test]
+async fn a_tab_visible_for_long_asks_again_on_input() {
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    let start = crate::fixtures::portal_session(true).window.now;
+    let (mut h, html) = Harness::new(&portal).await;
+    assert!(!html.contains(TAP_FIRST), "{html}");
+    let later = start + chrono::TimeDelta::minutes(45);
+    portal.0.borrow_mut().now = Some(later);
+    portal.fire(*waits_of(&portal, RENEW_ASK).last().unwrap());
+    let html = h.settle().await;
+    assert!(html.contains(TAP_FIRST), "{html}");
+    let attend = |focused| {
+        portal.attend(crate::ui::session::check::Attention {
+            visible: true,
+            focused,
+            last_input: Some(later),
+        });
+    };
+    attend(false);
+    h.settle().await;
+    assert_eq!(portal.0.borrow().dm_starts.len(), 1, "looked away");
+    attend(true);
+    let html = h.settle().await;
+    assert!(!html.contains(TAP_FIRST), "{html}");
+    assert_eq!(portal.0.borrow().dm_starts.len(), 2);
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(prompted_by_agora(&portal));
+    assert!(html.contains("Your messages now use a new key"), "{html}");
 }
 
 /// Shown again after it stopped, as a tab left open for hours is: it asks at once,

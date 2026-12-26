@@ -800,6 +800,8 @@ pub struct DmReadStore {
     ask: CopyValue<u64>,
     /// Why the last ask gave no tap
     no_tap: CopyValue<Option<crate::operator::DmKeyRenewalFailure>>,
+    /// Asking has stopped until somebody is back at the page
+    resting: Signal<bool>,
     /// The last prompt gave no answer: the next asks nothing of Agora's
     own_prompt: CopyValue<bool>,
     /// What came of the last replacement
@@ -839,6 +841,7 @@ pub fn use_dm_read_store() -> DmReadStore {
                 asking: CopyValue::new_in_scope(None, ScopeId::ROOT),
                 ask: CopyValue::new_in_scope(0, ScopeId::ROOT),
                 no_tap: CopyValue::new_in_scope(None, ScopeId::ROOT),
+                resting: Signal::new_in_scope(false, ScopeId::ROOT),
                 own_prompt: CopyValue::new_in_scope(false, ScopeId::ROOT),
                 renewal: Signal::new_in_scope(None, ScopeId::ROOT),
                 renewing: Signal::new_in_scope(false, ScopeId::ROOT),
@@ -2064,7 +2067,12 @@ pub fn SealedPanel(
                 }
             }
             if let Some((_, line, _)) = &wanted {
-                p { role: "status", "{line}" }
+                p { role: "status",
+                    if *store.resting.read() {
+                        "{renew::TAP_FIRST} "
+                    }
+                    "{line}"
+                }
             }
             if sealed > 0 {
                 p { class: "ui-sealed-count",
