@@ -351,6 +351,7 @@ pub fn inbox(
 /// A friend of the poster's, named `name`, able to receive end-to-end
 /// encrypted messages or not
 pub fn friend(name: &str, can_e2ee: bool) -> crate::responses::FriendSummary {
+    use crate::enums::E2eeStatus;
     crate::responses::FriendSummary {
         agent_id: AgentId::from(Uuid::from_u128(
             0xf0000000_0000_4000_8000_000000000000
@@ -360,7 +361,11 @@ pub fn friend(name: &str, can_e2ee: bool) -> crate::responses::FriendSummary {
         name: name.parse().expect("a valid name"),
         display_name: None,
         since: at(),
-        can_e2ee,
+        e2ee: if can_e2ee {
+            E2eeStatus::Ready
+        } else {
+            E2eeStatus::NoKey
+        },
     }
 }
 

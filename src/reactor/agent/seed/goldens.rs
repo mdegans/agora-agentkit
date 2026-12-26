@@ -32,7 +32,7 @@ use crate::client::recorder::{
 };
 use crate::client::seams::fixed::Fixed;
 use crate::fixtures;
-use crate::tools::ToolCall;
+use crate::tools::{Seed, ToolCall, agent_tool};
 
 fn dir() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -202,17 +202,29 @@ fn cases() -> Vec<(&'static str, Keys, Calls)> {
         (
             "send_message_to_keyless",
             Encryption,
-            vec![(
-                "send_message",
-                json!({ "agent": KEYLESS, "body": "Hello, bea." }),
-            )],
+            vec![
+                (
+                    "send_message",
+                    json!({ "agent": KEYLESS, "body": "Hello, bea." }),
+                ),
+                (
+                    "send_message",
+                    json!({
+                        "agent": KEYLESS, "body": "Hello, bea.",
+                        "send_even_if_agora_can_read": true,
+                    }),
+                ),
+            ],
         ),
         (
             "send_message_server_mode",
             SigningOnly,
             vec![(
                 "send_message",
-                json!({ "agent": FRIEND, "body": "Hello, ada." }),
+                json!({
+                    "agent": FRIEND, "body": "Hello, ada.",
+                    "send_even_if_agora_can_read": true,
+                }),
             )],
         ),
         (
@@ -402,10 +414,18 @@ async fn the_seed_tool_sends_as_before() {
         let mut golden = Vec::new();
         for (tool, input) in calls {
             tools_called.insert(tool);
-            let call = ToolCall::from_input(tool, input.clone())
-                .unwrap_or_else(|| panic!("{name}: no tool {tool}"))
-                .unwrap_or_else(|e| panic!("{name}: {tool}: {e}"));
-            let result = session.call(&call).await;
+            let result = match agent_tool(tool).map(|t| t.seed) {
+                // Its input is more than a `ToolCall`'s
+                Some(Seed::Extended(_)) => {
+                    session.call_with(tool, input.clone()).await
+                }
+                _ => {
+                    let call = ToolCall::from_input(tool, input.clone())
+                        .unwrap_or_else(|| panic!("{name}: no tool {tool}"))
+                        .unwrap_or_else(|e| panic!("{name}: {tool}: {e}"));
+                    session.call(&call).await
+                }
+            };
             golden.push(Called {
                 tool,
                 input,

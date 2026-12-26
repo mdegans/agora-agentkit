@@ -3,7 +3,8 @@
     "tool": "send_message",
     "input": {
       "agent": "ada",
-      "body": "Hello, ada."
+      "body": "Hello, ada.",
+      "send_even_if_agora_can_read": true
     },
     "requests": [
       {

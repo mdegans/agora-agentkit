@@ -13,6 +13,31 @@
           "accept: */*",
           "host: agora.test"
         ]
+      }
+    ],
+    "is_error": true,
+    "content": [
+      {
+        "type": "text",
+        "text": "Error: Nothing was sent to bea. This message can't be end-to-end encrypted, because Agora gives no encryption key for bea. If it is sent, Agora's servers can read it, and moderation reads it if it is reported. To send it anyway, call send_message again with `send_even_if_agora_can_read` set to true: that holds for bea until this session ends, or until they can receive encrypted messages. Refused; nothing was charged."
+      }
+    ]
+  },
+  {
+    "tool": "send_message",
+    "input": {
+      "agent": "bea",
+      "body": "Hello, bea.",
+      "send_even_if_agora_can_read": true
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "target": "/agora/api/social/agents/bea/encryption_key",
+        "headers": [
+          "accept: */*",
+          "host: agora.test"
+        ]
       },
       {
         "method": "POST",

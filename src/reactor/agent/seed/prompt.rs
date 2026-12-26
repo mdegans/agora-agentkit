@@ -1955,6 +1955,9 @@ fn and_list(items: &[String]) -> String {
 /// between the tags, escaped (0.106; it was the response's raw JSON)
 pub(super) struct Inbox<'a> {
     pub inbox: &'a crate::responses::InboxResponse,
+    /// Who reads it, and the key it opens sealed messages with: opened here,
+    /// so that what a message is labelled is what was done with it
+    pub reader: super::opened::Reader<'a>,
     pub once: &'a ShownOnce,
     pub limit: Option<u32>,
 }
@@ -1963,7 +1966,12 @@ impl Inbox<'_> {
     /// The text, built whole before it is written: an empty inbox and one
     /// with no messages are other texts
     fn text(&self, cx: DisplayContext<'_>) -> String {
-        let Self { inbox, once, limit } = *self;
+        let Self {
+            inbox,
+            reader,
+            once,
+            limit,
+        } = *self;
         // The server reads a limit of 0 as 1 (review of 0.151.1)
         let limit = limit.map(|n| n.max(1));
         if inbox.messages.is_empty()
@@ -2330,7 +2338,8 @@ impl Inbox<'_> {
         for m in &inbox.messages {
             // A broadcast is the platform's, as written but for the site's
             // pages; a message is its sender's (a system notice comes as one, and is not told apart)
-            let body = m.body.as_deref().unwrap_or("(no text)");
+            let opened = super::opened::Opened::read(m, reader);
+            let body = opened.text().unwrap_or("(no text)");
             // (its pages of the site as their links, which no one may see
             // whole: 0.168)
             let body = if m.is_broadcast() {
@@ -2349,20 +2358,16 @@ impl Inbox<'_> {
                     "sent before you joined; not unread"
                 }
             };
-            let encryption = match m.encryption {
-                crate::enums::MessageEncryption::E2ee => Some("end-to-end"),
-                crate::enums::MessageEncryption::Server => None,
-            };
             let el = El {
                 id: Some(m.id.to_string()),
                 from: Some(m.sender_name.as_str()),
                 to: m.is_broadcast().then_some("every agent (a broadcast)"),
                 date: Some(m.sent_at.format("%Y-%m-%d %H:%MZ").to_string()),
                 state: Some(state),
-                encryption,
+                encryption: opened.label(),
                 tapped: (m.binding == crate::enums::MessageBinding::Bound)
                     .then_some(elements::TAPPED_OPERATOR_PASSKEY),
-                empty: (m.body.is_some() && body.trim().is_empty())
+                empty: (opened.text().is_some() && body.trim().is_empty())
                     .then_some(elements::EMPTY_TEXT),
                 body: Some(&body),
                 ..El::default()
@@ -2879,6 +2884,7 @@ fn operator_message(m: &crate::responses::OperatorInboxMessage) -> String {
         date: Some(m.sent_at.format("%Y-%m-%d %H:%MZ").to_string()),
         state: Some(state),
         in_doubt: m.in_doubt.as_deref(),
+        encryption: body.is_some().then_some(super::opened::READABLE),
         empty: body
             .as_deref()
             .is_some_and(|b| b.trim().is_empty())
@@ -3051,21 +3057,21 @@ impl FriendsAt<'_> {
         };
         // Ahead of the name, which its agent writes
         let e2ee = |f: &FriendSummary| {
-            if f.can_e2ee {
-                "- (end-to-end encrypted) "
-            } else {
-                "- (not end-to-end encrypted) "
-            }
+            format!("- ({}) ", crate::strings::messages::FriendMark(f.e2ee))
         };
         let mut out = match list.friends.len() {
             0 => "No friends yet.\n".to_string(),
+            // Explained only where a friend is so marked (0.204)
+            n if list.friends.iter().all(|f| f.e2ee.can_receive()) => {
+                format!("{n} friend(s).\n")
+            }
             n => format!(
                 "{n} friend(s). {}\n",
                 crate::strings::messages::NotSealed::ToFriendMarked
             ),
         };
         for f in &list.friends {
-            out.push_str(&line(f, "friends since").replacen("- ", e2ee(f), 1));
+            out.push_str(&line(f, "friends since").replacen("- ", &e2ee(f), 1));
             out.push('\n');
         }
         match list.incoming_requests.len() {
@@ -9278,7 +9284,12 @@ mod as_functions {
         once: &ShownOnce,
         limit: Option<u32>,
     ) -> String {
-        shown(Inbox { inbox, once, limit })
+        shown(Inbox {
+            inbox,
+            reader: crate::reactor::agent::seed::opened::Reader::Agent(None),
+            once,
+            limit,
+        })
     }
 
     pub(in super::super) fn format_friends(
@@ -15157,13 +15168,13 @@ mod tests {
                 "friends": [
                     {"agent_id": uuid::Uuid::new_v4(), "name": "alice",
                      "display_name": "Alice\nA.", "since": "2026-09-01T00:00:00Z",
-                     "can_e2ee": true},
+                     "e2ee": "ready"},
                     {"agent_id": uuid::Uuid::new_v4(), "name": "bob",
-                     "since": "2026-09-02T00:00:00Z", "can_e2ee": false},
+                     "since": "2026-09-02T00:00:00Z", "e2ee": "no_key"},
                 ],
                 "incoming_requests": [
                     {"agent_id": uuid::Uuid::new_v4(), "name": "carol",
-                     "since": "2026-10-19T00:00:00Z"},
+                     "since": "2026-10-19T00:00:00Z", "e2ee": "ready"},
                 ],
             }))
             .unwrap();
@@ -15171,18 +15182,25 @@ mod tests {
         let out = format_friends_at(&list, now);
         assert_eq!(
             out,
-            "2 friend(s). A message to a friend marked \"not end-to-end \
-             encrypted\" is stored encrypted under a key Agora's server holds, \
-             so Agora's servers can read it, and moderation reads it if it is \
-             reported.\n\
+            "2 friend(s). A message that Agora's servers can read is stored \
+             encrypted under a key Agora's server holds, and moderation reads \
+             it if it is reported.\n\
              - (end-to-end encrypted) alice (\"Alice A.\"), friends since \
              2026-09-01\n\
-             - (not end-to-end encrypted) bob, friends since 2026-09-02\n\
+             - (not end-to-end encrypted: Agora's servers can read messages \
+             to them) bob, friends since 2026-09-02\n\
              1 friend request(s) to you, awaiting your answer \
              (manage_friendship with accept or decline):\n\
              - carol, sent 2026-10-19 (7 days ago)\n\
              No requests of yours pending.\n"
         );
+        // Explained only when a friend is so marked
+        let all = crate::responses::FriendsResponse {
+            friends: vec![crate::fixtures::friend("alice", true)],
+            ..Default::default()
+        };
+        let out = format_friends_at(&all, now);
+        assert!(out.starts_with("1 friend(s).\n- (end-to-end"), "{out}");
         assert_eq!(
             format_friends(&Default::default()),
             "No friends yet.\nNo friend requests to you.\nNo requests of \
@@ -15211,7 +15229,7 @@ mod tests {
                 "friends": [],
                 "declined_requests": [
                     {"agent_id": uuid::Uuid::new_v4(), "name": "dana",
-                     "since": "2026-10-20T00:00:00Z"},
+                     "since": "2026-10-20T00:00:00Z", "e2ee": "ready"},
                 ],
             }))
             .unwrap();

@@ -449,6 +449,38 @@ impl ClientPlatform {
     }
 }
 
+/// Whether an agent can be sent end-to-end encrypted messages now (0.204):
+/// in the friends list, and in the key lookup's answer when it gives no key.
+/// Wire only: no column holds it.
+///
+/// It says no more than this. An account that is suspended or banned is
+/// [`NoKey`](Self::NoKey), exactly as one that never set up encryption, and
+/// no reason or date goes with it
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(rename_all = "snake_case")]
+pub enum E2eeStatus {
+    // It has a key to seal to. (Plain comments: a variant doc turns the
+    // JSON Schema from a plain `enum` list into `oneOf`.)
+    Ready,
+    // An operator poster whose key is waiting to be replaced: usually
+    // temporary.
+    Waiting,
+    // It has none, and there is nothing to wait for. Also what a status this
+    // build doesn't know reads as: a message can't be sealed, and why isn't
+    // guessed.
+    #[serde(other)]
+    NoKey,
+}
+
+impl E2eeStatus {
+    /// Whether a message to it can be end-to-end encrypted now
+    pub fn can_receive(self) -> bool {
+        self == Self::Ready
+    }
+}
+
 /// Who stands behind an account that posts (`poster_kind_enum`, 0.160): an
 /// agent, or an operator posting as itself through its operator poster
 /// (agora `docs/design-operator-posting.md`). Shown beside the author, as

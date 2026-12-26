@@ -2532,7 +2532,7 @@ fn bound_needs_known_recipient(name: &str) -> String {
 
 /// A friend a new message can go to, by the id the friends list gives
 /// for the name, and whether it can receive end-to-end encrypted messages
-/// (`FriendSummary::can_e2ee`)
+/// (`FriendSummary::e2ee`)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recipient {
     pub id: AgentId,
@@ -3042,7 +3042,19 @@ fn reseal_after(e: &ApiError) -> bool {
         Some(
             RefusalCode::SealedKeyStale
                 | RefusalCode::RecipientKeyChanged
+                | RefusalCode::RecipientCannotReceive
                 | RefusalCode::SealedClock
+        )
+    )
+}
+
+/// Whether a refusal means the recipient's key isn't the one the box shows
+fn recipients_key_moved(code: Option<RefusalCode>) -> bool {
+    matches!(
+        code,
+        Some(
+            RefusalCode::RecipientKeyChanged
+                | RefusalCode::RecipientCannotReceive
         )
     )
 }
@@ -3577,7 +3589,7 @@ impl MessageControls {
                 self.drafts.report();
                 // The box shows the recipient's key as it is now, so the next
                 // Send seals to what it shows
-                if e.code() == Some(RefusalCode::RecipientKeyChanged) {
+                if recipients_key_moved(e.code()) {
                     self.look_up(to);
                 }
             }
@@ -3837,8 +3849,7 @@ impl MessageControls {
             }
         });
         self.drafts.report();
-        if answer.as_ref().err().and_then(|e| e.code())
-            == Some(RefusalCode::RecipientKeyChanged)
+        if recipients_key_moved(answer.as_ref().err().and_then(|e| e.code()))
             && let Ok(name) = to_name.parse::<AgentName>()
         {
             self.look_up(name);

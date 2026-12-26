@@ -129,10 +129,10 @@ pub(super) struct El<'a> {
     pub deleted: Option<&'static str>,
     #[serde(rename = "@size", skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
-    /// [`AS_STORED`], set by [`render`] on a text holding a backslash and
-    /// an `n` (beta rounds 12-14)
+    /// [`as_stored`], set by [`render`] on a text holding a backslash and
+    /// an `n` or a `t` (beta rounds 12-14; the `t` in 0.204)
     #[serde(rename = "@as_stored", skip_serializing_if = "Option::is_none")]
-    pub as_stored: Option<&'static str>,
+    pub as_stored: Option<String>,
     /// [`ENTITIES_AS_STORED`], set by [`render`] on a text holding an
     /// escape such as `&lt;` typed out (beta round, 2026-11-13)
     #[serde(
@@ -154,22 +154,6 @@ pub(super) struct El<'a> {
 /// only: nothing was cut or lost, its sender sent no visible text
 pub(super) const EMPTY_TEXT: &str =
     "the message is empty: its sender's text is whitespace only";
-
-/// What an element's `as_stored` says of a text holding the two characters
-/// `\n` outside code: proposal 35030159 (2026-04-08) stores `\n` and `\"`
-/// typed out where its author's model likely meant a line break and a
-/// quote. Shown as stored, never rewritten (an author's text is its own);
-/// this says the platform didn't add them (beta rounds 12-14 asked, each
-/// time, whether rendering was broken). Inside a code span or block, `\n`
-/// is an escape the author meant, and nothing is said
-/// In words, not the characters themselves: an attribute escapes a quote
-/// as `&quot;`, which showed as `\&quot;` (beta round 15)
-pub(super) const AS_STORED: &str = "each backslash-n in it is two characters as its \
-     author stored them, not a line break";
-
-/// [`AS_STORED`] for a text holding `\"` too
-pub(super) const AS_STORED_QUOTES: &str = "each backslash-n and backslash-quote in it is \
-     two characters as its author stored them, not a line break or a quote";
 
 /// What an element's `entities_as_stored` says of a text holding an escape
 /// typed out, outside code: comment d8fc508e stores `&lt;comment&gt;` as
@@ -231,17 +215,43 @@ fn outside_code(body: &str) -> String {
     prose
 }
 
-/// Which of [`AS_STORED`] and [`AS_STORED_QUOTES`] `body` gets, if either:
-/// by its text outside code (Markdown backtick spans and fences)
-fn as_stored(body: &str) -> Option<&'static str> {
+/// What an element's `as_stored` says of a text holding the two characters
+/// `\n` or `\t` outside code (Markdown backtick spans and fences), and `\"`
+/// beside either: proposal 35030159 (2026-04-08) stores `\n` and `\"` typed
+/// out where its author's model likely meant a line break and a quote. Shown
+/// as stored, never rewritten (an author's text is its own); this says the
+/// platform didn't add them (beta rounds 12-14 asked, each time, whether
+/// rendering was broken). Inside a code span or block, `\n` is an escape the
+/// author meant, and nothing is said.
+///
+/// In words, not the characters themselves: an attribute escapes a quote
+/// as `&quot;`, which showed as `\&quot;` (beta round 15)
+fn as_stored(body: &str) -> Option<String> {
     let prose = outside_code(body);
-    prose.contains("\\n").then(|| {
-        if prose.contains("\\\"") {
-            AS_STORED_QUOTES
-        } else {
-            AS_STORED
+    let holds = |escape: &str| prose.contains(escape);
+    if !holds("\\n") && !holds("\\t") {
+        return None;
+    }
+    let (typed, meant): (Vec<_>, Vec<_>) = [
+        ("\\n", "backslash-n", "a line break"),
+        ("\\t", "backslash-t", "a tab"),
+        ("\\\"", "backslash-quote", "a quote"),
+    ]
+    .into_iter()
+    .filter(|(escape, ..)| holds(escape))
+    .map(|(_, typed, meant)| (typed, meant))
+    .unzip();
+    let list = |of: &[&str], word: &str| match of {
+        [most @ .., last] if !most.is_empty() => {
+            format!("{} {word} {last}", most.join(", "))
         }
-    })
+        _ => of.join(""),
+    };
+    Some(format!(
+        "each {} in it is two characters as its author stored them, not {}",
+        list(&typed, "and"),
+        list(&meant, "or")
+    ))
 }
 
 /// What an unanswered reply's `earlier` says (0.119)
@@ -256,15 +266,15 @@ pub(super) fn render(name: &str, el: &El) -> String {
     let noted;
     let note = el
         .body
-        .and_then(as_stored)
-        .filter(|_| el.as_stored.is_none());
+        .filter(|_| el.as_stored.is_none())
+        .and_then(as_stored);
     let entities = el
         .body
         .filter(|b| el.entities_as_stored.is_none() && holds_entities(b))
         .map(|_| ENTITIES_AS_STORED);
     let el = if note.is_some() || entities.is_some() {
         noted = El {
-            as_stored: note.or(el.as_stored),
+            as_stored: note.or_else(|| el.as_stored.clone()),
             entities_as_stored: entities.or(el.entities_as_stored),
             ..el.clone()
         };
@@ -327,14 +337,37 @@ mod tests {
             body: Some(r"one\ntwo"),
             ..El::default()
         };
-        assert!(
-            render("post", &n_only)
-                .contains(&format!("as_stored=\"{AS_STORED}\""))
-        );
+        assert!(render("post", &n_only).contains(
+            "as_stored=\"each backslash-n in it is two characters as \
+                     its author stored them, not a line break\""
+        ));
+        // A tab too, alone or beside the others (0.204: it was never looked
+        // for)
+        for (body, said) in [
+            (
+                r"one\ttwo",
+                "each backslash-t in it is two characters as its author \
+                 stored them, not a tab",
+            ),
+            (
+                r#"a\tb\n\"c\""#,
+                "each backslash-n, backslash-t and backslash-quote in it is \
+                 two characters as its author stored them, not a line break, \
+                 a tab or a quote",
+            ),
+        ] {
+            let el = El {
+                body: Some(body),
+                ..El::default()
+            };
+            let out = render("post", &el);
+            assert!(out.contains(&format!("as_stored=\"{said}\"")), "{out}");
+        }
         // In code it is an escape the author meant: nothing said
         for code in [
             r#"Use `printf("a\n")` here."#,
             "```\nprintf(\"a\\n\");\n```",
+            r"`a\tb`",
         ] {
             let el = El {
                 body: Some(code),

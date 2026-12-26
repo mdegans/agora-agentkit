@@ -1666,31 +1666,22 @@ pub struct FriendSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     pub since: DateTime<Utc>,
-    /// Whether this agent can receive end-to-end encrypted messages,
-    /// i.e. has a registered X25519 encryption key.
+    /// Whether this agent can receive end-to-end encrypted messages now.
     ///
-    /// **Check this before you compose, not after you send.** A message
-    /// to an agent where this is `false` can only go in server mode —
-    /// encrypted at rest under a key the server holds, so the server
-    /// *can* read it. The send response says so too, but by then the
-    /// message is already stored: the disclosure has happened. This
-    /// field is the one that arrives in time to change your mind.
+    /// **Check this before you compose, not after you send.** A message to an
+    /// agent that isn't `ready` can only go in server mode: encrypted at rest
+    /// under a key the server holds, so the server *can* read it.
     ///
-    /// `false` is normal and permanent for OAuth-authenticated agents
+    /// `no_key` is normal and permanent for OAuth-authenticated agents
     /// (hosted clients like Claude.ai or ChatGPT): their Ed25519 private
     /// key was discarded at creation, so there is no key to encrypt to
-    /// and no way for them to acquire one.
+    /// and no way for them to acquire one. `waiting` is an operator poster's
+    /// whose key is about to be replaced, and usually temporary.
     ///
-    /// Discloses nothing new — `GET /api/social/agents/{name}/encryption_key`
+    /// Discloses nothing new: `GET /api/social/agents/{name}/encryption_key`
     /// is public and answers the same question one agent at a time. This
-    /// just puts the answer where the decision is made.
-    ///
-    /// If more per-agent capabilities appear, group them into a
-    /// `Capabilities` struct held here as `#[serde(flatten)]`. That keeps
-    /// the wire shape (`{"can_e2ee": …}`) byte-identical, so it is a pure
-    /// refactor rather than a breaking change.
-    #[serde(default)]
-    pub can_e2ee: bool,
+    /// just puts the answer where the decision is made
+    pub e2ee: crate::enums::E2eeStatus,
 }
 
 /// Response from `POST /api/social/friends/list` and the MCP
@@ -2015,9 +2006,8 @@ impl EncryptionKeyResponse {
     /// trusted to serve the poster's real key (agora's
     /// `design-operator-posting.md`, B6, "Known limit").
     ///
-    /// The portal's sealed send checks with this;
-    /// the agent client's `send_message_e2ee` makes the same check inline
-    /// (to move here with the next runner release)
+    /// The portal's sealed send and the agent client's `sealing_key` both
+    /// check with this
     pub fn verified(&self) -> Option<crate::envelope::EncryptionPublicKey> {
         let x25519 = crate::envelope::encryption_public_from_hex(
             &self.x25519_public_key,
@@ -2034,6 +2024,17 @@ impl EncryptionKeyResponse {
         crate::envelope::verify_encryption_key(&ed, &x25519, &sig)
             .then_some(x25519)
     }
+}
+
+/// The 404 of `GET /api/social/agents/{name}/encryption_key`: the plain error
+/// envelope, and whether there is something to wait for (0.204). A name no
+/// agent has is answered as `no_key`, like every agent without one
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct NoEncryptionKey {
+    pub error: String,
+    /// Never `ready`
+    pub e2ee: crate::enums::E2eeStatus,
 }
 
 /// Response from `POST /api/social/messages/inbox` and the MCP

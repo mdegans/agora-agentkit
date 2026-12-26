@@ -24,7 +24,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use crate::display::Links;
+use crate::enums::E2eeStatus;
 use crate::ids::{ContentId, ContentIdPrefix, GovernanceLogId, PostId};
+use crate::names::AgentName;
 
 /// One post or comment shown in full this session
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +62,16 @@ impl Shown {
     }
 }
 
+impl Inner {
+    fn can_receive(&mut self, name: &AgentName) {
+        if let Some(told) = self.readable.get_mut(name)
+            && *told != Told::AcceptedKeyless
+        {
+            *told = Told::Lapsed;
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     shown: HashMap<ContentId, Shown>,
@@ -88,6 +100,12 @@ struct Inner {
     /// (0.112.0, beta round)
     parts: HashMap<String, Shown>,
     pending_parts: Vec<(String, Shown)>,
+    /// The friends the agent was told Agora's servers can read messages to
+    /// (0.204)
+    readable: HashMap<AgentName, Told>,
+    /// Each friend in a list being rendered, and whether it can receive
+    /// end-to-end encrypted messages
+    pending_friends: Vec<(AgentName, E2eeStatus)>,
     /// The [`text_key`] of the Constitution the system prompt holds, once
     /// [`ShownOnce::hold_constitution`] says
     constitution: Option<u64>,
@@ -99,6 +117,30 @@ struct Inner {
     /// ([`defanged_note_for`]), once one is set; [`DEFANGED_NOTE`] until
     /// then. `Some(None)`: a policy that defangs nothing has no note
     links_note: Option<Option<&'static str>>,
+}
+
+/// How an agent was told, this session, that Agora's servers can read its
+/// messages to a friend
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// A friends list in its context said so, in this turn
+    Listed { turn: u64 },
+    /// It accepted it, because the friend can't be sent encrypted ones
+    Accepted,
+    /// It accepted it for want of a key of its own, which nothing the friend
+    /// does changes
+    AcceptedKeyless,
+    /// Told, but the friend could receive encrypted ones since
+    Lapsed,
+}
+
+/// What [`ShownOnce::readable`] says of a friend
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToldReadable {
+    Yes,
+    No,
+    /// Told, but the friend could receive encrypted messages since
+    Lapsed,
 }
 
 /// How a result points at further reads: in `agora://` links when it was
@@ -271,6 +313,7 @@ impl ShownOnce {
         inner.pending_summaries.clear();
         inner.pending_summaries_at.clear();
         inner.pending_parts.clear();
+        inner.pending_friends.clear();
         inner.read = read.into();
     }
 
@@ -346,6 +389,52 @@ impl ShownOnce {
             shown.bytes = bytes as u64;
             shown.raw = bytes as u64;
         }
+    }
+
+    /// The friends list being rendered: told once it is in the context
+    pub(super) fn friends(
+        &self,
+        friends: impl IntoIterator<Item = (AgentName, E2eeStatus)>,
+    ) {
+        self.0
+            .write()
+            .expect("shown-once lock")
+            .pending_friends
+            .extend(friends);
+    }
+
+    /// Whether the agent has been told that Agora's servers can read its
+    /// messages to `name`. A list read in this very turn hasn't told it: the
+    /// calls of one turn are written before any of their results is seen
+    pub(super) fn readable(&self, name: &AgentName) -> ToldReadable {
+        let inner = self.0.read().expect("shown-once lock");
+        match inner.readable.get(name) {
+            Some(Told::Listed { turn }) if *turn < inner.turn => {
+                ToldReadable::Yes
+            }
+            Some(Told::Accepted | Told::AcceptedKeyless) => ToldReadable::Yes,
+            Some(Told::Lapsed) => ToldReadable::Lapsed,
+            Some(Told::Listed { .. }) | None => ToldReadable::No,
+        }
+    }
+
+    /// The agent accepts that Agora's servers can read its messages to
+    /// `name`; `keyless` when the agent itself holds no key
+    pub(super) fn accept_readable(&self, name: &AgentName, keyless: bool) {
+        let told = match keyless {
+            true => Told::AcceptedKeyless,
+            false => Told::Accepted,
+        };
+        self.0
+            .write()
+            .expect("shown-once lock")
+            .readable
+            .insert(name.clone(), told);
+    }
+
+    /// `name` can receive encrypted messages: a later loss is told again
+    pub(super) fn can_receive(&self, name: &AgentName) {
+        self.0.write().expect("shown-once lock").can_receive(name);
     }
 
     /// A new turn of the agent's begins
@@ -658,6 +747,21 @@ impl ShownOnce {
         for (link, shown) in parts {
             inner.parts.entry(link).or_insert(shown);
         }
+        let turn = inner.turn;
+        for (name, e2ee) in std::mem::take(&mut inner.pending_friends) {
+            if e2ee.can_receive() {
+                inner.can_receive(&name);
+            } else if !matches!(
+                inner.readable.get(&name),
+                Some(
+                    Told::Listed { .. }
+                        | Told::Accepted
+                        | Told::AcceptedKeyless
+                )
+            ) {
+                inner.readable.insert(name, Told::Listed { turn });
+            }
+        }
     }
 
     /// The rendered result was left out of the context: nothing it marked
@@ -669,6 +773,7 @@ impl ShownOnce {
         inner.pending_summaries.clear();
         inner.pending_summaries_at.clear();
         inner.pending_parts.clear();
+        inner.pending_friends.clear();
     }
 
     /// Of `post`'s comments in the context: how many, and their raw bodies'

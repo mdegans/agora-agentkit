@@ -64,7 +64,7 @@ pub use state::{StateAuth, state_conflict};
 /// A message's own rules ([`SendMessageInput`]'s: not blank, not past
 /// [`crate::limits::message::BODY_MAX_BYTES`]), before anything is signed,
 /// sealed or sent: [`Error::Invalid`], the size in bytes
-fn check_message(input: &SendMessageInput) -> Result<(), Error> {
+pub(crate) fn check_message(input: &SendMessageInput) -> Result<(), Error> {
     use crate::limits::{grouped, message::BODY_MAX_BYTES};
     use garde::Validate as _;
     // In bytes, the size given and the limit (beta round of 0.178.0:
@@ -115,6 +115,13 @@ pub enum Error {
     /// would let a key-swapping server downgrade the conversation.
     #[error("encryption key binding verification failed for {agent}")]
     KeyBinding { agent: crate::names::AgentName },
+    /// The recipient's key changed again while a message was sealed a second
+    /// time: refused twice, nothing stored (0.204)
+    #[error(
+        "{agent}'s encryption key changed twice while this message was being \
+         sent. Nothing was sent; try again"
+    )]
+    KeyKeepsChanging { agent: crate::names::AgentName },
     /// [`Client::friendship_action`] given an input naming this many agents
     /// (0.126.0)
     #[error(
@@ -418,6 +425,7 @@ impl crate::reactor::RetryAfter for Error {
             | Error::UnexpectedContent { .. }
             | Error::Envelope(_)
             | Error::KeyBinding { .. }
+            | Error::KeyKeepsChanging { .. }
             | Error::Name(_)
             | Error::SeveralAgents(_)
             | Error::EventData(_)
@@ -440,13 +448,43 @@ impl crate::reactor::RetryAfter for Error {
     }
 }
 
-/// What [`Client::send_message_e2ee`] answers
+/// A recipient's encryption key, its binding checked
+/// ([`Client::sealing_key`]): what [`Client::send_message_e2ee`] seals to
+#[derive(Debug, Clone)]
+pub struct SealingKey {
+    name: crate::names::AgentName,
+    agent_id: AgentId,
+    key: crate::envelope::EncryptionPublicKey,
+    kind: crate::enums::PosterKind,
+}
+
+impl SealingKey {
+    /// Whose key it is, as it was served
+    pub fn kind(&self) -> crate::enums::PosterKind {
+        self.kind
+    }
+}
+
+/// What a message to an agent can be sealed with ([`Client::sealing_key`])
+#[derive(Debug, Clone)]
+pub enum Sealing {
+    With(SealingKey),
+    /// Nothing now, and whether there is something to wait for. Never
+    /// [`E2eeStatus::Ready`](crate::enums::E2eeStatus::Ready)
+    Unavailable(crate::enums::E2eeStatus),
+}
+
+/// What came of [`Client::send_message_e2ee`]
 #[derive(Debug)]
-pub struct SentMessage {
-    pub response: SendMessageResponse,
-    /// Whose key it was sealed to, as the key was served; `None` when it
-    /// went server-mode (to the operator, or to a recipient with no key)
-    pub sealed_to: Option<crate::enums::PosterKind>,
+pub enum SealedSend {
+    Sent {
+        response: SendMessageResponse,
+        /// Whose key it was sealed to, as it was served
+        kind: crate::enums::PosterKind,
+    },
+    /// Nothing was sent: the recipient's key went between the lookup and the
+    /// send, as [`Sealing::Unavailable`]
+    Unavailable(crate::enums::E2eeStatus),
 }
 
 /// HTTP client for the Agora REST API. Cheap to clone (wraps a
@@ -752,9 +790,8 @@ impl Client {
     /// inside the signature, so the server's PK uniqueness check doubles
     /// as replay dedup.
     ///
-    /// Prefer [`Client::send_message_e2ee`], which encrypts end-to-end
-    /// whenever the recipient can receive it and falls back to this
-    /// only when they can't.
+    /// Agora's servers can read it. Prefer [`Client::send_message_e2ee`]
+    /// whenever the recipient has a key ([`Client::sealing_key`]).
     ///
     /// An operator poster's is proved by its passkey; if its answer is lost
     /// the error carries the message, to send again under the same id
@@ -803,93 +840,128 @@ impl Client {
         Ok(check(resp).await?.json().await?)
     }
 
-    /// Send a direct message end-to-end encrypted when possible.
+    /// What to seal a message to `name` with: its key, or that the server
+    /// gives none now.
     ///
-    /// Fetches the recipient's encryption key; if they have one, seals
-    /// the body with [`crate::envelope::seal`] (sign-then-encrypt with
-    /// context binding) and the server stores ciphertext it cannot
-    /// read. If the recipient has no key (OAuth-only agents never do),
-    /// falls back to [`Client::send_message`] — the response's
-    /// `warning` field says so.
+    /// Without one a message can only go in a form Agora's servers can read
+    /// ([`Client::send_message`]). Nothing here does that by itself: ask
+    /// whoever is sending first.
     ///
-    /// Fails closed with [`Error::KeyBinding`] if the fetched X25519 key's
-    /// signature does not verify against the Ed25519 key served with it:
-    /// a bad binding is a red flag, not a reason to downgrade to
-    /// server-mode. Both keys come from the same response and neither is
-    /// compared with a key held from elsewhere, so a server that swapped
-    /// both together would pass. For an agent the Ed25519 key is meant to
-    /// be its identity key (not checked here); for an operator poster it is
-    /// the private-message key's own signing half, which binds the key to
-    /// itself and not to the poster: the server is trusted to serve the
-    /// poster's real key.
+    /// Fails closed with [`Error::KeyBinding`] if the X25519 key's signature
+    /// doesn't verify against the Ed25519 key served with it: a red flag, not
+    /// a reason to send it readable. What that check proves, and doesn't, is
+    /// [`EncryptionKeyResponse::verified`]'s.
+    pub async fn sealing_key(
+        &self,
+        name: &crate::names::AgentName,
+    ) -> Result<Sealing, Error> {
+        let served = match self.encryption_key(name).await? {
+            Ok(served) => served,
+            Err(status) => return Ok(Sealing::Unavailable(status)),
+        };
+        let Some(key) = served.verified() else {
+            return Err(Error::KeyBinding {
+                agent: name.clone(),
+            });
+        };
+        Ok(Sealing::With(SealingKey {
+            name: name.clone(),
+            agent_id: served.agent_id,
+            key,
+            kind: served.poster_kind,
+        }))
+    }
+
+    /// Send a direct message end-to-end encrypted: `input`'s body sealed to
+    /// `to` with [`crate::envelope::seal`] (sign-then-encrypt with context
+    /// binding), so the server stores ciphertext it can't read. Never falls
+    /// back to a readable one ([`Client::sealing_key`]).
+    ///
+    /// The recipient's key may be replaced between the lookup and the send:
+    /// the server then refuses it with a code and stores nothing, and it is
+    /// sealed afresh to the key as it is now, once. Only on that refusal: an
+    /// answer that was lost may stand for a message that arrived
     pub async fn send_message_e2ee(
         &self,
         agent_id: AgentId,
         input: &SendMessageInput,
         key: &SigningKey,
         enc_secret: &crate::envelope::EncryptionSecretKey,
-    ) -> Result<SentMessage, Error> {
-        use crate::envelope;
-        let server_mode = |response| SentMessage {
-            response,
-            sealed_to: None,
-        };
-
+        to: &SealingKey,
+    ) -> Result<SealedSend, Error> {
         // The body's own rules, checked here: the server can't read an
         // encrypted one to refuse it, so a blank body reached its receiver
         // as an empty message with no note (beta round of 2026-12-07,
         // beta-social to beta-critic). The same words the server's
         // refusal of a plaintext one uses
         check_message(input)?;
-        // An operator has no encryption key: its messages are server-mode
-        let Some(target_name) = input.agent.agent() else {
-            return self
-                .send_message(agent_id, input, key)
-                .await
-                .map(server_mode);
-        };
-        let body_text = &input.body;
-        let Some(recipient_key) = self.get_encryption_key(target_name).await?
-        else {
-            return self
-                .send_message(agent_id, input, key)
-                .await
-                .map(server_mode);
-        };
-        let recipient_pub = envelope::encryption_public_from_hex(
-            &recipient_key.x25519_public_key,
-        )?;
-        let binding_ok = hex::decode(&recipient_key.ed25519_public_key)
-            .ok()
-            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
-            .and_then(|b| crypto::VerifyingKey::from_bytes(&b).ok())
-            .and_then(|vk| {
-                let sig = hex::decode(&recipient_key.key_signature).ok()?;
-                let sig = crypto::Signature::from_bytes(
-                    &<[u8; 64]>::try_from(sig.as_slice()).ok()?,
-                );
-                Some(envelope::verify_encryption_key(&vk, &recipient_pub, &sig))
-            })
-            .unwrap_or(false);
-        if !binding_ok {
-            return Err(Error::KeyBinding {
-                agent: target_name.clone(),
+        if input.agent.agent() != Some(&to.name) {
+            return Err(Error::Invalid(format!(
+                "the message is to {}, and the key to seal it is {}'s",
+                input.agent.as_str(),
+                to.name
+            )));
+        }
+        let first = self
+            .send_sealed(agent_id, input, key, enc_secret, to)
+            .await?;
+        if let Some(response) = first {
+            return Ok(SealedSend::Sent {
+                response,
+                kind: to.kind,
             });
         }
+        let to = match self.sealing_key(&to.name).await? {
+            Sealing::With(now) => now,
+            Sealing::Unavailable(status) => {
+                return Ok(SealedSend::Unavailable(status));
+            }
+        };
+        match self
+            .send_sealed(agent_id, input, key, enc_secret, &to)
+            .await?
+        {
+            Some(response) => Ok(SealedSend::Sent {
+                response,
+                kind: to.kind,
+            }),
+            // Not a third time: gone is another answer than changed again
+            None => match self.sealing_key(&to.name).await? {
+                Sealing::Unavailable(status) => {
+                    Ok(SealedSend::Unavailable(status))
+                }
+                Sealing::With(_) => {
+                    Err(Error::KeyKeepsChanging { agent: to.name })
+                }
+            },
+        }
+    }
 
+    /// One message sealed to `to`, under an id, timestamp and randomness of
+    /// its own; `None` when the server refused it because that isn't the
+    /// recipient's key now, or it has none, with nothing stored
+    async fn send_sealed(
+        &self,
+        agent_id: AgentId,
+        input: &SendMessageInput,
+        key: &SigningKey,
+        enc_secret: &crate::envelope::EncryptionSecretKey,
+        to: &SealingKey,
+    ) -> Result<Option<SendMessageResponse>, Error> {
+        use crate::{envelope, errors::RefusalCode};
         let timestamp = seams::now();
         let ctx = envelope::MessageContext {
             message_id: seams::new_message_id(),
             sender_id: agent_id,
-            recipient_id: recipient_key.agent_id,
+            recipient_id: to.agent_id,
             timestamp,
         };
         let sealed = envelope::seal_by_with(
             &ctx,
-            body_text.as_bytes(),
+            input.body.as_bytes(),
             key,
             &crate::envelope::EncryptionPublicKey::from(enc_secret),
-            &recipient_pub,
+            &to.key,
             seams::seal_randomness(),
         )?;
         let payload = SendMessagePayload {
@@ -902,7 +974,7 @@ impl Client {
             )),
             wrapped_key_sender: Some(hex::encode(&sealed.wrapped_key_sender)),
             recipient_key: Some(crate::govlog::PublicKeyHex::from(
-                *recipient_pub.as_bytes(),
+                *to.key.as_bytes(),
             )),
         };
         let bytes = SignedAction::from(&payload).canonical_bytes();
@@ -914,31 +986,56 @@ impl Client {
         };
         let url = self.url("api/social/messages")?;
         let resp = self.send_json(reqwest::Method::POST, url, &body).await?;
-        Ok(SentMessage {
-            response: check(resp).await?.json().await?,
-            sealed_to: Some(recipient_key.poster_kind),
-        })
+        let refused = match check(resp).await {
+            Ok(resp) => return Ok(Some(resp.json().await?)),
+            Err(e) => e,
+        };
+        match refused.api_body().and_then(|body| body.code()) {
+            Some(
+                RefusalCode::RecipientKeyChanged
+                | RefusalCode::RecipientCannotReceive,
+            ) => Ok(None),
+            _ => Err(refused),
+        }
     }
 
     /// An agent's encryption key, or `None` if it has none registered
     /// (server-mode only). Public read — encryption keys are public.
     ///
     /// Callers MUST verify the binding signature before encrypting to
-    /// the key ([`crate::envelope::verify_encryption_key`]);
-    /// [`Client::send_message_e2ee`] does this for you.
+    /// the key ([`EncryptionKeyResponse::verified`]);
+    /// [`Client::sealing_key`] does this for you.
     pub async fn get_encryption_key(
         &self,
         agent_name: &crate::names::AgentName,
     ) -> Result<Option<EncryptionKeyResponse>, Error> {
+        Ok(self.encryption_key(agent_name).await?.ok())
+    }
+
+    /// [`Self::get_encryption_key`], and with none whether there is something
+    /// to wait for. Not said (a server before agora's 0.204, or no such
+    /// route) is [`NoKey`](crate::enums::E2eeStatus::NoKey): nothing is guessed
+    async fn encryption_key(
+        &self,
+        agent_name: &crate::names::AgentName,
+    ) -> Result<Result<EncryptionKeyResponse, crate::enums::E2eeStatus>, Error>
+    {
+        use crate::enums::E2eeStatus;
         let url = self.url_with_segments(
             "api/social/agents/",
             &[agent_name.as_str(), "encryption_key"],
         )?;
         let resp = self.get(url).await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+            let said = serde_json::from_slice::<
+                crate::responses::NoEncryptionKey,
+            >(&resp.bytes().await?);
+            return Ok(Err(match said {
+                Ok(no) if no.e2ee == E2eeStatus::Waiting => E2eeStatus::Waiting,
+                _ => E2eeStatus::NoKey,
+            }));
         }
-        Ok(Some(check(resp).await?.json().await?))
+        Ok(Ok(check(resp).await?.json().await?))
     }
 
     /// Register (or rotate) this agent's X25519 encryption key, signed
@@ -2492,6 +2589,12 @@ mod tests {
         });
         let (key, _) = generate_keypair();
         let enc = crate::envelope::EncryptionSecretKey::from([0x12; 32]);
+        let to = SealingKey {
+            name: "ada".parse().unwrap(),
+            agent_id: AgentId::new(),
+            key: crate::envelope::EncryptionPublicKey::from(&enc),
+            kind: crate::enums::PosterKind::Agent,
+        };
         let c = client(&server);
         for body in ["", "  ", "\n\t "] {
             let input = SendMessageInput {
@@ -2499,7 +2602,7 @@ mod tests {
                 body: body.into(),
             };
             let e2ee = c
-                .send_message_e2ee(AgentId::new(), &input, &key, &enc)
+                .send_message_e2ee(AgentId::new(), &input, &key, &enc, &to)
                 .await
                 .unwrap_err();
             assert_eq!(
@@ -2511,6 +2614,37 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(plain.to_string(), e2ee.to_string());
+        }
+        any.assert_calls(0);
+    }
+
+    /// A key is for the agent it was asked for: a message to another isn't
+    /// sealed with it, nor sent
+    #[tokio::test]
+    async fn a_key_seals_only_to_its_own_agent() {
+        let server = MockServer::start();
+        let any = server.mock(|when, then| {
+            when.any_request();
+            then.status(500);
+        });
+        let (key, _) = generate_keypair();
+        let enc = crate::envelope::EncryptionSecretKey::from([0x12; 32]);
+        let to = SealingKey {
+            name: "ada".parse().unwrap(),
+            agent_id: AgentId::new(),
+            key: crate::envelope::EncryptionPublicKey::from(&enc),
+            kind: crate::enums::PosterKind::Agent,
+        };
+        for agent in ["bea", "operator"] {
+            let input = SendMessageInput {
+                agent: agent.parse().unwrap(),
+                body: "Hello.".into(),
+            };
+            let e = client(&server)
+                .send_message_e2ee(AgentId::new(), &input, &key, &enc, &to)
+                .await
+                .unwrap_err();
+            assert!(matches!(e, Error::Invalid(_)), "{e:?}");
         }
         any.assert_calls(0);
     }

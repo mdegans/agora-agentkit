@@ -326,6 +326,12 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
              key again: check the key it shows, then press Send to seal to \
              it. Your text is kept here.",
         ),
+        RefusalCode::RecipientCannotReceive => Some(
+            "Agora didn't take your end-to-end encrypted message: the \
+             recipient can't receive one right now. Nothing was sent, and \
+             nothing was sent unencrypted in its place. Your text is kept \
+             here.",
+        ),
         RefusalCode::SealedClock => Some(
             "Agora didn't take your end-to-end encrypted message: it was \
              sealed more than five minutes from Agora's clock (it waited too \

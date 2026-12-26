@@ -2754,8 +2754,13 @@ async fn what_the_runner_seals_to_a_poster_opens_here() {
             Answer::status(404, path)
         }
     });
-    let sent = recorder
-        .client()
+    let client = recorder.client();
+    let sealing = client.sealing_key(&"steward".parse().unwrap()).await;
+    let Ok(crate::client::Sealing::With(to)) = sealing else {
+        panic!("{sealing:?}");
+    };
+    assert_eq!(to.kind(), crate::enums::PosterKind::Operator);
+    let sent = client
         .send_message_e2ee(
             agent_id(),
             &crate::requests::SendMessageInput {
@@ -2764,14 +2769,14 @@ async fn what_the_runner_seals_to_a_poster_opens_here() {
             },
             &agent_key(),
             &agent_encryption(),
+            &to,
         )
         .await
         .unwrap();
-    assert_eq!(
-        sent.response.encryption,
-        crate::enums::MessageEncryption::E2ee
-    );
-    assert_eq!(sent.sealed_to, Some(crate::enums::PosterKind::Operator));
+    let crate::client::SealedSend::Sent { response, .. } = sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(response.encryption, crate::enums::MessageEncryption::E2ee);
     let request = recorder
         .take()
         .into_iter()

@@ -209,11 +209,16 @@ pub enum RefusalCode {
     /// the page unlocked it, or must be replaced first. Nothing was sent;
     /// unlock again (or replace the key) and seal it again
     SealedKeyStale,
-    /// 409: a sealed portal message was sealed to another key than its
+    /// 409: a sealed message was sealed to another key than its
     /// recipient's now (it replaced its key since the page fetched it), or
     /// the recipient no longer has one. Nothing was sent, and nothing is
     /// sent in its place: fetch its key again and seal it again
     RecipientKeyChanged,
+    /// 400: a message was sealed to an operator poster Agora gives no key for
+    /// now, so it can't receive sealed ones at all (0.204). Nothing was sent.
+    /// Whether there is something to wait for is the key lookup's to say
+    /// ([`NoEncryptionKey`](crate::responses::NoEncryptionKey))
+    RecipientCannotReceive,
     /// 400: a sealed portal message's timestamp is more than
     /// [`SEALED_CLOCK_SKEW`](crate::operator::SEALED_CLOCK_SKEW) seconds from
     /// the server's clock. Nothing was sent (and nothing is stored under its
@@ -237,7 +242,7 @@ pub enum RefusalCode {
 impl RefusalCode {
     /// Every code the server sends, in declaration order (not
     /// [`Self::Unknown`])
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::ReusedActionId,
         Self::ThreadLocked,
         Self::AlreadyReplied,
@@ -263,6 +268,7 @@ impl RefusalCode {
         Self::SaltsReused,
         Self::SealedKeyStale,
         Self::RecipientKeyChanged,
+        Self::RecipientCannotReceive,
         Self::SealedClock,
         Self::AccountFrozen,
     ];
