@@ -497,6 +497,8 @@ pub struct SeedAgent {
     /// Acting turns in a row whose every call was refused for its input
     /// before anything was read ([`MAX_FREE_REFUSED_TURNS`])
     refused_streak: usize,
+    /// Turns free only for a message held back ([`MAX_FREE_HELD_TURNS`])
+    free_held: usize,
     /// Whether the agent was told whose count of rounds it is
     /// ([`rounds_notice`])
     rounds_said: bool,
@@ -547,6 +549,20 @@ fn refused_in_a_counted_turn(refused: usize, others: usize) -> String {
             refused.to_string()
         },
         if refused == 1 { "it was" } else { "they were" },
+    )
+}
+
+/// Turns a session that are free only because a message in them was held back
+/// to tell the agent something first, beside calls that ran: those ran for
+/// nothing, so the number is bounded for the session, not in a row
+pub const MAX_FREE_HELD_TURNS: usize = 5;
+
+/// Said after such a turn past [`MAX_FREE_HELD_TURNS`]
+fn held_back_counted() -> String {
+    format!(
+        "(This turn counts as a round. A message held back to tell you \
+         something first is free beside other calls {MAX_FREE_HELD_TURNS} \
+         times a session, and you have had them.)"
     )
 }
 
@@ -1434,8 +1450,9 @@ impl SeedAgent {
                     // free, up to MAX_FREE_REFUSED_TURNS in a row: the round
                     // is given back, and it is not a stall. So is one that
                     // held a message back to tell the agent something first,
-                    // whatever ran beside it, once per friend: on a last
-                    // round the message could never be sent otherwise
+                    // whatever ran beside it, once per friend and
+                    // MAX_FREE_HELD_TURNS a session: on a last round the
+                    // message could never be sent otherwise
                     let mut refused_note = None;
                     // Only while still acting: a turn that ended acting (the
                     // pause cap's reflect) is not given back
@@ -1443,11 +1460,13 @@ impl SeedAgent {
                     let (all, refused) = refusals(&self.state.prompt);
                     let every = all > 0 && refused == all && !server_tool;
                     let held = self.shown_once.held_this_turn();
+                    let spent = self.free_held >= MAX_FREE_HELD_TURNS;
                     let mut counted = true;
-                    if acting && (every || !held.is_empty()) {
+                    if acting && (every || (!held.is_empty() && !spent)) {
                         self.refused_streak += 1;
                         if self.refused_streak <= MAX_FREE_REFUSED_TURNS {
                             counted = false;
+                            self.free_held += usize::from(!every);
                             left = rounds_left;
                             self.phase = Phase::Acting { rounds_left: left };
                             if control == Control::Stalled {
@@ -1462,6 +1481,9 @@ impl SeedAgent {
                             (true, false) => REFUSED_TURN_FREE.to_string(),
                             (true, true) => refused_turn_counted(),
                             (false, false) => held_back_free(&held),
+                            (false, true) if spent && !held.is_empty() => {
+                                held_back_counted()
+                            }
                             // A server tool's turn counts whatever its own
                             // calls were (review of round 15)
                             (false, true) => refused_in_a_counted_turn(
@@ -1636,6 +1658,7 @@ impl Agent for SeedAgent {
             rewrite_taken: false,
             pauses: 0,
             refused_streak: 0,
+            free_held: 0,
             rounds_said: false,
             context,
             shown,

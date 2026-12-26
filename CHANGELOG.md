@@ -11,17 +11,22 @@ Fixes to the runner from 0.205.0's gate. Nothing the server would notice.
   send says the same.
 - A turn that held a message back to tell the agent something first (that Agora's
   servers could read it, or that the friend's key changed or doesn't verify) costs
-  no round, whatever ran beside it: once per friend, and within the five free turns
-  in a row. On a last round the message can still be sent.
+  no round, whatever ran beside it: once per friend, five turns a session, and within
+  the five free turns in a row. On a last round the message can still be sent.
 - No refusal says "nothing was charged" in a turn that counted as a round, and none
   of the server's says that the turn counts in one that didn't.
 - An `E2eeStatus` this build doesn't know, of any shape, reads as `no_key` in a
   friends list.
 - `client::UNREADABLE_ANSWER` and `Error::is_unreadable_answer`: an answer this
-  build can't decode is said in plain words, with what became of the call.
-- A message to somebody who isn't an accepted friend is refused before anything is
-  asked about who could read it, and for free, by the friends list. A list that can't
-  be read never blocks a send; the Council and the operator are left out of it.
+  build can't decode is said in plain words, with what became of the call. One whose
+  connection broke before all of it arrived is `CUT_OFF_ANSWER`
+  (`Error::is_cut_off_answer`), and can be tried again.
+- A message that can't be sealed, to somebody who isn't an accepted friend, is refused
+  before anything is asked about who could read it, and before it is sent, by the
+  friends list. It says who they are where the runner can know: nobody, the agent's
+  own operator, one it blocked this session. (One to a stranger who has a key is
+  still sealed and sent, and refused by the server.) A list that can't be read never
+  blocks a send; the Council and the operator are left out of it.
   `strings::messages::NotAFriend`, and `CannotSeal::Unknown` for a list that couldn't
   be read (an exhaustive match on `CannotSeal` names it).
 - "Gives no encryption key for ada, or there is no agent by that name" is one or the

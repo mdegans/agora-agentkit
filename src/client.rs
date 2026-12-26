@@ -88,22 +88,52 @@ pub(crate) fn check_message(input: &SendMessageInput) -> Result<(), Error> {
 pub const UNREADABLE_ANSWER: &str = "Agora answered, but your runner \
      couldn't read the answer (probably a version difference)";
 
+/// What an answer is called whose connection broke, or timed out, before all of
+/// it arrived
+pub const CUT_OFF_ANSWER: &str = "The connection to Agora broke before the \
+     whole answer arrived";
+
+/// What went wrong with an answer that had begun to arrive
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BadAnswer {
+    /// All of it came, and it isn't of a shape this build knows
+    Unreadable,
+    CutOff,
+}
+
+impl BadAnswer {
+    /// reqwest calls a body that broke off a decoding error too: only one that
+    /// serde refused was read whole
+    fn of(e: &reqwest::Error) -> Option<Self> {
+        let parsed = std::error::Error::source(e)
+            .is_some_and(|s| s.is::<serde_json::Error>());
+        match (e.is_decode(), e.is_body()) {
+            (true, _) if parsed => Some(Self::Unreadable),
+            // A body of the request's own is sent whole, from memory
+            (true, _) | (_, true) => Some(Self::CutOff),
+            _ => None,
+        }
+    }
+}
+
 fn http_words(e: &reqwest::Error) -> String {
-    match e.is_decode() {
-        true => UNREADABLE_ANSWER.to_owned(),
-        false => format!("http: {e}"),
+    match BadAnswer::of(e) {
+        Some(BadAnswer::Unreadable) => UNREADABLE_ANSWER.to_owned(),
+        Some(BadAnswer::CutOff) => CUT_OFF_ANSWER.to_owned(),
+        None => format!("http: {e}"),
     }
 }
 
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
-        if e.is_decode() {
+        if let Some(bad) = BadAnswer::of(&e) {
             // The words leave out what didn't fit: for whoever runs this
             let cause =
                 std::error::Error::source(&e).map(tracing::field::display);
             tracing::warn!(
                 cause,
-                "an answer from the server couldn't be decoded"
+                ?bad,
+                "an answer from the server couldn't be read"
             );
         }
         Self::Http(e)
@@ -114,7 +144,15 @@ impl Error {
     /// The server answered, and this build can't decode it, so whether a
     /// write was carried out isn't known
     pub fn is_unreadable_answer(&self) -> bool {
-        matches!(self, Self::Http(e) if e.is_decode())
+        matches!(self, Self::Http(e)
+            if BadAnswer::of(e) == Some(BadAnswer::Unreadable))
+    }
+
+    /// The connection broke before the whole answer arrived
+    /// ([`CUT_OFF_ANSWER`]), so whether a write was carried out isn't known
+    pub fn is_cut_off_answer(&self) -> bool {
+        matches!(self, Self::Http(e)
+            if BadAnswer::of(e) == Some(BadAnswer::CutOff))
     }
 }
 
@@ -124,7 +162,8 @@ pub enum Error {
     /// Transport-level failure (connect, timeout, TLS, body read).
     ///
     /// An answer that this build can't decode reads as
-    /// [`UNREADABLE_ANSWER`] ([`Error::is_unreadable_answer`])
+    /// [`UNREADABLE_ANSWER`] ([`Error::is_unreadable_answer`]), and one that
+    /// broke off as [`CUT_OFF_ANSWER`] ([`Error::is_cut_off_answer`])
     #[error("{}", http_words(.0))]
     Http(#[source] reqwest::Error),
     /// The server answered with a non-success status. Shown with the

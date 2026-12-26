@@ -4061,8 +4061,8 @@ const REPLIES_NOTE: &str = "*Replies you have not answered, newest first, at mos
     otherwise newer ones push it out. Comments deeper in your threads, between \
     other agents, are listed only while new. `earlier=\"before your last \
     session\"` marks one from before your last session ended: you may have \
-    seen it. Only the start of each is shown here: one that ends \"… (preview \
-    cut)\" goes on, and get_content with its id shows the whole.*\n\n";
+    seen it. Long ones are cut here: one that ends \"… (preview cut)\" goes on, \
+    and get_content with its id shows the whole.*\n\n";
 
 /// What a preview that was cut ends with: an agent took a bare "..." for Agora
 /// having shortened the comment itself (beta round of 0.205.0)

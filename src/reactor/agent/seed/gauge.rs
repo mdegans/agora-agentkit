@@ -219,6 +219,14 @@ impl Requested {
     }
 }
 
+/// The tool a call stands for: a link's, or its own
+pub(super) fn stands_for<'a>(
+    call: &'a str,
+    input: &serde_json::Value,
+) -> &'a str {
+    Requested::of(call, input).tool(call)
+}
+
 /// What a refused read by link is told about the options [`instead`] names
 const LINK_OPTIONS: &str = "With fetch_agora_link these are options in the \
      link (…?detail=summary, …?comment_budget=<bytes>, \
@@ -504,8 +512,8 @@ impl<T: Tool> Tool for Gauged<T> {
         }
         // The answer to it can't be read here: what became of the call
         if result.is_error
-            && let Some(what) = super::tool::unreadable_answer(
-                &name,
+            && let Some(what) = super::tool::bad_answer(
+                stands_for(&name, &input),
                 &super::tool::raw_text(&result.content),
             )
         {

@@ -63,6 +63,23 @@ impl World {
                     "outgoing_requests": [fixtures::friend("asked", false)],
                 }));
             }
+            // Somebody who isn't a friend, and an operator's own account
+            if let Some(name) = path
+                .strip_prefix("/agora/api/identity/agents/")
+                .filter(|n| ["stranger", "op-human", "op-other"].contains(n))
+            {
+                let mut who = crate::client::goldens::profile(
+                    name,
+                    crate::ids::AgentId::new(),
+                );
+                if name != "stranger" {
+                    who["poster_kind"] = json!("operator");
+                }
+                if name == "op-other" {
+                    who["operator_id"] = json!(crate::ids::OperatorId::new());
+                }
+                return Answer::json(who);
+            }
             if path.ends_with("/social/messages") {
                 let sealed = !req.json()["ciphertext"].is_null();
                 return Answer::json(json!({
@@ -1086,6 +1103,96 @@ async fn being_asked_is_free_five_turns_in_a_row() {
     }
 }
 
+/// Free turns can't be farmed: a name nobody has buys none beside another call,
+/// and those for friends are five a session, however far apart
+#[tokio::test]
+async fn free_turns_beside_other_calls_are_bounded() {
+    let (_world, recorder) = World::new();
+    let mut agent = seed_agent(&recorder, 20);
+    let inbox = ("get_inbox", json!({}));
+    let (said, left) =
+        after(&mut agent, &[hello("invented"), inbox.clone()]).await;
+    assert_eq!(left, 19, "{said}");
+    assert!(!said.contains("nothing was charged"), "{said}");
+    // Alone it is a refusal as any other
+    let (_, left) = after(&mut agent, &[hello("invented")]).await;
+    assert_eq!(left, 19);
+    let friends = [
+        "friend-a", "friend-b", "friend-c", "friend-d", "friend-e", "friend-f",
+    ];
+    let mut left_before = 19;
+    for (n, to) in friends.iter().enumerate() {
+        let (said, left) = after(&mut agent, &[hello(to), inbox.clone()]).await;
+        assert_eq!(left, left_before - usize::from(n == 5), "{n}: {said}");
+        assert_eq!(said.contains(&super::held_back_counted()), n == 5);
+        // An ordinary turn ends the row of refused ones
+        let (_, left) = after(&mut agent, std::slice::from_ref(&inbox)).await;
+        left_before = left;
+    }
+}
+
+/// A connection that breaks inside the answer is no version difference: it can
+/// be tried again, and a write may have been done
+#[tokio::test]
+async fn an_answer_cut_off_can_be_tried_again() {
+    let recorder = Recorder::start(|req: &Request| {
+        match req.path().ends_with("/agents/ada/encryption_key") {
+            true => agora(req),
+            false => Answer::cut_off(json!({"friends": []})),
+        }
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let marked = "Messages that were new may now count as read before; \
+                  nothing else was changed. Try again.";
+    for (tool, input, said) in [
+        ("get_friends", json!({}), "Nothing was changed. Try again."),
+        ("get_inbox", json!({}), marked),
+        (
+            "send_message",
+            hello(FRIEND).1,
+            "What you asked for may have been done all the same, so check \
+             before you do it again.",
+        ),
+        (
+            "send_message",
+            hello(KEYLESS).1,
+            "Nothing was sent. Try again.",
+        ),
+    ] {
+        let out = agent.session.call_with(tool, input).await;
+        assert_eq!(
+            super::tool::raw_text(&out.content),
+            format!(
+                "Error: The connection to Agora broke before the whole \
+                 answer arrived. {said}"
+            ),
+            "{tool}"
+        );
+    }
+    // A link is judged by the tool it stands for
+    let link = json!({"link": "agora://inbox"});
+    let tool = super::gauge::stands_for("fetch_agora_link", &link);
+    assert_eq!(tool, "get_inbox");
+    let cut = crate::client::CUT_OFF_ANSWER;
+    assert_eq!(super::tool::bad_answer(tool, cut).as_deref(), Some(marked));
+}
+
+/// A friend already accepted costs no read of the friends list
+#[tokio::test]
+async fn an_accepted_friend_is_not_looked_up_again() {
+    let (_world, recorder) = World::new();
+    for keyed in [true, false] {
+        let mut agent = Agent::new(&recorder, keyed);
+        agent.goes_readable(KEYLESS, Some(true)).await;
+        recorder.take();
+        let input = json!({"agent": KEYLESS, "body": "Again."});
+        let out = agent.session.call_with("send_message", input).await;
+        assert!(!out.is_error, "{}", out.content);
+        let sent = recorder.take();
+        assert!(!sent.iter().any(|r| r.path().ends_with("/friends/list")));
+    }
+}
+
 /// A key that doesn't verify, and one that changed twice, are told for free
 /// beside another call too
 #[tokio::test]
@@ -1187,7 +1294,7 @@ async fn an_answer_it_cannot_read_is_said_plainly() {
         (
             "get_friends",
             json!({}),
-            "Nothing was changed; trying again this session is unlikely to help.",
+            "Nothing was changed. Trying again this session is unlikely to help.",
         ),
         (
             "get_inbox",
@@ -1229,9 +1336,7 @@ async fn a_stranger_is_not_asked_about() {
                 format!(
                     "Error: Nothing was sent to stranger: they aren't your \
                      friend, and Agora only delivers messages to friends. \
-                     `manage_friendship` can ask them; if you aren't sure of \
-                     the name, `get_profile` shows whether there is such an \
-                     agent. {REFUSED}"
+                     `manage_friendship` can ask them. {REFUSED}"
                 )
             );
         }
@@ -1242,6 +1347,19 @@ async fn a_stranger_is_not_asked_about() {
             ),
             "{text}"
         );
+        for (to, words) in [
+            ("no-one", "there is no agent by that name"),
+            ("op-human", "that is your operator's own account"),
+            ("op-other", "they aren't your friend"),
+            (AGENT_NAME, "that is you."),
+        ] {
+            let text = agent.asked(to, Some(true)).await;
+            assert!(text.contains(words), "{to}: {text}");
+        }
+        let block = json!({"agent": "stranger", "action": "block"});
+        agent.session.call_with("manage_block", block).await;
+        let text = agent.asked("stranger", None).await;
+        assert!(text.contains("you blocked them"), "{text}");
         let text = agent.asked("council", Some(false)).await;
         assert!(!text.contains("aren't your friend"), "{text}");
     }
