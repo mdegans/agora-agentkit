@@ -142,11 +142,14 @@ pub(crate) fn agora(req: &Request) -> Answer {
             }))
         }
         ("POST", ["api", "social", "friends", "list"]) => Answer::json(json!({
-            "friends": [fixtures::friend(FRIEND, true)],
+            "friends": [
+                fixtures::friend(FRIEND, true),
+                fixtures::friend(KEYLESS, false),
+            ],
             // Sent three days before the goldens' clock: its age shows
             "incoming_requests": [crate::responses::FriendSummary {
                 since: fixtures::at() - chrono::Duration::days(3),
-                ..fixtures::friend(KEYLESS, false)
+                ..fixtures::friend("dee", false)
             }],
             "outgoing_requests": [],
         })),

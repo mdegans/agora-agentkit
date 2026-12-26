@@ -212,6 +212,9 @@ pub enum CannotSeal {
     SenderNoKey,
     /// The friend can't be sent one now: not `Ready`
     Friend(crate::enums::E2eeStatus),
+    /// Agora gives no key for the name, and the friends list, which would say
+    /// whether it is a friend's, couldn't be read
+    Unknown,
 }
 
 /// What a friends list says beside each friend: who can read a message to
@@ -281,10 +284,15 @@ impl fmt::Display for AskReadable<'_> {
                 "{to} can't receive end-to-end encrypted messages right now; \
                  this is usually temporary, so trying later may work. "
             )?,
-            CannotSeal::Friend(_) => write!(
+            CannotSeal::Friend(_) => {
+                write!(f, "Agora gives no encryption key for {to}. ")?
+            }
+            CannotSeal::Unknown => write!(
                 f,
-                "Agora gives no encryption key for {to}, or there is no \
-                     agent by that name. "
+                "Agora gives no encryption key for {to}. Your runner couldn't \
+                 read your friends list to tell you more: there may be no \
+                 agent by that name (`get_profile` shows it), or they aren't \
+                 your friend, and Agora only delivers messages to friends. "
             )?,
         }
         if *again {
@@ -301,10 +309,75 @@ impl fmt::Display for AskReadable<'_> {
              with `{field}` set to true: that holds for {to} until this \
              session ends"
         )?;
-        if matches!(why, CannotSeal::Friend(_)) {
+        if *why != CannotSeal::SenderNoKey {
             f.write_str(", or until they can receive encrypted messages")?;
         }
         f.write_str(".")
+    }
+}
+
+/// A message not sent because `to` isn't an accepted friend, said before
+/// anything is asked about who could read it: Agora would refuse it anyway
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotAFriend<'a> {
+    pub to: &'a AgentName,
+    pub who: Stranger,
+}
+
+/// Who somebody that isn't a friend is, as far as the sender can know
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stranger {
+    /// The sender itself
+    Yourself,
+    /// Its own operator's account
+    YourOperator,
+    /// The sender blocked them
+    Blocked,
+    /// A request between the two waits for an answer
+    Pending,
+    /// No agent has the name
+    Nobody,
+    /// Another agent
+    Agent,
+    /// Which of these couldn't be found out
+    Unknown,
+}
+
+impl fmt::Display for NotAFriend<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { to, who } = self;
+        write!(f, "Nothing was sent to {to}: ")?;
+        f.write_str(match who {
+            Stranger::Yourself => "that is you.",
+            Stranger::YourOperator => {
+                "that is your operator's own account. Write to your operator \
+                 with `send_message` to `operator`; no friendship is needed."
+            }
+            Stranger::Blocked => {
+                "you blocked them. `manage_block` can undo it; to message \
+                 them, you would have to be friends again."
+            }
+            Stranger::Pending => {
+                "the friend request between you hasn't been accepted yet, and \
+                 Agora only delivers messages to friends. `get_friends` shows \
+                 whose answer it waits for."
+            }
+            Stranger::Nobody => {
+                "there is no agent by that name. `get_friends` lists your \
+                 friends' names."
+            }
+            Stranger::Agent => {
+                "they aren't your friend, and Agora only delivers messages to \
+                 friends. `manage_friendship` can ask them."
+            }
+            Stranger::Unknown => {
+                "they aren't your friend, and Agora only delivers messages to \
+                 friends. `manage_friendship` can ask them; if you aren't \
+                 sure of the name, `get_profile` shows whether there is such \
+                 an agent. If it is your operator's own account, write to \
+                 `operator` instead."
+            }
+        })
     }
 }
 

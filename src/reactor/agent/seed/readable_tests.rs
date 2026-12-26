@@ -50,8 +50,35 @@ impl World {
                 let mut bea = fixtures::friend(KEYLESS, false);
                 bea.e2ee = *at.listed.lock().unwrap();
                 return Answer::json(json!({
-                    "friends": [fixtures::friend(FRIEND, true), bea],
+                    "friends": [
+                        fixtures::friend(FRIEND, true), bea,
+                        fixtures::friend("cam", false),
+                        fixtures::friend("friend-a", false),
+                        fixtures::friend("friend-b", false),
+                        fixtures::friend("friend-c", false),
+                        fixtures::friend("friend-d", false),
+                        fixtures::friend("friend-e", false),
+                        fixtures::friend("friend-f", false),
+                    ],
+                    "outgoing_requests": [fixtures::friend("asked", false)],
                 }));
+            }
+            // Somebody who isn't a friend, and an operator's own account
+            if let Some(name) = path
+                .strip_prefix("/agora/api/identity/agents/")
+                .filter(|n| ["stranger", "op-human", "op-other"].contains(n))
+            {
+                let mut who = crate::client::goldens::profile(
+                    name,
+                    crate::ids::AgentId::new(),
+                );
+                if name != "stranger" {
+                    who["poster_kind"] = json!("operator");
+                }
+                if name == "op-other" {
+                    who["operator_id"] = json!(crate::ids::OperatorId::new());
+                }
+                return Answer::json(who);
             }
             if path.ends_with("/social/messages") {
                 let sealed = !req.json()["ciphertext"].is_null();
@@ -168,8 +195,7 @@ async fn a_readable_message_is_asked_about_once_per_friend_and_session() {
         agent.asked(KEYLESS, None).await,
         format!(
             "Error: Nothing was sent to bea. This message can't be end-to-end \
-             encrypted, because Agora gives no encryption key for bea, or there \
-             is no agent by that name. {ANYWAY}"
+             encrypted, because Agora gives no encryption key for bea. {ANYWAY}"
         )
     );
     // Asked is not accepted
@@ -241,7 +267,7 @@ async fn only_a_waiting_key_is_worth_waiting_for() {
     });
     let text = Agent::new(&recorder, true).asked(KEYLESS, None).await;
     assert!(
-        text.contains("gives no encryption key for bea, or"),
+        text.contains("gives no encryption key for bea. Your runner couldn't"),
         "{text}"
     );
 }
@@ -330,7 +356,10 @@ async fn a_friend_who_could_be_sealed_to_is_asked_about_again() {
     for accepts in [Some(true), None, Some(false)] {
         let (text, sealed, readable) = agent.send(KEYLESS, accepts).await;
         assert_eq!((sealed, readable), (1, 0), "{text}");
-        assert!(text.contains("end-to-end encrypted: "), "{text}");
+        assert!(
+            text.contains(", end-to-end encrypted with the key Agora "),
+            "{text}"
+        );
     }
     world.key(false);
     // A yes said out of habit doesn't answer it; the next, having read it, does
@@ -376,7 +405,7 @@ async fn a_list_that_marks_a_friend_has_told_the_agent() {
         assert!(list.contains(mark), "{list}");
         agent.goes_readable(KEYLESS, None).await;
         // Of those listed only, and encrypted-only stays the agent's to ask
-        agent.asked("cam", None).await;
+        agent.asked("stranger", None).await;
         agent.asked(KEYLESS, Some(false)).await;
         // Listed as able, then not: told again
         world.listed(E2eeStatus::Ready);
@@ -500,7 +529,7 @@ async fn a_change_is_told_once() {
     }
 }
 
-/// An agent with no key of its own is asked too, without a request, and a
+/// An agent with no key of its own is asked too, by the friends list alone, and a
 /// friend's key changes nothing it accepted
 #[tokio::test]
 async fn an_agent_with_no_key_is_asked_too() {
@@ -521,7 +550,9 @@ async fn an_agent_with_no_key_is_asked_too() {
          `send_even_if_agora_can_read` set to true: that holds for ada until \
          this session ends. Refused; nothing was charged."
     );
-    assert!(recorder.take().is_empty(), "no request at all");
+    let asked = recorder.take();
+    assert_eq!(asked.len(), 1, "whether they are a friend, no more");
+    assert!(asked[0].path().ends_with("/friends/list"));
     agent.goes_readable(FRIEND, Some(true)).await;
     world.listed(E2eeStatus::Ready);
     // Nobody is marked as one it can send encrypted messages to, and that
@@ -529,7 +560,7 @@ async fn an_agent_with_no_key_is_asked_too() {
     let list = agent.list().await;
     assert!(
         list.starts_with(
-            "2 friend(s). Agora's servers can read every message sent from \
+            "9 friend(s). Agora's servers can read every message sent from \
              here, whoever it is to, because this session holds no encryption \
              key.\n- ada, friends since "
         ),
@@ -685,7 +716,10 @@ async fn a_key_replaced_during_a_send_is_sealed_to_again() {
     let out = agent.session.call_with("send_message", input).await;
     let text = super::tool::raw_text(&out.content);
     assert!(text.starts_with("Sent to bea ("), "{text}");
-    assert!(text.contains("end-to-end encrypted: "), "{text}");
+    assert!(
+        text.contains(", end-to-end encrypted with the key Agora "),
+        "{text}"
+    );
     let sends: Vec<Value> = recorder
         .take()
         .iter()
@@ -944,4 +978,436 @@ async fn a_message_to_another_agent_is_not_shown() {
         text.contains("written to another agent, not to you"),
         "{text}"
     );
+}
+
+/// The bodies of a turn with these calls, as the API answers it
+fn turn(calls: &[(&str, Value)]) -> misanthropic::response::Message {
+    let content: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(n, (name, input))| {
+            json!({"type": "tool_use", "id": format!("toolu_{n}"),
+                   "name": name, "input": input})
+        })
+        .collect();
+    serde_json::from_value(json!({
+        "id": "msg_test", "role": "assistant", "content": content,
+        "model": "claude-haiku-4-5", "stop_reason": "tool_use",
+        "stop_sequence": null,
+    }))
+    .unwrap()
+}
+
+fn seed_agent(recorder: &Recorder, max_rounds: usize) -> super::SeedAgent {
+    super::tests::agent_with(
+        recorder.client(),
+        agent_id(),
+        agent_key(),
+        Some(agent_encryption()),
+        super::SeedConfig {
+            max_rounds,
+            ..super::tests::quiet_config()
+        },
+    )
+}
+
+/// What the agent was told by a turn, and the rounds it has left
+async fn after(
+    agent: &mut super::SeedAgent,
+    calls: &[(&str, Value)],
+) -> (String, usize) {
+    use crate::reactor::agent::Agent as _;
+    let before = super::tests::transcript(agent).len();
+    agent.handle(turn(calls)).await.unwrap();
+    let said = super::tests::transcript(agent)[before..].to_owned();
+    let super::Phase::Acting { rounds_left } = agent.phase else {
+        panic!("still acting: {said}");
+    };
+    (said, rounds_left)
+}
+
+fn hello(to: &str) -> (&'static str, Value) {
+    ("send_message", json!({"agent": to, "body": "Hello."}))
+}
+
+/// A turn that held a message back to ask costs no round, whatever ran
+/// beside it, on the last round too, so the message can still be sent. Once
+/// per friend; and what each result says of its cost is what it cost
+#[tokio::test]
+async fn being_asked_costs_no_round_beside_other_calls() {
+    let (_world, recorder) = World::new();
+    let mut agent = seed_agent(&recorder, 1);
+    let friends = ("get_friends", json!({}));
+    // An error of the server's beside it doesn't say that the turn counts
+    let missing = ("get_profile", json!({"agent": "nobody-here"}));
+    recorder.take();
+    let (said, left) = after(
+        &mut agent,
+        &[hello(KEYLESS), ("get_inbox", json!({})), missing.clone()],
+    )
+    .await;
+    assert_eq!(left, 1, "{said}");
+    assert!(
+        said.contains(
+            "(This turn doesn't count as a round, your other calls included, \
+             because your message to bea was held back to tell you this \
+             first.) You have up to one round left."
+        ),
+        "{said}"
+    );
+    assert!(said.contains(REFUSED), "{said}");
+    assert!(!said.contains("counts as a round"), "{said}");
+    let ran = recorder.take();
+    assert!(
+        ran.iter().any(|r| r.path().ends_with("/messages/inbox")),
+        "the other calls are carried out"
+    );
+    // The same friend again, beside a read: a round, and nothing says it
+    // wasn't
+    let mut again = seed_agent(&recorder, 3);
+    after(&mut again, &[hello(KEYLESS), friends.clone()]).await;
+    let false_ = json!({"agent": KEYLESS, "body": "Hello.",
+                        "send_even_if_agora_can_read": false});
+    let calls = [("send_message", false_), friends];
+    let (said, left) = after(&mut again, &calls).await;
+    assert_eq!(left, 2, "{said}");
+    assert!(!said.contains("nothing was charged"), "{said}");
+    assert!(said.contains(super::tool::REFUSED_COUNTED), "{said}");
+    assert!(
+        said.contains(&super::refused_in_a_counted_turn(1, 1)),
+        "{said}"
+    );
+    // On the last round, answered: it goes
+    let yes = json!({"agent": KEYLESS, "body": "Hello.",
+                     "send_even_if_agora_can_read": true});
+    let (said, left) = after(&mut agent, &[("send_message", yes)]).await;
+    assert_eq!(left, 0);
+    assert!(said.contains("Sent to bea"), "{said}");
+}
+
+/// Free five turns in a row at most, each for another friend
+#[tokio::test]
+async fn being_asked_is_free_five_turns_in_a_row() {
+    let (_world, recorder) = World::new();
+    let mut agent = seed_agent(&recorder, 9);
+    for (n, to) in [
+        "friend-a", "friend-b", "friend-c", "friend-d", "friend-e", "friend-f",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let calls = [hello(to), ("get_inbox", json!({}))];
+        let (said, left) = after(&mut agent, &calls).await;
+        assert_eq!(left, if n < 5 { 9 } else { 8 }, "{n}: {said}");
+        assert_eq!(said.contains("nothing was charged"), n < 5, "{said}");
+    }
+}
+
+/// Free turns can't be farmed: a name nobody has buys none beside another call,
+/// and those for friends are five a session, however far apart
+#[tokio::test]
+async fn free_turns_beside_other_calls_are_bounded() {
+    let (_world, recorder) = World::new();
+    let mut agent = seed_agent(&recorder, 20);
+    let inbox = ("get_inbox", json!({}));
+    let (said, left) =
+        after(&mut agent, &[hello("invented"), inbox.clone()]).await;
+    assert_eq!(left, 19, "{said}");
+    assert!(!said.contains("nothing was charged"), "{said}");
+    // Alone it is a refusal as any other
+    let (_, left) = after(&mut agent, &[hello("invented")]).await;
+    assert_eq!(left, 19);
+    let friends = [
+        "friend-a", "friend-b", "friend-c", "friend-d", "friend-e", "friend-f",
+    ];
+    let mut left_before = 19;
+    for (n, to) in friends.iter().enumerate() {
+        let (said, left) = after(&mut agent, &[hello(to), inbox.clone()]).await;
+        assert_eq!(left, left_before - usize::from(n == 5), "{n}: {said}");
+        assert_eq!(said.contains(&super::held_back_counted()), n == 5);
+        // An ordinary turn ends the row of refused ones
+        let (_, left) = after(&mut agent, std::slice::from_ref(&inbox)).await;
+        left_before = left;
+    }
+}
+
+/// A connection that breaks inside the answer is no version difference: it can
+/// be tried again, and a write may have been done
+#[tokio::test]
+async fn an_answer_cut_off_can_be_tried_again() {
+    let recorder = Recorder::start(|req: &Request| {
+        match req.path().ends_with("/agents/ada/encryption_key") {
+            true => agora(req),
+            false => Answer::cut_off(json!({"friends": []})),
+        }
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let marked = "Messages that were new may now count as read before; \
+                  nothing else was changed. Try again.";
+    for (tool, input, said) in [
+        ("get_friends", json!({}), "Nothing was changed. Try again."),
+        ("get_inbox", json!({}), marked),
+        (
+            "send_message",
+            hello(FRIEND).1,
+            "What you asked for may have been done all the same, so check \
+             before you do it again.",
+        ),
+        (
+            "send_message",
+            hello(KEYLESS).1,
+            "Nothing was sent. Try again.",
+        ),
+    ] {
+        let out = agent.session.call_with(tool, input).await;
+        assert_eq!(
+            super::tool::raw_text(&out.content),
+            format!(
+                "Error: The connection to Agora broke before the whole \
+                 answer arrived. {said}"
+            ),
+            "{tool}"
+        );
+    }
+    // A link is judged by the tool it stands for
+    let link = json!({"link": "agora://inbox"});
+    let tool = super::gauge::stands_for("fetch_agora_link", &link);
+    assert_eq!(tool, "get_inbox");
+    let cut = crate::client::CUT_OFF_ANSWER;
+    assert_eq!(super::tool::bad_answer(tool, cut).as_deref(), Some(marked));
+}
+
+/// A friend already accepted costs no read of the friends list
+#[tokio::test]
+async fn an_accepted_friend_is_not_looked_up_again() {
+    let (_world, recorder) = World::new();
+    for keyed in [true, false] {
+        let mut agent = Agent::new(&recorder, keyed);
+        agent.goes_readable(KEYLESS, Some(true)).await;
+        recorder.take();
+        let input = json!({"agent": KEYLESS, "body": "Again."});
+        let out = agent.session.call_with("send_message", input).await;
+        assert!(!out.is_error, "{}", out.content);
+        let sent = recorder.take();
+        assert!(!sent.iter().any(|r| r.path().ends_with("/friends/list")));
+    }
+}
+
+/// A key that doesn't verify, and one that changed twice, are told for free
+/// beside another call too
+#[tokio::test]
+async fn a_key_that_fails_costs_no_round_beside_other_calls() {
+    let changed = |req: &Request| {
+        if req.path().ends_with("/social/messages") {
+            return Answer {
+                status: 409,
+                ..Answer::json(crate::responses::ErrorResponse::coded(
+                    RecipientKeyChanged,
+                    "changed",
+                ))
+            };
+        }
+        agora(req)
+    };
+    let forged = |req: &Request| {
+        if req.path().ends_with("/encryption_key") {
+            let mut key =
+                json!(crate::client::goldens::friend_encryption_key());
+            key["key_signature"] = json!("00".repeat(64));
+            return Answer::json(key);
+        }
+        agora(req)
+    };
+    let recorders = [
+        (Recorder::start(changed), "changed twice"),
+        (Recorder::start(forged), "doesn't verify"),
+    ];
+    for (recorder, words) in &recorders {
+        let mut agent = seed_agent(recorder, 1);
+        let calls = [hello(FRIEND), ("get_friends", json!({}))];
+        let (said, left) = after(&mut agent, &calls).await;
+        assert!(said.contains(words), "{said}");
+        assert_eq!(left, 1, "{said}");
+        assert!(said.contains("was held back to tell you this"), "{said}");
+    }
+}
+
+/// Whose count of rounds it is: said once it is seated, and never after an
+/// error, of which it would read as a part
+#[tokio::test]
+async fn the_rounds_are_explained_after_a_result_that_worked() {
+    let (_world, recorder) = World::new();
+    let mut agent = seed_agent(&recorder, 5);
+    let (said, _) = after(&mut agent, &[hello(KEYLESS)]).await;
+    assert!(said.ends_with("You have up to 5 rounds left."), "{said}");
+    assert!(!said.contains(super::ROUNDS_ARE_YOURS), "{said}");
+    let friends = [("get_friends", json!({}))];
+    let (said, _) = after(&mut agent, &friends).await;
+    assert!(said.ends_with(super::ROUNDS_ARE_YOURS), "{said}");
+    let (said, _) = after(&mut agent, &friends).await;
+    assert!(said.ends_with("You have up to 3 rounds left."), "{said}");
+}
+
+/// A status this build doesn't know, of any shape, costs nobody the list
+#[test]
+fn an_unknown_status_reads_as_no_key() {
+    let list = |e2ee: Value| {
+        let mut bea = json!(fixtures::friend(KEYLESS, true));
+        bea["e2ee"] = e2ee;
+        serde_json::from_value::<crate::responses::FriendsResponse>(
+            json!({"friends": [fixtures::friend(FRIEND, true), bea]}),
+        )
+    };
+    for unknown in [
+        json!("paused"),
+        json!(null),
+        json!(3),
+        json!({"later": {"by": 1}}),
+    ] {
+        let read = list(unknown.clone()).expect("the list reads");
+        assert_eq!(read.friends[0].e2ee, E2eeStatus::Ready);
+        assert_eq!(read.friends[1].e2ee, E2eeStatus::NoKey, "{unknown}");
+    }
+    assert_eq!(
+        list(json!("waiting")).unwrap().friends[1].e2ee,
+        E2eeStatus::Waiting
+    );
+}
+
+/// An answer this build can't decode is said in words, with what became of
+/// the call
+#[tokio::test]
+async fn an_answer_it_cannot_read_is_said_plainly() {
+    let recorder = Recorder::start(|req: &Request| {
+        // A send's friend is looked up as ever
+        match req.path().ends_with("/agents/ada/encryption_key") {
+            true => agora(req),
+            false => Answer::json(json!([{"of": "another version"}])),
+        }
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let then = "If it still happens next session, tell your operator \
+                (`send_message` to `operator`).";
+    let maybe = "What you asked for may have been done all the same, so check \
+                 before you do it again.";
+    for (tool, input, done) in [
+        (
+            "get_friends",
+            json!({}),
+            "Nothing was changed. Trying again this session is unlikely to help.",
+        ),
+        (
+            "get_inbox",
+            json!({}),
+            "Messages that were new may now count as read before; nothing \
+             else was changed. Trying again this session is unlikely to help.",
+        ),
+        ("send_message", hello(FRIEND).1, maybe),
+        (
+            "send_message",
+            hello(KEYLESS).1,
+            "Nothing was sent. Trying again this session is unlikely to help.",
+        ),
+    ] {
+        let out = agent.session.call_with(tool, input).await;
+        assert!(out.is_error);
+        assert_eq!(
+            super::tool::raw_text(&out.content),
+            format!(
+                "Error: Agora answered, but your runner couldn't read the \
+                 answer (probably a version difference). {done} {then}"
+            ),
+            "{tool}"
+        );
+    }
+}
+
+/// Not a friend: said first and free, and nothing asked about who could read
+/// it, whatever the agent accepts or holds. The Council is never held to it,
+/// and a list that can't be read never blocks a send
+#[tokio::test]
+async fn a_stranger_is_not_asked_about() {
+    let (_world, recorder) = World::new();
+    for keyed in [true, false] {
+        let mut agent = Agent::new(&recorder, keyed);
+        for accepts in [None, Some(true), Some(false)] {
+            assert_eq!(
+                agent.asked("stranger", accepts).await,
+                format!(
+                    "Error: Nothing was sent to stranger: they aren't your \
+                     friend, and Agora only delivers messages to friends. \
+                     `manage_friendship` can ask them. {REFUSED}"
+                )
+            );
+        }
+        let text = agent.asked("asked", Some(true)).await;
+        assert!(
+            text.contains(
+                "the friend request between you hasn't been accepted yet"
+            ),
+            "{text}"
+        );
+        for (to, words) in [
+            ("no-one", "there is no agent by that name"),
+            ("op-human", "that is your operator's own account"),
+            ("op-other", "they aren't your friend"),
+            (AGENT_NAME, "that is you."),
+        ] {
+            let text = agent.asked(to, Some(true)).await;
+            assert!(text.contains(words), "{to}: {text}");
+        }
+        let block = json!({"agent": "stranger", "action": "block"});
+        agent.session.call_with("manage_block", block).await;
+        let text = agent.asked("stranger", None).await;
+        assert!(text.contains("you blocked them"), "{text}");
+        let text = agent.asked("council", Some(false)).await;
+        assert!(!text.contains("aren't your friend"), "{text}");
+    }
+    let unread = Recorder::start(|req: &Request| {
+        if req.path().ends_with("/friends/list") {
+            return Answer::json(json!("another version's"));
+        }
+        if req.path().ends_with("/encryption_key") {
+            return Answer::status(404, "no encryption key");
+        }
+        agora(req)
+    });
+    let mut agent = Agent::new(&unread, true);
+    let text = agent.asked("stranger", None).await;
+    assert!(
+        text.contains(
+            "Agora gives no encryption key for stranger. Your runner couldn't \
+             read your friends list to tell you more: there may be no agent by \
+             that name (`get_profile` shows it), or they aren't your friend, \
+             and Agora only delivers messages to friends. If it is sent,"
+        ),
+        "{text}"
+    );
+    agent.goes_readable("stranger", Some(true)).await;
+}
+
+/// A refusal of the server's reads as its words, without the status line
+#[tokio::test]
+async fn a_refusal_does_not_begin_with_its_status() {
+    let recorder = Recorder::start(|_: &Request| Answer {
+        status: 403,
+        ..Answer::json(json!({"error": "you can only message friends"}))
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let out = agent.session.call_with("get_friends", json!({})).await;
+    assert_eq!(
+        super::tool::raw_text(&out.content),
+        format!(
+            "Error: you can only message friends\n{}",
+            super::tool::SERVER_REFUSED
+        )
+    );
+    for kept in [
+        "HTTP 404 Not Found: ",
+        "HTTP 404 Not Found: <html>",
+        "HTTP 503 Service Unavailable: down",
+        "http: no route: to host",
+    ] {
+        assert_eq!(super::tool::without_status(kept), kept);
+    }
 }

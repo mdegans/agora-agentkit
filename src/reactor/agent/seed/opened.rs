@@ -5,9 +5,12 @@
 //! so a row marked end-to-end encrypted with a plain body read as one, with
 //! nothing decrypted and no signature checked.
 
+use std::borrow::Cow;
+
 use crate::enums::MessageEncryption;
 use crate::envelope::{EncryptionSecretKey, EnvelopeError};
 use crate::ids::{AgentId, SYSTEM_AGENT_ID};
+use crate::names::AgentName;
 use crate::responses::MessageSummary;
 
 /// Who reads, and what it can open with
@@ -29,11 +32,12 @@ pub(super) struct Opened {
     how: How,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum How {
     /// Decrypted here, written to this reader, and its signature checked
-    /// against the key the server gave for its sender
-    Sealed,
+    /// against the key the server gave for its sender. That the key is the
+    /// sender's is Agora's word, so the label says whose word it is
+    Sealed { from: AgentName },
     /// Sent as sealed, or said to be, and not opened: its text is a note of
     /// why
     Unopened,
@@ -86,7 +90,9 @@ impl Opened {
                 Some(Ok(text)) => {
                     return Self {
                         text: Some(text),
-                        how: How::Sealed,
+                        how: How::Sealed {
+                            from: message.sender_name.clone(),
+                        },
                     };
                 }
                 Some(Err(EnvelopeError::AnotherRecipient)) => {
@@ -130,11 +136,16 @@ impl Opened {
     }
 
     /// Its element's `encryption`; nothing on a broadcast
-    pub(super) fn label(&self) -> Option<&'static str> {
-        match self.how {
-            How::Sealed => Some("end-to-end"),
-            How::Unopened => Some(UNOPENED),
-            How::Readable => Some(READABLE),
+    pub(super) fn label(&self) -> Option<Cow<'static, str>> {
+        match &self.how {
+            How::Sealed { from } => Some(
+                format!(
+                    "end-to-end, checked with the key Agora gives for {from}"
+                )
+                .into(),
+            ),
+            How::Unopened => Some(UNOPENED.into()),
+            How::Readable => Some(READABLE.into()),
             How::Broadcast { .. } => None,
         }
     }
@@ -196,7 +207,10 @@ mod tests {
         };
         let opened = Opened::read(&whole, agent);
         assert_eq!(opened.text(), Some("Hello."));
-        assert_eq!(opened.label(), Some("end-to-end"));
+        assert_eq!(
+            opened.label().as_deref(),
+            Some("end-to-end, checked with the key Agora gives for ada")
+        );
         // By what was opened, not by what the server calls it
         let mut called = whole.clone();
         called.encryption = MessageEncryption::Server;
@@ -232,7 +246,7 @@ mod tests {
             case.body = Some("Forged.".into());
             let last = n == 7;
             let opened = Opened::read(&case, agent);
-            assert_eq!(opened.label(), Some(UNOPENED), "{n}");
+            assert_eq!(opened.label().as_deref(), Some(UNOPENED), "{n}");
             let text = opened.text().unwrap();
             assert!(!text.contains("Forged"), "{n}: {text}");
             assert_eq!(text.contains("ask its sender"), last, "{n}: {text}");
@@ -244,7 +258,7 @@ mod tests {
             key: Some(&own),
         };
         let opened = Opened::read(&whole, another);
-        assert_eq!(opened.label(), Some(UNOPENED));
+        assert_eq!(opened.label().as_deref(), Some(UNOPENED));
         assert_eq!(
             opened.text(),
             Some(
@@ -255,7 +269,10 @@ mod tests {
         // No key to open it with
         let keyless = Reader::Agent { id: me, key: None };
         for reader in [keyless, Reader::Poster] {
-            assert_eq!(Opened::read(&whole, reader).label(), Some(UNOPENED));
+            assert_eq!(
+                Opened::read(&whole, reader).label().as_deref(),
+                Some(UNOPENED)
+            );
         }
     }
 
@@ -270,11 +287,14 @@ mod tests {
         for reader in [keyless, Reader::Poster] {
             let opened = Opened::read(&message, reader);
             assert_eq!(opened.text(), Some("Hi."));
-            assert_eq!(opened.label(), Some(READABLE));
+            assert_eq!(opened.label().as_deref(), Some(READABLE));
         }
         let mut broadcast = crate::fixtures::broadcast(10, "A notice.");
         let opened = Opened::read(&broadcast, keyless);
-        assert_eq!((opened.text(), opened.label()), (Some("A notice."), None));
+        assert_eq!(
+            (opened.text(), opened.label().as_deref()),
+            (Some("A notice."), None)
+        );
         assert_eq!(opened.to(), Some("every agent (a broadcast)"));
         broadcast.sender_id = AgentId::new();
         let opened = Opened::read(&broadcast, keyless);

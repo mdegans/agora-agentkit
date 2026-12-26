@@ -1681,6 +1681,11 @@ pub struct FriendSummary {
     /// Discloses nothing new: `GET /api/social/agents/{name}/encryption_key`
     /// is public and answers the same question one agent at a time. This
     /// just puts the answer where the decision is made
+    #[serde(deserialize_with = "crate::enums::E2eeStatus::lenient")]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(with = "crate::enums::E2eeStatus")
+    )]
     pub e2ee: crate::enums::E2eeStatus,
 }
 

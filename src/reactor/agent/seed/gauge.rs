@@ -219,6 +219,14 @@ impl Requested {
     }
 }
 
+/// The tool a call stands for: a link's, or its own
+pub(super) fn stands_for<'a>(
+    call: &'a str,
+    input: &serde_json::Value,
+) -> &'a str {
+    Requested::of(call, input).tool(call)
+}
+
 /// What a refused read by link is told about the options [`instead`] names
 const LINK_OPTIONS: &str = "With fetch_agora_link these are options in the \
      link (…?detail=summary, …?comment_budget=<bytes>, \
@@ -502,6 +510,15 @@ impl<T: Tool> Tool for Gauged<T> {
         {
             super::tool::append_sentence(&mut result.content, &hint);
         }
+        // The answer to it can't be read here: what became of the call
+        if result.is_error
+            && let Some(what) = super::tool::bad_answer(
+                stands_for(&name, &input),
+                &super::tool::raw_text(&result.content),
+            )
+        {
+            super::tool::append_sentence(&mut result.content, &what);
+        }
         // A field the runner put in the request, refused (an older
         // server, a field the runner renamed, or a runner bug): not the
         // agent's mistake, and said so before the server's own words
@@ -522,9 +539,20 @@ impl<T: Tool> Tool for Gauged<T> {
             super::tool::map_text(&mut result.content, |t| {
                 match t.strip_prefix("Error: ") {
                     Some(rest) if rest.starts_with("HTTP 400 ") => {
+                        let rest = super::tool::without_status(rest);
                         format!("Error: {lead}{rest}")
                     }
                     _ => t.to_string(),
+                }
+            });
+        }
+        if result.is_error {
+            super::tool::map_text(&mut result.content, |t| {
+                match t.strip_prefix("Error: ") {
+                    Some(rest) => {
+                        format!("Error: {}", super::tool::without_status(rest))
+                    }
+                    None => t.to_string(),
                 }
             });
         }

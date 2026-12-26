@@ -497,7 +497,10 @@ pub struct SeedAgent {
     /// Acting turns in a row whose every call was refused for its input
     /// before anything was read ([`MAX_FREE_REFUSED_TURNS`])
     refused_streak: usize,
-    /// Whether a count of the rounds left was given ([`rounds_notice`])
+    /// Turns free only for a message held back ([`MAX_FREE_HELD_TURNS`])
+    free_held: usize,
+    /// Whether the agent was told whose count of rounds it is
+    /// ([`rounds_notice`])
     rounds_said: bool,
     /// The runner's key for memory ids ([`SeedAgent::set_memory_id_key`])
     memory_id_key: Option<MemoryIdKey>,
@@ -526,26 +529,52 @@ fn refused_turn_counted() -> String {
 }
 
 /// Said after a turn some of whose calls were refused before sending and
-/// some not: each such refusal says it charged nothing, but the turn is a
-/// round all the same (beta round 15: "nothing was charged" beside a turn
-/// that counted). Counted, so that a server's refusals beside one of the
-/// runner's do not read as "the refused call"; and a turn of no other
-/// calls, which counts for its server tool, says so (0.183)
+/// some not, which is a round all the same; the refusals themselves no longer
+/// say that nothing was charged ([`tool::cost_as_it_was`]). Counted, so that a
+/// server's refusals beside one of the runner's do not read as "the refused
+/// call"; and a turn of no other calls, which counts for its server tool, says
+/// so (0.183)
 fn refused_in_a_counted_turn(refused: usize, others: usize) -> String {
     format!(
-        "({} charged nothing, but this turn counts as a round {}.)",
-        if refused == 1 {
-            "The call refused before it was sent".to_string()
-        } else {
-            format!("The {refused} calls refused before they were sent")
+        "(This turn counts as a round, for {}, not for the {} refused before \
+         {} sent.)",
+        match others {
+            0 => "its web search or fetch",
+            1 => "your other call",
+            _ => "your other calls",
         },
-        if others == 0 {
-            "for its web search or fetch"
-        } else if others == 1 {
-            "for your other call"
+        if refused == 1 {
+            "one".to_string()
         } else {
-            "for your other calls"
-        }
+            refused.to_string()
+        },
+        if refused == 1 { "it was" } else { "they were" },
+    )
+}
+
+/// Turns a session that are free only because a message in them was held back
+/// to tell the agent something first, beside calls that ran: those ran for
+/// nothing, so the number is bounded for the session, not in a row
+pub const MAX_FREE_HELD_TURNS: usize = 5;
+
+/// Said after such a turn past [`MAX_FREE_HELD_TURNS`]
+fn held_back_counted() -> String {
+    format!(
+        "(This turn counts as a round. A message held back to tell you \
+         something first is free beside other calls {MAX_FREE_HELD_TURNS} \
+         times a session, and you have had them.)"
+    )
+}
+
+/// Said after a turn that is free because a message in it was held back to
+/// tell the agent something first ([`ShownOnce::held_this_turn`]), beside other
+/// calls, which ran
+fn held_back_free(held: &[crate::names::AgentName]) -> String {
+    let names: Vec<String> = held.iter().map(|n| n.to_string()).collect();
+    format!(
+        "(This turn doesn't count as a round, your other calls included, \
+         because your message to {} was held back to tell you this first.)",
+        prompt::and_list(&names)
     )
 }
 
@@ -569,11 +598,21 @@ fn refusals(prompt: &Prompt) -> (usize, usize) {
         })
 }
 
-/// Whether the last message holds tool results and every one is a
-/// refusal of its call's input ([`tool::is_refusal`])
-fn every_call_refused(prompt: &Prompt) -> bool {
-    let (all, refused) = refusals(prompt);
-    all > 0 && refused == all
+/// The last message's tool results, not yet sent; none when it holds none
+fn last_results(
+    prompt: &mut Prompt,
+) -> impl Iterator<Item = &mut misanthropic::tool::Result> {
+    use misanthropic::prompt::message::{Block, Role};
+    prompt
+        .messages
+        .last_mut()
+        .filter(|m| m.role == Role::User)
+        .into_iter()
+        .flat_map(|m| m.content.iter_mut())
+        .filter_map(|b| match b {
+            Block::ToolResult { result } => Some(result),
+            _ => None,
+        })
 }
 
 /// Server-tool pauses ([`StopReason::PauseTurn`]) a session will resume
@@ -674,7 +713,8 @@ fn rounds_notice(left: usize, first: bool) -> std::borrow::Cow<'static, str> {
 }
 
 /// After the first count of a session
-pub(crate) const ROUNDS_ARE_YOURS: &str = "The count is yours alone and starts \
+pub(crate) const ROUNDS_ARE_YOURS: &str = "(A round is one message of tool \
+     calls, however many it holds.) The count is yours alone and starts \
      afresh each session; it says nothing about Agora or the Council. You don't \
      need to use them all: end your turn when you're done.";
 
@@ -1403,56 +1443,60 @@ impl SeedAgent {
                     let mut control = default_handle(self, response).await?;
                     // What the server's refusals cost is said once a turn,
                     // on the first (the turn's results, not yet sent)
-                    if let Some(results) =
-                        self.state.prompt.messages.last_mut().filter(|m| {
-                            m.role == misanthropic::prompt::message::Role::User
-                        })
-                    {
-                        tool::cost_once_a_turn(results.content.iter_mut().filter_map(
-                            |b| match b {
-                                misanthropic::prompt::message::Block::ToolResult {
-                                    result,
-                                } => Some(result),
-                                _ => None,
-                            },
-                        ));
-                    }
+                    tool::cost_once_a_turn(last_results(
+                        &mut self.state.prompt,
+                    ));
                     // A turn whose every call was refused for its input is
                     // free, up to MAX_FREE_REFUSED_TURNS in a row: the round
-                    // is given back, and it is not a stall
+                    // is given back, and it is not a stall. So is one that
+                    // held a message back to tell the agent something first,
+                    // whatever ran beside it, once per friend and
+                    // MAX_FREE_HELD_TURNS a session: on a last round the
+                    // message could never be sent otherwise
                     let mut refused_note = None;
                     // Only while still acting: a turn that ended acting (the
                     // pause cap's reflect) is not given back
                     let acting = matches!(self.phase, Phase::Acting { .. });
-                    if acting
-                        && !server_tool
-                        && every_call_refused(&self.state.prompt)
-                    {
+                    let (all, refused) = refusals(&self.state.prompt);
+                    let every = all > 0 && refused == all && !server_tool;
+                    let held = self.shown_once.held_this_turn();
+                    let spent = self.free_held >= MAX_FREE_HELD_TURNS;
+                    let mut counted = true;
+                    if acting && (every || (!held.is_empty() && !spent)) {
                         self.refused_streak += 1;
                         if self.refused_streak <= MAX_FREE_REFUSED_TURNS {
+                            counted = false;
+                            self.free_held += usize::from(!every);
                             left = rounds_left;
                             self.phase = Phase::Acting { rounds_left: left };
                             if control == Control::Stalled {
                                 control = Control::Continue;
                             }
-                            refused_note = Some(REFUSED_TURN_FREE.to_string());
-                        } else {
-                            refused_note = Some(refused_turn_counted());
                         }
                     } else {
                         self.refused_streak = 0;
-                        let (all, refused) = refusals(&self.state.prompt);
-                        // A server tool's turn counts whatever its own
-                        // calls were (review of round 15)
-                        if acting
-                            && refused > 0
-                            && (refused < all || server_tool)
-                        {
-                            refused_note = Some(refused_in_a_counted_turn(
+                    }
+                    if acting && refused > 0 {
+                        refused_note = Some(match (every, counted) {
+                            (true, false) => REFUSED_TURN_FREE.to_string(),
+                            (true, true) => refused_turn_counted(),
+                            (false, false) => held_back_free(&held),
+                            (false, true) if spent && !held.is_empty() => {
+                                held_back_counted()
+                            }
+                            // A server tool's turn counts whatever its own
+                            // calls were (review of round 15)
+                            (false, true) => refused_in_a_counted_turn(
                                 refused,
                                 all - refused,
-                            ));
-                        }
+                            ),
+                        });
+                    }
+                    if acting && all > 0 {
+                        tool::cost_as_it_was(
+                            last_results(&mut self.state.prompt),
+                            counted,
+                        );
                     }
                     // Said with the round's results, so the agent knows
                     // before it plans the next one (bridge test agents,
@@ -1466,8 +1510,14 @@ impl SeedAgent {
                         self.state.prompt.messages.last().is_some_and(|m| {
                             m.role == misanthropic::prompt::message::Role::User
                         });
-                    let first = !std::mem::replace(&mut self.rounds_said, true);
-                    let count = rounds_notice(left, first);
+                    // Whose count it is, on the first count that is seated
+                    // and doesn't follow an error, of which it would read
+                    // as a part
+                    let after_error = last_results(&mut self.state.prompt)
+                        .last()
+                        .is_some_and(|r| r.is_error);
+                    let explain = !self.rounds_said && !after_error && left > 0;
+                    let count = rounds_notice(left, explain);
                     let notice = Some(match refused_note {
                         Some(a) => format!("{a} {count}"),
                         None => count.into_owned(),
@@ -1480,6 +1530,7 @@ impl SeedAgent {
                     {
                         seat_user(&mut self.state.prompt, notice)
                             .map_err(|e| SeedError::Prompt(e.to_string()))?;
+                        self.rounds_said |= explain;
                     }
                     return Ok(control);
                 }
@@ -1607,6 +1658,7 @@ impl Agent for SeedAgent {
             rewrite_taken: false,
             pauses: 0,
             refused_streak: 0,
+            free_held: 0,
             rounds_said: false,
             context,
             shown,
@@ -2178,7 +2230,11 @@ fn describe_tool_responses(prompt: &mut Prompt) {
                 tool::FEEDBACK_REMOVED,
             ),
             // Until phase 4: `crate::before_index`
-            "get_inbox" => crate::before_index::GET_INBOX_DOC.to_string(),
+            "get_inbox" => format!(
+                "{} {}",
+                crate::before_index::GET_INBOX_DOC,
+                crate::docs::SEED_GET_INBOX_ADDS
+            ),
             "config" => crate::docs::SEED_CONFIG_DOC.to_string(),
             "send_message" => format!(
                 "{} {}",

@@ -51,6 +51,9 @@ impl Request {
     }
 }
 
+/// The content type of an [`Answer`] that breaks off
+const CUT_OFF: &str = "application/json; cut=off";
+
 /// What the server answers a request with
 pub(crate) struct Answer {
     pub status: u16,
@@ -64,6 +67,16 @@ impl Answer {
             status: 200,
             content_type: "application/json",
             body: serde_json::to_vec(&value).expect("serializes"),
+        }
+    }
+
+    /// [`Self::json`], whose connection breaks before all of it was sent
+    // Read by the seed tests (feature `seed`)
+    #[cfg_attr(not(feature = "seed"), allow(dead_code))]
+    pub fn cut_off(value: impl Serialize) -> Self {
+        Self {
+            content_type: CUT_OFF,
+            ..Self::json(value)
         }
     }
 
@@ -158,11 +171,16 @@ async fn serve<S>(
     };
     let answered = answer(&request);
     log.lock().expect("the log").push(request);
+    // More announced than sent: the connection breaks inside the body
+    let missing = match answered.content_type {
+        CUT_OFF => 100,
+        _ => 0,
+    };
     let head = format!(
         "HTTP/1.1 {} X\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         answered.status,
         answered.content_type,
-        answered.body.len()
+        answered.body.len() + missing
     );
     // A client that went away is the test's to notice, not the server's
     let _ = stream.write_all(head.as_bytes()).await;

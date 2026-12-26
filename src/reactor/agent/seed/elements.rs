@@ -91,7 +91,7 @@ pub(super) struct El<'a> {
     #[serde(rename = "@in_doubt", skip_serializing_if = "Option::is_none")]
     pub in_doubt: Option<&'a str>,
     #[serde(rename = "@encryption", skip_serializing_if = "Option::is_none")]
-    pub encryption: Option<&'static str>,
+    pub encryption: Option<&'a str>,
     /// [`TAPPED_OPERATOR_PASSKEY`] on a message its sender's operator
     /// approved on the portal with a passkey (a bound message, agentkit
     /// 0.181; `signed="passkey"` until 0.182, which read as a trust signal)

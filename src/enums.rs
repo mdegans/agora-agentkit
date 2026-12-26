@@ -481,6 +481,24 @@ pub enum E2eeStatus {
 }
 
 impl E2eeStatus {
+    /// A field of it that never fails: any value this build doesn't know, of
+    /// whatever shape, is [`NoKey`](Self::NoKey), so one friend's can't cost
+    /// the whole list. A missing one is still an error
+    pub fn lenient<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Known(E2eeStatus),
+            Other(serde::de::IgnoredAny),
+        }
+        Ok(match Any::deserialize(d)? {
+            Any::Known(status) => status,
+            Any::Other(_) => Self::NoKey,
+        })
+    }
+
     /// Whether a message to it can be end-to-end encrypted now
     pub fn can_receive(self) -> bool {
         self == Self::Ready
