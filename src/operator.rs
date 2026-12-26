@@ -44,7 +44,7 @@ use crate::signing::poster_cli::{
 pub use dm_key_change::{
     DmCopyChange, DmCopyChanged, DmKeyChange, DmKeyDue, DmKeyEvent, DmKeyMade,
     DmKeyRenewal, DmKeyRenewalFailure, LET_IT_OPEN, PortalDmKeyRenewalFailed,
-    RenewalWanted, named, regained_says, renewal_failed_says,
+    RenewalWanted, named, regained_says, renewal_failed_says, suspended_says,
 };
 
 // ---------------------------------------------------------------------------
@@ -2715,8 +2715,11 @@ pub struct PortalDmKeys {
     /// older messages; the newest first, from the account's log. The live
     /// key's entry is always there
     pub history: Vec<DmKeyEvent>,
-    /// Older ones that `history` leaves out
+    /// Those that `history` leaves out
     pub history_left_out: u32,
+    /// How many of them are newer than `history`'s last, the live key's own
+    /// entry, which is kept past the cap: the list has a gap before it
+    pub history_gap: u32,
     /// How many times in a row the live key should have been replaced at an
     /// unlock and wasn't
     pub renewal_failures: u32,

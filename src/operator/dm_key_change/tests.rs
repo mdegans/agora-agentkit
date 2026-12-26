@@ -102,8 +102,8 @@ fn renewed(keys: &mut PortalDmKeys, by: usize, renewal: DmKeyRenewal) {
     })];
 }
 
-const DUE_BY_MESSAGE: &str = "Until you open one of these, new messages to you aren't end-to-end \
-     encrypted: Agora's servers can read them.";
+const DUE_BY_MESSAGE: &str = "Until you open an encrypted message below, new messages to you aren't \
+     end-to-end encrypted: Agora's servers can read them.";
 
 /// While due: that new messages are readable by Agora, what ends it, and who
 /// the press lets in, if anybody. No cause, date or other name
@@ -137,7 +137,15 @@ fn a_due_key_says_what_is_missed_and_who_gets_in() {
     );
     // Frozen, neither happens
     keys.frozen = true;
-    assert_eq!(keys.locked_says(true).unwrap(), FROZEN);
+    assert_eq!(
+        keys.locked_says(true).unwrap(),
+        "Your account is frozen, so your messages' key can't be renewed until \
+         it is unfrozen. Until then, new messages to you aren't end-to-end \
+         encrypted: Agora's servers can read them. Unlocking still opens your \
+         messages."
+    );
+    assert_eq!(keys.unlocked_says(true), keys.locked_says(true));
+    keys.frozen = false;
     // Every reason is named where they are said, once a passkey
     keys.passkeys.push(passkey("Desk"));
     due(
@@ -360,6 +368,36 @@ fn the_other_lines() {
     let (twice, link) = renewal_failed_says(2);
     assert!(link && twice.contains("2 times in a row"), "{twice}");
     assert_eq!(named(&["A", "B", "C"]), "“A”, “B” and “C”");
+}
+
+/// What disabling costs, before and after; and with the messages open but the
+/// key still due
+#[test]
+fn what_a_due_key_costs_is_said() {
+    let mut keys = both();
+    let phone = keys.copies[1].id;
+    let live = keys.keys[0].id;
+    assert!(keys.disabling_costs(phone).unwrap().starts_with("If you"));
+    assert_eq!(keys.disabled_costs(), None);
+    assert_eq!(keys.unlocked_says(true), None);
+    // It lacks the live key: nothing becomes due
+    let mut lacks = keys.clone();
+    lacks.wraps.retain(|w| !(w.copy == phone && w.key == live));
+    assert_eq!(lacks.disabling_costs(phone), None);
+    due(&mut keys, &[(1, DmKeyDueReason::Disabled, 21)]);
+    assert_eq!(keys.disabling_costs(phone), None, "said already");
+    assert_eq!(
+        keys.disabled_costs().unwrap(),
+        "Until you next unlock your inbox, new messages to you aren't \
+         end-to-end encrypted: Agora's servers can read them."
+    );
+    assert_eq!(
+        keys.unlocked_says(true).unwrap(),
+        "Your messages are open, but new messages to you aren't end-to-end \
+         encrypted: Agora's servers can read them. Lock and unlock to try \
+         again."
+    );
+    assert!(!keys.unlocked_says(false).unwrap().contains("try again"));
 }
 
 /// The wire's shapes, and the log's entries from before a renewal had one

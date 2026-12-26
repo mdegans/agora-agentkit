@@ -189,6 +189,12 @@ impl Harness {
         self.settle().await
     }
 
+    /// `event` on what row `n` draws with these words
+    async fn fire(&mut self, n: usize, event: &str, words: &str) -> String {
+        crate::ui::test_event::fire(&self.rows[n], event, words);
+        self.settle().await
+    }
+
     /// The press on its button, `answer` being the prompt's
     async fn press_iphone(
         &mut self,
@@ -369,7 +375,7 @@ async fn giving_a_copy_takes_its_own_tap_and_a_holders() {
     );
     let html = h.press(&portal, tap(1)).await;
     assert!(
-        html.contains("iphone was let into your private messages."),
+        html.contains("iphone now opens your private messages."),
         "{html}"
     );
     let DmKeyWrite::AddCopy(sent) = portal.0.borrow().dm_writes[1].clone()
@@ -488,7 +494,7 @@ async fn a_fill_gives_a_copy_the_keys_it_lacks() {
     h.press(&portal, tap(2)).await;
     let html = h.press(&portal, tap(1)).await;
     assert!(
-        html.contains("iphone was let into the messages it lacked."),
+        html.contains("iphone now opens the messages it lacked."),
         "{html}"
     );
     let writes = portal.0.borrow().dm_writes.clone();
@@ -903,6 +909,7 @@ async fn the_set_up_prompt_shows_only_without_a_key() {
 fn held_keys_are_redacted() {
     let (keys, public) = keys::new_generation();
     let held = Held {
+        asked_at: chrono::Utc::now(),
         action_id: OperatorActionId::new(),
         start: PortalDmKeyStart::Create { public },
         tap: None,
@@ -1434,7 +1441,7 @@ async fn a_change_and_its_outcome_are_where_it_was_started() {
     assert!(!row.contains(ENABLE), "the change takes its place: {row}");
     // The other row and the key block wait, and lead to it
     let beside = other_change_beside("iphone");
-    let to = format!("href=\"#{}\"", row_id(passkey_id(2)));
+    let to = format!("href=\"#{}\"", change_id(passkey_id(2)));
     for waiting in [h.row(0), h.block()] {
         assert!(waiting.contains("disabled=true"), "{waiting}");
         assert!(waiting.contains(&beside), "{waiting}");
@@ -1517,7 +1524,7 @@ async fn enable_takes_two_presses() {
     let after = counts(&portal);
     assert_eq!((after.1, after.2), (prompts + 2, writes + 1));
     let row = h.row(1);
-    assert!(row.contains("iphone was let into"), "{row}");
+    assert!(row.contains("iphone now opens"), "{row}");
     assert!(
         matches!(
             portal.0.borrow().dm_starts.last(),
@@ -1597,6 +1604,166 @@ async fn two_steps(h: &mut Harness, portal: &FakePortal) {
     assert!(h.row(1).contains("Tap iphone to disable"), "{}", h.row(1));
     h.press(portal, tap(2)).await;
     assert!(h.row(1).contains("iphone is disabled"), "{}", h.row(1));
+}
+
+/// Every press through the row as it is drawn, not the store's methods
+#[tokio::test]
+async fn the_drawn_row_asks_once_at_a_time() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    give(&mut h, &portal, 2, 1).await;
+    assert!(h.row(1).contains("If you disable it, new messages"));
+    let (starts, prompts, _) = counts(&portal);
+    // Pressed with nothing ready, and cancelled while Agora is asked
+    let gate = portal.hold();
+    h.fire(1, "click", REMOVE).await;
+    assert_eq!(counts(&portal).0, starts + 1);
+    h.fire(1, "click", "Cancel").await;
+    assert!(h.row(1).contains("Cancelled."), "{}", h.row(1));
+    // In view, and pressed again: the first is still on its way
+    h.fire(1, "visible", REMOVE).await;
+    h.fire(1, "click", REMOVE).await;
+    assert_eq!(counts(&portal).0, starts + 1, "one on its way");
+    assert!(h.row(1).contains(ASKING_TAP), "{}", h.row(1));
+    drop(gate);
+    portal.0.borrow_mut().gate = None;
+    h.settle().await;
+    assert_eq!(counts(&portal), (starts + 2, prompts, counts(&portal).2));
+    // And cancelled with none on its way: the next press opens the prompt
+    h.fire(1, "click", "Cancel").await;
+    assert_eq!(counts(&portal).0, starts + 3);
+    portal.0.borrow_mut().passkey_answers.push_back(Ok(tap(2)));
+    h.fire(1, "click", REMOVE).await;
+    assert_eq!(counts(&portal).1, prompts + 1);
+    let row = h.row(1);
+    assert!(
+        row.contains(
+            "iphone is disabled for encrypted messages. Until you next \
+             unlock your inbox, new messages to you aren't"
+        ),
+        "{row}"
+    );
+    assert!(h.settle().await.contains(DUE_READABLE));
+}
+
+/// While the prompt is open the row says whose tap it waits for, and why
+#[tokio::test]
+async fn an_open_prompt_names_the_change() {
+    let portal = portal_with(no_dm_keys());
+    let mut h = iphone_opened(&portal, false).await;
+    portal.0.borrow_mut().passkey_pending = true;
+    let action = h.iphone_action();
+    h.in_row(1, |store, handle| store.begin(handle, action));
+    h.settle().await;
+    let words =
+        "Waiting for iphone's tap, to enable it for encrypted messages…";
+    assert!(h.row(1).contains(words), "{}", h.row(1));
+
+    let portal = portal_with(no_dm_keys());
+    let mut h = iphone_opened(&portal, false).await;
+    h.press_iphone(&portal, Ok(tap(2))).await;
+    portal.0.borrow_mut().passkey_pending = true;
+    h.fire(1, "click", "Tap yubikey").await;
+    let words = "Waiting for yubikey's tap, to approve enabling iphone…";
+    assert!(h.row(1).contains(words), "{}", h.row(1));
+
+    let portal = portal_with(no_dm_keys());
+    let mut h = iphone_opened(&portal, true).await;
+    portal.0.borrow_mut().passkey_pending = true;
+    h.fire(1, "click", REMOVE).await;
+    let words =
+        "Waiting for iphone's tap, to disable it for encrypted messages…";
+    assert!(h.row(1).contains(words), "{}", h.row(1));
+}
+
+/// The approving passkey gives no PRF output: it is named, not the one being
+/// enabled
+#[tokio::test]
+async fn an_approver_without_prf_is_named() {
+    let portal = portal_with(no_dm_keys());
+    let mut h = iphone_opened(&portal, false).await;
+    h.press_iphone(&portal, Ok(tap(2))).await;
+    h.press(&portal, tap_without_prf(1)).await;
+    let row = h.row(1);
+    assert!(row.contains("“yubikey” gave no PRF output here"), "{row}");
+    assert!(!row.contains(NO_PRF), "{row}");
+}
+
+/// A tap step left open runs out and asks for nothing more; an approval's ends
+/// with the copy's own tap, and so does its prompt
+#[tokio::test]
+async fn a_step_that_runs_out_is_not_asked_for_again() {
+    let portal = portal_with(no_dm_keys());
+    let mut h = iphone_opened(&portal, false).await;
+    let start = h.handle().portal().now();
+    let later = |n| {
+        portal.0.borrow_mut().now = Some(start + chrono::TimeDelta::seconds(n))
+    };
+    later(10);
+    h.press_iphone(&portal, Ok(tap(2))).await;
+    let last = portal.0.borrow().waits.last().unwrap().0;
+    let own = tap_timeout(portal.0.borrow().dm_taps.last().unwrap().tap());
+    assert_eq!(last, own - Duration::from_secs(10), "ten seconds are gone");
+    let n = portal.0.borrow().waits.len() - 1;
+    let starts = counts(&portal).0;
+    portal.fire(n);
+    h.settle().await;
+    assert!(h.row(1).contains(TIMED_OUT), "{}", h.row(1));
+    assert_eq!(counts(&portal).0, starts, "nothing is asked");
+
+    // Pressed in time, the prompt gets what is left
+    let action = h.iphone_action();
+    h.in_row(1, |store, handle| store.begin(handle, action));
+    h.settle().await;
+    h.press(&portal, tap(2)).await;
+    later(30);
+    h.press(&portal, tap(1)).await;
+    let prompt = portal.0.borrow().prompts.last().unwrap().clone();
+    let given = public_key(&prompt)["timeout"].as_u64().unwrap();
+    assert_eq!(Duration::from_millis(given), own - Duration::from_secs(20));
+}
+
+/// What was left out before the live key's own entry is said there
+#[tokio::test]
+async fn a_gap_in_the_history_is_said_where_it_is() {
+    let mut keys = no_dm_keys();
+    let portal = portal_with(keys.clone());
+    let (mut h, _) = Harness::new(&portal, page(vec![in_effect(1)])).await;
+    set_up(&mut h, &portal).await;
+    keys = the_keys(&portal);
+    let by = passkey_id(1);
+    let at = keys.keys[0].created_at;
+    keys.history = vec![
+        crate::operator::DmKeyEvent::Copy(crate::operator::DmCopyChange {
+            at,
+            passkey: by,
+            by,
+            change: crate::operator::DmCopyChanged::Disabled,
+        }),
+        crate::operator::DmKeyEvent::Key(crate::operator::DmKeyChange {
+            key: keys.keys[0].id,
+            at,
+            by,
+            made: crate::operator::DmKeyMade::SetUp,
+        }),
+    ];
+    (keys.history_left_out, keys.history_gap) = (5, 3);
+    portal.0.borrow_mut().dm_keys = Some(keys);
+    h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
+    h.settle().await;
+    let block = h.block();
+    let order: Vec<_> = [
+        "disabled for messages",
+        "3 more here",
+        "set up with",
+        "2 more:",
+    ]
+    .iter()
+    .map(|w| block.find(w).unwrap_or_else(|| panic!("{w}: {block}")))
+    .collect();
+    assert!(order.is_sorted(), "{block}");
 }
 
 /// A press while the tap is still being asked for: no second ask beside it (the
@@ -1704,7 +1871,7 @@ async fn a_failed_reread_keeps_the_rows_and_the_outcome() {
     let html = h.settle().await;
     assert!(html.contains("couldn't be read"), "{html}");
     assert!(
-        html.contains("iphone was let into your private messages."),
+        html.contains("iphone now opens your private messages."),
         "{html}"
     );
     assert!(h.row(1).contains(OPENS), "{}", h.row(1));
@@ -1748,7 +1915,7 @@ async fn waiting_rows_say_why() {
     assert!(h.row(2).contains(&beside), "{}", h.row(2));
     assert!(
         h.row(2)
-            .contains(&format!("href=\"#{}\"", row_id(passkey_id(2)))),
+            .contains(&format!("href=\"#{}\"", change_id(passkey_id(2)))),
         "{}",
         h.row(2)
     );
@@ -1965,7 +2132,10 @@ async fn the_asks_timer_never_ends_the_prompt_or_the_send() {
     h.settle().await;
     portal.fire(answer_limit(&portal, 0));
     let html = h.settle().await;
-    assert!(html.contains("Waiting for your passkey…"), "{html}");
+    assert!(
+        html.contains("Waiting for a passkey's tap, to make the key…"),
+        "{html}"
+    );
     assert!(store().holds_keys(), "the tap is still awaited");
     h.dom.in_scope(ScopeId::ROOT, || store().cancel());
     h.settle().await;
@@ -2340,7 +2510,7 @@ async fn a_change_started_from_a_row_runs_and_every_row_returns() {
     h.press(&portal, tap(2)).await;
     let html = h.press(&portal, tap(1)).await;
     assert!(
-        html.contains("iphone was let into your private messages."),
+        html.contains("iphone now opens your private messages."),
         "{html}"
     );
     idle(&h);

@@ -160,8 +160,8 @@ async fn one_tap_opens_and_renews() {
     let (mut h, html) = Harness::new(&portal).await;
     assert!(
         html.contains(
-            "Until you open one of these, new messages to you aren't \
-             end-to-end encrypted: Agora's servers can read them."
+            "Until you open an encrypted message below, new messages to \
+             you aren't end-to-end encrypted: Agora's servers can read them."
         ),
         "{html}"
     );
@@ -489,27 +489,68 @@ async fn a_tab_shown_again_later_asks_at_once() {
     assert!(matches!(writes(&portal)[..], [DmKeyWrite::AutoRotate(_)]));
 }
 
-/// A prompt that was cancelled: the next press asks nothing of Agora's
+/// A cancelled prompt's retry gets a fresh tap, and renews; after two in a row
+/// that gave no answer, the page's own prompt opens, so that an unlock never
+/// depends on Agora's. That renews nothing, and the page says what it means
 #[tokio::test]
-async fn after_a_cancelled_prompt_the_pages_own_opens() {
-    let (listing, message) = due();
-    let portal = inbox(listing, message);
-    let (mut h, _) = Harness::new(&portal).await;
-    portal
-        .0
-        .borrow_mut()
-        .passkey_answers
-        .push_back(Err(crate::ui::session::TapFailed::Cancelled));
-    let handle = h.handle();
-    let listing = Rc::new(portal.0.borrow().dm_keys.clone().unwrap());
-    h.dom
-        .in_scope(ScopeId::ROOT, || store().unlock(handle, listing));
-    h.settle().await;
-    assert!(prompted_by_agora(&portal), "the first");
-    let html = h.unlock(&portal, tap(1)).await;
-    assert!(!prompted_by_agora(&portal), "the next");
-    assert!(html.contains("the words"), "{html}");
-    assert!(writes(&portal).is_empty(), "no failure either");
+async fn a_cancelled_prompts_retry_renews_and_a_seconds_is_the_pages_own() {
+    for cancels in [1, 2] {
+        let (listing, message) = due();
+        let portal = inbox(listing, message);
+        let (mut h, _) = Harness::new(&portal).await;
+        for _ in 0..cancels {
+            portal
+                .0
+                .borrow_mut()
+                .passkey_answers
+                .push_back(Err(crate::ui::session::TapFailed::Cancelled));
+            let handle = h.handle();
+            let listing = Rc::new(portal.0.borrow().dm_keys.clone().unwrap());
+            h.dom
+                .in_scope(ScopeId::ROOT, || store().unlock(handle, listing));
+            h.settle().await;
+            assert!(prompted_by_agora(&portal));
+        }
+        let html = h.unlock(&portal, tap(1)).await;
+        assert!(html.contains("the words"), "{html}");
+        let still = "Your messages are open, but new messages to you aren't";
+        if cancels == 1 {
+            assert!(prompted_by_agora(&portal), "a fresh one");
+            assert!(matches!(writes(&portal)[..], [DmKeyWrite::AutoRotate(_)]));
+            assert!(!html.contains(still), "{html}");
+        } else {
+            assert!(!prompted_by_agora(&portal), "the page's own");
+            assert!(writes(&portal).is_empty(), "no failure either");
+            assert!(html.contains(still), "{html}");
+            assert!(html.contains("Lock and unlock to try again."), "{html}");
+        }
+    }
+}
+
+/// Suspended by moderation: no key is given to senders, and an unlock renews
+/// nothing, so none is promised, locked or open, due or not
+#[tokio::test]
+async fn a_suspended_account_is_promised_nothing() {
+    for is_due in [true, false] {
+        let (mut listing, message) = due();
+        if !is_due {
+            listing.keys[0].rotation_due_at = None;
+            listing.due.clear();
+        }
+        let portal = inbox(listing, message);
+        let mut session = crate::fixtures::portal_session(true);
+        session.suspension = Some(Box::new(crate::fixtures::suspension()));
+        portal.0.borrow_mut().session = Some(Ok(session));
+        let (mut h, html) = Harness::new(&portal).await;
+        let said = crate::operator::suspended_says();
+        assert!(panel(&html).contains(&said), "{html}");
+        assert!(!panel(&html).contains("Until you"), "{html}");
+        let html = h.unlock(&portal, tap(1)).await;
+        assert!(html.contains("the words"), "{html}");
+        assert!(panel(&html).contains(&said), "{html}");
+        assert!(!html.contains("try again"), "{html}");
+        assert!(portal.0.borrow().dm_starts.is_empty());
+    }
 }
 
 /// Frozen: the page says the key can't be renewed until it is unfrozen, asks
@@ -523,7 +564,7 @@ async fn a_frozen_account_is_told_so() {
     let portal = inbox(listing, message);
     let (mut h, html) = Harness::new(&portal).await;
     assert!(html.contains(&frozen), "{html}");
-    assert!(!html.contains("Agora's servers can read"), "{html}");
+    assert!(!html.contains("Until you"), "{html}");
     let html = h.unlock(&portal, tap(1)).await;
     assert!(html.contains("the words"), "{html}");
     assert!(html.contains(&frozen), "{html}");
@@ -567,9 +608,12 @@ async fn a_wrong_list_is_said_and_nothing_is_replaced() {
     let portal = inbox(listing, message);
     let (mut h, html) = Harness::new(&portal).await;
     assert!(html.contains(crate::ui::dm_key::ROTATE_WORDS), "{html}");
-    assert!(!html.contains("Agora's servers can read"), "{html}");
+    let meanwhile = "Meanwhile, new messages to you aren't end-to-end";
+    assert!(html.contains(meanwhile), "{html}");
+    assert!(!html.contains("Until you"), "{html}");
     let html = h.unlock(&portal, tap(1)).await;
     assert!(html.contains("the words"), "{html}");
+    assert!(html.contains(meanwhile), "{html}");
     assert!(portal.0.borrow().dm_starts.is_empty());
     assert!(writes(&portal).is_empty());
 }

@@ -805,8 +805,9 @@ pub struct DmReadStore {
     no_tap: CopyValue<Option<crate::operator::DmKeyRenewalFailure>>,
     /// Asking has stopped until somebody is back at the page
     resting: Signal<bool>,
-    /// The last prompt gave no answer: the next asks nothing of Agora's
-    own_prompt: CopyValue<bool>,
+    /// Prompts in a row that gave no answer: after a few, the next asks nothing
+    /// of Agora's ([`Self::take_ready`])
+    prompts_failed: CopyValue<u32>,
     /// What came of the last replacement
     renewal: Signal<Option<RenewalSaid>>,
     /// One is being sent: what it will allow isn't said to be missing
@@ -845,7 +846,7 @@ pub fn use_dm_read_store() -> DmReadStore {
                 ask: CopyValue::new_in_scope(0, ScopeId::ROOT),
                 no_tap: CopyValue::new_in_scope(None, ScopeId::ROOT),
                 resting: Signal::new_in_scope(false, ScopeId::ROOT),
-                own_prompt: CopyValue::new_in_scope(false, ScopeId::ROOT),
+                prompts_failed: CopyValue::new_in_scope(0, ScopeId::ROOT),
                 renewal: Signal::new_in_scope(None, ScopeId::ROOT),
                 renewing: Signal::new_in_scope(false, ScopeId::ROOT),
                 unlocked_live: CopyValue::new_in_scope(None, ScopeId::ROOT),
@@ -983,6 +984,11 @@ impl DmReadStore {
 
     fn current(&self, seq: u64) -> bool {
         *self.seq.peek() == seq
+    }
+
+    fn bump_failed(self) {
+        let mut failed = self.prompts_failed;
+        *failed.write() += 1;
     }
 
     fn bump(self, cell: CopyValue<u64>) -> u64 {
@@ -1217,8 +1223,7 @@ impl DmReadStore {
         dioxus::core::spawn_forever(async move {
             expired.await;
             if self.current(seq) && *self.wait.peek() == wait {
-                let mut own_prompt = self.own_prompt;
-                own_prompt.set(true);
+                self.bump_failed();
                 self.fail(PROMPT_UNANSWERED.to_owned());
             }
         });
@@ -1228,8 +1233,12 @@ impl DmReadStore {
             // whatever happens next
             let answer =
                 answer.map_err(|e| e.to_string()).and_then(ceremony::read);
-            let mut own_prompt = self.own_prompt;
-            own_prompt.set(answer.is_err());
+            if answer.is_err() {
+                self.bump_failed();
+            } else {
+                let mut failed = self.prompts_failed;
+                failed.set(0);
+            }
             if !self.current(seq) {
                 return;
             }
@@ -1916,6 +1925,13 @@ pub fn SealedPanel(
                 && !shares_a_credential(l)
         })
         .and_then(|l| Some((l.clone(), l.locked_says(by_message)?)));
+    // Suspended by moderation: Agora gives senders no key, due or not, and an
+    // unlock replaces nothing
+    let suspended = matches!(
+        handle.get(),
+        Session::SignedIn(s) if s.suspension().is_some()
+    ) && listing.as_ref().is_some_and(|l| !l.keys.is_empty());
+    let wanted = wanted.filter(|_| !suspended);
     let bad_live = store
         .bad_live
         .read()
@@ -1930,6 +1946,26 @@ pub fn SealedPanel(
         .as_ref()
         .filter(|l| store.changed_elsewhere(l))
         .map(|l| l.changed_elsewhere_says());
+    // Still due with the messages open, or with no unlock that would help:
+    // after what says why, if anything does
+    let explained = wrong.is_some()
+        || bad_live.is_some()
+        || renewal.as_ref().is_some_and(|r| r.failed);
+    let unrenewed = listing.as_ref().and_then(|l| {
+        if suspended {
+            return Some(crate::operator::suspended_says());
+        }
+        match lock {
+            Lock::Unlocked { .. } if elsewhere.is_none() => {
+                (!*store.renewing.read())
+                    .then(|| l.unlocked_says(!explained))
+                    .flatten()
+            }
+            Lock::Locked if wrong.is_some() => l.unlocked_says(false),
+            _ => None,
+        }
+    });
+    let frozen = listing.as_ref().is_some_and(|l| l.frozen);
     let quiet = sealed == 0
         && matches!(lock, Lock::Locked)
         && said.is_none()
@@ -1937,6 +1973,7 @@ pub fn SealedPanel(
         && renewal.is_none()
         && wrong.is_none()
         && wanted.is_none()
+        && unrenewed.is_none()
         && bad_live.is_none();
     if quiet {
         return rsx! {};
@@ -1949,20 +1986,8 @@ pub fn SealedPanel(
             let signs = matches!(can, CanSeal::Ready(_));
             let cannot = match can {
                 // Not something another unlock changes
-                CanSeal::Cannot(why)
-                    if why == SEND_KEY_DUE
-                        && listing.as_ref().is_some_and(|l| l.frozen) =>
-                {
-                    listing.as_ref().and_then(|l| l.locked_says(false))
-                }
-                // The replacement's own line says it, or is about to
-                CanSeal::Cannot(why)
-                    if why == SEND_KEY_DUE
-                        && (*store.renewing.read()
-                            || store.renewal().is_some()) =>
-                {
-                    None
-                }
+                // The due key's own line says what matters more: what comes in
+                CanSeal::Cannot(why) if why == SEND_KEY_DUE => None,
                 CanSeal::Cannot(why) => Some(why),
                 _ => None,
             };
@@ -2095,7 +2120,7 @@ pub fn SealedPanel(
             }
             {body}
             // The only way to unlock, with no message to press
-            if let Some((listing, _)) = wanted && !by_message {
+            if let Some((listing, _)) = wanted && !by_message && !frozen {
                 if sealed == 0 {
                     details { class: "ui-fold",
                         summary { "{UNLOCKING}" }
@@ -2126,6 +2151,9 @@ pub fn SealedPanel(
                         a { href: SECURITY_PATH, "{SECURITY_AND_SESSIONS}" }
                     }
                 }
+            }
+            if let Some(line) = unrenewed {
+                p { role: "status", "{line}" }
             }
             if let Some((line, failed)) = said {
                 p {

@@ -196,7 +196,19 @@ pub const LET_IT_OPEN: &str = "Let it open them";
 
 /// While the account is frozen
 const FROZEN: &str = "Your account is frozen, so your messages' key can't be \
-     renewed until it is unfrozen. Unlocking still opens your messages.";
+     renewed until it is unfrozen.";
+const FROZEN_OPENS: &str = "Unlocking still opens your messages.";
+
+/// What a due key means for its owner: Agora gives senders no key, and their
+/// client then sends a message Agora can read
+const READABLE: &str = "new messages to you aren't end-to-end encrypted: \
+     Agora's servers can read them.";
+
+/// While the account is suspended by moderation: Agora gives senders no key
+/// for it, due or not, and nothing of the keys can change
+pub fn suspended_says() -> String {
+    format!("While your account is suspended, {READABLE}")
+}
 
 /// The first failure in a row
 const FAILED_ONCE: &str = "Your messages are open. Their key couldn't be \
@@ -322,14 +334,13 @@ impl PortalDmKeys {
     pub fn locked_says(&self, by_message: bool) -> Option<String> {
         let wanted = self.wants_renewal()?;
         if self.frozen {
-            return Some(FROZEN.to_owned());
+            return Some(self.frozen_says());
         }
         let due = (wanted == RenewalWanted::Due).then(|| {
             format!(
-                "Until you {}, new messages to you aren't end-to-end \
-                 encrypted: Agora's servers can read them.",
+                "Until you {}, {READABLE}",
                 if by_message {
-                    "open one of these"
+                    "open an encrypted message below"
                 } else {
                     "unlock"
                 }
@@ -344,6 +355,58 @@ impl PortalDmKeys {
         });
         let said: Vec<String> = due.into_iter().chain(gains).collect();
         (!said.is_empty()).then(|| said.join(" "))
+    }
+
+    fn is_due(&self) -> bool {
+        self.live().is_some_and(|g| g.rotation_due_at.is_some())
+    }
+
+    fn frozen_says(&self) -> String {
+        if self.is_due() {
+            format!("{FROZEN} Until then, {READABLE} {FROZEN_OPENS}")
+        } else {
+            format!("{FROZEN} {FROZEN_OPENS}")
+        }
+    }
+
+    /// Unlocked, with the live key still due and nothing renewing it: `again`
+    /// when nothing else says why, and another unlock may do it
+    pub fn unlocked_says(&self, again: bool) -> Option<String> {
+        if !self.is_due() {
+            return None;
+        }
+        Some(if self.frozen {
+            self.frozen_says()
+        } else if again {
+            format!(
+                "Your messages are open, but {READABLE} Lock and unlock to \
+                 try again."
+            )
+        } else {
+            format!("Meanwhile, {READABLE}")
+        })
+    }
+
+    /// What disabling copy key `copy`'s passkey costs, before the press: it
+    /// makes the live key due. Nothing if it is already, or the copy lacks it
+    pub fn disabling_costs(&self, copy: OperatorDmCopyKeyId) -> Option<String> {
+        let live = self.live()?;
+        let has = self
+            .wraps
+            .iter()
+            .any(|w| w.copy == copy && w.key == live.id);
+        (has && !self.is_due()).then(|| {
+            "If you disable it, new messages to you aren't end-to-end \
+             encrypted until you next unlock your inbox: Agora's servers can \
+             read them."
+                .to_owned()
+        })
+    }
+
+    /// The same, once it is disabled
+    pub fn disabled_costs(&self) -> Option<String> {
+        self.is_due()
+            .then(|| format!("Until you next unlock your inbox, {READABLE}"))
     }
 
     /// The history's entry for the live key
