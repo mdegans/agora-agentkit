@@ -106,7 +106,7 @@ use crate::ids::{
     OperatorPasskeyId, PasskeyCredentialId,
 };
 use crate::operator::{
-    DmCopyKey, DmCopyOpener, DmKeyGeneration, DmKeyPublic,
+    DmCopyKey, DmCopyOpener, DmKeyGeneration, DmKeyPublic, LET_IT_OPEN,
     PortalDmCopyAddRequest, PortalDmCopyFillRequest, PortalDmCopyRemoveRequest,
     PortalDmKeyCreateRequest, PortalDmKeyRenewalFailed,
     PortalDmKeyRotateRequest, PortalDmKeyStart, PortalDmKeyTap, PortalDmKeys,
@@ -707,14 +707,10 @@ pub fn state_line(state: &CopyState) -> Option<String> {
         CopyState::NoKey
         | CopyState::Suspended { withheld: false }
         | CopyState::Revoked { withheld: false } => return None,
-        CopyState::Given { missing: 0, .. } => {
+        CopyState::Given { gap: None, .. } => {
             "Opens your private messages.".to_owned()
         }
-        CopyState::Given { missing, .. } => format!(
-            "Opens your private messages, without {missing} {} another \
-             passkey has.",
-            keys_word(*missing)
-        ),
+        CopyState::Given { gap: Some(gap), .. } => format!("Can't open {gap}."),
         CopyState::NotGiven => "Doesn't open your private messages.".to_owned(),
         CopyState::Withheld { says } => says.clone(),
         CopyState::Suspended { withheld: true } => "Its copy of the \
@@ -725,10 +721,6 @@ pub fn state_line(state: &CopyState) -> Option<String> {
              private-message key is kept but never used again."
             .to_owned(),
     })
-}
-
-fn keys_word(n: usize) -> &'static str {
-    if n == 1 { "key" } else { "keys" }
 }
 
 /// A refusal of a change, in the server's own words where it gave them;
@@ -757,14 +749,20 @@ fn unopened_line(
     why: &WrapCheck,
 ) -> String {
     format!(
-        "{holder}'s copy of the key made {} ({}) doesn't open: {why}.",
-        super::format::date(generation.created_at),
-        short(generation.id),
+        "{holder} can't open messages sent {}: the copy of their key it was \
+         given doesn't work ({why}).",
+        in_use(generation),
     )
 }
 
-fn short(id: impl std::fmt::Display) -> String {
-    id.to_string().chars().take(8).collect()
+/// When `generation` was the key messages were sealed to
+fn in_use(generation: &DmKeyGeneration) -> String {
+    let from = super::format::date(generation.created_at);
+    match generation.retired_at.map(super::format::date) {
+        Some(to) if to == from => format!("on {from}"),
+        Some(to) => format!("from {from} to {to}"),
+        None => format!("since {from}"),
+    }
 }
 
 /// `options`' `publicKey` part, or the options themselves
@@ -1802,14 +1800,12 @@ impl DmKeyStore {
         }
         drop(holder_secret);
         if !bad.is_empty() {
-            let n = bad.len();
             let mut unopened = self.unopened;
             unopened.write().extend(bad);
             return self.end(
                 format!(
-                    "{n} of {holder_name}'s keys {} (listed below), so \
-                     nothing was sent. Nothing was changed.",
-                    if n == 1 { "doesn't open" } else { "don't open" },
+                    "{holder_name} can't open some messages itself (see \
+                     above), so nothing was sent. Nothing was changed."
                 ),
                 true,
             );
@@ -1824,7 +1820,6 @@ impl DmKeyStore {
             own,
         } = approval;
         drop(secret);
-        let given = wraps.len();
         let request = if add {
             DmKeyWrite::AddCopy(PortalDmCopyAddRequest {
                 action_id,
@@ -1854,7 +1849,6 @@ impl DmKeyStore {
                 }),
                 name,
                 add,
-                given,
                 left,
             },
         );
@@ -1983,7 +1977,6 @@ enum Done {
         made: Option<Made>,
         name: String,
         add: bool,
-        given: usize,
         left: usize,
     },
 }
@@ -2025,29 +2018,17 @@ impl Done {
                 format!("{name} is disabled for encrypted messages.")
             }
             Self::Given {
-                name,
-                add,
-                given,
-                left,
-                ..
+                name, add, left, ..
             } => {
                 let mut line = if *add {
-                    format!(
-                        "{name} is enabled for encrypted messages, with \
-                         {given} {}.",
-                        keys_word(*given)
-                    )
+                    format!("{name} was let into your private messages.")
                 } else {
-                    format!(
-                        "{name} was given {given} {} it lacked.",
-                        keys_word(*given)
-                    )
+                    format!("{name} was let into the older messages it lacked.")
                 };
                 if *left > 0 {
                     line.push_str(&format!(
-                        " {left} older {} remain: give them with “Give it \
-                         the missing keys”.",
-                        keys_word(*left)
+                        " Some of the oldest are still left: choose \
+                         “{LET_IT_OPEN}” beside it again."
                     ));
                 }
                 line
@@ -2191,7 +2172,7 @@ pub fn DmKeyRow(row: DmKeyRowProps) -> Element {
     // else is said on the row itself
     let ordinary = matches!(
         state,
-        CopyState::Given { missing: 0, .. } | CopyState::NotGiven
+        CopyState::Given { gap: None, .. } | CopyState::NotGiven
     );
     let mut line = state_line(&state);
     // Actions only for a session that shows the keys (signed in, with a
@@ -2621,9 +2602,9 @@ fn RowActions(
         && may_give;
     let no_prf_note = no_prf == Some(id) && state == CopyState::NotGiven;
     let action = match state {
-        CopyState::Given { copy, missing } if missing > 0 => Some(
-            RowAction::Do("Give it the missing keys", DmKeyAction::Fill(copy)),
-        ),
+        CopyState::Given { copy, gap: Some(_) } => {
+            Some(RowAction::Do(LET_IT_OPEN, DmKeyAction::Fill(copy)))
+        }
         CopyState::Given { .. } if let Some(why) = last_copy => {
             Some(RowAction::LastCopy(why))
         }

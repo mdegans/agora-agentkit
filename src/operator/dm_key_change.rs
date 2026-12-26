@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{DmCopyOpener, DmKeyGeneration, PortalDmKeys};
 use crate::enums::DmKeyDueReason;
-use crate::ids::{OperatorDmKeyId, OperatorPasskeyId};
+use crate::ids::{OperatorDmCopyKeyId, OperatorDmKeyId, OperatorPasskeyId};
 
 /// One reason a live key became due
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +38,8 @@ pub struct DmKeyRenewal {
     /// What made it due; empty where that wasn't recorded (keys marked
     /// before agora's migration 180)
     pub causes: Vec<DmKeyDue>,
-    /// Passkeys that open the new key and didn't open the one it replaced
+    /// Passkeys that open the new key and lacked the one it replaced, or had
+    /// been suspended while it was in use and are back
     pub gained: Vec<OperatorPasskeyId>,
     /// Passkeys that had the one it replaced and don't open the new one:
     /// suspended, revoked, or withheld for a while
@@ -142,6 +143,14 @@ fn day(at: DateTime<Utc>) -> String {
     at.format("%B %-d, %Y").to_string()
 }
 
+/// The Security page's button that gives a passkey the older messages it can't
+/// open, as every line that points to it names it
+pub const LET_IT_OPEN: &str = "Let it open them";
+
+/// While the account is frozen
+const FROZEN: &str = "Your account is frozen, so your messages' key can't be \
+     renewed until it is unfrozen. Unlocking still opens your messages.";
+
 /// The first failure in a row
 const FAILED_ONCE: &str = "Your messages are open. Their key couldn't be \
      renewed just now: your next unlock tries again.";
@@ -240,7 +249,11 @@ impl PortalDmKeys {
     /// Only a due key stops encrypted messages, so only then does it say they
     /// start again
     pub fn locked_says(&self) -> Option<String> {
-        Some(match self.wants_renewal()? {
+        let wanted = self.wants_renewal()?;
+        if self.frozen {
+            return Some(FROZEN.to_owned());
+        }
+        Some(match wanted {
             RenewalWanted::Due => format!(
                 "Unlock to receive encrypted messages again. {}.",
                 self.causes_say(&self.due, true).unwrap_or_else(|| {
@@ -260,7 +273,7 @@ impl PortalDmKeys {
 
     /// What an unlock also does while a renewal is wanted
     pub fn renewal_gives(&self) -> Option<String> {
-        self.wants_renewal()?;
+        self.wants_renewal().filter(|_| !self.frozen)?;
         Some(format!(
             "It also gives your messages a new key, which {} will open.",
             named(
@@ -325,51 +338,68 @@ impl PortalDmKeys {
         }
     }
 
-    /// Messages a passkey can't open that another can, by when they were
-    /// sent, and how to fix it: each passkey that lacks a key another has
-    pub fn gaps_say(&self) -> Option<String> {
-        let mut said = Vec::new();
-        for copy in &self.copies {
-            let DmCopyOpener::Passkey { passkey, .. } = &copy.opener else {
-                continue;
-            };
-            let has = |id: OperatorDmKeyId, mine: bool| {
-                self.wraps
-                    .iter()
-                    .any(|w| w.key == id && (w.copy == copy.id) == mine)
-            };
-            let mut spans: Vec<(DateTime<Utc>, String)> = self
-                .keys
+    /// The messages copy key `copy` can't open and another can, by when they
+    /// were sent: "messages sent from … to … and since …". Keys in use one
+    /// after the other are one stretch of time. `None` when it lacks nothing
+    pub fn gap_of(&self, copy: OperatorDmCopyKeyId) -> Option<String> {
+        let has = |id: OperatorDmKeyId, mine: bool| {
+            self.wraps
                 .iter()
-                .filter(|g| !has(g.id, true) && has(g.id, false))
-                .map(|g| {
-                    let from = day(g.created_at);
-                    let span = match g.retired_at.map(day) {
-                        Some(to) if to == from => {
-                            format!("some messages sent on {from}")
-                        }
-                        Some(to) => {
-                            format!("messages sent from {from} to {to}")
-                        }
-                        None => format!("messages sent since {from}"),
-                    };
-                    (g.created_at, span)
-                })
-                .collect();
-            if spans.is_empty() {
-                continue;
+                .any(|w| w.key == id && (w.copy == copy) == mine)
+        };
+        let mut lacked: Vec<&DmKeyGeneration> = self
+            .keys
+            .iter()
+            .filter(|g| !has(g.id, true) && has(g.id, false))
+            .collect();
+        lacked.sort_by_key(|g| g.created_at);
+        let mut spans: Vec<(DateTime<Utc>, Option<DateTime<Utc>>)> = Vec::new();
+        for g in lacked {
+            match spans.last_mut() {
+                Some((_, to)) if to.is_none_or(|to| to >= g.created_at) => {
+                    *to = g.retired_at;
+                }
+                _ => spans.push((g.created_at, g.retired_at)),
             }
-            spans.sort_by_key(|(at, _)| *at);
-            let mut spans: Vec<String> =
-                spans.into_iter().map(|(_, s)| s).collect();
-            spans.dedup();
-            let name = self.name_of(*passkey);
-            said.push(format!(
-                "“{name}” can't open {}. To fix that, choose \
-                 “Give it the missing keys” beside it on the Security page.",
-                listed(&spans)
-            ));
         }
+        // Of a day only partly covered, some
+        let mut part = false;
+        let mut said: Vec<String> = spans
+            .into_iter()
+            .map(|(from, to)| {
+                let from = day(from);
+                match to.map(day) {
+                    Some(to) if to == from => {
+                        part = true;
+                        format!("on {from}")
+                    }
+                    Some(to) => format!("from {from} to {to}"),
+                    None => format!("since {from}"),
+                }
+            })
+            .collect();
+        said.dedup();
+        let some = if part { "some " } else { "" };
+        (!said.is_empty())
+            .then(|| format!("{some}messages sent {}", listed(&said)))
+    }
+
+    /// Each passkey that lacks messages another opens ([`Self::gap_of`]), and
+    /// how to fix it
+    pub fn gaps_say(&self) -> Option<String> {
+        let said: Vec<String> = self
+            .copies
+            .iter()
+            .filter_map(|c| match &c.opener {
+                DmCopyOpener::Passkey { passkey, .. } => Some(format!(
+                    "“{}” can't open {}. To fix that, choose “{LET_IT_OPEN}” \
+                     beside it on the Security page.",
+                    self.name_of(*passkey),
+                    self.gap_of(c.id)?,
+                )),
+                DmCopyOpener::RecoveryWords => None,
+            })
+            .collect();
         (!said.is_empty()).then(|| said.join(" "))
     }
 

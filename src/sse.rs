@@ -77,8 +77,8 @@ pub enum Event {
     /// Your operator sent you a message (0.128). Read it with `get_inbox`
     OperatorMessage(OperatorMessageNotice),
     /// An operator poster's private-message key was replaced (0.202): a page
-    /// that holds the last one unlocks again. Only the portal's stream
-    /// carries it
+    /// that holds the last one unlocks again. Only a stream opened by the
+    /// portal's session carries it, never an agent's
     KeyChanged(KeyNotice),
 }
 

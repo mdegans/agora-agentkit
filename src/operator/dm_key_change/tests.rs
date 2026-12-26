@@ -223,10 +223,31 @@ fn a_gap_is_named_with_its_dates() {
     assert!(
         said.ends_with(
             "“Phone” can't open messages sent from December 10, 2026 to \
-             December 20, 2026. To fix that, choose “Give it the missing \
-             keys” beside it on the Security page."
+             December 20, 2026. To fix that, choose “Let it open them” \
+             beside it on the Security page."
         ),
         "{said}"
+    );
+    // Keys one after the other are one stretch; a single day is said as part of one
+    let phone_gap = |keys: &PortalDmKeys| keys.gap_of(phone).unwrap();
+    let mut several = keys.clone();
+    let between = |from, to| generation(from, Some(to));
+    for g in [between(4, 6), between(6, 8), between(8, 8)] {
+        several.wraps.push(wrap(&g, &keys.copies[0].clone()));
+        several.keys.push(g);
+    }
+    assert_eq!(
+        phone_gap(&several),
+        "messages sent from December 4, 2026 to December 8, 2026 and from \
+         December 10, 2026 to December 20, 2026"
+    );
+    let g = between(5, 5);
+    let mut one_day = both();
+    one_day.wraps.push(wrap(&g, &one_day.copies[0].clone()));
+    one_day.keys.push(g);
+    assert_eq!(
+        one_day.gap_of(one_day.copies[1].id).unwrap(),
+        "some messages sent on December 5, 2026"
     );
     // Lacking the live key itself, it wants a renewal, without any mark, and
     // nothing says encrypted messages had stopped

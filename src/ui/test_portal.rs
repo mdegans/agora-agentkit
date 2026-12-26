@@ -830,7 +830,11 @@ impl Fake {
                 keys.wraps.extend(r.wraps.iter().cloned());
             }
             DmKeyWrite::Fill(r) => keys.wraps.extend(r.wraps.iter().cloned()),
-            DmKeyWrite::AutoFailed(_) => keys.renewal_failures += 1,
+            DmKeyWrite::AutoFailed(_) => {
+                if keys.wants_renewal().is_some() && !keys.frozen {
+                    keys.renewal_failures += 1;
+                }
+            }
             DmKeyWrite::Rotate(r) | DmKeyWrite::AutoRotate(r) => {
                 // As Agora finds it in its rows, before it changes them
                 let lacking = match keys.wants_renewal() {

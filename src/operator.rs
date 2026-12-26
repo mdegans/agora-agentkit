@@ -43,7 +43,7 @@ use crate::signing::poster_cli::{
 };
 pub use dm_key_change::{
     DmKeyChange, DmKeyDue, DmKeyMade, DmKeyRenewal, DmKeyRenewalFailure,
-    PortalDmKeyRenewalFailed, RenewalWanted, named, regained_says,
+    LET_IT_OPEN, PortalDmKeyRenewalFailed, RenewalWanted, named, regained_says,
     renewal_failed_says,
 };
 
@@ -2718,6 +2718,8 @@ pub struct PortalDmKeys {
     /// How many times in a row the live key should have been replaced at an
     /// unlock and wasn't
     pub renewal_failures: u32,
+    /// The account is frozen, so nothing of the keys can change
+    pub frozen: bool,
 }
 
 impl PortalDmKeys {

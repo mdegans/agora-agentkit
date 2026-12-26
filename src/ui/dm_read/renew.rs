@@ -4,10 +4,9 @@
 //! While locked and a replacement is wanted
 //! ([`PortalDmKeys::wants_renewal`]), the page keeps one ready
 //! ([`DmReadStore::prepare`]): a new key pair and Agora's tap for it, asked
-//! for again every [`RENEW_ASK`]. The press that unlocks uses that tap if it
-//! has time left and offers exactly the passkeys and salts the page's own
-//! prompt would; otherwise the page's own prompt opens, so the unlock never
-//! depends on it. Once the messages are open, the new key goes to Agora with
+//! for again every [`RENEW_ASK`]. The press that unlocks opens the page's own
+//! prompt either way; only its challenge is Agora's, if that tap has time left
+//! and is for the same passkeys and salts. So the unlock never depends on it. Once the messages are open, the new key goes to Agora with
 //! the same assertion ([`DmReadStore::renew`]), and is used only if what
 //! Agora then lists is what was sent.
 //!
@@ -46,7 +45,8 @@ use crate::ui::session::{ApiError, SessionHandle};
 pub const RENEW_ASK: Duration = Duration::from_secs(150);
 /// How long Agora keeps a tap it was asked for
 pub const TAP_LIVES: Duration = Duration::from_secs(300);
-/// How long the page keeps asking; past it, the next unlock only unlocks
+/// How long the page keeps asking; past it, it waits for the page to be shown
+/// again, and starts afresh
 pub const RENEW_ASKING_FOR: Duration = Duration::from_secs(1800);
 
 /// A replacement ready for the press
@@ -65,11 +65,15 @@ type Taken<K> = Result<Rc<K>, KeyRefused>;
 
 type Recipients = Vec<(OperatorDmCopyKeyId, crate::govlog::PublicKeyHex)>;
 
+/// A shown page asks again unless its tap is newer than this
+const JUST_ASKED: Duration = Duration::from_secs(60);
+
 impl Ready {
-    /// The prompt: Agora's, with the page's own time limit
-    pub(super) fn prompt(&self) -> serde_json::Value {
-        let mut options = public_key(self.tap.tap()).clone();
-        options["timeout"] = PROMPT_TIMEOUT_MS.into();
+    /// The page's own prompt for `listing`, with Agora's challenge: nothing
+    /// else of Agora's options changes what the browser offers
+    pub(super) fn prompt(&self, listing: &PortalDmKeys) -> serde_json::Value {
+        let mut options = unlock_options(listing);
+        options["challenge"] = public_key(self.tap.tap())["challenge"].clone();
         options
     }
 }
@@ -154,24 +158,44 @@ impl DmReadStore {
         cell.set(Some(asking));
         let token = *self.ask.peek();
         dioxus::core::spawn_forever(async move {
-            let began = handle.portal().now();
+            let since = |at: chrono::DateTime<chrono::Utc>| {
+                (handle.portal().now() - at).to_std().unwrap_or_default()
+            };
+            let mut began = handle.portal().now();
             loop {
-                if handle.portal().attention().visible {
+                let just_asked = self
+                    .ready
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|r| since(r.asked_at) < JUST_ASKED);
+                if handle.portal().attention().visible && !just_asked {
                     self.ask_now(handle, &listing, token).await;
                 }
                 if *self.ask.peek() != token {
                     return;
                 }
-                let wait = futures::future::select(
+                let waited = futures::future::select(
                     handle.portal().after(RENEW_ASK),
                     handle.portal().shown_again(),
-                );
-                wait.await;
-                let over = (handle.portal().now() - began)
-                    .to_std()
-                    .is_ok_and(|asked| asked >= RENEW_ASKING_FOR);
-                if *self.ask.peek() != token || over {
+                )
+                .await;
+                let mut shown =
+                    matches!(waited, futures::future::Either::Right(_));
+                if *self.ask.peek() != token {
                     return;
+                }
+                if !shown && since(began) >= RENEW_ASKING_FOR {
+                    // Nothing is kept while nothing is asked
+                    let mut ready = self.ready;
+                    ready.set(None);
+                    handle.portal().shown_again().await;
+                    if *self.ask.peek() != token {
+                        return;
+                    }
+                    shown = true;
+                }
+                if shown {
+                    began = handle.portal().now();
                 }
             }
         });
@@ -269,6 +293,10 @@ impl DmReadStore {
         let mut cell = self.ready;
         let ready = cell.write().take();
         self.stop_preparing();
+        // After a prompt that gave no answer, one that owes Agora nothing
+        if *self.own_prompt.peek() {
+            return (None, None);
+        }
         let prompt = Duration::from_millis(PROMPT_TIMEOUT_MS);
         let ready = ready.filter(|r| {
             let age = (handle.portal().now() - r.asked_at).to_std();
@@ -503,10 +531,14 @@ impl DmReadStore {
                 .dm_key_write(signed_in.portal(), &write)
                 .await
             {
+                // Agora counts it only if the key still wants replacing and
+                // can be: not once another tab has, nor while frozen
                 Ok(keys) => {
                     let failures = keys.renewal_failures;
                     self.keys.answered(keys);
-                    say(failures);
+                    if failures > 0 {
+                        say(failures);
+                    }
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "a failed replacement wasn't reported");

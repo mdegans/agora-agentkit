@@ -11,8 +11,8 @@ together.
 
 What breaks:
 
-- `PortalDmKeys` has `passkeys`, `due`, `history`, `history_left_out` and
-  `renewal_failures`, all required on the wire. It has a `Default`.
+- `PortalDmKeys` has `passkeys`, `due`, `history`, `history_left_out`,
+  `renewal_failures` and `frozen`, all required on the wire. It has a `Default`.
 - `OperatorActionDetail::DmKeyRotate` has `renewal`, absent on entries from
   before and on a manual replacement: a pattern or a literal of it must name it.
 - New variants: `DmKeysPurpose::AutoRotate` (9), `DmKeysSubject::AutoRotate`,
@@ -21,13 +21,15 @@ What breaks:
   `notices::Shown::Keys`.
 - `PortalDmKeyStart` is `POST`ed to its `path()`: an `AutoRotate` has a route of
   its own.
+- `CopyState::Given` has `gap`, the messages a passkey can't open, in place of
+  a count of `missing` keys. `Listed::missing` is gone.
 - Gone: `ui::dm_key::ROTATE_SAYS` (now `REPLACE_WHEN`).
 
 ### Added
 
-- `ui::dm_read` keeps a replacement ready while the inbox is locked, uses
-  Agora's prompt only if it offers what the page's own would, and sends the new
-  key after the messages are open. The unlock never depends on it.
+- `ui::dm_read` keeps a replacement ready while the inbox is locked, puts only
+  its challenge in the page's own prompt, and sends the new key after the
+  messages are open. The unlock never depends on it.
 - `DmKeyRenewal`, `DmKeyDue` and `DmKeyDueReason`: why a key was replaced and
   who gained and lost access, as the server found it. Every line about it is
   built from these, in `operator::dm_key_change`.
@@ -39,6 +41,8 @@ What breaks:
 
 - The Security page has the key's history, and "Replace the key" is folded away
   with what it is for. "The private-message key must be replaced" is gone.
+- A passkey that lacks older messages says which, by date ("Can't open messages
+  sent …"), with "Let it open them", where it counted keys.
 
 ## 0.201.0 (2026-12-25)
 

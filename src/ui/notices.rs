@@ -308,6 +308,8 @@ pub struct Notices {
     more_counted: CopyValue<u64>,
     /// How often the private-message key was said to have been replaced
     key_changes: Signal<u64>,
+    /// A stream has been open on this page before
+    opened: CopyValue<bool>,
     openings: CopyValue<u64>,
     reopen: CopyValue<Reopen>,
     inbox: InboxStore,
@@ -337,6 +339,7 @@ impl Notices {
             owner: CopyValue::new_in_scope(None, ScopeId::ROOT),
             more_counted: CopyValue::new_in_scope(0, ScopeId::ROOT),
             key_changes: Signal::new_in_scope(0, ScopeId::ROOT),
+            opened: CopyValue::new_in_scope(false, ScopeId::ROOT),
             openings: CopyValue::new_in_scope(0, ScopeId::ROOT),
             reopen: CopyValue::new_in_scope(Reopen::default(), ScopeId::ROOT),
             inbox,
@@ -353,8 +356,8 @@ impl Notices {
         *self.more.read()
     }
 
-    /// How often the stream said the private-message key was replaced,
-    /// subscribing the caller
+    /// How often the private-message keys should have been read again: the
+    /// stream said they changed, or it opened again. Subscribes the caller
     pub fn key_changes(&self) -> u64 {
         *self.key_changes.read()
     }
@@ -454,6 +457,12 @@ impl Notices {
                 let mut reopen = self.reopen;
                 reopen.write().failures = 0;
                 self.inbox.notice_arrived(handle);
+                // A key replaced while no stream was open isn't replayed. The
+                // first opening is at the page's own first read
+                let mut opened = self.opened;
+                if opened.replace(true) {
+                    self.keys_changed();
+                }
             }
             Arrival::Event(signed) => match shown_for(&signed.event, owner.1) {
                 Shown::Toast(words) => {
@@ -461,16 +470,18 @@ impl Notices {
                     self.inbox.notice_arrived(handle);
                 }
                 Shown::Refresh => self.inbox.notice_arrived(handle),
-                Shown::Keys => {
-                    let mut changes = self.key_changes;
-                    *changes.write() += 1;
-                }
+                Shown::Keys => self.keys_changed(),
                 Shown::Nothing => {}
             },
             Arrival::Unreadable(_) => self.inbox.notice_arrived(handle),
             // Handled by the reader's loop
             Arrival::Ended => {}
         }
+    }
+
+    fn keys_changed(self) {
+        let mut changes = self.key_changes;
+        *changes.write() += 1;
     }
 
     /// The stream of opening `generation` ended by itself (the source gave

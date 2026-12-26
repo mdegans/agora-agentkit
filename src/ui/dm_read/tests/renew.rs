@@ -104,6 +104,7 @@ fn refused() -> ApiError {
 #[tokio::test]
 async fn one_tap_opens_and_renews() {
     let (listing, message) = due();
+    let before = listing.clone();
     let portal = inbox(listing, message);
     let (mut h, html) = Harness::new(&portal).await;
     assert!(
@@ -118,10 +119,10 @@ async fn one_tap_opens_and_renews() {
     assert!(prompted_by_agora(&portal));
     let fake = portal.0.borrow();
     assert_eq!(fake.prompts.len(), 1, "one tap");
-    assert_eq!(
-        fake.prompts[0]["timeout"],
-        serde_json::json!(PROMPT_TIMEOUT_MS)
-    );
+    // The page's own prompt in all but the challenge
+    let mut own = unlock_options(&before);
+    own["challenge"] = fake.prompts[0]["challenge"].clone();
+    assert_eq!(fake.prompts[0], own);
     let [DmKeyWrite::AutoRotate(sent)] = fake.dm_writes.as_slice() else {
         panic!("{:?}", fake.dm_writes);
     };
@@ -366,6 +367,103 @@ async fn asked_again_with_fresh_keys_and_not_for_ever() {
     assert_eq!(publics(&portal2).len(), 1, "it stopped");
 }
 
+/// Shown again after it stopped, as a tab left open for hours is: it asks at once,
+/// with new keys, and that tap is used
+#[tokio::test]
+async fn a_tab_shown_again_later_asks_at_once() {
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    let start = crate::fixtures::portal_session(true).window.now;
+    let (mut h, _) = Harness::new(&portal).await;
+    portal.0.borrow_mut().now =
+        Some(start + chrono::TimeDelta::from_std(RENEW_ASKING_FOR).unwrap());
+    portal.fire(*waits_of(&portal, RENEW_ASK).last().unwrap());
+    h.settle().await;
+    assert_eq!(portal.0.borrow().dm_starts.len(), 1, "stopped");
+    let hours = start + chrono::TimeDelta::hours(5);
+    portal.0.borrow_mut().now = Some(hours);
+    let shown: Vec<_> = portal
+        .0
+        .borrow_mut()
+        .shown
+        .iter_mut()
+        .filter_map(Option::take)
+        .collect();
+    for tx in shown {
+        // (a wait that ended has nobody listening)
+        let _ = tx.send(());
+    }
+    h.settle().await;
+    assert_eq!(portal.0.borrow().dm_starts.len(), 2, "at once");
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(prompted_by_agora(&portal));
+    assert!(html.contains("Your messages now use a new key"), "{html}");
+}
+
+/// A prompt that was cancelled: the next press asks nothing of Agora's
+#[tokio::test]
+async fn after_a_cancelled_prompt_the_pages_own_opens() {
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    let (mut h, _) = Harness::new(&portal).await;
+    portal
+        .0
+        .borrow_mut()
+        .passkey_answers
+        .push_back(Err(crate::ui::session::TapFailed::Cancelled));
+    let handle = h.handle();
+    let listing = Rc::new(portal.0.borrow().dm_keys.clone().unwrap());
+    h.dom
+        .in_scope(ScopeId::ROOT, || store().unlock(handle, listing));
+    h.settle().await;
+    assert!(prompted_by_agora(&portal), "the first");
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(!prompted_by_agora(&portal), "the next");
+    assert!(html.contains("the words"), "{html}");
+    assert!(writes(&portal).is_empty(), "no failure either");
+}
+
+/// Frozen: the page says the key can't be renewed until it is unfrozen, asks
+/// nothing, and counts no failure
+#[tokio::test]
+async fn a_frozen_account_is_told_so() {
+    let (mut listing, message) = due();
+    listing.frozen = true;
+    let frozen = listing.locked_says().unwrap();
+    assert!(frozen.contains("until it is unfrozen"), "{frozen}");
+    let portal = inbox(listing, message);
+    let (mut h, html) = Harness::new(&portal).await;
+    assert!(html.contains(&frozen), "{html}");
+    assert!(!html.contains("Unlock to receive"), "{html}");
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(html.contains(&frozen), "{html}");
+    assert!(!html.contains(SEND_KEY_DUE), "{html}");
+    assert!(portal.0.borrow().dm_starts.is_empty());
+    assert!(writes(&portal).is_empty());
+}
+
+/// The ask was refused because another tab had replaced the key: not a failure
+#[tokio::test]
+async fn replaced_by_another_tab_is_no_failure() {
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    portal
+        .0
+        .borrow_mut()
+        .dm_start_answers
+        .push_back(Err(refused()));
+    let (mut h, _) = Harness::new(&portal).await;
+    // Read again after the tap: not due any more
+    let mut now = portal.0.borrow().dm_keys.clone().unwrap();
+    now.keys[0].rotation_due_at = None;
+    portal.0.borrow_mut().dm_keys = Some(now);
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(writes(&portal).is_empty());
+    assert!(!html.contains("renewed"), "{html}");
+}
+
 /// Something wrong with who would get the key: no replacement is asked for, the
 /// page says what, and the messages still open
 #[tokio::test]
@@ -391,9 +489,19 @@ async fn a_wrong_list_is_said_and_nothing_is_replaced() {
 /// everything, naming who made it, with the replacement right there
 #[tokio::test]
 async fn a_copy_that_does_not_open_offers_the_replacement() {
+    for due_too in [false, true] {
+        a_bad_copy(due_too).await;
+    }
+}
+
+/// With `due_too`, the key wants replacing anyway: the page still leaves it to the
+/// owner, so the warning isn't hidden
+async fn a_bad_copy(due_too: bool) {
     let (mut listing, message) = due();
     listing.keys[0].rotation_due_at = None;
-    listing.due.clear();
+    if !due_too {
+        listing.due.clear();
+    }
     let old = listing.keys[0].clone();
     listing.keys[0].retired_at = Some(fixtures::at());
     let mut live = generation(fixtures::at());
@@ -408,6 +516,9 @@ async fn a_copy_that_does_not_open_offers_the_replacement() {
         by: listing.passkeys[1].id,
         made: DmKeyMade::Replaced,
     }];
+    if due_too {
+        live.listed.rotation_due_at = Some(fixtures::at());
+    }
     listing.keys.insert(0, live.listed.clone());
     assert_eq!(listing.keys[1].id, old.id);
     let said = listing.bad_copy_says(blue(&listing));
@@ -419,6 +530,8 @@ async fn a_copy_that_does_not_open_offers_the_replacement() {
     let warned = html.find(&said).expect("the warning");
     assert!(warned < html.find(&sealed_count(1)).unwrap(), "on top");
     assert!(html.contains(crate::ui::dm_key::REPLACE), "{html}");
+    assert!(writes(&portal).is_empty(), "nothing by itself");
+    assert_eq!(prompted_by_agora(&portal), due_too);
 }
 
 /// The key replaced elsewhere while this page is unlocked: told over the event
@@ -477,4 +590,20 @@ async fn another_tab_is_told_and_unlocks_once() {
     let html = h.settle().await;
     assert_eq!(portal.0.borrow().prompts.len(), 2, "one more tap");
     assert!(!html.contains(&line), "{html}");
+}
+
+/// What happened while the stream was down isn't replayed, so the keys are read again
+/// when it is back, and not at its first opening
+#[tokio::test]
+async fn the_keys_are_read_again_when_the_stream_is_back() {
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    let (mut h, _) = Harness::new(&portal).await;
+    let reads = portal.0.borrow().dm_reads;
+    portal.0.borrow().streams[0].0.opened();
+    h.settle().await;
+    assert_eq!(portal.0.borrow().dm_reads, reads, "the first opening");
+    portal.0.borrow().streams[0].0.opened();
+    h.settle().await;
+    assert_eq!(portal.0.borrow().dm_reads, reads + 1);
 }
