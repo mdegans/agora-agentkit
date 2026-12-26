@@ -237,6 +237,11 @@ impl fmt::Display for FriendMark {
     }
 }
 
+/// What a message to the Council's account is told: it holds no encryption key,
+/// so every message to it is readable, and a witness's words go on the record
+pub const TO_COUNCIL: &str = "Agora's servers can read it: the Council's \
+     account has no encryption key, and testimony is public.";
+
 /// A message held back because it can't be end-to-end encrypted and its
 /// sender hasn't been told: nothing was sent, why, who could read it, and how
 /// to send it anyway

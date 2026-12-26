@@ -2899,10 +2899,9 @@ async fn prompts_that_fail_offer_the_plain_disable() {
     assert!(row.contains("If you disable it, new messages"), "{row}");
     assert_eq!(counts(&portal).2, writes + 1, "only the refused one");
     assert_eq!(the_keys(&portal), before, "nothing was done");
-    // Its tap asks for no PRF output, and is ready
+    // Its tap is ready
     let asked = portal.0.borrow().dm_taps.last().unwrap().clone();
     assert!(matches!(asked, PortalDmKeyTap::RemoveCopy { .. }));
-    assert!(!asks_prf(asked.tap()));
     h.press_iphone(&portal, Ok(tap_without_prf(2))).await;
     assert!(matches!(
         portal.0.borrow().dm_writes.last(),
@@ -3038,52 +3037,4 @@ async fn an_unused_new_key_is_dropped() {
     assert!(held(&h));
     h.dom.in_scope(ScopeId::ROOT, || store().drop_held());
     assert!(!held(&h));
-}
-
-/// The disabled passkey's tap opens the key being replaced, by the same prompt. With
-/// no PRF output, one that can't be read, or a copy that doesn't open, it is
-/// disabled and the key replaced all the same
-#[tokio::test]
-async fn the_old_key_is_opened_and_never_needed() {
-    let mut garbled = tap(2);
-    garbled["clientExtensionResults"]["prf"]["results"]["first"] = "+/=".into();
-    for (case, answer) in [
-        ("opens", tap(2)),
-        ("no PRF output", tap_without_prf(2)),
-        ("a garbled one", garbled),
-        ("another's", tap(2)),
-    ] {
-        let portal = portal_with(no_dm_keys());
-        let mut h = iphone_opened(&portal, true).await;
-        let mut keys = the_keys(&portal);
-        let (live, copy) = (keys.keys[0].id, copy_of(&keys, 2));
-        if case == "another's" {
-            // Its copy holds what was made for yubikey's
-            let theirs = copy_of(&keys, 1);
-            let junk = Listed(&keys).wrap(live, theirs).unwrap().clone();
-            let mine = keys.wraps.iter_mut().find(|w| w.copy == copy).unwrap();
-            mine.wrapped_x25519 = junk.wrapped_x25519;
-            mine.wrapped_ed25519 = junk.wrapped_ed25519;
-            portal.0.borrow_mut().dm_keys = Some(keys.clone());
-            h.dom.in_scope(ScopeId::ROOT, || store().read(h.handle()));
-            h.settle().await;
-        }
-        let asked = portal.0.borrow().dm_taps.last().unwrap().clone();
-        assert!(matches!(asked, PortalDmKeyTap::DisableReplace { .. }));
-        assert!(asks_prf(asked.tap()), "asked for its PRF output");
-        let prf = ceremony::read_prf_or_not(answer.clone()).unwrap().prf;
-        let old = open_old(&keys, live, copy, prf.as_ref());
-        assert_eq!(old.is_some(), case == "opens", "{case}");
-
-        let (_, prompts, writes) = counts(&portal);
-        h.press_iphone(&portal, Ok(answer)).await;
-        let after = counts(&portal);
-        assert_eq!((after.1, after.2), (prompts + 1, writes + 1), "{case}");
-        assert!(h.row(1).contains(REPLACED), "{case}: {}", h.row(1));
-        let sent = portal.0.borrow().dm_writes.last().unwrap().clone();
-        let DmKeyWrite::Disable(sent) = sent else {
-            panic!("{sent:?}");
-        };
-        no_prf_sent(&sent.assertion);
-    }
 }

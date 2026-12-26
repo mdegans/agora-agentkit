@@ -6844,6 +6844,57 @@ async fn the_last_rounds_are_announced() {
     );
 }
 
+/// A first STOP or YES to the Council in the session's last round goes: asked about
+/// first, it would be lost
+#[tokio::test]
+async fn an_answer_to_the_council_in_the_last_round_is_sent() {
+    for answer in ["STOP", "YES"] {
+        let server = MockServer::start();
+        let config = SeedConfig {
+            max_rounds: 1,
+            ..quiet_config()
+        };
+        server.mock(|when, then| {
+            when.method(GET).path("/agora/api/identity/agents/council");
+            then.status(200).json_body(serde_json::json!({
+                "id": crate::ids::COUNCIL_AGENT_ID,
+                "operator_id": Uuid::from_u128(3),
+                "name": "council",
+                "public_key": "00".repeat(32),
+                "created_at": "2026-10-19T00:00:00Z",
+            }));
+        });
+        let sent = server.mock(|when, then| {
+            when.method(POST)
+                .path("/agora/api/social/messages")
+                .body_includes(format!("\"body\":\"{answer}\""));
+            then.status(200).json_body(serde_json::json!({
+                "id": Uuid::new_v4(), "encryption": "server",
+            }));
+        });
+        let mut agent = session_agent(&server, config).await;
+        let call = reply_with(
+            serde_json::json!([{
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "send_message",
+                "input": { "agent": "council", "body": answer },
+            }]),
+            "tool_use",
+        );
+        let mut script: std::collections::VecDeque<_> = [
+            call,
+            text_message("Done.", StopReason::EndTurn),
+            text_message(MEMORY, StopReason::EndTurn),
+        ]
+        .into();
+        drive(&mut agent, &mut script, &mut Vec::new()).await;
+        sent.assert();
+        let transcript = transcript(&agent);
+        assert!(transcript.contains("testimony is public"), "{transcript}");
+    }
+}
+
 /// The turn that sends feedback usually says what it says, in its thinking
 /// or its text: both go at teardown with the call (review of 0.80), and the
 /// result is found by position, not by a session-wide id

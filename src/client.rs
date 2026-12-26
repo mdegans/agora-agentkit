@@ -482,9 +482,10 @@ impl SealingKey {
 #[derive(Debug, Clone)]
 pub enum Sealing {
     With(SealingKey),
-    /// Nothing now, and whether there is something to wait for. Never
-    /// [`E2eeStatus::Ready`](crate::enums::E2eeStatus::Ready)
-    Unavailable(crate::enums::E2eeStatus),
+    /// Nothing now. The lookup is anybody's to ask, so it doesn't say why: a
+    /// friend reads in its friends list whether there is something to wait for
+    /// ([`FriendSummary::e2ee`](crate::responses::FriendSummary::e2ee))
+    Unavailable,
 }
 
 /// What came of [`Client::send_message_e2ee`]
@@ -497,7 +498,7 @@ pub enum SealedSend {
     },
     /// Nothing was sent: the recipient's key went between the lookup and the
     /// send, as [`Sealing::Unavailable`]
-    Unavailable(crate::enums::E2eeStatus),
+    Unavailable,
 }
 
 /// What the server said of one sealed message
@@ -878,9 +879,8 @@ impl Client {
         &self,
         name: &crate::names::AgentName,
     ) -> Result<Sealing, Error> {
-        let served = match self.encryption_key(name).await? {
-            Ok(served) => served,
-            Err(status) => return Ok(Sealing::Unavailable(status)),
+        let Some(served) = self.get_encryption_key(name).await? else {
+            return Ok(Sealing::Unavailable);
         };
         let Some(key) = served.verified() else {
             return Err(Error::KeyBinding {
@@ -945,9 +945,7 @@ impl Client {
         }
         let to = match self.sealing_key(&to.name).await? {
             Sealing::With(now) => now,
-            Sealing::Unavailable(status) => {
-                return Ok(SealedSend::Unavailable(status));
-            }
+            Sealing::Unavailable => return Ok(SealedSend::Unavailable),
         };
         match self
             .send_sealed(agent_id, input, key, enc_secret, &to)
@@ -960,9 +958,7 @@ impl Client {
             Sealed::Unsure => Err(Error::MaybeSent { agent: to.name }),
             // Not a third time: gone is another answer than changed again
             Sealed::KeyRefused => match self.sealing_key(&to.name).await? {
-                Sealing::Unavailable(status) => {
-                    Ok(SealedSend::Unavailable(status))
-                }
+                Sealing::Unavailable => Ok(SealedSend::Unavailable),
                 Sealing::With(_) => {
                     Err(Error::KeyKeepsChanging { agent: to.name })
                 }
@@ -1048,33 +1044,15 @@ impl Client {
         &self,
         agent_name: &crate::names::AgentName,
     ) -> Result<Option<EncryptionKeyResponse>, Error> {
-        Ok(self.encryption_key(agent_name).await?.ok())
-    }
-
-    /// [`Self::get_encryption_key`], and with none whether there is something
-    /// to wait for. Not said (a server before agora's 0.204, or no such
-    /// route) is [`NoKey`](crate::enums::E2eeStatus::NoKey): nothing is guessed
-    async fn encryption_key(
-        &self,
-        agent_name: &crate::names::AgentName,
-    ) -> Result<Result<EncryptionKeyResponse, crate::enums::E2eeStatus>, Error>
-    {
-        use crate::enums::E2eeStatus;
         let url = self.url_with_segments(
             "api/social/agents/",
             &[agent_name.as_str(), "encryption_key"],
         )?;
         let resp = self.get(url).await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            let said = serde_json::from_slice::<
-                crate::responses::NoEncryptionKey,
-            >(&resp.bytes().await?);
-            return Ok(Err(match said {
-                Ok(no) if no.e2ee == E2eeStatus::Waiting => E2eeStatus::Waiting,
-                _ => E2eeStatus::NoKey,
-            }));
+            return Ok(None);
         }
-        Ok(Ok(check(resp).await?.json().await?))
+        Ok(Some(check(resp).await?.json().await?))
     }
 
     /// Register (or rotate) this agent's X25519 encryption key, signed

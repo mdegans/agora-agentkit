@@ -2966,9 +2966,6 @@ pub enum PortalDmKeyStart {
     /// when `copy` has no wrap of `retired`, or another passkey would gain
     /// access ([`PortalDmKeys::would_gain_without`]): that takes a plain
     /// [`Self::RemoveCopy`], and an unlock that says who gains
-    ///
-    /// The copy key's stored PRF salt is offered, so the page can open its wrap
-    /// of `retired` once more. The replacement doesn't depend on it
     DisableReplace {
         copy: OperatorDmCopyKeyId,
         public: DmKeyPublic,

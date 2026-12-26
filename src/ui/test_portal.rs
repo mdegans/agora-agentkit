@@ -701,6 +701,7 @@ impl Fake {
         let salted = match start {
             PortalDmKeyStart::Rotate { .. } => self.dm_rotate_salts,
             PortalDmKeyStart::RemoveCopy { .. }
+            | PortalDmKeyStart::DisableReplace { .. }
             | PortalDmKeyStart::ReplaceWrap { .. } => false,
             _ => true,
         };
@@ -841,9 +842,18 @@ impl Fake {
                 keys.wraps.extend(r.wraps.iter().cloned());
             }
             DmKeyWrite::Fill(r) => keys.wraps.extend(r.wraps.iter().cloned()),
-            DmKeyWrite::AutoFailed(_) => {
-                if keys.wants_renewal().is_some() && !keys.frozen {
+            DmKeyWrite::AutoFailed(f) => {
+                use crate::operator::{DmKeyRenewalFailure, RenewalWanted};
+                let wanted = keys.wants_renewal();
+                let bad = f.why == DmKeyRenewalFailure::LiveCopy;
+                if (wanted.is_some() || bad) && !keys.frozen {
                     keys.renewal_failures += 1;
+                }
+                if bad
+                    && !keys.frozen
+                    && matches!(wanted, Some(RenewalWanted::MakerGone(_)))
+                {
+                    keys.keys[0].rotation_due_at = Some(at);
                 }
             }
             DmKeyWrite::Rotate(r) | DmKeyWrite::AutoRotate(r) => {

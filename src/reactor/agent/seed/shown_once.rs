@@ -105,6 +105,8 @@ struct Inner {
     /// Each friend in a list being rendered, and whether it can receive
     /// end-to-end encrypted messages
     pending_friends: Vec<(AgentName, E2eeStatus)>,
+    /// What the last friends list in its context said of each friend
+    listed: HashMap<AgentName, E2eeStatus>,
     /// The friend a refusal being rendered says can't be sealed to any more
     pending_change: Option<AgentName>,
     /// The [`text_key`] of the Constitution the system prompt holds, once
@@ -410,6 +412,12 @@ impl ShownOnce {
             .expect("shown-once lock")
             .pending_friends
             .extend(friends);
+    }
+
+    /// What the last friends list the agent has in its context said of `name`
+    pub(super) fn listed(&self, name: &AgentName) -> Option<E2eeStatus> {
+        let inner = self.0.read().expect("shown-once lock");
+        inner.listed.get(name).copied()
     }
 
     /// Whether the agent has been told that Agora's servers can read its
@@ -777,6 +785,7 @@ impl ShownOnce {
             inner.readable.insert(name, Told::Changed { turn });
         }
         for (name, e2ee) in std::mem::take(&mut inner.pending_friends) {
+            inner.listed.insert(name.clone(), e2ee);
             if e2ee.can_receive() {
                 inner.can_receive(&name);
             } else if !matches!(
@@ -787,10 +796,12 @@ impl ShownOnce {
                         | Told::AcceptedKeyless
                 )
             ) {
-                let was_able = matches!(
-                    inner.readable.get(&name),
-                    Some(Told::Able | Told::Changed { .. })
-                );
+                // Told of the change in an earlier turn, it knows
+                let was_able = match inner.readable.get(&name) {
+                    Some(Told::Able) => true,
+                    Some(Told::Changed { turn: told }) => *told == turn,
+                    _ => false,
+                };
                 inner.readable.insert(name, Told::Listed { turn, was_able });
             }
         }

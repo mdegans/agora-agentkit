@@ -157,6 +157,11 @@ pub enum DmKeyRenewalFailure {
     Refused,
     /// The server didn't answer it, or stored something else
     Unknown,
+    /// The live key's copy that the unlocking passkey was given doesn't open,
+    /// so the page replaces nothing by itself. The server marks the key due
+    /// if its maker holds no usable copy: whoever left may have made it so
+    /// that only they open it (0.205)
+    LiveCopy,
 }
 
 /// `POST …/dm-key/auto/failed`. Answered with [`PortalDmKeys`], whose
@@ -731,7 +736,7 @@ impl PortalDmKeys {
                 format!("{by} disabled for messages, and the key replaced")
             }
             DmKeyMade::Renewed(r)
-                if !r.due
+                if (!r.due || r.causes.is_empty())
                     && r.gained.is_empty()
                     && let Some(maker) = r.maker_gone =>
             {

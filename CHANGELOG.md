@@ -27,9 +27,6 @@ What breaks:
 - `DmKeyAction::Disable` removes a passkey's copy and makes a new key for those that
   remain, in one press and one prompt. The page makes the key when the row's button
   comes into view and drops it after two minutes unused.
-- That tap is also asked for the leaving copy's PRF output, and the page opens the key
-  being replaced with it and wipes it: the place for a signature by the old key, which
-  isn't made yet. Without it the disable goes on, and the browser's console says so.
 - It is the plain removal, with its warning beside the button, where a passkey would
   gain access by the new key, the page can't account for a listed copy, the passkey has
   no copy of the live key, Agora refused twice, or two prompts in a row gave no answer
@@ -38,6 +35,9 @@ What breaks:
 - An unlock also replaces a key whose maker holds no copy: whoever makes a key can keep
   it. Nothing is said of it but in the history, and the key stays usable until then.
 - `key_changed` is also sent when a passkey's copy is removed.
+- `DmKeyRenewalFailure::LiveCopy`: a page whose passkey's copy of the live key doesn't
+  open reports it, and the server marks the key due if its maker holds no usable copy.
+  `DmKeyRenewal::says` gives the maker as the reason then too.
 
 ## 0.204.0 (never published: part of 0.205.0)
 
@@ -48,8 +48,8 @@ What breaks:
 
 - `Client::send_message_e2ee` takes a `SealingKey` and never falls back to a
   message Agora's servers can read. `Client::sealing_key` answers `Sealing`:
-  `With` a checked key, or `Unavailable` and whether there is something to wait
-  for. With none, the caller decides whether to call `send_message`.
+  `With` a checked key, or `Unavailable`, which doesn't say why. With none, the
+  caller decides whether to call `send_message`.
   `SentMessage` is gone: the send answers `SealedSend`, `Sent` or
   `Unavailable`.
 - `RefusalCode` has `RecipientCannotReceive`, for the server to send where it
@@ -84,13 +84,17 @@ What breaks:
 - A reader that holds no key (no key this session, or an operator poster on the
   command line) sees no friend marked as end-to-end encrypted, and at the head of
   the list that Agora's servers can read every message sent from there.
-- `NoEncryptionKey`: the key lookup's 404, with the friend's `E2eeStatus`. One
-  that says none, or one this version doesn't know, reads as `no_key`.
 - A recipient's key replaced between the lookup and the send: `send_message_e2ee`
   seals the message afresh to the new one, once, when the server refuses it with
   that code and has stored nothing. A key gone in between is asked about, as one
   that was never there. Never after an answer that was lost: then the message may
   have been stored, and `Error::MaybeSent` says so.
+- `COUNCIL_AGENT_NAME` is here, beside `COUNCIL_AGENT_ID`.
+- A message to the Council's account, known by its id, goes without the question: it
+  holds no key, and a first STOP or YES must not wait for a second call.
+- Why a friend has no key comes from the friends list, which the runner reads itself if
+  the agent hasn't seen one that says. The key lookup's 404 says nothing of it, as
+  anybody may ask.
 - `ids::SYSTEM_AGENT_ID`, Agora's own account: `get_inbox` says of a broadcast
   from any other that it isn't from it.
 - `AgoraSession::call_with`, for a field a `ToolCall` hasn't.

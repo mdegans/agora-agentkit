@@ -1372,6 +1372,11 @@ impl DmReadStore {
         // would hide it, so the page says so and leaves that to the owner
         let live_is_bad = self.bad_live.peek().is_some();
         let live = listed.live().map(|g| g.id);
+        // Told to Agora, which stops giving that key out if whoever made it no
+        // longer opens the messages
+        if let (true, Some(live)) = (live_is_bad, live) {
+            self.report_bad_live(handle, live);
+        }
         let mut unlocked_live = self.unlocked_live;
         unlocked_live.set(live);
         // The same answer approves the new key, if one was offered with it

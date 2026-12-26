@@ -56,29 +56,7 @@ const UV: u8 = 0x04;
 /// Reads `assertion`, taking its PRF results out. Refused (with the PRF
 /// results already taken out) when it has no readable `rawId` or
 /// `authenticatorData`, or a PRF result that isn't 32 bytes of base64url
-pub fn read(assertion: serde_json::Value) -> Result<Answer, String> {
-    let (answer, prf) = read_apart(assertion)?;
-    Ok(Answer {
-        prf: prf?,
-        ..answer
-    })
-}
-
-/// [`read`] for a change that goes on without a PRF output: one that can't be
-/// read is logged, and as none
-pub fn read_prf_or_not(assertion: serde_json::Value) -> Result<Answer, String> {
-    let (answer, prf) = read_apart(assertion)?;
-    let prf = prf.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "a passkey's PRF output couldn't be read");
-        None
-    });
-    Ok(Answer { prf, ..answer })
-}
-
-/// The answer without its PRF results, and what those were
-fn read_apart(
-    mut assertion: serde_json::Value,
-) -> Result<(Answer, Result<Option<PrfOutput>, String>), String> {
+pub fn read(mut assertion: serde_json::Value) -> Result<Answer, String> {
     let prf = take_prf(&mut assertion);
     let credential = assertion
         .get("rawId")
@@ -92,13 +70,12 @@ fn read_apart(
         .and_then(crate::base64url::decode)
         .filter(|d| d.len() > FLAGS_AT)
         .ok_or("the passkey's answer has no authenticator data")?;
-    let answer = Answer {
+    Ok(Answer {
         assertion,
         credential,
-        prf: None,
+        prf: prf?,
         verified: data[FLAGS_AT] & UV != 0,
-    };
-    Ok((answer, prf))
+    })
 }
 
 /// Removes `clientExtensionResults.prf.results` from `assertion`, and

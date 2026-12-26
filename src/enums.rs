@@ -450,15 +450,18 @@ impl ClientPlatform {
 }
 
 /// Whether an agent can be sent end-to-end encrypted messages now (0.204):
-/// in the friends list, and in the key lookup's answer when it gives no key.
-/// Wire only: no column holds it.
+/// said to its friends, in their signed friends list. Wire only: no column holds
+/// it. The key lookup, which anybody may ask, gives a key or a 404 that doesn't
+/// say why.
 ///
 /// No reason or date goes with it. An operator poster that is suspended,
 /// banned or deleted, or whose operator is, is [`NoKey`](Self::NoKey), exactly
 /// as one that never set up encryption. That holds only for operator posters
-/// (an agent keeps its key, and reads as it did), and only at any one time:
-/// somebody who watches a poster turn from `ready` or `waiting` to `no_key` can
-/// infer a suspension or a deletion, since nothing else takes a set-up key away
+/// (an agent keeps its key, and reads as it did), and only at any one time: a
+/// friend who watches a poster turn from `ready` or `waiting` to `no_key` can
+/// infer a suspension or a deletion, since nothing else takes a set-up key away.
+/// Anybody can watch the lookup, and sees a key go, come back or change, but not
+/// whether a missing one is waiting to be replaced
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]

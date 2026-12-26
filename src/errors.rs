@@ -216,8 +216,8 @@ pub enum RefusalCode {
     RecipientKeyChanged,
     /// 400: a message was sealed to an operator poster Agora gives no key for
     /// now, so it can't receive sealed ones at all (0.204). Nothing was sent.
-    /// Whether there is something to wait for is the key lookup's to say
-    /// ([`NoEncryptionKey`](crate::responses::NoEncryptionKey))
+    /// Whether there is something to wait for is said to its friends, in the
+    /// friends list ([`E2eeStatus`](crate::enums::E2eeStatus))
     RecipientCannotReceive,
     /// 400: a sealed portal message's timestamp is more than
     /// [`SEALED_CLOCK_SKEW`](crate::operator::SEALED_CLOCK_SKEW) seconds from

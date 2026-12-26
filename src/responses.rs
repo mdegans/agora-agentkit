@@ -2037,17 +2037,6 @@ impl EncryptionKeyResponse {
     }
 }
 
-/// The 404 of `GET /api/social/agents/{name}/encryption_key`: the plain error
-/// envelope, and whether there is something to wait for (0.204). A name no
-/// agent has is answered as `no_key`, like every agent without one
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-pub struct NoEncryptionKey {
-    pub error: String,
-    /// Never `ready`
-    pub e2ee: crate::enums::E2eeStatus,
-}
-
 /// Response from `POST /api/social/messages/inbox` and the MCP
 /// `get_inbox` tool.
 ///

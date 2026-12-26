@@ -46,7 +46,7 @@
 //! with what it costs beside the button. Each is an action of its own, and the
 //! press does the one its button showed or nothing: neither becomes the other.
 //! After [`TRIES_BEFORE_PLAIN`] refusals, or that many prompts in a row that gave no
-//! answer, the button offers the plain one, which asks for no PRF output.
+//! answer, the button offers the plain one.
 //!
 //! Repairing one wrap (`…/wraps/replace`) is not built here: it needs a
 //! third tap (an unlock, to make the new wrap before the copy's own
@@ -83,8 +83,6 @@
 //! - a new or filled copy key's secret (derived from its own passkey's PRF
 //!   output): from that tap until the holder's tap has made the wraps;
 //! - a PRF output: only while the copy key's secret is derived from it;
-//! - the live generation a disabled passkey's own copy opened ([`open_old`]):
-//!   while the new one is wrapped;
 //! - a holder's opened generations (add, fill): one at a time, while the
 //!   generation is wrapped to the new copy.
 //!
@@ -2199,12 +2197,10 @@ impl DmKeyStore {
         let Some(held) = cell.write().take() else {
             return;
         };
-        // Every other change that asks for a PRF output needs it
-        let read = match held.stage {
-            Stage::Disable { .. } => ceremony::read_prf_or_not,
-            _ => ceremony::read,
-        };
-        let answer = match answer.map_err(|e| e.to_string()).and_then(read) {
+        let answer = match answer
+            .map_err(|e| e.to_string())
+            .and_then(ceremony::read)
+        {
             Ok(answer) => answer,
             Err(e) => {
                 let offer = match held.stage {
@@ -2397,7 +2393,7 @@ impl DmKeyStore {
                     copy,
                     keys,
                     public,
-                    retired,
+                    retired: _,
                     recipients,
                 },
                 PortalDmKeyTap::DisableReplace { key, .. },
@@ -2406,16 +2402,6 @@ impl DmKeyStore {
                     drop(keys);
                     return self.disable_refused(handle, copy, DISABLE_CHANGED);
                 }
-                // The key being replaced, opened by the passkey that leaves:
-                // the last tap that can. Nothing uses it yet; it is to sign
-                // `public`, so that friends' programs can tell that this key
-                // follows the one they know (agora
-                // `docs/design-friend-keys.md`, § 3). From then on, where it
-                // doesn't open this must become a plain disable instead of
-                // going on: a key the old one didn't vouch for would alarm
-                // the owner's friends
-                let old =
-                    open_old(&listing, retired, copy, answer.prf.as_ref());
                 // None can be checked: no remaining passkey has tapped
                 let wraps: Result<Vec<_>, WrapCheck> = recipients
                     .iter()
@@ -2423,8 +2409,7 @@ impl DmKeyStore {
                         keys::unchecked_wrap(&keys, *key, *to, to_public)
                     })
                     .collect();
-                // Wiped before anything is sent
-                drop((keys, old));
+                drop(keys);
                 let wraps = match wraps {
                     Ok(wraps) => wraps,
                     Err(e) => return self.done(check_failed(&e), true),
@@ -2883,37 +2868,6 @@ impl Done {
         };
         (line, false)
     }
-}
-
-/// Generation `key`'s private keys, opened by copy key `copy` with its passkey's
-/// PRF output `prf` and checked against the public ones. `None`, logged, where
-/// that can't be: a disable goes on without them, until keys vouch for each other
-fn open_old(
-    listing: &PortalDmKeys,
-    key: OperatorDmKeyId,
-    copy: OperatorDmCopyKeyId,
-    prf: Option<&ceremony::PrfOutput>,
-) -> Option<DmPrivateKeys> {
-    let listed = Listed(listing);
-    let opened = match (prf, listed.generation(key), listed.wrap(key, copy)) {
-        (None, _, _) => Err("the passkey gave no PRF output".to_owned()),
-        (Some(prf), Some(generation), Some(wrap)) => {
-            let (secret, _) = keys::copy_key(prf, copy);
-            keys::open(wrap, &secret, &generation.public)
-                .map_err(|e| e.to_string())
-        }
-        _ => Err(WrapCheck::Missing.to_string()),
-    };
-    opened
-        .inspect_err(|why| {
-            tracing::warn!(
-                %key,
-                %copy,
-                error = %why,
-                "the passkey being disabled didn't open the key being replaced"
-            );
-        })
-        .ok()
 }
 
 /// Whether `e` is Agora's own answer that it did nothing, and would do nothing

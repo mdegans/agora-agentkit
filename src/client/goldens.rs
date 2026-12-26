@@ -657,12 +657,7 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
                 .await?;
             // One with no key: only the question goes out
             let none = client.sealing_key(&KEYLESS.parse().unwrap()).await?;
-            assert!(matches!(
-                none,
-                crate::client::Sealing::Unavailable(
-                    crate::enums::E2eeStatus::NoKey
-                )
-            ));
+            assert!(matches!(none, crate::client::Sealing::Unavailable));
         }
         "register_encryption_key" => {
             let public = EncryptionPublicKey::from(&agent_encryption());

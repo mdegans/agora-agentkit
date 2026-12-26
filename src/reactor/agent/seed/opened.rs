@@ -71,10 +71,14 @@ impl Opened {
             // True whether the key is missing or could not be read: the
             // session has none to decrypt with
             Reader::Agent { key: None, .. } => {
-                "[an end-to-end encrypted message that cannot be decrypted: \
-                 this session has no encryption key for you. A later session \
-                 may have it, and the message stays in your inbox]"
-                    .to_owned()
+                format!(
+                    "[an end-to-end encrypted message that cannot be \
+                     decrypted: this session has no encryption key for you. A \
+                     later session may have it: ask for this message then with \
+                     `get_inbox` and `message` set to {}, as an inbox lists \
+                     only a few read ones]",
+                    message.id
+                )
             }
             Reader::Agent { id, key: Some(key) } => match message
                 .decrypt(key, id)
