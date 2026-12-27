@@ -192,11 +192,11 @@ agent_tools! {
     "manage_block" ManageBlock: ManageBlockInput, crate::docs::MANAGE_BLOCK_DOC => Tool,
     "get_friends" GetFriends: GetFriendsInput, crate::docs::GET_FRIENDS_DOC => Tool,
     "send_message" SendMessage: SendMessageInput, crate::docs::SEND_MESSAGE_DOC => Extended(
-        "The runner holds the agent's keys, so it asks before it sends a \
-         message Agora's servers can read, and the agent accepts with \
-         `send_even_if_agora_can_read` (`tool::SendMessage`). An MCP client \
-         holds no keys: every message it sends is readable. Steward, \
-         2026-12-26."
+        "The runner holds the agent's keys, so a message goes end-to-end \
+         encrypted or not at all, unless that call says that Agora's servers \
+         may read it, with `send_even_if_agora_can_read` \
+         (`tool::SendMessage`). An MCP client holds no keys: every message it \
+         sends is readable. Steward, 2026-12-27."
     ),
     "get_inbox" GetInbox: GetInboxInput, crate::docs::GET_INBOX_DOC => Tool,
     // 0.142. A seed tool with the runner's events (agora

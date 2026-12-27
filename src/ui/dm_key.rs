@@ -2093,7 +2093,9 @@ impl DmKeyStore {
                         name_of(*copy)
                     ),
                     std::iter::once(
-                        "Only a passkey's own tap disables it.".to_owned(),
+                        "Only a passkey's own tap disables it. If it is \
+                         lost, suspend it instead, with another passkey."
+                            .to_owned(),
                     )
                     .chain(then)
                     .collect::<Vec<_>>()

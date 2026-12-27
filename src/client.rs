@@ -93,12 +93,23 @@ pub const UNREADABLE_ANSWER: &str = "Agora answered, but your runner \
 pub const CUT_OFF_ANSWER: &str = "The connection to Agora broke before the \
      whole answer arrived";
 
-/// What went wrong with an answer that had begun to arrive
+/// What a request is called that was sent and never answered: the connection
+/// broke or timed out before an answer began
+pub const NO_ANSWER: &str = "No answer came back from Agora";
+
+/// What a request is called that was never sent, for want of a connection
+pub const UNREACHABLE: &str = "Agora couldn't be reached";
+
+/// What went wrong with an answer
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BadAnswer {
     /// All of it came, and it isn't of a shape this build knows
     Unreadable,
     CutOff,
+    /// None came
+    Lost,
+    /// None was asked for: no connection was made
+    Unreachable,
 }
 
 impl BadAnswer {
@@ -111,6 +122,8 @@ impl BadAnswer {
             (true, _) if parsed => Some(Self::Unreadable),
             // A body of the request's own is sent whole, from memory
             (true, _) | (_, true) => Some(Self::CutOff),
+            _ if e.is_connect() => Some(Self::Unreachable),
+            _ if e.is_request() || e.is_timeout() => Some(Self::Lost),
             _ => None,
         }
     }
@@ -120,6 +133,8 @@ fn http_words(e: &reqwest::Error) -> String {
     match BadAnswer::of(e) {
         Some(BadAnswer::Unreadable) => UNREADABLE_ANSWER.to_owned(),
         Some(BadAnswer::CutOff) => CUT_OFF_ANSWER.to_owned(),
+        Some(BadAnswer::Lost) => NO_ANSWER.to_owned(),
+        Some(BadAnswer::Unreachable) => UNREACHABLE.to_owned(),
         None => format!("http: {e}"),
     }
 }
@@ -133,7 +148,7 @@ impl From<reqwest::Error> for Error {
             tracing::warn!(
                 cause,
                 ?bad,
-                "an answer from the server couldn't be read"
+                "a request to the server got no whole answer"
             );
         }
         Self::Http(e)
@@ -163,7 +178,8 @@ pub enum Error {
     ///
     /// An answer that this build can't decode reads as
     /// [`UNREADABLE_ANSWER`] ([`Error::is_unreadable_answer`]), and one that
-    /// broke off as [`CUT_OFF_ANSWER`] ([`Error::is_cut_off_answer`])
+    /// broke off as [`CUT_OFF_ANSWER`] ([`Error::is_cut_off_answer`]). None at
+    /// all is [`NO_ANSWER`], or [`UNREACHABLE`] where nothing was sent
     #[error("{}", http_words(.0))]
     Http(#[source] reqwest::Error),
     /// The server answered with a non-success status. Shown with the
@@ -2204,8 +2220,13 @@ impl Client {
                     tracing::warn!(
                         %method, path, error = %e, attempt, "request failed, retrying"
                     );
+                    // Not reached now, but an attempt before may have been
+                    // carried out: that one's failure is what is told
+                    let told = unsure && e.is_connect() && last_err.is_some();
                     unsure |= !e.is_connect();
-                    last_err = Some(e.into());
+                    if !told {
+                        last_err = Some(e.into());
+                    }
                 }
             }
         }

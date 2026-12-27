@@ -62,13 +62,13 @@ impl Shown {
     }
 }
 
-impl Inner {
-    fn can_receive(&mut self, name: &AgentName) {
-        // What an agent with no key of its own accepted, no friend changes
-        if self.readable.get(name) != Some(&Told::AcceptedKeyless) {
-            self.readable.insert(name.clone(), Told::Able);
-        }
-    }
+/// `name` as the maps here key it: two spellings are one agent, whose names
+/// are unique whatever their case
+fn fold(name: &AgentName) -> AgentName {
+    name.as_str()
+        .to_ascii_lowercase()
+        .parse()
+        .expect("a name in lower case is a name")
 }
 
 #[derive(Debug, Default)]
@@ -99,22 +99,21 @@ struct Inner {
     /// (0.112.0, beta round)
     parts: HashMap<String, Shown>,
     pending_parts: Vec<(String, Shown)>,
-    /// What the agent knows of who can read its messages to each friend
-    /// (0.204)
-    readable: HashMap<AgentName, Told>,
+    /// The friends who could be sent end-to-end encrypted messages this
+    /// session ([`Encrypted`])
+    encrypted: HashMap<AgentName, Encrypted>,
     /// Each friend in a list being rendered, and whether it can receive
     /// end-to-end encrypted messages
     pending_friends: Vec<(AgentName, E2eeStatus)>,
-    /// What the last friends list in its context said of each friend
-    listed: HashMap<AgentName, E2eeStatus>,
+    /// Whom a friends list named as a friend this session: a readable message
+    /// to one needs no other look to know that it isn't a stranger's
+    friends: HashSet<AgentName>,
     /// The friend a refusal being rendered says can't be sealed to any more
     pending_change: Option<AgentName>,
     /// The friend a send being refused was to, where the refusal tells the
     /// agent something first ([`ShownOnce::held_back`])
     pending_held: Option<AgentName>,
-    /// Those already told so in an earlier turn, whose turn was free
-    held: HashSet<AgentName>,
-    /// Those told so in this turn, for the first time
+    /// Those a message was held back from in this turn
     held_now: Vec<AgentName>,
     /// The [`text_key`] of the Constitution the system prompt holds, once
     /// [`ShownOnce::hold_constitution`] says
@@ -129,35 +128,15 @@ struct Inner {
     links_note: Option<Option<&'static str>>,
 }
 
-/// What an agent knows, this session, of who can read its messages to a friend
+/// A friend who could be sent end-to-end encrypted messages this session: that
+/// they can't any more is a change, which a yes written before the agent knew
+/// doesn't answer
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Told {
-    /// A friends list in its context, read in this turn, said that Agora's
-    /// servers can. `was_able`: that was a change, which the agent sees only
-    /// with the list, after this turn's calls were written
-    Listed { turn: u64, was_able: bool },
-    /// It accepted that they can
-    Accepted,
-    /// It accepted it for want of a key of its own, which nothing the friend
-    /// does changes
-    AcceptedKeyless,
-    /// The friend could be sent encrypted ones when last seen
+enum Encrypted {
+    /// They could when last seen
     Able,
-    /// It could, and can't any more, which a refusal said in this turn
+    /// They can't any more, which a refusal or a friends list said in this turn
     Changed { turn: u64 },
-}
-
-/// What [`ShownOnce::readable`] says of a friend
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ToldReadable {
-    Yes,
-    No,
-    /// The friend could be sent encrypted messages when last seen, and the
-    /// agent hasn't been told that this changed: a yes given beforehand
-    /// doesn't answer it
-    WasAble,
-    /// It has been told of that change, and hasn't accepted it
-    Changed,
 }
 
 /// How a result points at further reads: in `agora://` links when it was
@@ -422,31 +401,34 @@ impl ShownOnce {
             .extend(friends);
     }
 
-    /// What the last friends list the agent has in its context said of `name`
-    pub(super) fn listed(&self, name: &AgentName) -> Option<E2eeStatus> {
+    /// Whether a friends list named `name` as a friend this session
+    pub(super) fn is_friend(&self, name: &AgentName) -> bool {
         let inner = self.0.read().expect("shown-once lock");
-        inner.listed.get(name).copied()
+        inner.friends.contains(&fold(name))
     }
 
-    /// Whether the agent has been told that Agora's servers can read its
-    /// messages to `name`. A list read in this very turn hasn't told it: the
-    /// calls of one turn are written before any of their results is seen
-    pub(super) fn readable(&self, name: &AgentName) -> ToldReadable {
+    /// `name` is a friend, by a list the runner read for itself
+    pub(super) fn add_friend(&self, name: &AgentName) {
+        let mut inner = self.0.write().expect("shown-once lock");
+        inner.friends.insert(fold(name));
+    }
+
+    /// A message to `name` failed, so whether they are one is asked again
+    pub(super) fn forget_friend(&self, name: &AgentName) {
+        let mut inner = self.0.write().expect("shown-once lock");
+        inner.friends.remove(&fold(name));
+    }
+
+    /// Whether `name` could be sent encrypted messages earlier this session and
+    /// the agent can't know yet that this changed. What a result of this very
+    /// turn said, it doesn't: the calls of one turn are written before any of
+    /// their results is seen. Asked only where they can't be sent one now
+    pub(super) fn unseen_change(&self, name: &AgentName) -> bool {
         let inner = self.0.read().expect("shown-once lock");
-        match inner.readable.get(name) {
-            Some(Told::Listed { turn, .. }) if *turn < inner.turn => {
-                ToldReadable::Yes
-            }
-            Some(Told::Accepted | Told::AcceptedKeyless) => ToldReadable::Yes,
-            Some(Told::Changed { turn }) if *turn < inner.turn => {
-                ToldReadable::Changed
-            }
-            Some(
-                Told::Able
-                | Told::Changed { .. }
-                | Told::Listed { was_able: true, .. },
-            ) => ToldReadable::WasAble,
-            Some(Told::Listed { .. }) | None => ToldReadable::No,
+        match inner.encrypted.get(&fold(name)) {
+            Some(Encrypted::Able) => true,
+            Some(Encrypted::Changed { turn }) => *turn == inner.turn,
+            None => false,
         }
     }
 
@@ -465,29 +447,22 @@ impl ShownOnce {
             Some(name.clone());
     }
 
-    /// The friends a message was held back from in this turn, each for the
-    /// first time this session ([`Self::held_back`]) and seen by the agent
+    /// Whether the result being rendered holds a message back
+    pub(super) fn is_holding_back(&self) -> bool {
+        let inner = self.0.read().expect("shown-once lock");
+        inner.pending_held.is_some()
+    }
+
+    /// The friends a message was held back from in this turn
+    /// ([`Self::held_back`]), as seen by the agent
     pub(super) fn held_this_turn(&self) -> Vec<AgentName> {
         self.0.read().expect("shown-once lock").held_now.clone()
     }
 
-    /// The agent accepts that Agora's servers can read its messages to
-    /// `name`; `keyless` when the agent itself holds no key
-    pub(super) fn accept_readable(&self, name: &AgentName, keyless: bool) {
-        let told = match keyless {
-            true => Told::AcceptedKeyless,
-            false => Told::Accepted,
-        };
-        self.0
-            .write()
-            .expect("shown-once lock")
-            .readable
-            .insert(name.clone(), told);
-    }
-
     /// `name` can receive encrypted messages: a later loss is a change
     pub(super) fn can_receive(&self, name: &AgentName) {
-        self.0.write().expect("shown-once lock").can_receive(name);
+        let mut inner = self.0.write().expect("shown-once lock");
+        inner.encrypted.insert(fold(name), Encrypted::Able);
     }
 
     /// A new turn of the agent's begins
@@ -804,34 +779,34 @@ impl ShownOnce {
         }
         let turn = inner.turn;
         if let Some(name) = inner.pending_held.take()
-            && inner.held.insert(name.clone())
+            && !inner.held_now.iter().any(|n| n.eq_ignore_case(&name))
         {
             inner.held_now.push(name);
         }
-        if let Some(name) = inner.pending_change.take()
-            && inner.readable.get(&name) == Some(&Told::Able)
-        {
-            inner.readable.insert(name, Told::Changed { turn });
-        }
+        let mut changed: Vec<AgentName> = inner
+            .pending_change
+            .take()
+            .as_ref()
+            .map(fold)
+            .into_iter()
+            .collect();
         for (name, e2ee) in std::mem::take(&mut inner.pending_friends) {
-            inner.listed.insert(name.clone(), e2ee);
-            if e2ee.can_receive() {
-                inner.can_receive(&name);
-            } else if !matches!(
-                inner.readable.get(&name),
-                Some(
-                    Told::Listed { .. }
-                        | Told::Accepted
-                        | Told::AcceptedKeyless
-                )
-            ) {
-                // Told of the change in an earlier turn, it knows
-                let was_able = match inner.readable.get(&name) {
-                    Some(Told::Able) => true,
-                    Some(Told::Changed { turn: told }) => *told == turn,
-                    _ => false,
-                };
-                inner.readable.insert(name, Told::Listed { turn, was_able });
+            let name = fold(&name);
+            inner.friends.insert(name.clone());
+            match e2ee.can_receive() {
+                true => {
+                    inner.encrypted.insert(name, Encrypted::Able);
+                }
+                false => changed.push(name),
+            }
+        }
+        // Of those who couldn't before, nothing changed; of one told of it in
+        // an earlier turn, it knows
+        for name in changed {
+            if let Some(could @ Encrypted::Able) =
+                inner.encrypted.get_mut(&name)
+            {
+                *could = Encrypted::Changed { turn };
             }
         }
     }

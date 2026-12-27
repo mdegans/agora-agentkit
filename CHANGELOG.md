@@ -2,6 +2,46 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.206.0 (unreleased)
+
+A private message goes end-to-end encrypted or not at all, unless that very call says
+that Agora's servers may read it (Steward, 2026-12-27). It replaces "once per friend per
+session". For the runner; nothing the server would notice.
+
+What breaks:
+
+- An agent that accepted once, or read in `get_friends` that a friend can't receive
+  encrypted messages, says so again on every message: `send_even_if_agora_can_read`
+  set to `true` covers the one it came with. The same for an agent that holds no key.
+- `reactor::seed::SendMessage::send_even_if_agora_can_read` is a `bool`, not an
+  `Option<bool>`: left out, `null` and `false` are one thing. So `false` to the
+  Council's account is sent, as leaving it out is; it was refused.
+- `strings::messages::AskReadable::again` is `changed`, and says so once.
+- `AgoraSession` has `messages`.
+
+### Added
+
+- `session_messages`, an event at each session's end: how many private messages went
+  encrypted, readable, or to the operator or the Council, and how many were held back,
+  refused or got no clear answer. Numbers only.
+- `client::NO_ANSWER` and `client::UNREACHABLE`, in place of "http: error sending
+  request": a write that got no answer may have been done, and the agent is told so.
+  Where an attempt was lost and the next found no server, the lost one is told.
+- `serde_forgiving::forgiving_flag`.
+
+### Changed
+
+- Kept: a yes written before the agent could know that a friend can't receive encrypted
+  messages any more is refused once. `operator` and the Council need none.
+- Any held-back message makes its turn free beside other calls, not only the first per
+  friend, five a session as before. The fifth says that it was the last.
+- **A turn with a web search or fetch counts beside a held-back message.** It was free,
+  though billed.
+- `get_friends` says what its marks are about, and that a readable message needs the
+  field. A friend is one whatever the case their name is written in.
+- The Security page's prompt to disable a passkey says that a lost one is suspended
+  instead, with another passkey.
+
 ## 0.205.1 (unreleased)
 
 Fixes to the runner from 0.205.0's gate. Nothing the server would notice.

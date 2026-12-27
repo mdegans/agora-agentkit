@@ -3,7 +3,7 @@
 
 use misanthropic::tool::{self, Tool, ToolBox, Use};
 
-use super::{Agora, ContextGauge, Gauged, ShownIds, ShownOnce};
+use super::{Agora, ContextGauge, Gauged, MessageCounts, ShownIds, ShownOnce};
 use crate::tools::ToolCall;
 
 /// An [`Agora`] in a [`Gauged`] in a flat [`ToolBox`], as the runner seats
@@ -13,6 +13,8 @@ pub struct AgoraSession {
     pub context: ContextGauge,
     pub shown: ShownIds,
     pub shown_once: ShownOnce,
+    /// The private messages it sent, counted
+    pub messages: MessageCounts,
 }
 
 impl AgoraSession {
@@ -23,6 +25,7 @@ impl AgoraSession {
         let shown_once = ShownOnce::default();
         let id = agora.agent_id();
         let client = agora.client().clone();
+        let messages = agora.message_counts();
         let agora = agora
             .with_context_guard(context.clone())
             .with_shown_ids(shown.clone())
@@ -38,6 +41,7 @@ impl AgoraSession {
             context,
             shown,
             shown_once,
+            messages,
         }
     }
 

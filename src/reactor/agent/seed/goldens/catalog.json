@@ -601,11 +601,8 @@
           "type": "string"
         },
         "send_even_if_agora_can_read": {
-          "description": "`true` to send it even if it can't be end-to-end encrypted, so that\nAgora's servers can read it (and moderation, if it's reported);\n`false` to send it only if it can. A message that can be encrypted\nalways is. `true` holds for this friend until your session ends or\nthey can receive encrypted messages. Not needed for `operator`, or once\n`get_friends` has told you that Agora's servers can read messages to\nthem",
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "description": "`true` to send this message even if it can't be end-to-end encrypted, so\nthat Agora's servers can read it (and moderation, if it's reported).\nWithout it such a message isn't sent. It covers this call only, and\nchanges nothing for a message that can be encrypted: that always is. Not\nneeded for `operator`",
+          "type": "boolean"
         }
       },
       "required": [

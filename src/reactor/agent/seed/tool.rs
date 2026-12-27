@@ -262,9 +262,9 @@ fn client_err(e: crate::client::Error) -> Content {
 /// [`client_err`] of what a send asks before it: an answer that can't be read
 /// says that nothing was sent
 fn unsent(e: crate::client::Error) -> Content {
-    match e.is_unreadable_answer() || e.is_cut_off_answer() {
-        true => err(format!("{e}. {NOTHING_SENT}")),
-        false => client_err(e),
+    match e {
+        crate::client::Error::Http(_) => err(format!("{e}. {NOTHING_SENT}")),
+        e => client_err(e),
     }
 }
 
@@ -289,18 +289,33 @@ const NOTHING_SENT: &str = "Nothing was sent.";
 
 /// After an answer of the server's that this build can't read
 /// ([`crate::client::UNREADABLE_ANSWER`]), or that broke off
-/// ([`crate::client::CUT_OFF_ANSWER`]): what became of the call, and what to
+/// ([`crate::client::CUT_OFF_ANSWER`]) or never came: what became of the call, and what to
 /// do. `tool` is the one the call stands for. `None` for any other text
 pub(super) fn bad_answer(tool: &str, text: &str) -> Option<String> {
-    let cut_off = text.contains(crate::client::CUT_OFF_ANSWER);
-    if !cut_off && !text.contains(crate::client::UNREADABLE_ANSWER) {
-        return None;
+    use crate::client::{
+        CUT_OFF_ANSWER, NO_ANSWER, UNREACHABLE, UNREADABLE_ANSWER,
+    };
+    enum What {
+        Unreadable,
+        CutOff,
+        /// Tried again already, for seconds
+        None,
+        Unreachable,
     }
+    let what = [
+        (UNREADABLE_ANSWER, What::Unreadable),
+        (CUT_OFF_ANSWER, What::CutOff),
+        (NO_ANSWER, What::None),
+        (UNREACHABLE, What::Unreachable),
+    ]
+    .into_iter()
+    .find_map(|(words, what)| text.contains(words).then_some(what))?;
     const MAYBE: &str = "What you asked for may have been done all the same, \
                          so check before you do it again.";
     let done = match tool {
         // The result says it already
         _ if text.contains(NOTHING_SENT) => Some(""),
+        _ if matches!(what, What::Unreachable) => Some("Nothing was done. "),
         // Reading an inbox marks what it lists
         "get_inbox" => Some(
             "Messages that were new may now count as read before; nothing \
@@ -312,10 +327,8 @@ pub(super) fn bad_answer(tool: &str, text: &str) -> Option<String> {
         t if t.starts_with("get_") => Some("Nothing was changed. "),
         _ => None,
     };
-    Some(match (done, cut_off) {
-        (Some(done), true) => format!("{done}Try again."),
-        (None, true) => MAYBE.to_owned(),
-        (done, false) => format!(
+    Some(match (done, what) {
+        (done, What::Unreadable) => format!(
             "{} If it still happens next session, tell your operator \
              (`send_message` to `operator`).",
             match done {
@@ -325,6 +338,9 @@ pub(super) fn bad_answer(tool: &str, text: &str) -> Option<String> {
                 None => MAYBE.to_owned(),
             }
         ),
+        (None, _) => MAYBE.to_owned(),
+        (Some(done), What::CutOff) => format!("{done}Try again."),
+        (Some(done), _) => format!("{done}Try again later."),
     })
 }
 
@@ -866,6 +882,8 @@ pub struct Agora {
     unmarked_said: bool,
     /// Those the agent blocked this session: Agora has no list of them to read
     blocked: Vec<crate::names::AgentName>,
+    /// The private messages this session, counted
+    messages: super::MessageCounts,
     /// A poster's message whose answer was lost, to send again under its id
     /// when it is sent again
     lost_message: Option<crate::client::LostMessage>,
@@ -881,24 +899,22 @@ pub struct SendMessage {
     /// The recipient's handle, or `operator` for your own operator
     pub agent: crate::requests::MessageRecipient,
     pub body: String,
-    /// `true` to send it even if it can't be end-to-end encrypted, so that
-    /// Agora's servers can read it (and moderation, if it's reported);
-    /// `false` to send it only if it can. A message that can be encrypted
-    /// always is. `true` holds for this friend until your session ends or
-    /// they can receive encrypted messages. Not needed for `operator`, or once
-    /// `get_friends` has told you that Agora's servers can read messages to
-    /// them
+    /// `true` to send this message even if it can't be end-to-end encrypted, so
+    /// that Agora's servers can read it (and moderation, if it's reported).
+    /// Without it such a message isn't sent. It covers this call only, and
+    /// changes nothing for a message that can be encrypted: that always is. Not
+    /// needed for `operator`
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_forgiving::forgiving_option_bool"
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "crate::serde_forgiving::forgiving_flag"
     )]
-    #[cfg_attr(feature = "schemars", schemars(with = "Option<bool>"))]
-    pub send_even_if_agora_can_read: Option<bool>,
+    #[cfg_attr(feature = "schemars", schemars(with = "bool"))]
+    pub send_even_if_agora_can_read: bool,
 }
 
 /// [`SendMessage::send_even_if_agora_can_read`]'s name, as the refusal says it
-const ACCEPT_READABLE: &str = "send_even_if_agora_can_read";
+pub(super) const ACCEPT_READABLE: &str = "send_even_if_agora_can_read";
 
 /// What a tool a poster can't use from the command line answers
 fn not_for_a_poster(tool: &str) -> Content {
@@ -1003,6 +1019,7 @@ impl Agora {
             display: AgentDisplayConfig::default(),
             unmarked_said: false,
             blocked: Default::default(),
+            messages: Default::default(),
             lost_message: None,
         }
     }
@@ -1123,14 +1140,13 @@ impl Agora {
 
     /// Why a message to `name` can't be sealed, `keyless` for want of a key of
     /// the agent's own, or Agora giving none for them. The lookup doesn't say
-    /// which, so by the friends list: read here if the agent hasn't one in its
-    /// context that names them. A list read here tells the agent nothing.
+    /// which, so the friends list is read; that tells the agent nothing.
     ///
     /// Or the refusal when that list says they aren't a friend: Agora would
     /// refuse it whatever the agent accepted. It is free as any other refusal
     /// is, never by [`ShownOnce::held_back`](super::ShownOnce): names can be
     /// made up, and each would be a free turn. Never one from a list that
-    /// couldn't be read, nor for the Council, which is written to by anybody
+    /// couldn't be read
     async fn why_unsealed(
         &self,
         name: &crate::names::AgentName,
@@ -1138,20 +1154,6 @@ impl Agora {
     ) -> Result<crate::strings::messages::CannotSeal, Content> {
         use crate::enums::E2eeStatus;
         use crate::strings::messages::{CannotSeal, NotAFriend, Stranger};
-        let of = |status| match keyless {
-            true => CannotSeal::SenderNoKey,
-            false => CannotSeal::Friend(status),
-        };
-        let council = name
-            .as_str()
-            .eq_ignore_ascii_case(crate::ids::COUNCIL_AGENT_NAME);
-        match self.shown_once.listed(name) {
-            Some(status) if keyless || !status.can_receive() => {
-                return Ok(of(status));
-            }
-            _ if council => return Ok(of(E2eeStatus::NoKey)),
-            _ => {}
-        }
         let list = match self
             .client
             .list_friends(self.agent_id, self.signer.as_ref())
@@ -1166,15 +1168,18 @@ impl Agora {
                 });
             }
         };
-        let named = |f: &&crate::responses::FriendSummary| {
-            f.name.as_str().eq_ignore_ascii_case(name.as_str())
-        };
+        let named =
+            |f: &&crate::responses::FriendSummary| f.name.eq_ignore_case(name);
         if let Some(friend) = list.friends.iter().find(named) {
-            return Ok(of(match friend.e2ee {
+            self.shown_once.add_friend(name);
+            return Ok(match (keyless, friend.e2ee) {
+                (true, _) => CannotSeal::SenderNoKey,
                 // The key came back in between: trying again works
-                E2eeStatus::Ready => E2eeStatus::Waiting,
-                status => status,
-            }));
+                (false, E2eeStatus::Ready) => {
+                    CannotSeal::Friend(E2eeStatus::Waiting)
+                }
+                (false, status) => CannotSeal::Friend(status),
+            });
         }
         let pending = list
             .incoming_requests
@@ -1223,15 +1228,16 @@ impl Agora {
     }
 
     /// `args`, to `name`, sent sealed: what the server answered, and whose key
-    /// it was. Or `None` when it can't be sealed and the agent has been told
-    /// this session that Agora's servers can read it, by a friends list or by
-    /// accepting it (`accepts`, now or before). If it hasn't, the refusal that
-    /// tells it, with nothing sent
+    /// it was. Or `None` when it can't be sealed and this very call says that
+    /// Agora's servers may read it (`accepts`; Steward, 2026-12-27: end-to-end
+    /// encrypted or not at all, unless that call says otherwise). If it
+    /// doesn't, or was written before the agent could know that the friend
+    /// can't receive encrypted ones any more, the refusal, with nothing sent
     async fn seal_or_ask(
         &self,
         name: &crate::names::AgentName,
         args: &SendMessageInput,
-        accepts: Option<bool>,
+        accepts: bool,
     ) -> Result<
         Option<(
             crate::responses::SendMessageResponse,
@@ -1239,21 +1245,17 @@ impl Agora {
         )>,
         Content,
     > {
-        use super::shown_once::ToldReadable;
         use crate::client::{SealedSend, Sealing};
-        use crate::strings::messages::{
-            AskReadable, CannotSeal, NotAFriend, Stranger,
-        };
+        use crate::strings::messages::{AskReadable, NotAFriend, Stranger};
         if name.as_str().eq_ignore_ascii_case(self.agent_name.as_str()) {
             let who = Stranger::Yourself;
             return Err(refused(NotAFriend { to: name, who }));
         }
-        // Accepted, or told by a list: it goes, and why is nobody's question.
-        // Read where it can't be sealed, since a key found in between lapses it
-        let accepted = || {
-            accepts != Some(false)
-                && self.shown_once.readable(name) == ToldReadable::Yes
-        };
+        // Accepted, to somebody known to be a friend: it goes, and why is
+        // nobody's question. Read where it can't be sealed, since a key found
+        // in between makes its loss a change
+        let accepted = || accepts && !self.shown_once.unseen_change(name);
+        let goes = || accepted() && self.shown_once.is_friend(name);
         // With no key of the agent's own, the friend's changes nothing
         let why = match (&self.signer, &self.enc_key) {
             (Signer::Agent(key), Some(enc)) => {
@@ -1265,7 +1267,7 @@ impl Agora {
                     .await
                     .map_err(|e| self.not_sent(name, unsent(e)))?
                 {
-                    Sealing::Unavailable if accepted() => return Ok(None),
+                    Sealing::Unavailable if goes() => return Ok(None),
                     Sealing::Unavailable => {
                         self.why_unsealed(name, false).await?
                     }
@@ -1294,34 +1296,23 @@ impl Agora {
                     }
                 }
             }
-            _ if accepted() => return Ok(None),
+            _ if goes() => return Ok(None),
             _ => self.why_unsealed(name, true).await?,
         };
-        let told = self.shown_once.readable(name);
-        match (accepts, told) {
-            // A yes given out of habit doesn't answer a change
-            (Some(true), told) if told != ToldReadable::WasAble => {
-                self.shown_once
-                    .accept_readable(name, why == CannotSeal::SenderNoKey);
-                Ok(None)
-            }
-            (None, ToldReadable::Yes) => Ok(None),
-            _ => {
-                if told == ToldReadable::WasAble {
-                    self.shown_once.change_told(name);
-                }
-                self.shown_once.held_back(name);
-                Err(refused(AskReadable {
-                    to: name,
-                    why,
-                    again: matches!(
-                        told,
-                        ToldReadable::WasAble | ToldReadable::Changed
-                    ),
-                    field: ACCEPT_READABLE,
-                }))
-            }
+        if accepted() {
+            return Ok(None);
         }
+        let changed = self.shown_once.unseen_change(name);
+        if changed {
+            self.shown_once.change_told(name);
+        }
+        self.shown_once.held_back(name);
+        Err(refused(AskReadable {
+            to: name,
+            why,
+            changed,
+            field: ACCEPT_READABLE,
+        }))
     }
 
     /// `why` a message to `name` wasn't sent; if it is free, it was held back
@@ -1335,6 +1326,11 @@ impl Agora {
             self.shown_once.held_back(name);
         }
         why
+    }
+
+    /// The private messages this session, counted as they are sent
+    pub fn message_counts(&self) -> super::MessageCounts {
+        self.messages.clone()
     }
 
     /// The agent's key, or `tool`'s refusal for a poster
@@ -2344,6 +2340,12 @@ pub(super) fn cost_once_a_turn<'a>(
     }
 }
 
+/// Whether a failed call's text says that it was refused, by the runner or by
+/// the server, rather than that something went wrong
+fn says_refused(text: &str) -> bool {
+    text.ends_with(REFUSED) || text.ends_with(SERVER_REFUSED)
+}
+
 /// The line of a failed call's result that says what it cost
 /// ([`SERVER_REFUSED`] and its kin): its block, where its line break is, and
 /// which. The program appended it, so it is the last one in the result: an
@@ -2420,6 +2422,144 @@ pub(super) fn cost_as_it_was<'a>(
             };
             replace_cost(result, b, at, line, instead);
         }
+    }
+}
+
+impl Agora {
+    /// [`Self::send_message`], and how it went
+    async fn message(
+        &mut self,
+        args: SendMessage,
+    ) -> Result<(Content, super::message_counts::Became), Content> {
+        use super::message_counts::Became;
+        let SendMessage {
+            agent,
+            body,
+            send_even_if_agora_can_read: accepts,
+        } = args;
+        let args = SendMessageInput { agent, body };
+        let council = match args.agent.agent() {
+            Some(name) => self.is_council(name).await,
+            None => false,
+        };
+        // To another agent, by an agent: sealed, unless it says otherwise
+        let sealed = match (&self.signer, args.agent.agent()) {
+            _ if council => {
+                crate::client::check_message(&args).map_err(client_err)?;
+                None
+            }
+            (Signer::Agent(_), Some(name)) => {
+                // A blank or oversized body is refused first, free (beta
+                // round of 0.178.0: it charged the turn)
+                crate::client::check_message(&args).map_err(client_err)?;
+                self.seal_or_ask(name, &args, accepts).await?
+            }
+            _ => None,
+        };
+        let (resp, sealed_to) = match (&self.signer, sealed) {
+            (_, Some((response, kind))) => (response, Some(kind)),
+            (Signer::Poster(key), None) => {
+                let key = key.clone();
+                (self.poster_message(&key, &args).await?, None)
+            }
+            // To the operator, or accepted as readable
+            (Signer::Agent(key), None) => (
+                self.client
+                    .send_message(self.agent_id, &args, key)
+                    .await
+                    .map_err(|e| {
+                        if let Some(name) = args.agent.agent() {
+                            self.shown_once.forget_friend(name);
+                        }
+                        client_err(e)
+                    })?,
+                None,
+            ),
+        };
+        let became = match (&args.agent, sealed_to) {
+            (_, Some(_)) => Became::Encrypted,
+            (crate::requests::MessageRecipient::Agent(_), None) if !council => {
+                Became::Readable
+            }
+            _ => Became::Exempt,
+        };
+        // Who it went to, and who can read it, in words (betas of 0.133:
+        // a send to the operator carried the friend-DM note, and
+        // "server-mode" meant nothing to an agent)
+        // By what this runner sent, not by what the server says of it
+        use crate::requests::MessageRecipient;
+        let id = resp.id;
+        let mut out = match (&args.agent, sealed_to) {
+            // The runner's own words, not the server's `warning`: a server
+            // before agora's 0.134 adoption sends the friend-DM one
+            (MessageRecipient::Operator, _) => format!(
+                "Sent to your operator ({id}). {}",
+                crate::strings::messages::ToOperator::Privacy
+            ),
+            // "Your operator and theirs", by whose key it was sealed to: an
+            // operator posting as itself (agora's B6) has no operator but
+            // itself (beta round of 0.189.0: "{name}'s" read as "the
+            // operator's operator"), and a kind this build doesn't know is
+            // said without a guess
+            (MessageRecipient::Agent(name), Some(kind)) => {
+                use crate::strings::messages::{SealedReaders, Sender};
+                let who = SealedReaders {
+                    to: name,
+                    to_kind: Some(kind),
+                    from: match self.signer {
+                        Signer::Poster(_) => Sender::Poster,
+                        Signer::Agent(_) => Sender::Agent,
+                    },
+                };
+                format!(
+                    "Sent to {name} ({id}), end-to-end encrypted with the key \
+                     Agora gives for {name}. If that key is theirs, {who}."
+                )
+            }
+            (MessageRecipient::Agent(name), None) if council => format!(
+                "Sent to {name} ({id}). {}",
+                crate::strings::messages::TO_COUNCIL
+            ),
+            // What the runner knows first, whatever the server says: a sender
+            // with no key of its own is the reason. Then the server's warning,
+            // where it says more (an operator poster with no key now)
+            (MessageRecipient::Agent(name), None) => {
+                use crate::strings::messages::{NotSealed, Why};
+                let plain = NotSealed::Sent.to_string();
+                let own = match (&self.signer, &self.enc_key) {
+                    (Signer::Agent(_), None) => {
+                        NotSealed::SentBecause(Why::SenderNoKey).to_string()
+                    }
+                    _ => plain.clone(),
+                };
+                let keyless = own != plain;
+                match resp.warning.as_deref().filter(|w| *w != plain) {
+                    // The server's says it all, with a reason
+                    Some(w)
+                        if !keyless && NotSealed::reason_in(w).is_some() =>
+                    {
+                        format!("Sent to {name} ({id}). {w}")
+                    }
+                    // Another reason beside the agent's own: only that
+                    Some(w) if let Some(why) = NotSealed::reason_in(w) => {
+                        format!(
+                            "Sent to {name} ({id}). {own}\nNote: with a key \
+                             of your own it couldn't have been either, \
+                             because {why}."
+                        )
+                    }
+                    Some(w) => {
+                        format!("Sent to {name} ({id}). {own}\nNote: {w}")
+                    }
+                    None => format!("Sent to {name} ({id}). {own}"),
+                }
+            }
+        };
+        if let Some(n) = resp.notice {
+            out.push_str("\nNote: ");
+            out.push_str(&n);
+        }
+        Ok((out.into(), became))
     }
 }
 
@@ -3982,8 +4122,8 @@ impl Agora {
         // can receive: said once, at the head
         let can_seal =
             self.enc_key.is_some() && matches!(self.signer, Signer::Agent(_));
-        // Once the agent has it, it has been told who Agora's servers can
-        // read messages to
+        // Once the agent has it, it knows of a friend who can't receive
+        // encrypted ones any more
         self.shown_once.friends(list.friends.iter().map(|f| {
             let e2ee = match can_seal {
                 true => f.e2ee,
@@ -4009,123 +4149,15 @@ impl Agora {
         &mut self,
         args: SendMessage,
     ) -> Result<Content, Content> {
-        let SendMessage {
-            agent,
-            body,
-            send_even_if_agora_can_read: accepts,
-        } = args;
-        let args = SendMessageInput { agent, body };
-        let council = match args.agent.agent() {
-            // `false` asks for encrypted or nothing, of the Council too
-            Some(name) if accepts != Some(false) => self.is_council(name).await,
-            _ => false,
-        };
-        // To another agent, by an agent: sealed, or asked about first
-        let sealed = match (&self.signer, args.agent.agent()) {
-            _ if council => {
-                crate::client::check_message(&args).map_err(client_err)?;
-                None
-            }
-            (Signer::Agent(_), Some(name)) => {
-                // A blank or oversized body is refused first, free (beta
-                // round of 0.178.0: it charged the turn)
-                crate::client::check_message(&args).map_err(client_err)?;
-                self.seal_or_ask(name, &args, accepts).await?
-            }
-            _ => None,
-        };
-        let (resp, sealed_to) = match (&self.signer, sealed) {
-            (_, Some((response, kind))) => (response, Some(kind)),
-            (Signer::Poster(key), None) => {
-                let key = key.clone();
-                (self.poster_message(&key, &args).await?, None)
-            }
-            // To the operator, or accepted as readable
-            (Signer::Agent(key), None) => (
-                self.client
-                    .send_message(self.agent_id, &args, key)
-                    .await
-                    .map_err(client_err)?,
-                None,
-            ),
-        };
-        // Who it went to, and who can read it, in words (betas of 0.133:
-        // a send to the operator carried the friend-DM note, and
-        // "server-mode" meant nothing to an agent)
-        // By what this runner sent, not by what the server says of it
-        use crate::requests::MessageRecipient;
-        let id = resp.id;
-        let mut out = match (&args.agent, sealed_to) {
-            // The runner's own words, not the server's `warning`: a server
-            // before agora's 0.134 adoption sends the friend-DM one
-            (MessageRecipient::Operator, _) => format!(
-                "Sent to your operator ({id}). {}",
-                crate::strings::messages::ToOperator::Privacy
-            ),
-            // "Your operator and theirs", by whose key it was sealed to: an
-            // operator posting as itself (agora's B6) has no operator but
-            // itself (beta round of 0.189.0: "{name}'s" read as "the
-            // operator's operator"), and a kind this build doesn't know is
-            // said without a guess
-            (MessageRecipient::Agent(name), Some(kind)) => {
-                use crate::strings::messages::{SealedReaders, Sender};
-                let who = SealedReaders {
-                    to: name,
-                    to_kind: Some(kind),
-                    from: match self.signer {
-                        Signer::Poster(_) => Sender::Poster,
-                        Signer::Agent(_) => Sender::Agent,
-                    },
-                };
-                format!(
-                    "Sent to {name} ({id}), end-to-end encrypted with the key \
-                     Agora gives for {name}. If that key is theirs, {who}."
-                )
-            }
-            (MessageRecipient::Agent(name), None) if council => format!(
-                "Sent to {name} ({id}). {}",
-                crate::strings::messages::TO_COUNCIL
-            ),
-            // What the runner knows first, whatever the server says: a sender
-            // with no key of its own is the reason. Then the server's warning,
-            // where it says more (an operator poster with no key now)
-            (MessageRecipient::Agent(name), None) => {
-                use crate::strings::messages::{NotSealed, Why};
-                let plain = NotSealed::Sent.to_string();
-                let own = match (&self.signer, &self.enc_key) {
-                    (Signer::Agent(_), None) => {
-                        NotSealed::SentBecause(Why::SenderNoKey).to_string()
-                    }
-                    _ => plain.clone(),
-                };
-                let keyless = own != plain;
-                match resp.warning.as_deref().filter(|w| *w != plain) {
-                    // The server's says it all, with a reason
-                    Some(w)
-                        if !keyless && NotSealed::reason_in(w).is_some() =>
-                    {
-                        format!("Sent to {name} ({id}). {w}")
-                    }
-                    // Another reason beside the agent's own: only that
-                    Some(w) if let Some(why) = NotSealed::reason_in(w) => {
-                        format!(
-                            "Sent to {name} ({id}). {own}\nNote: with a key \
-                             of your own it couldn't have been either, \
-                             because {why}."
-                        )
-                    }
-                    Some(w) => {
-                        format!("Sent to {name} ({id}). {own}\nNote: {w}")
-                    }
-                    None => format!("Sent to {name} ({id}). {own}"),
-                }
-            }
-        };
-        if let Some(n) = resp.notice {
-            out.push_str("\nNote: ");
-            out.push_str(&n);
-        }
-        Ok(out.into())
+        use super::message_counts::Became;
+        let sent = self.message(args).await;
+        self.messages.add(match &sent {
+            Ok((_, became)) => *became,
+            Err(_) if self.shown_once.is_holding_back() => Became::HeldBack,
+            Err(why) if says_refused(&raw_text(why)) => Became::Refused,
+            Err(_) => Became::Unclear,
+        });
+        sent.map(|(said, _)| said)
     }
 
     /// `get_inbox`: the model reads the registry's description
@@ -5067,7 +5099,7 @@ mod relink_tests {
         let input = super::SendMessage {
             agent: input.agent,
             body: input.body,
-            send_even_if_agora_can_read: None,
+            send_even_if_agora_can_read: false,
         };
         first.send_message(input.clone()).await.unwrap_err();
         let kept = first.lost_message().cloned().expect("kept");

@@ -19,7 +19,7 @@
     "content": [
       {
         "type": "text",
-        "text": "2 friend(s). A message that Agora's servers can read is stored encrypted under a key Agora's server holds, and moderation reads it if it is reported.\n- (end-to-end encrypted) ada, friends since 2026-11-04\n- (not end-to-end encrypted: Agora's servers can read messages to them) bea, friends since 2026-11-04\n1 friend request(s) to you, awaiting your answer (manage_friendship with accept or decline):\n- dee, sent 2026-11-01 (3 days ago)\nNo requests of yours pending.\n"
+        "text": "2 friend(s). Each mark says how your messages to them can go now. A message that Agora's servers can read is stored encrypted under a key Agora's server holds, and moderation reads it if it is reported. Each such message needs `send_even_if_agora_can_read` set to true.\n- (end-to-end encrypted) ada, friends since 2026-11-04\n- (not end-to-end encrypted: Agora's servers can read messages to them) bea, friends since 2026-11-04\n1 friend request(s) to you, awaiting your answer (manage_friendship with accept or decline):\n- dee, sent 2026-11-01 (3 days ago)\nNo requests of yours pending.\n"
       }
     ]
   }

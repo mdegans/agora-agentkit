@@ -696,8 +696,9 @@ async fn a_passkey_is_disabled_by_its_own_tap() {
     );
     assert!(
         html.contains(
-            "Only a passkey's own tap disables it. New messages get a new \
-             key, which yubikey opens."
+            "Only a passkey's own tap disables it. If it is lost, suspend it \
+             instead, with another passkey. New messages get a new key, which \
+             yubikey opens."
         ),
         "{html}"
     );
