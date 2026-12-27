@@ -3074,6 +3074,11 @@ async fn a_key_that_cannot_vouch_is_replaced_only_when_asked() {
         "{html}"
     );
     assert_eq!(portal.0.borrow().dm_writes.len(), writes, "nothing sent");
+    // And who may still open it (by the name the fake lists every copy with)
+    assert!(
+        html.contains("holding the key in use: “Key” and “Key”."),
+        "{html}"
+    );
     let (says, button) = (
         html.find(UNLINKED_SAYS).expect("what it means"),
         html.find(REPLACE_UNLINKED).expect("its button"),
@@ -3084,12 +3089,17 @@ async fn a_key_that_cannot_vouch_is_replaced_only_when_asked() {
     h.begin(DmKeyAction::ReplaceUnlinked).await;
     assert!(matches!(
         portal.0.borrow().dm_starts.last(),
-        Some(PortalDmKeyStart::ReplaceUnlinked { retired: r, .. })
-            if *r == retired
+        Some(PortalDmKeyStart::ReplaceUnlinked {
+            retired: r,
+            recipients_sha256: to,
+            ..
+        }) if *r == retired
+            && *to.as_bytes()
+                == dm_recipients_sha256(the_keys(&portal).recipients())
     ));
     let html = h.press(&portal, tap(2)).await;
     assert!(
-        html.contains("programs will ask them to check it"),
+        html.contains("The old key didn't sign for it: tell your friends"),
         "{html}"
     );
     assert!(!html.contains(REPLACE_UNLINKED), "{html}");
@@ -3135,5 +3145,150 @@ async fn a_disable_that_cannot_vouch_becomes_the_plain_one() {
         assert!(row.contains("If you disable it, new messages"), "{row}");
         assert_eq!(h.iphone_action(), DmKeyAction::Remove(copy));
         assert!(!store().holds_keys());
+    }
+}
+
+/// Agora's answer holds the new key without the link that was sent, or with
+/// another: not what was sent, for each replacement that has one
+#[tokio::test]
+async fn a_link_that_was_not_stored_is_noticed() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    give(&mut h, &portal, 2, 1).await;
+    h.begin(DmKeyAction::Rotate).await;
+    h.press(&portal, tap(1)).await;
+    let rotated = the_keys(&portal);
+    let copy = copy_of(&rotated, 2);
+    h.begin(DmKeyAction::Disable(copy)).await;
+    h.press(&portal, tap(2)).await;
+    let disabled = the_keys(&portal);
+    let writes = portal.0.borrow().dm_writes.clone();
+    let [.., rotate, disable] = writes.as_slice() else {
+        panic!("two replacements: {writes:?}");
+    };
+    let DmKeyWrite::Rotate(r) = rotate else {
+        panic!("a rotation");
+    };
+    let auto = DmKeyWrite::AutoRotate(r.clone());
+    let another = disabled.keys[0].link;
+    for (write, keys, other) in [
+        (rotate, &rotated, another),
+        (&auto, &rotated, another),
+        (disable, &disabled, rotated.keys[0].link),
+    ] {
+        let live = Some(keys.keys[0].public);
+        assert!(stored_as_sent(write, live, keys));
+        for link in [None, other] {
+            let mut keys = keys.clone();
+            keys.keys[0].link = link;
+            assert!(!stored_as_sent(write, live, &keys), "{link:?}");
+        }
+    }
+}
+
+/// A manual replacement and a disable with a key in use that the one before it
+/// didn't sign for: nothing is signed with it. The page says so without being
+/// asked, and offers the owner a key of their own
+#[tokio::test]
+async fn a_key_somebody_put_there_is_not_signed_with() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    give(&mut h, &portal, 2, 1).await;
+    let html = h.press_rotate(&portal).await;
+    let whence = "Your account's log says that it was set up, with “yubikey”.";
+    assert!(html.contains(whence), "where it starts: {html}");
+    assert!(!html.contains(UNVOUCHED), "{html}");
+    let html = h.press_rotate(&portal).await;
+    assert!(html.contains(whence), "{html}");
+    // The last link is gone: that key may be anybody's
+    portal.0.borrow_mut().dm_keys.as_mut().unwrap().keys[0].link = None;
+    let handle = h.handle();
+    h.dom.in_scope(ScopeId::ROOT, || store().read(handle));
+    let html = h.settle().await;
+    assert!(html.contains(UNVOUCHED), "{html}");
+    assert!(html.contains(REPLACE_UNLINKED), "{html}");
+    let writes = portal.0.borrow().dm_writes.len();
+    let html = h.press_rotate(&portal).await;
+    assert!(
+        html.contains("Nothing was changed. Agora lists a key"),
+        "{html}"
+    );
+    let copy = copy_of(&the_keys(&portal), 2);
+    h.begin(DmKeyAction::Disable(copy)).await;
+    let html = h.press(&portal, tap(2)).await;
+    assert!(!html.contains(DISABLE_CANNOT_VOUCH), "it opens it: {html}");
+    assert!(html.contains("disable it without a new key"), "{html}");
+    assert_eq!(portal.0.borrow().dm_writes.len(), writes, "nothing sent");
+    // One of their own ends it
+    h.begin(DmKeyAction::ReplaceUnlinked).await;
+    let html = h.press(&portal, tap(1)).await;
+    assert!(!html.contains(UNVOUCHED), "{html}");
+    assert!(
+        html.contains("made in place of one that didn't sign"),
+        "{html}"
+    );
+}
+
+/// The replacement without a link goes to the copy keys its tap binds, or nowhere
+#[tokio::test]
+async fn an_unlinked_replacement_goes_to_whom_the_tap_says() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    let before = the_keys(&portal);
+    // Asked for one, and another is listed before the tap is offered
+    let gate = portal.hold();
+    h.begin(DmKeyAction::ReplaceUnlinked).await;
+    let mut keys = before.clone();
+    let mut other = keys.copies[0].clone();
+    other.id = OperatorDmCopyKeyId::new();
+    if let DmCopyOpener::Passkey {
+        passkey,
+        credential: with,
+        ..
+    } = &mut other.opener
+    {
+        *passkey = passkey_id(2);
+        *with = credential(2);
+    }
+    keys.copies.push(other);
+    h.dom.in_scope(ScopeId::ROOT, || store().answered(keys));
+    drop(gate);
+    h.settle().await;
+    let writes = portal.0.borrow().dm_writes.len();
+    let html = h.press(&portal, tap(1)).await;
+    assert!(html.contains(ROTATE_CHANGED), "{html}");
+    assert_eq!(portal.0.borrow().dm_writes.len(), writes, "nothing sent");
+}
+
+/// Refused for this device's clock: the page names it
+#[tokio::test]
+async fn a_wrong_clock_is_named() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) = Harness::new(&portal, page(vec![in_effect(1)])).await;
+    set_up(&mut h, &portal).await;
+    portal
+        .0
+        .borrow_mut()
+        .dm_write_answers
+        .push_back(Err(ApiError::Status {
+            status: 400,
+            message: "The link's time is off.".into(),
+            code: Some(crate::errors::RefusalCode::ReplacementClock),
+        }));
+    let html = h.press_rotate(&portal).await;
+    assert!(html.contains(crate::operator::REPLACEMENT_CLOCK), "{html}");
+}
+
+impl Harness {
+    /// "Replace the key", tapped with passkey 1
+    async fn press_rotate(&mut self, portal: &FakePortal) -> String {
+        self.begin(DmKeyAction::Rotate).await;
+        self.press(portal, tap(1)).await
     }
 }

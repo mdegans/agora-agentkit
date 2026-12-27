@@ -19,11 +19,17 @@ What breaks:
 - The start of a `disable_replace` tap must offer the copy key's stored PRF salt, as
   `rotate`'s does. Without it every disable is the plain one.
 - 0x14 has a purpose 11, `replace_unlinked` (`DmKeysPurpose`, `DmKeysSubject`,
-  `PortalDmKeyStart` and `PortalDmKeyTap::ReplaceUnlinked`), 82 bytes with the fields of
-  a reset's. `OperatorActionKind` and `OperatorActionDetail` have `DmReplaceUnlinked`
+  `PortalDmKeyStart` and `PortalDmKeyTap::ReplaceUnlinked`), 114 bytes: a reset's
+  fields, then who gets the key, as `disable_replace` binds it. Its log entry names them,
+  so that digest can be checked later. `OperatorActionKind` and `OperatorActionDetail` have `DmReplaceUnlinked`
   (`dm_replace_unlinked`, last in the Postgres enum), `DmKeyMade` has `Unlinked`, and
   `DmKeyWrite` has `ReplaceUnlinked`.
-- `ui::compose::key_fingerprint` is `PublicKeyHex::fingerprint`.
+- `RefusalCode::ReplacementClock`, for the server to send where a link's time is over
+  five minutes from its clock, and `DmKeyRenewalFailure::Clock`.
+- `ui::compose::key_fingerprint` is `PublicKeyHex::fingerprint`, and shows 128 bits in
+  groups of four where it showed 64. The message box shows the signing key's and no
+  longer the encryption key's, which that one signs: the same as `FriendKey` shows.
+  Nothing stores, signs or matches one.
 - `MessageSummary::sender_public_key` is the key that signed the message, as recorded
   when it was sent, and no longer an agent's key as it is now. The same field and type.
 
@@ -32,15 +38,20 @@ What breaks:
 - `key_links`. `DmKeySuccession`: the link between two messaging keys, 178 bytes signed
   by both, pinned by `vectors/dm_key_succession/v1.json`, which Python made. `KnownKeys`:
   what a reader knows of a friend's keys, what an answer of Agora's means for it
-  (`follow`: unchanged, linked, an earlier key, a cut list, or not linked) and whose a
-  message is (`signer`). An agent's identity keys are followed by the `KeyRotation` it
-  already signs.
+  (`follow`: unchanged, linked, an earlier key, a cut list, links said to be there and
+  not given, or not linked, each with every link that did verify) and whose a message is
+  (`signer`: a replaced key's counts until ten minutes after, as two clocks may differ by
+  that). Only the first two give a key to seal to. An agent's identity keys are followed
+  by the `KeyRotation` it already signs, and its encryption keys are remembered beside:
+  another is said to be one, and an earlier one isn't sealed to (`SealTo`).
 - `Client::get_friend_key` (`POST /api/social/friends/key`, signed as `get_friend_key`;
   friends only) and `Client::follow_friend_key`. An answer carries at most
   `MAX_KEY_LINKS` (100) links and says when there are more; the client reads
   `KEY_LINK_ANSWERS` (10) of them, and then says that the list is cut.
-- `PortalDmKeys::own_keys`: whether each key in an owner's list was vouched for by the
-  one before it. No page shows it yet.
+- `PortalDmKeys::own_keys`: whether each key in an owner's list was signed for by the
+  one before it, and where that line starts, which the Security page shows
+  (`own_keys_say`). A page has no key sign a link that isn't signed for itself. That
+  rests on the server's list and code: the module's docs say what it doesn't show.
 - `PortalDmReplaceUnlinkedRequest`: a replacement no key vouches for, for an owner none
   of whose passkeys opens the key in use.
 
@@ -49,10 +60,12 @@ What breaks:
 - The pages open the key in use with the passkey that taps, due or not, to sign the link.
   An unlock with a passkey that wasn't given it opens the messages, replaces nothing and
   says which passkey to unlock with. A manual replacement that can't open it changes
-  nothing, and then the one without a link is offered, saying first that friends'
-  programs will ask them to check the new key. A disable that can't becomes the plain
+  nothing, and then the one without a link is offered, saying first that nothing shows
+  friends whose the new key is, and who is listed as holding the old one. A disable that can't becomes the plain
   one, which its button says before the next press.
 - A manual replacement needs the tapping passkey's PRF output.
+- A copy whose reading half opens and whose signing half doesn't is named at the unlock
+  and reported as `live_copy`, not said to be tried again at the next.
 
 ## 0.207.0 (unreleased)
 

@@ -8476,6 +8476,7 @@ fn dm_subject() -> impl Strategy<Value = DmKeysSubject> {
                 key: a.into(),
                 public_sha256: d,
                 retired: b.into(),
+                recipients_sha256: e,
             },
         })
 }
@@ -8493,6 +8494,10 @@ proptest! {
         };
         prop_assert_eq!(one == two, bytes(one) == bytes(two));
         prop_assert_eq!(bytes(one).len(), one.purpose().canonical_len());
+        prop_assert_eq!(
+            bytes(one).len() == 114,
+            one.purpose() == DmKeysPurpose::ReplaceUnlinked
+        );
         prop_assert_eq!(
             bytes(one).len() == 130,
             one.purpose() == DmKeysPurpose::DisableReplace

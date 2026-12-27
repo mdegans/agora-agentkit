@@ -28,10 +28,21 @@
 //!
 //! # What a link says, and what it doesn't
 //!
-//! Both keys sign, or a link would prove nothing backwards: with a key of its
-//! own a server could "link" it to a friend's real one, and pass off a forged
-//! older message. The time is the signers' own: whoever holds an old key can
+//! That whoever held the old key's private half signed for the new one, and the
+//! other way round. Both sign, or a link would prove nothing backwards: with a key
+//! of its own a server could "link" it to a friend's real one, and pass off a
+//! forged older message. The time is the signers' own: whoever holds an old key can
 //! still date a message before its replacement.
+//!
+//! **Not that the owner meant it.** An operator's links are signed by a page the
+//! server sends, from the key the server lists. The page refuses to sign from a key
+//! that the listed ones don't vouch for ([`PortalDmKeys::own_keys`]), but a list
+//! with no links yet, or with a reset the owner never made, gets past that, and a
+//! server that sends other code needs no such trick. So the website as a signer has
+//! the same limit as the website as a reader: it takes the server's word for its
+//! code. What a reader gains is that a server which was honest until some moment
+//! can't replace a key it doesn't hold after it, unless the owner's page then signs
+//! for it. The same goes for a stolen key: it can vouch for the thief's.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -57,6 +68,14 @@ pub const DM_KEY_SUCCESSION_CONTEXT: &[u8] = b"agora/dm-key-succession/v1";
 /// of one: past it the list is cut ([`Followed::Cut`]), and the reader asks
 /// again from the last key it verified
 pub const MAX_KEY_LINKS: usize = 100;
+
+/// How long after its replacement a retired key's messages still count, in
+/// seconds. The two times come from different devices, each within
+/// [`SEALED_CLOCK_SKEW`] of the server's clock, so a message sent just before the
+/// replacement can be dated up to twice that after it. It gives a stolen old key
+/// nothing: that can date a message before the replacement just as well. That none
+/// is *sent* after it is for the server to refuse: only the key in use signs
+pub const RETIRED_KEY_GRACE: i64 = 2 * SEALED_CLOCK_SKEW;
 
 /// Both halves of one of an operator poster's private-message keys
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,7 +282,8 @@ pub enum KeyLink {
 pub enum FriendKey {
     /// An agent's identity key. The key messages are sealed to is another,
     /// which this one signs ([`EncryptionKeyResponse::verified`]) and which an
-    /// agent can change without a link
+    /// agent can change without a link: a reader keeps it beside
+    /// ([`KnownKeys::sealed_to`])
     Agent { signing: PublicKeyHex },
     /// Both halves of an operator poster's private-message key, which are only
     /// ever replaced together
@@ -282,7 +302,8 @@ impl FriendKey {
     }
 
     /// The signing key's short form, for two people to compare
-    /// ([`PublicKeyHex::fingerprint`])
+    /// ([`PublicKeyHex::fingerprint`]). It covers the key messages are sealed to:
+    /// the signing key signs that one, and a reader checks it
     pub fn fingerprint(&self) -> String {
         self.signing().fingerprint()
     }
@@ -301,6 +322,22 @@ impl FriendKey {
             }),
             PosterKind::Unknown => None,
         }
+    }
+
+    /// Its halves, for a key that may reuse one of another's
+    fn halves(&self) -> impl Iterator<Item = PublicKeyHex> {
+        let (signing, encryption) = match *self {
+            Self::Agent { signing } => (signing, None),
+            Self::Operator {
+                signing,
+                encryption,
+            } => (signing, Some(encryption)),
+        };
+        std::iter::once(signing).chain(encryption)
+    }
+
+    fn shares_a_half(&self, other: &Self) -> bool {
+        self.halves().any(|half| other.halves().any(|h| h == half))
     }
 
     fn same_kind(&self, other: &Self) -> bool {
@@ -331,32 +368,108 @@ pub struct RetiredKey {
 pub struct KnownKeys {
     pub agent: AgentId,
     pub current: FriendKey,
+    /// Each by a link from it, never by one *to* a key known
+    /// ([`Followed::Earlier`])
     pub retired: Vec<RetiredKey>,
+    /// An agent's encryption keys in the order they were seen, the last the one
+    /// in use. Empty for an operator poster, whose encryption key is half of
+    /// [`FriendKey::Operator`], and where none was offered yet
+    pub sealed_to: Vec<PublicKeyHex>,
 }
 
-/// What Agora's answer means for a reader that knows a friend's key. Only
-/// [`Unchanged`](Self::Unchanged) and [`Linked`](Self::Linked) are a key to go
-/// on with
+/// The key messages may be sealed to, in an answer that was followed. Only
+/// [`Followed::Unchanged`] and [`Followed::Linked`] have one
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum SealTo {
+    /// Agora offers no key now
+    None,
+    /// The one known, or an operator poster's, which its links vouch for
+    Known(PublicKeyHex),
+    /// The first seen for this agent
+    First(PublicKeyHex),
+    /// The agent's identity key signs for another than the one known, never seen
+    /// before. An operator may have replaced it, and nothing else says so: the
+    /// binding has no time, and the key it replaces doesn't sign
+    Changed(PublicKeyHex),
+    /// One this agent replaced before, offered again. Nothing to seal to
+    /// without asking: whoever got hold of an old key, and has the server's help,
+    /// would read what is sealed to it
+    Returned { offered: PublicKeyHex },
+}
+
+impl SealTo {
+    /// The key, unless there is none or it is an earlier one
+    pub fn key(&self) -> Option<EncryptionPublicKey> {
+        match *self {
+            Self::None | Self::Returned { .. } => None,
+            Self::Known(key) | Self::First(key) | Self::Changed(key) => {
+                Some(EncryptionPublicKey::from(*key.as_bytes()))
+            }
+        }
+    }
+}
+
+/// What Agora's answer means for a reader that knows a friend's key. Each holds
+/// what the reader knows now, with every link that verified, whatever came after
+/// them. Only [`Unchanged`](Self::Unchanged) and [`Linked`](Self::Linked) are a
+/// key to go on with
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub enum Followed {
-    /// The key it knows, or no key offered and nothing new said
-    Unchanged,
-    /// Every replacement since was signed for by the key before it. What the
-    /// reader knows now; where no key was offered, up to the last link
-    Linked(KnownKeys),
-    /// Agora offers a key that this friend has already replaced: `key`, by
-    /// the one the reader knows or by one that follows it. A restored database
-    /// looks like this
-    Earlier(RetiredKey),
+    /// The signing key it knows, or no key offered and nothing new said. An
+    /// agent's encryption key may still be another ([`SealTo`])
+    Unchanged(KnownKeys, SealTo),
+    /// Every replacement since was signed for by the key before it. Where no
+    /// key was offered, up to the last link
+    Linked(KnownKeys, SealTo),
+    /// Agora offers a key that this friend has already replaced: `old`, by the
+    /// one the reader knows, by one that follows it, or by one that leads to it.
+    /// A restored database looks like this.
+    ///
+    /// **`old` must never be added to [`KnownKeys::retired`]** where it isn't
+    /// there. In the last case only the links offered say that it came before the
+    /// known key, and whoever stole that key can sign such a link from a key of
+    /// their own, which would then pass for the friend's in older messages
+    Earlier { old: RetiredKey, known: KnownKeys },
     /// The list was cut ([`FriendKeyResponse::more`], or past
     /// [`MAX_KEY_LINKS`]) before it reached the key offered. Not known yet
-    /// either way: ask again from `current`, which is verified and may be kept.
-    /// If that is the key asked from, the answer brought nothing, and asking
-    /// the same again won't
+    /// either way: ask again from the current key here, which is further on than
+    /// the one asked from
     Cut(KnownKeys),
-    /// The key offered isn't one the known key vouched for
-    NotLinked(NotLinked),
+    /// Agora says that there are links and gives none, so nothing says how the
+    /// key it offers, if any, follows from the one known. Not a cut: asking again
+    /// from the same key gets the same answer, however often
+    Withheld(KnownKeys),
+    /// The key offered isn't one the known key vouched for, or the links with it
+    /// aren't links
+    NotLinked { known: KnownKeys, why: NotLinked },
+}
+
+impl Followed {
+    /// What the reader knows after the answer
+    pub fn known(&self) -> &KnownKeys {
+        match self {
+            Self::Unchanged(known, _)
+            | Self::Linked(known, _)
+            | Self::Earlier { known, .. }
+            | Self::Cut(known)
+            | Self::Withheld(known)
+            | Self::NotLinked { known, .. } => known,
+        }
+    }
+
+    /// The key to seal to: only where the friend's key is the known one or
+    /// follows from it
+    pub fn seal_to(&self) -> Option<EncryptionPublicKey> {
+        match self {
+            Self::Unchanged(_, to) | Self::Linked(_, to) => to.key(),
+            Self::Earlier { .. }
+            | Self::Cut(_)
+            | Self::Withheld(_)
+            | Self::NotLinked { .. } => None,
+        }
+    }
 }
 
 /// Why an offered key isn't linked to the one known
@@ -369,7 +482,7 @@ pub enum NotLinked {
     /// The list isn't one line from the key known
     #[error("the links don't follow one another from the key known")]
     OutOfOrder,
-    #[error("a link leads back to a key already replaced")]
+    #[error("a link leads back to a key already replaced, or to half of one")]
     Returned,
     #[error("a link does not verify: {0}")]
     BadSuccession(SuccessionError),
@@ -389,7 +502,8 @@ pub enum NotLinked {
 pub enum MessageSigner {
     /// The friend's current key
     Current,
-    /// A key the friend has replaced, and the message is dated no later
+    /// A key the friend has replaced, and the message is dated no later than
+    /// [`RETIRED_KEY_GRACE`] after
     Retired { replaced_at: DateTime<Utc> },
     /// A key the friend had already replaced: to be treated as
     /// [`Unknown`](Self::Unknown)
@@ -452,12 +566,21 @@ impl KeyLink {
 }
 
 impl KnownKeys {
-    /// First contact: `key`, trusted because it is the first
-    pub fn first(agent: AgentId, key: FriendKey) -> Self {
+    /// First contact: the key Agora serves, trusted because it is the first.
+    /// `None` where it doesn't hold together ([`FriendKey::offered`])
+    pub fn first(served: &EncryptionKeyResponse) -> Option<Self> {
+        let mut known =
+            Self::starting(served.agent_id, FriendKey::offered(served)?);
+        let _first = known.sealing(served);
+        Some(known)
+    }
+
+    fn starting(agent: AgentId, key: FriendKey) -> Self {
         Self {
             agent,
             current: key,
             retired: Vec::new(),
+            sealed_to: Vec::new(),
         }
     }
 
@@ -465,107 +588,150 @@ impl KnownKeys {
         self.retired.iter().find(|r| r.key == *key).copied()
     }
 
-    /// This, after `links`, which must be one line from [`Self::current`] in
-    /// order, each signed by both its keys
-    fn walk(&self, links: &[KeyLink]) -> Result<Self, NotLinked> {
+    /// The key to seal to in `served`, whose signing key is [`Self::current`],
+    /// remembered if it is new
+    fn sealing(&mut self, served: &EncryptionKeyResponse) -> SealTo {
+        let Some(key) = served
+            .verified()
+            .map(|key| PublicKeyHex::from(*key.as_bytes()))
+        else {
+            return SealTo::None;
+        };
+        if matches!(self.current, FriendKey::Operator { .. }) {
+            return SealTo::Known(key);
+        }
+        let to = match self.sealed_to.last() {
+            Some(last) if *last == key => return SealTo::Known(key),
+            Some(_) if self.sealed_to.contains(&key) => {
+                return SealTo::Returned { offered: key };
+            }
+            Some(_) => SealTo::Changed(key),
+            None => SealTo::First(key),
+        };
+        self.sealed_to.push(key);
+        to
+    }
+
+    /// This, after as many of `links` as are one line from [`Self::current`], in
+    /// order, each signed by both its keys; and what is wrong with the next
+    fn walk(&self, links: &[KeyLink]) -> (Self, Result<(), NotLinked>) {
         let mut at = self.clone();
         for link in links {
-            if link.agent() != self.agent {
-                return Err(NotLinked::AnotherAccount);
+            if let Err(why) = at.step(link) {
+                return (at, Err(why));
             }
-            let (old, new) = link.verified()?;
-            if old.key != at.current {
-                return Err(NotLinked::OutOfOrder);
-            }
-            // A key is never used again: one that comes back would undo the
-            // replacement that ended it
-            if new == at.current || at.retired(&new).is_some() {
-                return Err(NotLinked::Returned);
-            }
-            at.retired.push(old);
-            at.current = new;
         }
-        Ok(at)
+        (at, Ok(()))
+    }
+
+    fn step(&mut self, link: &KeyLink) -> Result<(), NotLinked> {
+        if link.agent() != self.agent {
+            return Err(NotLinked::AnotherAccount);
+        }
+        let (old, new) = link.verified()?;
+        if old.key != self.current {
+            return Err(NotLinked::OutOfOrder);
+        }
+        // A key is never used again, nor half of it: one that comes back would
+        // undo the replacement that ended it
+        if new.shares_a_half(&self.current)
+            || self.retired.iter().any(|r| new.shares_a_half(&r.key))
+        {
+            return Err(NotLinked::Returned);
+        }
+        self.retired.push(old);
+        self.current = new;
+        Ok(())
     }
 
     /// What `answer` means, asked with [`Self::current`]'s signing key as the
     /// one to start from. It trusts nothing in the answer but what a known key
     /// signed for
     pub fn follow(&self, answer: &FriendKeyResponse) -> Followed {
-        let about = answer.key.as_ref().map_or(self.agent, |k| k.agent_id);
-        if answer.agent_id != self.agent || about != self.agent {
-            return Followed::NotLinked(NotLinked::AnotherAccount);
-        }
-        let offered = match &answer.key {
-            None => None,
-            Some(served) => match FriendKey::offered(served) {
-                Some(key) if key.same_kind(&self.current) => Some(key),
-                Some(_) => {
-                    return Followed::NotLinked(NotLinked::AnotherKind);
-                }
-                None => return Followed::NotLinked(NotLinked::BadKey),
-            },
-        };
-        // One replaced long ago is known to be: no list changes that
-        if let Some(old) = offered.and_then(|key| self.retired(&key)) {
-            return Followed::Earlier(old);
+        if answer.agent_id != self.agent {
+            return Followed::NotLinked {
+                known: self.clone(),
+                why: NotLinked::AnotherAccount,
+            };
         }
         let read = &answer.links[..answer.links.len().min(MAX_KEY_LINKS)];
         let cut = answer.more || read.len() < answer.links.len();
-        let at = match self.walk(read) {
-            Ok(at) => at,
-            Err(why) => return self.unwalked(offered, read, why),
-        };
-        match offered {
-            None if cut => Followed::Cut(at),
-            None if at.current == self.current => Followed::Unchanged,
-            None => Followed::Linked(at),
-            Some(key) if key == at.current => {
-                match at.current == self.current {
-                    true => Followed::Unchanged,
-                    false => Followed::Linked(at),
+        // First what the links prove, which no key offered changes
+        let (mut known, line) = self.walk(read);
+        let moved = known.current != self.current;
+        let offered = match &answer.key {
+            None => None,
+            Some(served) => {
+                let key = match FriendKey::offered(served) {
+                    _ if served.agent_id != self.agent => {
+                        Err(NotLinked::AnotherAccount)
+                    }
+                    Some(key) if key.same_kind(&self.current) => Ok(key),
+                    Some(_) => Err(NotLinked::AnotherKind),
+                    None => Err(NotLinked::BadKey),
+                };
+                match key {
+                    Ok(key) => Some((key, served)),
+                    Err(why) => return Followed::NotLinked { known, why },
                 }
             }
-            Some(key) => match at.retired(&key) {
-                Some(old) => Followed::Earlier(old),
-                None if cut => Followed::Cut(at),
-                None => Followed::NotLinked(NotLinked::NoLink),
+        };
+        let to = match offered {
+            Some((key, _)) if known.retired(&key).is_some() => {
+                let old = known.retired(&key).expect("just found");
+                return Followed::Earlier { old, known };
+            }
+            // Reached: what else is in the list doesn't matter
+            Some((key, served)) if key == known.current => {
+                if let Err(why) = line {
+                    tracing::warn!(agent = %self.agent, %why, "links past a friend's key that don't verify");
+                }
+                known.sealing(served)
+            }
+            _ => match line {
+                Err(why) => {
+                    if !moved
+                        && let Some((key, _)) = offered
+                        && let Some(old) = self.leads_here(key, read)
+                    {
+                        return Followed::Earlier { old, known };
+                    }
+                    return Followed::NotLinked { known, why };
+                }
+                Ok(()) if cut && moved => return Followed::Cut(known),
+                Ok(()) if cut => return Followed::Withheld(known),
+                Ok(()) if offered.is_some() => {
+                    return Followed::NotLinked {
+                        known,
+                        why: NotLinked::NoLink,
+                    };
+                }
+                Ok(()) => SealTo::None,
             },
+        };
+        match moved {
+            true => Followed::Linked(known, to),
+            false => Followed::Unchanged(known, to),
         }
     }
 
-    /// `links` aren't a line from the known key, for `why`
-    fn unwalked(
+    /// `offered`, if `links` lead the other way round: from it to the key known,
+    /// or past it
+    fn leads_here(
         &self,
-        offered: Option<FriendKey>,
+        offered: FriendKey,
         links: &[KeyLink],
-        why: NotLinked,
-    ) -> Followed {
-        // Nothing else is offered, so nothing is refused: links that don't
-        // verify teach nothing
-        let Some(offered) = offered.filter(|key| *key != self.current) else {
-            tracing::warn!(agent = %self.agent, %why, "links of a friend's key that don't verify");
-            return Followed::Unchanged;
-        };
-        // The other way round: from the key offered to the one known
-        let back = Self::first(self.agent, offered);
-        if let Ok(at) = back.walk(links)
-            && (at.current == self.current
-                || at.retired(&self.current).is_some())
-            && let Some(old) = at.retired(&offered)
-        {
-            return Followed::Earlier(old);
-        }
-        Followed::NotLinked(why)
+    ) -> Option<RetiredKey> {
+        let (at, _) = Self::starting(self.agent, offered).walk(links);
+        (at.current == self.current || at.retired(&self.current).is_some())
+            .then(|| at.retired(&offered))
+            .flatten()
     }
 
     /// Whose a message is that `key` signed, dated `sent_at` in Unix seconds
-    /// (the time the signature covers, [`envelope`](crate::envelope)).
-    ///
-    /// **A message of the very second of the replacement counts as before it.**
-    /// Seconds are all a message carries, so the two can't be told apart, and
-    /// the friend may well have written in that second. It gives a stolen old
-    /// key nothing: that can write a second less just as well
+    /// (the time the signature covers, [`envelope`](crate::envelope)). A retired
+    /// key's counts up to [`RETIRED_KEY_GRACE`] after its replacement, that
+    /// second included
     pub fn signer(&self, key: &PublicKeyHex, sent_at: i64) -> MessageSigner {
         if self.current.signing() == *key {
             return MessageSigner::Current;
@@ -573,7 +739,8 @@ impl KnownKeys {
         match self.retired.iter().find(|r| r.key.signing() == *key) {
             None => MessageSigner::Unknown,
             Some(&RetiredKey { replaced_at, .. }) => {
-                match sent_at <= replaced_at.timestamp() {
+                let until = replaced_at.timestamp() + RETIRED_KEY_GRACE;
+                match sent_at <= until {
                     true => MessageSigner::Retired { replaced_at },
                     false => MessageSigner::AfterReplacement { replaced_at },
                 }
@@ -588,9 +755,12 @@ impl KnownKeys {
 pub enum OwnKeys {
     /// No key is in use
     NoneInUse,
-    /// Each key was signed for by the one before it, from the one in use down
-    /// to `first`. `began` says how that one came to be, by Agora's word alone
-    Vouched {
+    /// From the one in use back to `first`, each key was signed for by the one
+    /// before it. That is all it shows: not that `first` is the owner's, nor any
+    /// key its private half was given to. `began` is what Agora says of where it
+    /// came from, and a page always shows it
+    /// ([`PortalDmKeys::own_keys_say`])
+    LinkedBackTo {
         first: OperatorDmKeyId,
         began: Began,
     },
@@ -609,7 +779,8 @@ pub enum OwnKeys {
 pub enum Began {
     /// The account's log has a set-up, a reset or an unlinked replacement
     Recorded(DmKeyChange),
-    /// It is older than links: neither it nor any key before it has one
+    /// Agora lists no link for it or for any key before it. A key from before
+    /// there were links reads so, and so does one put there while there are none
     BeforeLinks,
     /// The history was cut before it
     /// ([`history_left_out`](PortalDmKeys::history_left_out)), so the list
@@ -633,8 +804,8 @@ pub enum Unvouched {
 impl PortalDmKeys {
     /// The owner's own check, for `poster`'s list of keys: whether the key in
     /// use was vouched for by the one before it, and that by the one before,
-    /// down to a new start. A server can still tell of a reset that never was,
-    /// or that a key is older than links, so what [`Began`] says is for the
+    /// back to one that nothing vouches for. A server can still tell of a reset
+    /// that never was, or list no links at all, so what [`Began`] says is for the
     /// owner to recognise
     pub fn own_keys(&self, poster: AgentId) -> OwnKeys {
         let mut in_use = self
@@ -656,7 +827,7 @@ impl PortalDmKeys {
             let older = &self.keys[i + 1..];
             let Some(link) = &key.link else {
                 return match self.began(key, older, key.id == live.id) {
-                    Some(began) => OwnKeys::Vouched {
+                    Some(began) => OwnKeys::LinkedBackTo {
                         first: key.id,
                         began,
                     },

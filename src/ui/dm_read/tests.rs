@@ -1763,10 +1763,9 @@ mod send {
         let portal = sending(listing_with(1, &[&g]), &ada);
         let (mut h, _) = Harness::new(&portal).await;
         let html = compose(&mut h, "for **ada** only").await;
-        let fp = crate::govlog::PublicKeyHex::from(
-            *EncryptionPublicKey::from(&ada.x25519).as_bytes(),
-        )
-        .fingerprint();
+        let fp =
+            crate::govlog::PublicKeyHex::from(&ada.signing.verifying_key())
+                .fingerprint();
         assert!(html.contains(SEALED_LABEL), "{html}");
         assert!(
             html.contains(&format!("End-to-end encrypted to ada's key {fp}")),
@@ -1894,7 +1893,8 @@ mod send {
         );
         let (mut h, _) = Harness::new(&portal).await;
         let html = compose(&mut h, "poster to **poster**").await;
-        let fp = theirs.listed.public.x25519_public.fingerprint();
+        // The key that signs, in the inbox's box and anywhere else
+        let fp = theirs.listed.public.ed25519_public.fingerprint();
         assert!(
             html.contains(&format!("End-to-end encrypted to ada's key {fp}")),
             "{html}"
@@ -2051,10 +2051,9 @@ mod send {
             ),
             "{html}"
         );
-        let fp = crate::govlog::PublicKeyHex::from(
-            *EncryptionPublicKey::from(&new.x25519).as_bytes(),
-        )
-        .fingerprint();
+        let fp =
+            crate::govlog::PublicKeyHex::from(&new.signing.verifying_key())
+                .fingerprint();
         assert!(html.contains(&fp), "the box shows the key now: {html}");
         nothing_sent(&portal);
         assert!(portal.0.borrow().sealed_taps.is_empty());
@@ -2634,10 +2633,9 @@ mod send {
             html.contains("This box reads the recipient's key again"),
             "{html}"
         );
-        let fp = crate::govlog::PublicKeyHex::from(
-            *EncryptionPublicKey::from(&new.x25519).as_bytes(),
-        )
-        .fingerprint();
+        let fp =
+            crate::govlog::PublicKeyHex::from(&new.signing.verifying_key())
+                .fingerprint();
         assert!(html.contains(&fp), "the box shows the new key: {html}");
         let _ = press(&mut h, |m| m.send()).await;
         let fake = portal.0.borrow();

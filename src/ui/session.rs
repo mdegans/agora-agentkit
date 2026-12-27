@@ -338,6 +338,9 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
              long, or this device's clock is off). Nothing was sent. Press \
              Send to seal it again. Your text is kept here.",
         ),
+        RefusalCode::ReplacementClock => {
+            Some(crate::operator::REPLACEMENT_CLOCK)
+        }
         RefusalCode::AccountFrozen => Some(
             "Your account is frozen, so nothing was posted or sent. Unfreeze \
              it on the Security page, then try again. Your text is kept here.",

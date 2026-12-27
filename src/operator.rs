@@ -45,7 +45,8 @@ use crate::signing::poster_cli::{
 pub use dm_key_change::{
     DmCopyChange, DmCopyChanged, DmKeyChange, DmKeyDue, DmKeyEvent, DmKeyMade,
     DmKeyRenewal, DmKeyRenewalFailure, LET_IT_OPEN, PortalDmKeyRenewalFailed,
-    RenewalWanted, named, regained_says, renewal_failed_says, suspended_says,
+    REPLACE_UNLINKED, REPLACEMENT_CLOCK, RenewalWanted, UNVOUCHED, named,
+    regained_says, renewal_failed_says, suspended_says,
 };
 
 // ---------------------------------------------------------------------------
@@ -1143,12 +1144,14 @@ pub enum OperatorActionDetail {
     },
     /// A new generation replaced the live one without its signature, by a 0x14
     /// tap of its own purpose ([`DmKeysSubject::ReplaceUnlinked`], 0.207):
-    /// the owner's friends are asked to check the new key. Always mailed
+    /// nothing tells the owner's friends that the new key is theirs. For
+    /// `recipients`, which the tap binds. Always mailed
     DmReplaceUnlinked {
         poster: AgentId,
         key: OperatorDmKeyId,
         public: DmKeyPublic,
         retired: OperatorDmKeyId,
+        recipients: Vec<DmKeyRecipient>,
     },
     /// A check window opened, for `passkey`. The network it is tied to is
     /// not recorded here: the log can be made public, and an address is
@@ -3001,10 +3004,14 @@ pub enum PortalDmKeyStart {
     /// passkeys opens the live generation, where a reset isn't allowed; the
     /// server can't tell whether one does, so the owner chooses this. Only a
     /// passkey that holds a usable copy key may tap. The page says first that
-    /// friends' programs will ask them to check the new key (0.207)
+    /// friends can't tell from the new key that it is the owner's (0.207).
+    /// `recipients_sha256` is over every usable copy key, as this caller lists
+    /// them ([`PortalDmKeys::recipients`]): the server refuses any others than
+    /// it would name itself
     ReplaceUnlinked {
         public: DmKeyPublic,
         retired: OperatorDmKeyId,
+        recipients_sha256: Sha256Hex,
     },
 }
 
@@ -3269,11 +3276,13 @@ impl PortalDmKeyTap {
                 PortalDmKeyStart::ReplaceUnlinked {
                     public,
                     retired: asked,
+                    recipients_sha256,
                 },
             ) if retired == asked => Ok(DmKeysSubject::ReplaceUnlinked {
                 key: *key,
                 public_sha256: public.sha256(),
                 retired: *retired,
+                recipients_sha256: *recipients_sha256.as_bytes(),
             }),
             _ => Err(format!(
                 "the tap's purpose or copy key doesn't match the start's ({:?})",
@@ -4660,6 +4669,11 @@ mod tests {
                 key: OperatorDmKeyId::new(),
                 public,
                 retired: OperatorDmKeyId::new(),
+                recipients: vec![DmKeyRecipient {
+                    copy,
+                    copy_public,
+                    passkey: Some(OperatorPasskeyId::new()),
+                }],
             },
             OperatorActionDetail::DmKeyRotate {
                 poster,
@@ -4931,7 +4945,12 @@ mod tests {
         assert!(taps[5].subject(&other).is_err());
         // One without a link: another tap than any other replacement's, for the
         // generation it named
-        let unlinked = PortalDmKeyStart::ReplaceUnlinked { public, retired };
+        let recipients_sha256 = Sha256Hex::from([0x5e; 32]);
+        let unlinked = PortalDmKeyStart::ReplaceUnlinked {
+            public,
+            retired,
+            recipients_sha256,
+        };
         let answer = PortalDmKeyTap::ReplaceUnlinked {
             key,
             retired,
@@ -4943,7 +4962,8 @@ mod tests {
             Ok(DmKeysSubject::ReplaceUnlinked {
                 key,
                 public_sha256: public.sha256(),
-                retired
+                retired,
+                recipients_sha256: [0x5e; 32],
             })
         );
         assert_eq!(unlinked.path(), DM_KEY_START_PATH);
@@ -4962,6 +4982,7 @@ mod tests {
                 .subject(&PortalDmKeyStart::ReplaceUnlinked {
                     public,
                     retired: OperatorDmKeyId::new(),
+                    recipients_sha256,
                 })
                 .is_err()
         );
@@ -5456,6 +5477,27 @@ mod tests {
             .contains("not a removal")
         );
         // Without the copy key it no longer reads
+        // A disable that replaces the key too: its link is checked as a
+        // rotation's, and can't be left out
+        let mut disable = PortalDmDisableReplaceRequest {
+            action_id: OperatorActionId::new(),
+            copy: other,
+            wraps: vec![dm_wrap(key, copy)],
+            link: good,
+            assertion: assertion.clone(),
+        };
+        assert_eq!(disable.check(), Ok(()));
+        disable.link.old_signature = good.new_signature;
+        assert!(disable.check().unwrap_err().contains("old key's signature"));
+        disable.link = good;
+        disable.copy = copy;
+        assert!(disable.check().unwrap_err().contains("being removed"));
+        let mut bare = serde_json::to_value(&disable).unwrap();
+        bare.as_object_mut().unwrap().remove("link");
+        assert!(
+            serde_json::from_value::<PortalDmDisableReplaceRequest>(bare)
+                .is_err()
+        );
         let mut bare = remove;
         bare.as_object_mut().unwrap().remove("copy");
         assert!(

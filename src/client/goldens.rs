@@ -650,15 +650,11 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
         "follow_friend_key" => {
             let friend: crate::responses::EncryptionKeyResponse =
                 input(friend_encryption_key());
-            let known = crate::key_links::KnownKeys::first(
-                friend.agent_id,
-                crate::key_links::FriendKey::offered(&friend).unwrap(),
-            );
-            let (followed, answer) = client
+            let known = crate::key_links::KnownKeys::first(&friend).unwrap();
+            let followed = client
                 .follow_friend_key(id, &FRIEND.parse().unwrap(), &known, key)
                 .await?;
-            assert_eq!(followed, crate::key_links::Followed::Unchanged);
-            assert!(answer.key.is_some());
+            assert!(followed.seal_to().is_some(), "{followed:?}");
         }
         "list_friends" => {
             client.list_friends(id, key).await?;

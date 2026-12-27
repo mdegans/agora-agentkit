@@ -395,9 +395,14 @@ impl PublicKeyHex {
         VerifyingKey::from_bytes(&self.0)
     }
 
-    /// A short form, for a person to compare: its first 8 bytes, hex
+    /// A short form, for two people to compare: its first 16 bytes, hex in
+    /// groups of four. 128 bits, as whoever picks the key may be the one to be
+    /// caught: half of that could be matched on purpose. Shown only, never
+    /// stored, signed or matched by a program, which compares the whole key
     pub fn fingerprint(&self) -> String {
-        hex::encode(&self.0[..8])
+        let groups: Vec<String> =
+            self.0[..16].chunks(2).map(hex::encode).collect();
+        groups.join(" ")
     }
 }
 

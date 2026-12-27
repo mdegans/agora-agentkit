@@ -18,7 +18,7 @@ use crate::ids::{
     AgentId, OperatorDmCopyKeyId, OperatorDmKeyId, OperatorPasskeyId,
     PasskeyCredentialId,
 };
-use crate::key_links::{DmKeySuccession, SuccessionError};
+use crate::key_links::{DmKeySuccession, OwnKeys, SuccessionError};
 use crate::operator::{
     DmCopyKey, DmCopyOpener, DmKeyGeneration, DmKeyPublic, DmKeyWrap,
     MAX_DM_KEY_WRAPS, PasskeyStanding, PortalDmKeys, PortalPasskey,
@@ -191,6 +191,11 @@ pub fn unchecked_wrap(
 pub enum CannotVouch {
     #[error("no key is in use")]
     NoLive,
+    /// Agora lists it, and the key before it didn't sign for it: it may not be
+    /// the owner's, so nothing is signed with it
+    /// ([`PortalDmKeys::own_keys`])
+    #[error("the key in use isn't vouched for itself: {0}")]
+    Unvouched(crate::key_links::Unvouched),
     /// The passkey that tapped has no copy of it, or one that doesn't open
     #[error("its copy of the key in use: {0}")]
     Copy(WrapCheck),
@@ -200,7 +205,9 @@ pub enum CannotVouch {
 
 /// `poster`'s key in use, opened whole with copy key `holder`'s `secret`,
 /// signing for `new` at `now` ([`DmKeySuccession`]); then wiped. Due or not: a
-/// key that is due is still the one friends know
+/// key that is due is still the one friends know. Refused where the owner's own
+/// list doesn't vouch for it, or a key somebody put there could have this page
+/// sign the owner's next one into its line
 pub fn vouch(
     listing: &PortalDmKeys,
     poster: AgentId,
@@ -209,6 +216,9 @@ pub fn vouch(
     new: &DmPrivateKeys,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<DmKeySuccession, CannotVouch> {
+    if let OwnKeys::Unvouched { why, .. } = listing.own_keys(poster) {
+        return Err(CannotVouch::Unvouched(why));
+    }
     let listed = Listed(listing);
     let live = listed.live().ok_or(CannotVouch::NoLive)?;
     let wrap = listed

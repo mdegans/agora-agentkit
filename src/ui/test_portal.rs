@@ -828,6 +828,20 @@ impl Fake {
         };
         match write {
             DmKeyWrite::Create(r) => {
+                keys.history.insert(
+                    0,
+                    crate::operator::DmKeyEvent::Key(
+                        crate::operator::DmKeyChange {
+                            key: r.wrap.key,
+                            at,
+                            by: self.dm_passkey(&r.assertion),
+                            made: match keys.keys.is_empty() {
+                                true => crate::operator::DmKeyMade::SetUp,
+                                false => crate::operator::DmKeyMade::Reset,
+                            },
+                        },
+                    ),
+                );
                 retire(&mut keys);
                 keys.copies.clear();
                 keys.keys.insert(0, live(r.wrap.key, None, &r.assertion));

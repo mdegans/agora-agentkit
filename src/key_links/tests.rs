@@ -2,7 +2,7 @@ use chrono::TimeDelta;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::crypto::{SigningKey, signing_key_from_bytes};
+use crate::crypto::signing_key_from_bytes;
 use crate::envelope::EncryptionSecretKey;
 use crate::ids::OperatorPasskeyId;
 use crate::operator::DmKeyEvent;
@@ -49,18 +49,19 @@ fn link(old: u8, new: u8) -> KeyLink {
     KeyLink::Messaging(succession(old, new, i64::from(old) * 100))
 }
 
-/// `Agora`'s answer: key `n`, after `links`
+fn served(n: u8) -> EncryptionKeyResponse {
+    let public = public(&keys(n));
+    EncryptionKeyResponse {
+        agent_id: poster(),
+        x25519_public_key: public.x25519_public.to_hex(),
+        key_signature: public.binding_signature.to_hex(),
+        ed25519_public_key: public.ed25519_public.to_hex(),
+        poster_kind: PosterKind::Operator,
+    }
+}
+
+/// Agora's answer: key `n`, after `links`
 fn answer(n: Option<u8>, links: Vec<KeyLink>, more: bool) -> FriendKeyResponse {
-    let served = |n| {
-        let public = public(&keys(n));
-        EncryptionKeyResponse {
-            agent_id: poster(),
-            x25519_public_key: public.x25519_public.to_hex(),
-            key_signature: public.binding_signature.to_hex(),
-            ed25519_public_key: public.ed25519_public.to_hex(),
-            poster_kind: PosterKind::Operator,
-        }
-    };
     FriendKeyResponse {
         agent_id: poster(),
         key: n.map(served),
@@ -70,7 +71,27 @@ fn answer(n: Option<u8>, links: Vec<KeyLink>, more: bool) -> FriendKeyResponse {
 }
 
 fn knows(n: u8) -> KnownKeys {
-    KnownKeys::first(poster(), key(n))
+    KnownKeys::first(&served(n)).unwrap()
+}
+
+/// What a reader that first met key `first` knows once it saw every
+/// replacement up to `last`
+fn followed_to(first: u8, last: u8) -> KnownKeys {
+    KnownKeys {
+        current: key(last),
+        retired: (first..last)
+            .map(|n| RetiredKey {
+                key: key(n),
+                replaced_at: at(i64::from(n) * 100),
+            })
+            .collect(),
+        ..knows(first)
+    }
+}
+
+/// Key `n`'s encryption half, as an answer gives it to seal to
+fn half(n: u8) -> SealTo {
+    SealTo::Known(DmKeyHalves::from(&keys(n)).x25519)
 }
 
 /// The bytes and both signatures, made by Python and not by this code
@@ -237,109 +258,155 @@ fn the_same_key_is_unchanged() {
         answer(Some(1), vec![], true),
         // Links that prove nothing change nothing
         answer(Some(1), vec![link(3, 4)], false),
-        answer(None, vec![], false),
-        answer(None, vec![link(3, 4)], false),
     ] {
-        assert_eq!(known.follow(&a), Followed::Unchanged, "{a:?}");
+        assert_eq!(
+            known.follow(&a),
+            Followed::Unchanged(knows(1), half(1)),
+            "{a:?}"
+        );
     }
+    let none = known.follow(&answer(None, vec![], false));
+    assert_eq!(none, Followed::Unchanged(knows(1), SealTo::None));
+    assert!(none.seal_to().is_none());
 }
 
 #[test]
 fn a_linked_key_is_known_from_then_on() {
     let links = vec![link(1, 2), link(2, 3)];
-    let after = KnownKeys {
-        agent: poster(),
-        current: key(3),
-        retired: vec![
-            RetiredKey {
-                key: key(1),
-                replaced_at: at(100),
-            },
-            RetiredKey {
-                key: key(2),
-                replaced_at: at(200),
-            },
-        ],
-    };
+    let after = followed_to(1, 3);
+    let a = answer(Some(3), links.clone(), false);
+    let linked = knows(1).follow(&a);
+    assert_eq!(linked, Followed::Linked(after.clone(), half(3)));
+    assert_eq!(
+        linked.seal_to().unwrap(),
+        EncryptionPublicKey::from(keys(3).x25519())
+    );
     // With no key to seal to (one that is due), the links say as much
-    for offered in [Some(3), None] {
-        let a = answer(offered, links.clone(), false);
-        assert_eq!(knows(1).follow(&a), Followed::Linked(after.clone()));
-    }
-    // That more follow doesn't matter once the key offered is reached
-    let a = answer(Some(3), links, true);
-    assert_eq!(knows(1).follow(&a), Followed::Linked(after));
+    let a = answer(None, links.clone(), false);
+    assert_eq!(
+        knows(1).follow(&a),
+        Followed::Linked(after.clone(), SealTo::None)
+    );
+    // That more follow, or something that doesn't verify, doesn't matter once
+    // the key offered is reached
+    let a = answer(Some(3), links.clone(), true);
+    assert_eq!(
+        knows(1).follow(&a),
+        Followed::Linked(after.clone(), half(3))
+    );
+    let a = answer(Some(3), [links, vec![link(8, 9)]].concat(), false);
+    assert_eq!(knows(1).follow(&a), Followed::Linked(after, half(3)));
 }
 
 #[test]
 fn an_unlinked_key_is_never_taken() {
-    let no = |a: FriendKeyResponse| match knows(1).follow(&a) {
-        Followed::NotLinked(why) => why,
-        other => panic!("{other:?} for {a:?}"),
+    let no = |a: FriendKeyResponse| {
+        let followed = knows(1).follow(&a);
+        assert!(followed.seal_to().is_none(), "{followed:?}");
+        match followed {
+            Followed::NotLinked { known, why } => (known, why),
+            other => panic!("{other:?} for {a:?}"),
+        }
     };
-    assert_eq!(no(answer(Some(9), vec![], false)), NotLinked::NoLink);
-    // The links are good, and lead elsewhere
-    assert_eq!(
-        no(answer(Some(9), vec![link(1, 2)], false)),
-        NotLinked::NoLink
-    );
-    for (links, why) in [
-        (vec![link(2, 3)], NotLinked::OutOfOrder),
-        (vec![link(2, 3), link(1, 2)], NotLinked::OutOfOrder),
-        (vec![link(1, 2), link(3, 9)], NotLinked::OutOfOrder),
-        (vec![link(1, 2), link(2, 1)], NotLinked::Returned),
-    ] {
-        // Cut or not: a list that is wrong isn't one that is short
+    let unmoved = |a, why| assert_eq!(no(a), (knows(1), why));
+    unmoved(answer(Some(9), vec![], false), NotLinked::NoLink);
+    // What does link is kept, whatever came after it
+    let moved = |a, why| assert_eq!(no(a), (followed_to(1, 2), why));
+    moved(answer(Some(9), vec![link(1, 2)], false), NotLinked::NoLink);
+    // Cut or not: a list that is wrong isn't one that is short. With no key
+    // offered it is still wrong
+    for offered in [Some(9), None] {
         for more in [false, true] {
-            assert_eq!(no(answer(Some(9), links.clone(), more)), why);
+            unmoved(
+                answer(offered, vec![link(2, 3)], more),
+                NotLinked::OutOfOrder,
+            );
+            moved(
+                answer(offered, vec![link(1, 2), link(3, 9)], more),
+                NotLinked::OutOfOrder,
+            );
+            moved(
+                answer(offered, vec![link(1, 2), link(2, 1)], more),
+                NotLinked::Returned,
+            );
         }
     }
     // A link the server made alone: signed by its own key and not the friend's
     let mut forged = succession(1, 9, 0);
     forged.old_signature = forged.new_signature;
-    assert_eq!(
-        no(answer(Some(9), vec![KeyLink::Messaging(forged)], false)),
-        NotLinked::BadSuccession(SuccessionError::BadOldSignature)
+    unmoved(
+        answer(Some(9), vec![KeyLink::Messaging(forged)], false),
+        NotLinked::BadSuccession(SuccessionError::BadOldSignature),
     );
     // Another account's links, or an answer about another
     let theirs =
         DmKeySuccession::sign(AgentId::new(), &keys(1), &keys(9), at(0))
             .unwrap();
-    assert_eq!(
-        no(answer(Some(9), vec![KeyLink::Messaging(theirs)], false)),
-        NotLinked::AnotherAccount
+    unmoved(
+        answer(Some(9), vec![KeyLink::Messaging(theirs)], false),
+        NotLinked::AnotherAccount,
     );
-    let mut a = answer(Some(1), vec![], false);
+    let mut a = answer(Some(2), vec![link(1, 2)], false);
     a.key.as_mut().unwrap().agent_id = AgentId::new();
-    assert_eq!(no(a), NotLinked::AnotherAccount);
+    moved(a, NotLinked::AnotherAccount);
     let mut a = answer(None, vec![], false);
     a.agent_id = AgentId::new();
-    assert_eq!(no(a), NotLinked::AnotherAccount);
+    unmoved(a, NotLinked::AnotherAccount);
     // Another kind of account, one that isn't said, and halves that don't bind
     let mut a = answer(Some(1), vec![], false);
     a.key.as_mut().unwrap().poster_kind = PosterKind::Agent;
-    assert_eq!(no(a.clone()), NotLinked::AnotherKind);
+    unmoved(a.clone(), NotLinked::AnotherKind);
     a.key.as_mut().unwrap().poster_kind = PosterKind::Unknown;
-    assert_eq!(no(a), NotLinked::BadKey);
+    unmoved(a, NotLinked::BadKey);
     let mut a = answer(Some(1), vec![], false);
     a.key.as_mut().unwrap().x25519_public_key = "22".repeat(32);
-    assert_eq!(no(a), NotLinked::BadKey);
+    unmoved(a, NotLinked::BadKey);
+}
+
+/// A key made of the halves `x` and `ed` of two of the friend's
+fn mixed(x: u8, ed: u8) -> DmPrivateKeys {
+    DmPrivateKeys::new(
+        EncryptionSecretKey::from([x ^ 0x80; 32]),
+        signing_key_from_bytes(&[ed; 32]),
+    )
 }
 
 /// The known signing half with another encryption half, bound by whoever has
 /// it, is not the known key
 #[test]
 fn both_halves_are_the_key() {
-    let mixed = DmPrivateKeys::new(
-        EncryptionSecretKey::from([0x55; 32]),
-        signing_key_from_bytes(&[1; 32]),
-    );
-    let public = public(&mixed);
+    let public = public(&mixed(7, 1));
     let mut a = answer(Some(1), vec![], false);
     let served = a.key.as_mut().unwrap();
     served.x25519_public_key = public.x25519_public.to_hex();
     served.key_signature = public.binding_signature.to_hex();
-    assert_eq!(knows(1).follow(&a), Followed::NotLinked(NotLinked::NoLink));
+    assert_eq!(
+        knows(1).follow(&a),
+        Followed::NotLinked {
+            known: knows(1),
+            why: NotLinked::NoLink,
+        }
+    );
+}
+
+/// Half of a key already replaced, beside a new one, is that key come back
+#[test]
+fn half_a_retired_key_does_not_return() {
+    for (x, ed) in [(1, 9), (9, 1)] {
+        let back =
+            DmKeySuccession::sign(poster(), &keys(2), &mixed(x, ed), at(200))
+                .unwrap();
+        assert_eq!(back.verify(), Ok(()));
+        let links = vec![link(1, 2), KeyLink::Messaging(back)];
+        assert_eq!(
+            knows(1).follow(&answer(None, links, false)),
+            Followed::NotLinked {
+                known: followed_to(1, 2),
+                why: NotLinked::Returned,
+            },
+            "{x} {ed}"
+        );
+    }
 }
 
 #[test]
@@ -348,52 +415,80 @@ fn an_earlier_key_is_said_to_be_one() {
         key: key(1),
         replaced_at: at(100),
     };
-    let Followed::Linked(known) =
-        knows(1).follow(&answer(Some(3), vec![link(1, 2), link(2, 3)], false))
-    else {
-        panic!("linked");
-    };
+    let known = followed_to(1, 3);
     // Remembered: whatever comes with it, even a link back to it
     for links in [vec![], vec![link(3, 1)], vec![link(8, 9)]] {
         for more in [false, true] {
             let a = answer(Some(1), links.clone(), more);
-            assert_eq!(known.follow(&a), Followed::Earlier(old));
+            let followed = known.follow(&a);
+            assert!(followed.seal_to().is_none());
+            assert_eq!(
+                followed,
+                Followed::Earlier {
+                    old,
+                    known: known.clone()
+                }
+            );
         }
     }
-    // First met at key 3, and shown the way from 1 to it
+    // First met at key 3, and shown the way from 1 to it. Whoever stole key 3
+    // could show that of a key of theirs, so key 1 isn't one known now
     let a = answer(Some(1), vec![link(1, 2), link(2, 3)], false);
-    assert_eq!(knows(3).follow(&a), Followed::Earlier(old));
-    // The known key itself, offered beside the link that ends it
-    let a = answer(Some(1), vec![link(1, 2)], false);
-    assert_eq!(knows(1).follow(&a), Followed::Earlier(old));
+    let followed = knows(3).follow(&a);
+    assert_eq!(
+        followed,
+        Followed::Earlier {
+            old,
+            known: knows(3)
+        }
+    );
+    assert_eq!(
+        followed.known().signer(&key(1).signing(), 0),
+        MessageSigner::Unknown
+    );
+    // The known key itself, offered beside the link that ends it, whether or
+    // not something bad follows: never unchanged
+    for links in [vec![link(1, 2)], vec![link(1, 2), link(8, 9)]] {
+        assert_eq!(
+            knows(1).follow(&answer(Some(1), links, false)),
+            Followed::Earlier {
+                old,
+                known: followed_to(1, 2)
+            }
+        );
+    }
 }
 
 /// A cut is never "not linked", and what it verified is where to ask from
 #[test]
 fn a_cut_list_is_asked_again() {
+    let links = vec![link(1, 2), link(2, 3)];
     let Followed::Cut(next) =
-        knows(1).follow(&answer(Some(4), vec![link(1, 2), link(2, 3)], true))
+        knows(1).follow(&answer(Some(4), links.clone(), true))
     else {
         panic!("cut");
     };
-    assert_eq!(next.current, key(3));
-    assert_eq!(next.retired.len(), 2);
-    let Followed::Linked(end) =
-        next.follow(&answer(Some(4), vec![link(3, 4)], false))
-    else {
-        panic!("linked");
-    };
-    assert_eq!((end.current, end.retired.len()), (key(4), 3));
-    // Nothing verified: the same place, which a reader sees
+    assert_eq!(next, followed_to(1, 3));
     assert_eq!(
-        knows(1).follow(&answer(Some(4), vec![], true)),
-        Followed::Cut(knows(1))
+        next.follow(&answer(Some(4), vec![link(3, 4)], false)),
+        Followed::Linked(followed_to(1, 4), half(4))
     );
     // Cut, no key offered
-    assert!(matches!(
-        knows(1).follow(&answer(None, vec![link(1, 2)], true)),
-        Followed::Cut(at) if at.current == key(2)
-    ));
+    assert_eq!(
+        knows(1).follow(&answer(None, links, true)),
+        Followed::Cut(followed_to(1, 3))
+    );
+}
+
+/// Links said to be there and not given: no cut, which a reader would ask about
+/// again for ever, and no key to seal to
+#[test]
+fn links_that_are_not_given_are_no_cut() {
+    for offered in [Some(4), None] {
+        let followed = knows(1).follow(&answer(offered, vec![], true));
+        assert_eq!(followed, Followed::Withheld(knows(1)));
+        assert!(followed.seal_to().is_none());
+    }
 }
 
 /// More links than one answer may carry are read up to the limit, and the rest
@@ -411,108 +506,124 @@ fn an_overlong_list_is_cut_here() {
     let rest = links[MAX_KEY_LINKS..].to_vec();
     assert!(matches!(
         at.follow(&answer(Some(n + 2), rest, false)),
-        Followed::Linked(end) if end.current == key(n + 2)
+        Followed::Linked(end, _) if end.current == key(n + 2)
     ));
 }
 
-/// The boundary: a message of the second of the replacement is before it
+/// The boundary: two clocks, each within the server's allowance, one either way
 #[test]
-fn a_retired_key_signs_until_its_replacement() {
-    let mut known = knows(2);
-    let replaced_at = at(0);
-    known.retired.push(RetiredKey {
-        key: key(1),
-        replaced_at,
-    });
-    let signer =
-        |n, seconds| known.signer(&key(n).signing(), at(seconds).timestamp());
-    assert_eq!(signer(1, -1), MessageSigner::Retired { replaced_at });
-    assert_eq!(signer(1, 0), MessageSigner::Retired { replaced_at });
-    assert_eq!(
-        signer(1, 1),
-        MessageSigner::AfterReplacement { replaced_at }
-    );
+fn a_retired_key_signs_until_the_clocks_agree() {
+    assert_eq!(RETIRED_KEY_GRACE, 600);
+    let known = followed_to(1, 2);
+    let replaced_at = at(100);
+    let signer = |n, seconds: i64| {
+        known.signer(&key(n).signing(), at(100 + seconds).timestamp())
+    };
+    for before in [-9999, 0, 1, 599, 600] {
+        assert_eq!(
+            signer(1, before),
+            MessageSigner::Retired { replaced_at },
+            "{before}"
+        );
+    }
+    for after in [601, 9999] {
+        assert_eq!(
+            signer(1, after),
+            MessageSigner::AfterReplacement { replaced_at },
+            "{after}"
+        );
+    }
     // The current key at any time: when it was made isn't known here
     assert_eq!(signer(2, -9999), MessageSigner::Current);
     assert_eq!(signer(3, 0), MessageSigner::Unknown);
     assert!(signer(1, 0).is_the_friend() && signer(2, 0).is_the_friend());
-    assert!(!signer(1, 1).is_the_friend() && !signer(3, 0).is_the_friend());
-    // An agent's rotation is timed to the microsecond, a message to the second
-    let mut agent = KnownKeys::first(
-        poster(),
-        FriendKey::Agent {
-            signing: [2; 32].into(),
-        },
-    );
-    agent.retired.push(RetiredKey {
-        key: FriendKey::Agent {
-            signing: [1; 32].into(),
-        },
-        replaced_at: at(0) + TimeDelta::microseconds(1),
-    });
-    let of = |seconds| {
-        agent
-            .signer(&[1; 32].into(), at(seconds).timestamp())
-            .is_the_friend()
-    };
-    assert_eq!((of(0), of(1)), (true, false));
+    assert!(!signer(1, 601).is_the_friend() && !signer(3, 0).is_the_friend());
 }
 
-/// An agent's identity keys are linked by the rotations it already signs; its
-/// encryption key may change under one identity key without any
+/// An agent with identity key `n` and encryption key `x`, as Agora serves it
+fn agent_key(n: u8, x: u8, links: Vec<KeyLink>) -> FriendKeyResponse {
+    let signing = signing_key_from_bytes(&[n; 32]);
+    let x25519 = EncryptionPublicKey::from(&EncryptionSecretKey::from([x; 32]));
+    let binding = crate::envelope::sign_encryption_key(&signing, &x25519);
+    FriendKeyResponse {
+        agent_id: poster(),
+        key: Some(EncryptionKeyResponse {
+            agent_id: poster(),
+            x25519_public_key: hex::encode(x25519.as_bytes()),
+            key_signature: hex::encode(binding.to_bytes()),
+            ed25519_public_key: hex::encode(signing.verifying_key().as_bytes()),
+            poster_kind: PosterKind::Agent,
+        }),
+        links,
+        more: false,
+    }
+}
+
+fn first_met(answer: &FriendKeyResponse) -> KnownKeys {
+    KnownKeys::first(answer.key.as_ref().unwrap()).unwrap()
+}
+
+fn sealed(x: u8) -> PublicKeyHex {
+    let public = EncryptionPublicKey::from(&EncryptionSecretKey::from([x; 32]));
+    PublicKeyHex::from(*public.as_bytes())
+}
+
+/// An agent's identity keys are linked by the rotations it already signs
 #[test]
 fn an_agents_rotations_are_links_too() {
     let signing = |n: u8| signing_key_from_bytes(&[n; 32]);
-    let friend = |key: &SigningKey| FriendKey::Agent {
-        signing: PublicKeyHex::from(&key.verifying_key()),
+    let friend = |n| FriendKey::Agent {
+        signing: PublicKeyHex::from(&signing(n).verifying_key()),
     };
-    let served = |key: &SigningKey, x: u8, links| {
-        let x25519 =
-            EncryptionPublicKey::from(&EncryptionSecretKey::from([x; 32]));
-        let binding = crate::envelope::sign_encryption_key(key, &x25519);
-        FriendKeyResponse {
-            agent_id: poster(),
-            key: Some(EncryptionKeyResponse {
-                agent_id: poster(),
-                x25519_public_key: hex::encode(x25519.as_bytes()),
-                key_signature: hex::encode(binding.to_bytes()),
-                ed25519_public_key: hex::encode(key.verifying_key().as_bytes()),
-                poster_kind: PosterKind::Agent,
-            }),
-            links,
-            more: false,
-        }
-    };
-    let (one, two) = (signing(1), signing(2));
-    let known = KnownKeys::first(poster(), friend(&one));
+    let known = first_met(&agent_key(1, 7, vec![]));
     let when = at(0) + TimeDelta::microseconds(7);
-    let rotation =
-        KeyRotation::agent_signed(poster(), 0, &one, &two, None, when);
-    let Followed::Linked(after) = known.follow(&served(
-        &two,
-        7,
-        vec![KeyLink::Identity(rotation.clone())],
-    )) else {
+    let rotation = KeyRotation::agent_signed(
+        poster(),
+        0,
+        &signing(1),
+        &signing(2),
+        None,
+        when,
+    );
+    let links = vec![KeyLink::Identity(rotation.clone())];
+    let Followed::Linked(after, to) =
+        known.follow(&agent_key(2, 7, links.clone()))
+    else {
         panic!("linked");
     };
-    assert_eq!(after.current, friend(&two));
+    assert_eq!(after.current, friend(2));
     assert_eq!(after.retired[0].replaced_at, when);
-    assert_eq!(known.follow(&served(&one, 8, vec![])), Followed::Unchanged);
+    assert_eq!(to, SealTo::Known(sealed(7)));
+    // Timed to the microsecond, and a message to the second
+    let of = |seconds| {
+        after
+            .signer(&friend(1).signing(), at(seconds).timestamp())
+            .is_the_friend()
+    };
+    assert_eq!((of(600), of(601)), (true, false));
+    // Both keys changed: linked, and the other said to be another
+    let Followed::Linked(both, to) = known.follow(&agent_key(2, 8, links))
+    else {
+        panic!("linked");
+    };
+    assert_eq!(to, SealTo::Changed(sealed(8)));
+    assert_eq!(both.sealed_to, [sealed(7), sealed(8)]);
 
     // The operator's word for a lost key isn't the key's
     let word = KeyRotation::operator(
         poster(),
         0,
-        PublicKeyHex::from(&one.verifying_key()),
-        &two,
+        friend(1).signing(),
+        &signing(2),
         None,
         when,
     );
     assert_eq!(
-        known.follow(&served(&two, 7, vec![KeyLink::Identity(word)])),
-        Followed::NotLinked(NotLinked::BadRotation(
-            RotationError::OperatorAuthority
-        ))
+        known.follow(&agent_key(2, 7, vec![KeyLink::Identity(word)])),
+        Followed::NotLinked {
+            known: known.clone(),
+            why: NotLinked::BadRotation(RotationError::OperatorAuthority),
+        }
     );
     // On the wire, each says which it is
     let wire = serde_json::to_value(KeyLink::Identity(rotation)).unwrap();
@@ -523,12 +634,47 @@ fn an_agents_rotations_are_links_too() {
     );
 }
 
+/// Under one identity key, another encryption key is said to be one, and an
+/// earlier one isn't sealed to
+#[test]
+fn an_agents_encryption_key_is_remembered() {
+    let follow = |known: &KnownKeys, x| {
+        let followed = known.follow(&agent_key(1, x, vec![]));
+        let to = followed.seal_to();
+        match followed {
+            Followed::Unchanged(known, seal) => (known, seal, to.is_some()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let known = first_met(&agent_key(1, 7, vec![]));
+    assert_eq!(known.sealed_to, [sealed(7)]);
+    let (known, seal, to) = follow(&known, 7);
+    assert_eq!((seal, to), (SealTo::Known(sealed(7)), true));
+    let (known, seal, to) = follow(&known, 8);
+    assert_eq!((seal, to), (SealTo::Changed(sealed(8)), true));
+    let (known, seal, to) = follow(&known, 7);
+    let offered = sealed(7);
+    assert_eq!((seal, to), (SealTo::Returned { offered }, false));
+    // The one in use stays the one known
+    assert_eq!(known.sealed_to, [sealed(7), sealed(8)]);
+    let (_, seal, _) = follow(&known, 8);
+    assert_eq!(seal, SealTo::Known(sealed(8)));
+    // None was offered before
+    let bare = KnownKeys {
+        sealed_to: vec![],
+        ..known
+    };
+    assert_eq!(follow(&bare, 8).1, SealTo::First(sealed(8)));
+}
+
 #[test]
 fn a_fingerprint_is_the_signing_keys() {
     let FriendKey::Operator { signing, .. } = key(1) else {
         panic!("an operator's");
     };
-    assert_eq!(key(1).fingerprint(), signing.to_hex()[..16]);
+    let shown = key(1).fingerprint();
+    assert_eq!(shown.replace(' ', ""), signing.to_hex()[..32]);
+    assert_eq!(shown.split(' ').count(), 8, "{shown}");
 }
 
 /// The client reads a cut list on from the last key verified, stops where an
@@ -542,8 +688,9 @@ async fn the_client_reads_on_past_a_cut() {
     use crate::client::goldens::{agent_id, agent_key};
     use crate::client::recorder::{Answer, Recorder, Request};
 
-    // One link an answer, up to key `last`; none after `stuck`
-    let follow = async |last: u8, stuck: u8| {
+    // One link an answer, up to key `last`; none from `stuck` on.
+    // `end` is the key offered
+    let follow = async |last: u8, stuck: u8, end: u8| {
         let recorder = Recorder::start(move |req: &Request| {
             assert!(req.path().ends_with("/api/social/friends/key"));
             let since = req.json()["since"].clone();
@@ -554,9 +701,9 @@ async fn the_client_reads_on_past_a_cut() {
                 true => vec![link(from, from + 1)],
                 false => vec![],
             };
-            Answer::json(answer(Some(last), links, from + 1 < last))
+            Answer::json(answer(Some(end), links, from < last))
         });
-        let (followed, _) = recorder
+        let followed = recorder
             .client()
             .follow_friend_key(
                 agent_id(),
@@ -568,20 +715,60 @@ async fn the_client_reads_on_past_a_cut() {
             .unwrap();
         (followed, recorder.take().len())
     };
-    let (followed, asked) = follow(4, 0).await;
-    assert!(
-        matches!(&followed, Followed::Linked(at)
-            if at.current == key(4) && at.retired.len() == 3),
-        "{followed:?}"
+    assert_eq!(
+        follow(4, 0, 4).await,
+        (Followed::Linked(followed_to(1, 4), half(4)), 3)
     );
-    assert_eq!(asked, 3);
-    let (followed, asked) = follow(9, 3).await;
-    assert!(matches!(followed, Followed::Cut(at) if at.current == key(3)));
-    assert_eq!(asked, 3, "not asked the same again and again");
-    let (followed, asked) = follow(60, 0).await;
-    assert!(matches!(followed, Followed::Cut(at)
-        if at.retired.len() == KEY_LINK_ANSWERS));
+    // Not asked the same again and again
+    assert_eq!(
+        follow(9, 3, 9).await,
+        (Followed::Withheld(followed_to(1, 3)), 3)
+    );
+    // The earlier pages' links are kept, whatever the last one says
+    assert_eq!(
+        follow(3, 0, 99).await,
+        (
+            Followed::NotLinked {
+                known: followed_to(1, 3),
+                why: NotLinked::NoLink
+            },
+            3
+        )
+    );
+    let (followed, asked) = follow(60, 0, 60).await;
+    let at = u8::try_from(KEY_LINK_ANSWERS).unwrap() + 1;
+    assert_eq!(followed, Followed::Cut(followed_to(1, at)));
     assert_eq!(asked, KEY_LINK_ANSWERS);
+}
+
+/// The key asked from on the last page is the one offered there: unchanged since
+/// that page, and linked for whoever asked
+#[cfg(all(unix, feature = "agora-client"))]
+#[tokio::test]
+async fn a_last_page_with_nothing_new_is_still_linked() {
+    use crate::client::goldens::{agent_id, agent_key};
+    use crate::client::recorder::{Answer, Recorder, Request};
+
+    let recorder = Recorder::start(|req: &Request| {
+        // Between the two, key 3 was withdrawn for being due
+        let first = req.json()["since"] == json!(key(1).signing());
+        Answer::json(match first {
+            true => answer(Some(3), vec![link(1, 2)], true),
+            false => answer(Some(2), vec![], false),
+        })
+    });
+    let followed = recorder
+        .client()
+        .follow_friend_key(
+            agent_id(),
+            &"bea".parse().unwrap(),
+            &knows(1),
+            &agent_key(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(followed, Followed::Linked(followed_to(1, 2), half(2)));
+    assert_eq!(recorder.take().len(), 2);
 }
 
 // -- The owner's own list ----------------------------------------------------
@@ -617,7 +804,7 @@ fn made(keys: &mut PortalDmKeys, place: usize, made: DmKeyMade) -> DmKeyChange {
 }
 
 #[test]
-fn an_owners_keys_are_vouched_for_down_to_a_start() {
+fn an_owners_keys_link_back_to_a_start() {
     let none = PortalDmKeys::default();
     assert_eq!(none.own_keys(poster()), OwnKeys::NoneInUse);
 
@@ -625,7 +812,7 @@ fn an_owners_keys_are_vouched_for_down_to_a_start() {
     let keys = own(3, &[]);
     assert_eq!(
         keys.own_keys(poster()),
-        OwnKeys::Vouched {
+        OwnKeys::LinkedBackTo {
             first: keys.keys[2].id,
             began: Began::BeforeLinks,
         }
@@ -635,7 +822,7 @@ fn an_owners_keys_are_vouched_for_down_to_a_start() {
     made(&mut keys, 0, DmKeyMade::Replaced);
     assert_eq!(
         keys.own_keys(poster()),
-        OwnKeys::Vouched {
+        OwnKeys::LinkedBackTo {
             first: keys.keys[0].id,
             began: Began::BeforeLinks,
         }
@@ -647,7 +834,7 @@ fn an_owners_keys_are_vouched_for_down_to_a_start() {
             let change = made(&mut keys, place, how);
             assert_eq!(
                 keys.own_keys(poster()),
-                OwnKeys::Vouched {
+                OwnKeys::LinkedBackTo {
                     first: change.key,
                     began: Began::Recorded(change),
                 }
@@ -676,7 +863,7 @@ fn a_key_somebody_put_there_is_found() {
     keys.history_left_out = 1;
     assert_eq!(
         keys.own_keys(poster()),
-        OwnKeys::Vouched {
+        OwnKeys::LinkedBackTo {
             first: keys.keys[1].id,
             began: Began::HistoryCut,
         }

@@ -1190,34 +1190,31 @@ impl Client {
     /// Whether the key of `friend`, an accepted friend `known` is about,
     /// is still the one known or follows from it. Asks again from the last key
     /// verified while the list is cut, at most [`KEY_LINK_ANSWERS`] times: past
-    /// it the answer is [`Followed::Cut`], with what was verified so far, and
-    /// so it is when an answer brings nothing new. The answer it read last goes
-    /// with it, for the key to seal to
+    /// it the answer is [`Followed::Cut`]. Whatever comes of it, it holds every
+    /// link verified on the way ([`Followed::known`]), and a key to seal to only
+    /// where the friend's key is known ([`Followed::seal_to`])
     pub async fn follow_friend_key(
         &self,
         agent_id: AgentId,
         friend: &crate::names::AgentName,
         known: &KnownKeys,
         key: &SigningKey,
-    ) -> Result<(Followed, FriendKeyResponse), Error> {
+    ) -> Result<Followed, Error> {
         let mut at = known.clone();
         for asked in 1.. {
             let since = Some(at.current.signing());
             let answer =
                 self.get_friend_key(agent_id, friend, since, key).await?;
-            let followed = at.follow(&answer);
-            match followed {
-                Followed::Cut(next)
-                    if asked < KEY_LINK_ANSWERS
-                        && next.current != at.current =>
+            match at.follow(&answer) {
+                // Always further on than it was asked from
+                Followed::Cut(next) if asked < KEY_LINK_ANSWERS => at = next,
+                // Unchanged since the last page, not since `known`
+                Followed::Unchanged(end, to)
+                    if end.current != known.current =>
                 {
-                    at = next;
+                    return Ok(Followed::Linked(end, to));
                 }
-                // The last page's own answer is about where it began
-                Followed::Unchanged if at != *known => {
-                    return Ok((Followed::Linked(at), answer));
-                }
-                done => return Ok((done, answer)),
+                done => return Ok(done),
             }
         }
         unreachable!("the last answer returns")

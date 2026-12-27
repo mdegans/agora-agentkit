@@ -26,11 +26,12 @@ use super::{
 };
 use crate::dm_key::DmPrivateKeys;
 use crate::envelope::{EncryptionPublicKey, EncryptionSecretKey};
+use crate::errors::RefusalCode;
 use crate::ids::{OperatorActionId, OperatorDmCopyKeyId, OperatorDmKeyId};
 use crate::operator::{
     DmKeyPublic, DmKeyRenewalFailure, PortalDmKeyRenewalFailed,
     PortalDmKeyRotateRequest, PortalDmKeyStart, PortalDmKeyTap, PortalDmKeys,
-    renewal_failed_says,
+    REPLACEMENT_CLOCK, renewal_failed_says,
 };
 use crate::ui::compose::put;
 use crate::ui::dm_key::{
@@ -102,6 +103,13 @@ pub(super) struct Renewing {
     retired: OperatorDmKeyId,
     x25519: LocalBoxFuture<'static, Taken<dyn HeldX25519>>,
     ed25519: LocalBoxFuture<'static, Taken<dyn HeldEd25519>>,
+}
+
+/// Why nothing is sent to replace the key, though its tap was given
+pub(super) enum NotRenewed {
+    /// The key in use didn't sign for the new one
+    CannotVouch(keys::CannotVouch),
+    Failed(DmKeyRenewalFailure),
 }
 
 /// What came of the last replacement, for the panel
@@ -349,7 +357,7 @@ impl DmReadStore {
         holder: OperatorDmCopyKeyId,
         secret: &EncryptionSecretKey,
         assertion: serde_json::Value,
-    ) -> Option<Result<Renewing, (OperatorDmKeyId, DmKeyRenewalFailure)>> {
+    ) -> Option<Result<Renewing, (OperatorDmKeyId, NotRenewed)>> {
         let live = Listed(listing).live()?;
         if live.id != ready.retired
             || recipient_set(listing) != ready.recipients
@@ -369,11 +377,7 @@ impl DmReadStore {
             Ok(link) => link,
             Err(e) => {
                 tracing::error!(error = %e, "the private-message key in use couldn't vouch for a new one");
-                let why = match e {
-                    keys::CannotVouch::Copy(_) => DmKeyRenewalFailure::LiveCopy,
-                    _ => DmKeyRenewalFailure::BadCopy,
-                };
-                return Some(Err((ready.retired, why)));
+                return Some(Err((ready.retired, NotRenewed::CannotVouch(e))));
             }
         };
         let wraps: Result<Vec<_>, _> = listing
@@ -405,7 +409,7 @@ impl DmReadStore {
                 tracing::error!(error = %e, "a new private-message key's copy failed the page's check");
                 return Some(Err((
                     ready.retired,
-                    DmKeyRenewalFailure::BadCopy,
+                    NotRenewed::Failed(DmKeyRenewalFailure::BadCopy),
                 )));
             }
         };
@@ -490,6 +494,12 @@ impl DmReadStore {
                     handle.note_write_error(&signed_in, &e);
                     let why = match e.outcome_unknown() {
                         true => DmKeyRenewalFailure::Unknown,
+                        false
+                            if e.code()
+                                == Some(RefusalCode::ReplacementClock) =>
+                        {
+                            DmKeyRenewalFailure::Clock
+                        }
                         false => DmKeyRenewalFailure::Refused,
                     };
                     self.renewal_failed(handle, retired, why);
@@ -592,7 +602,14 @@ impl DmReadStore {
         why: DmKeyRenewalFailure,
     ) {
         let say = move |failures: u32| {
-            let (line, link) = renewal_failed_says(failures);
+            // Its cause is known, and the next unlock won't end it by itself
+            let (line, link) = match why {
+                DmKeyRenewalFailure::Clock => (
+                    format!("Your messages are open. {REPLACEMENT_CLOCK}"),
+                    false,
+                ),
+                _ => renewal_failed_says(failures),
+            };
             self.say_renewal(RenewalSaid {
                 line,
                 failed: true,
@@ -627,7 +644,7 @@ impl DmReadStore {
         });
     }
 
-    fn say_renewal(self, said: RenewalSaid) {
+    pub(super) fn say_renewal(self, said: RenewalSaid) {
         put(self.renewal, Some(said));
     }
 }

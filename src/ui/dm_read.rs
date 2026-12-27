@@ -1429,15 +1429,49 @@ impl DmReadStore {
             && !listing.frozen
             && listing.wants_renewal().is_some()
         {
-            put(
-                self.renewal,
-                Some(RenewalSaid {
-                    line: listing.cannot_vouch_says(passkey),
-                    failed: true,
-                    link: false,
-                }),
-            );
+            let (line, link) = listing.cannot_vouch_says(passkey);
+            self.say_renewal(RenewalSaid {
+                line,
+                failed: true,
+                link,
+            });
         }
+        // Tapped, and the key in use couldn't sign for the new one. Neither is
+        // for the next unlock to try again, so each says what it is
+        let renewing = match renewing {
+            Some(Err((key, renew::NotRenewed::CannotVouch(why)))) => {
+                match (why, &copy.opener) {
+                    (
+                        keys::CannotVouch::Copy(_),
+                        DmCopyOpener::Passkey { passkey, .. },
+                    ) => {
+                        put(
+                            self.bad_live,
+                            Some((key, listing.bad_half_says(*passkey))),
+                        );
+                        self.report_bad_live(handle, key);
+                        None
+                    }
+                    (keys::CannotVouch::Unvouched(_), _) => {
+                        self.say_renewal(RenewalSaid {
+                            line: crate::operator::UNVOUCHED.to_owned(),
+                            failed: true,
+                            link: true,
+                        });
+                        None
+                    }
+                    _ => Some(Err((
+                        key,
+                        crate::operator::DmKeyRenewalFailure::BadCopy,
+                    ))),
+                }
+            }
+            Some(Err((key, renew::NotRenewed::Failed(why)))) => {
+                Some(Err((key, why)))
+            }
+            Some(Ok(renewing)) => Some(Ok(renewing)),
+            None => None,
+        };
         // The hand-over: each key copied by the browser before its call
         // returns, so the PKCS#8 is dropped (zeroized) at once
         let portal = handle.portal();
