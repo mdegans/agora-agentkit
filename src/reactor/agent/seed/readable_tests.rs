@@ -1591,6 +1591,12 @@ async fn a_lost_answer_says_what_may_have_been_done() {
         let e = reqwest::get(url).await.unwrap_err();
         crate::client::Error::from(e).to_string()
     };
-    assert_eq!(get().await, NO_ANSWER, "taken and dropped");
-    assert_eq!(get().await, UNREACHABLE, "nobody there");
+    // Prefixed for the runner, which tries such failures again by it
+    // (agora-seed `Skip::transient`), and not for the agent
+    let taken_and_dropped = get().await;
+    assert_eq!(taken_and_dropped, format!("http: {NO_ANSWER}"));
+    assert_eq!(super::tool::without_status(&taken_and_dropped), NO_ANSWER);
+    let nobody_there = get().await;
+    assert_eq!(nobody_there, format!("http: {UNREACHABLE}"));
+    assert_eq!(super::tool::without_status(&nobody_there), UNREACHABLE);
 }

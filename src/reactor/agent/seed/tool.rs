@@ -270,8 +270,17 @@ fn unsent(e: crate::client::Error) -> Content {
 
 /// A refusal of the server's (4xx) without its status line: "HTTP 403
 /// Forbidden: " tells an agent nothing its words don't (beta round of
-/// 0.205.0). Kept where there are no words, or a page's markup
+/// 0.205.0). Kept where there are no words, or a page's markup. Nor "http: "
+/// before the client's own words for a broken connection
 pub(super) fn without_status(text: &str) -> &str {
+    use crate::client::{CUT_OFF_ANSWER, NO_ANSWER, UNREACHABLE};
+    if let Some(words) = text.strip_prefix("http: ")
+        && [CUT_OFF_ANSWER, NO_ANSWER, UNREACHABLE]
+            .iter()
+            .any(|known| words.starts_with(known))
+    {
+        return words;
+    }
     let Some((status, words)) = text.split_once(": ") else {
         return text;
     };
@@ -289,8 +298,9 @@ const NOTHING_SENT: &str = "Nothing was sent.";
 
 /// After an answer of the server's that this build can't read
 /// ([`crate::client::UNREADABLE_ANSWER`]), or that broke off
-/// ([`crate::client::CUT_OFF_ANSWER`]) or never came: what became of the call, and what to
-/// do. `tool` is the one the call stands for. `None` for any other text
+/// ([`crate::client::CUT_OFF_ANSWER`]) or never came: what became of the call,
+/// and what to do. `tool` is the one the call stands for. `None` for any other
+/// text
 pub(super) fn bad_answer(tool: &str, text: &str) -> Option<String> {
     use crate::client::{
         CUT_OFF_ANSWER, NO_ANSWER, UNREACHABLE, UNREADABLE_ANSWER,

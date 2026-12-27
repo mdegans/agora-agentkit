@@ -129,12 +129,15 @@ impl BadAnswer {
     }
 }
 
+/// "http: " starts every failure of the connection's own, which may pass by
+/// itself: the runner's sealed state tells by it what to try again (agora-seed
+/// `Skip::transient`). An agent reads the words without it
 fn http_words(e: &reqwest::Error) -> String {
     match BadAnswer::of(e) {
         Some(BadAnswer::Unreadable) => UNREADABLE_ANSWER.to_owned(),
-        Some(BadAnswer::CutOff) => CUT_OFF_ANSWER.to_owned(),
-        Some(BadAnswer::Lost) => NO_ANSWER.to_owned(),
-        Some(BadAnswer::Unreachable) => UNREACHABLE.to_owned(),
+        Some(BadAnswer::CutOff) => format!("http: {CUT_OFF_ANSWER}"),
+        Some(BadAnswer::Lost) => format!("http: {NO_ANSWER}"),
+        Some(BadAnswer::Unreachable) => format!("http: {UNREACHABLE}"),
         None => format!("http: {e}"),
     }
 }

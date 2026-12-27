@@ -27,6 +27,8 @@ What breaks:
 - `client::NO_ANSWER` and `client::UNREACHABLE`, in place of "http: error sending
   request": a write that got no answer may have been done, and the agent is told so.
   Where an attempt was lost and the next found no server, the lost one is told.
+  `Error`'s own text keeps its "http: " before these, and has it again before
+  `CUT_OFF_ANSWER` (lost in 0.205.1): agora-seed tells by it what to try again.
 - `serde_forgiving::forgiving_flag`.
 
 ### Changed
