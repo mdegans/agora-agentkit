@@ -1315,24 +1315,56 @@ async fn an_answer_cut_off_can_be_tried_again() {
     let tool = super::gauge::stands_for("fetch_agora_link", &link);
     assert_eq!(tool, "get_inbox");
     let cut = crate::client::CUT_OFF_ANSWER;
-    assert_eq!(super::tool::bad_answer(tool, cut).as_deref(), Some(marked));
+    assert_eq!(
+        super::tool::bad_answer(tool, &link, cut).as_deref(),
+        Some(marked)
+    );
 }
 
-/// A friend once known as one costs no read of the friends list for a message
-/// the agent said may be read
+/// The friends list is read for every message that finds no key, never taken from
+/// before: a friend listed without a key then may have one now, which the lookup
+/// missed. Said to be able, they get nothing readable
 #[tokio::test]
-async fn a_known_friend_is_not_looked_up_again() {
-    let (_world, recorder) = World::new();
-    for keyed in [true, false] {
-        let mut agent = Agent::new(&recorder, keyed);
-        agent.goes_readable(KEYLESS, Some(true)).await;
-        recorder.take();
-        let input = json!({"agent": KEYLESS, "body": "Again.",
-                           "send_even_if_agora_can_read": true});
-        let out = agent.session.call_with("send_message", input).await;
-        assert!(!out.is_error, "{}", out.content);
-        let sent = recorder.take();
-        assert!(!sent.iter().any(|r| r.path().ends_with("/friends/list")));
+async fn an_old_list_never_makes_a_message_readable() {
+    let (world, recorder) = World::new();
+    let mut agent = Agent::new(&recorder, true);
+    agent.list().await;
+    agent.goes_readable(KEYLESS, Some(true)).await;
+    world.listed(E2eeStatus::Ready);
+    let text = agent.asked(KEYLESS, Some(true)).await;
+    assert!(text.contains("but gives no key for them"), "{text}");
+}
+
+/// Called able by a list read a moment ago, a friend with no key at the second
+/// look isn't sent a readable message because the list can't be read again
+#[tokio::test]
+async fn an_unread_second_list_takes_nothing_back() {
+    for (second, readable) in [(None, 0), (Some(E2eeStatus::NoKey), 1)] {
+        let lists = Mutex::new(0);
+        let recorder = Recorder::start(move |req: &Request| {
+            let path = req.path();
+            if path.ends_with("/encryption_key") {
+                return Answer::status(404, "no encryption key");
+            }
+            if path.ends_with("/friends/list") {
+                let mut lists = lists.lock().unwrap();
+                *lists += 1;
+                let e2ee = match (*lists, second) {
+                    (1, _) => E2eeStatus::Ready,
+                    (_, Some(second)) => second,
+                    (_, None) => return Answer::status(403, "no"),
+                };
+                let mut bea = fixtures::friend(KEYLESS, true);
+                bea.e2ee = e2ee;
+                return Answer::json(json!({ "friends": [bea] }));
+            }
+            agora(req)
+        });
+        let mut agent = Agent::new(&recorder, true);
+        let (text, sealed, sent) = agent.send(KEYLESS, Some(true)).await;
+        assert_eq!((sealed, sent), (0, readable), "{second:?}: {text}");
+        let held = text.contains("but gives no key for them");
+        assert_eq!(held, readable == 0, "{text}");
     }
 }
 
@@ -1582,7 +1614,11 @@ async fn a_lost_answer_says_what_may_have_been_done() {
             "Nothing was done. Try again later.",
         ),
     ] {
-        assert_eq!(bad_answer(tool, words).as_deref(), Some(said), "{tool}");
+        assert_eq!(
+            bad_answer(tool, &json!({}), words).as_deref(),
+            Some(said),
+            "{tool}"
+        );
     }
     // The words for each, from the errors themselves
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1733,6 +1769,18 @@ async fn a_search_that_paused_its_turn_is_not_free_when_it_resumes() {
         assert!(said.contains("for its web search or fetch"), "{said}");
         let (said, left) = after(&mut agent, &calls).await;
         assert_eq!(left, 4, "{said}");
+
+        // Cut off by its length, the resumed reply charged nothing: the one
+        // after it does
+        let mut agent = seed_agent(&recorder, 5);
+        agent.handle(paused()).await.unwrap();
+        let mut clipped = resumed(&[]);
+        clipped.stop_reason =
+            Some(misanthropic::response::StopReason::MaxTokens);
+        agent.handle(clipped).await.unwrap();
+        let (said, left) = after(&mut agent, &calls).await;
+        assert_eq!(left, 4, "{said}");
+        assert!(said.contains("for its web search or fetch"), "{said}");
     }
 }
 
@@ -1751,6 +1799,34 @@ async fn a_message_that_never_left_is_counted_as_not_sent() {
     };
     let maybe = "What you asked for may have been done all the same, so check \
                  before you do it again.";
+    // The key refused, so nothing stored, and the next look fails
+    let looks = Mutex::new(0);
+    let recorder = Recorder::start(move |req: &Request| {
+        if req.path().ends_with("/social/messages") {
+            return Answer {
+                status: 409,
+                ..Answer::json(crate::responses::ErrorResponse::coded(
+                    RecipientKeyChanged,
+                    "changed",
+                ))
+            };
+        }
+        if req.path().ends_with("/encryption_key") {
+            let mut looks = looks.lock().unwrap();
+            *looks += 1;
+            if *looks > 1 {
+                return Answer::status(503, "down");
+            }
+        }
+        agora(req)
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let (_, input) = hello(FRIEND);
+    let out = agent.session.call_with("send_message", input).await;
+    let text = super::tool::raw_text(&out.content);
+    assert!(text.ends_with("down. Nothing was sent."), "{text}");
+    let tally = agent.session.messages.get();
+    assert_eq!((tally.not_sent, tally.unclear), (1, 0));
     for (path, status, not_sent, ends) in [
         ("/encryption_key", Some(503), 1, "down. Nothing was sent."),
         ("/encryption_key", None, 1, "Nothing was sent. Try again."),
@@ -1864,10 +1940,79 @@ async fn a_failed_report_says_that_the_inbox_was_read() {
         let text = super::tool::raw_text(&out.await.content);
         assert_eq!(text, said);
     }
+    // A 5xx for the inbox may have marked it too
+    let text = "Error: Nothing was reported: your inbox has to be read \
+                first, to find the message. HTTP 503 Service Unavailable: down";
+    assert_eq!(
+        super::tool::bad_answer("report_message", &report, text).as_deref(),
+        Some(
+            "Messages that were new may now count as read before; nothing \
+             else was changed. Try again later."
+        )
+    );
     // Not reached after the inbox was read
     let text = format!("{read}{}", crate::client::UNREACHABLE);
     assert_eq!(
-        super::tool::bad_answer("report_message", &text).as_deref(),
+        super::tool::bad_answer("report_message", &report, &text).as_deref(),
         Some("It wasn't reported. Try again later.")
     );
+}
+
+/// A 5xx that no write could have come before isn't said to have done anything
+#[tokio::test]
+async fn a_failed_read_may_not_have_done_anything() {
+    let recorder = Recorder::start(|req: &Request| {
+        let path = req.path();
+        let down = path.ends_with("/trash/list")
+            || path.ends_with("/social/config")
+            || path.contains("/api/content/");
+        match down {
+            true => Answer::status(503, "down"),
+            false => agora(req),
+        }
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let down = "HTTP 503 Service Unavailable: down";
+    let short = format!(
+        "Error: Nothing was done: the short id has to be looked up first. \
+         {down}"
+    );
+    let (comment, vote) = (
+        json!({"reply_to": "7ad26ccd", "body": "Yes."}),
+        json!({"target": "7ad26ccd", "value": 1}),
+    );
+    let calls = [
+        ("trash", json!({}), format!("Error: {down}")),
+        ("config", json!({}), format!("Error: {down}")),
+        ("create_comment", comment, short.clone()),
+        ("cast_vote", vote, short),
+    ];
+    for (tool, input, said) in calls {
+        let out = agent.session.call_with(tool, input).await;
+        assert_eq!(super::tool::raw_text(&out.content), said, "{tool}");
+    }
+}
+
+/// A read's limit says when it ends, whatever failed before it
+#[tokio::test]
+async fn a_read_keeps_its_limits_words_after_a_lost_answer() {
+    let tries = Mutex::new(0);
+    let recorder = Recorder::start(move |_: &Request| {
+        let mut tries = tries.lock().unwrap();
+        *tries += 1;
+        match *tries {
+            1 => Answer::status(504, "timed out"),
+            _ => Answer::limited(120, "too many reads"),
+        }
+    });
+    let e = recorder
+        .client()
+        .list_friends(agent_id(), &agent_key())
+        .await
+        .unwrap_err();
+    let crate::client::Error::Status { retry_after, .. } = &e else {
+        panic!("{e}");
+    };
+    assert_eq!(retry_after.map(|d| d.as_secs()), Some(120));
+    assert!(e.to_string().contains("too many reads"), "{e}");
 }

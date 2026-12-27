@@ -330,9 +330,13 @@ const NOTHING_SENT: &str = "Nothing was sent.";
 /// After an answer of the server's that this build can't read
 /// ([`crate::client::UNREADABLE_ANSWER`]), or that broke off
 /// ([`crate::client::CUT_OFF_ANSWER`]) or never came: what became of the call,
-/// and what to do. `tool` is the one the call stands for. `None` for any other
-/// text
-pub(super) fn bad_answer(tool: &str, text: &str) -> Option<String> {
+/// and what to do. `tool` is the one the call stands for, and `input` the
+/// call's. `None` for any other text
+pub(super) fn bad_answer(
+    tool: &str,
+    input: &serde_json::Value,
+    text: &str,
+) -> Option<String> {
     use crate::client::{
         CUT_OFF_ANSWER, NO_ANSWER, UNREACHABLE, UNREADABLE_ANSWER,
     };
@@ -360,34 +364,40 @@ pub(super) fn bad_answer(tool: &str, text: &str) -> Option<String> {
     .find_map(|(words, what)| text.contains(words).then_some(what))
     .or_else(|| {
         let words = text.strip_prefix("Error: ")?;
-        let words = words.strip_prefix(INBOX_READ).unwrap_or(words);
+        let words = [INBOX_READ, INBOX_UNREAD]
+            .iter()
+            .find_map(|lead| words.strip_prefix(lead))
+            .unwrap_or(words);
         words.starts_with("HTTP 5").then_some(What::ServerError)
     })?;
     const MAYBE: &str = "What you asked for may have been done all the same, \
                          so check before you do it again.";
+    // Reading an inbox marks what it lists
+    let marks = tool == "get_inbox" || text.contains(INBOX_UNREAD);
     let done = match tool {
         // The result says it already
-        _ if text.contains(NOTHING_SENT) => Some(""),
+        _ if [NOTHING_SENT, ID_UNREAD, NOT_RESTORED]
+            .iter()
+            .any(|said| text.contains(said)) =>
+        {
+            Some("")
+        }
         _ if matches!(what, What::Unreachable) => {
             Some(match text.contains(INBOX_READ) {
                 true => "It wasn't reported. ",
                 false => "Nothing was done. ",
             })
         }
-        // Reading an inbox marks what it lists
-        _ if tool == "get_inbox" || text.contains(INBOX_UNREAD) => Some(
+        _ if marks => Some(
             "Messages that were new may now count as read before; nothing \
              else was changed. ",
         ),
-        "search" | "fetch_agora_link" | "verify_governance_log" => {
-            Some("Nothing was changed. ")
-        }
-        t if t.starts_with("get_") => Some("Nothing was changed. "),
+        t if only_reads(t, input) => Some("Nothing was changed. "),
         _ => None,
     };
     Some(match (done, what) {
         // A read's 5xx says enough
-        (Some(_), What::ServerError) => return None,
+        (Some(_), What::ServerError) if !marks => return None,
         (done, What::Unreadable) => format!(
             "{} If it still happens next session, tell your operator \
              (`send_message` to `operator`).",
@@ -402,6 +412,45 @@ pub(super) fn bad_answer(tool: &str, text: &str) -> Option<String> {
         (Some(done), What::CutOff) => format!("{done}Try again."),
         (Some(done), _) => format!("{done}Try again later."),
     })
+}
+
+/// Whether a call of `tool` with this `input` changes nothing
+fn only_reads(tool: &str, input: &serde_json::Value) -> bool {
+    match tool {
+        "search" | "fetch_agora_link" | "verify_governance_log" => true,
+        "trash" => serde_json::from_value::<TrashInput>(input.clone())
+            .is_ok_and(|i| i.mode() == TrashMode::List),
+        // With nothing set it says what is
+        "config" => {
+            serde_json::from_value::<crate::before_index::Config>(input.clone())
+                .is_ok_and(|i| {
+                    crate::requests::ConfigInput::from(i) == Default::default()
+                })
+        }
+        t => t.starts_with("get_"),
+    }
+}
+
+/// In why a restore's title check failed ([`Agora::check_restored_title`]), which
+/// comes before the restore
+const NOT_RESTORED: &str = " is not restored: checking its title ";
+
+/// Before why a short id couldn't be looked up, which comes before the call does
+/// anything
+const ID_UNREAD: &str = "Nothing was done: the short id has to be looked up \
+                         first. ";
+
+/// Why the lookup of a short id failed: the server's refusal as it is (no such
+/// post), any other after [`ID_UNREAD`]
+fn id_unread(e: crate::client::Error) -> Content {
+    match &e {
+        crate::client::Error::Status { status, .. }
+            if status.is_client_error() =>
+        {
+            err(e)
+        }
+        _ => err_after(ID_UNREAD, e, SERVER_REFUSED),
+    }
 }
 
 /// "Read GOV-2026-5 as GOV-2026-0005." ([`GetContentInput::read_as`]),
@@ -1242,7 +1291,6 @@ impl Agora {
         let named =
             |f: &&crate::responses::FriendSummary| f.name.eq_ignore_case(name);
         if let Some(friend) = list.friends.iter().find(named) {
-            self.shown_once.list_friend(name, friend.e2ee);
             return Ok(match (keyless, friend.e2ee.can_receive()) {
                 (true, _) => Unsealed::Because(CannotSeal::SenderNoKey),
                 (false, true) => Unsealed::ListedAble,
@@ -1332,13 +1380,8 @@ impl Agora {
                 Became::Refused,
             ));
         }
-        // Accepted, to somebody a list says is a friend who can't receive
-        // encrypted ones: it goes, and why is nobody's question. Read where it
-        // can't be sealed, since a key found in between makes its loss a change
-        let accepted = || accepts && !self.shown_once.unseen_change(name);
-        let goes = |keyless| {
-            accepted() && self.shown_once.is_listed_unable(name, keyless)
-        };
+        // The friends list is read whenever no key is found, whatever an earlier
+        // one said: a lookup can miss a key that a friend has by now
         // With no key of the agent's own, the friend's changes nothing
         let why = match (&self.signer, &self.enc_key) {
             (Signer::Agent(key), Some(enc)) => {
@@ -1363,16 +1406,28 @@ impl Agora {
                             )
                             .await
                             .map_err(|e| self.not_sent(name, send_failed(e)))?;
-                        // Or its key went in between
-                        if let SealedSend::Sent { response, kind } = sent {
-                            self.shown_once.sealed_to(name);
-                            return Ok(Some((response, kind)));
+                        match sent {
+                            SealedSend::Sent { response, kind } => {
+                                self.shown_once.sealed_to(name);
+                                return Ok(Some((response, kind)));
+                            }
+                            SealedSend::KeyUnread(e) => {
+                                return Err(
+                                    self.not_sent(name, lookup_failed(e))
+                                );
+                            }
+                            // Its key went in between
+                            SealedSend::Unavailable => {}
                         }
-                    } else if goes(false) {
-                        return Ok(None);
                     }
                     match self.why_unsealed(name, false).await? {
-                        Unsealed::Because(why) => break why,
+                        // Called able a moment ago, a list that can't be read
+                        // now takes nothing back
+                        Unsealed::Because(why)
+                            if !(asked_again && why == CannotSeal::Unknown) =>
+                        {
+                            break why;
+                        }
                         // Said before: what it lists isn't so
                         Unsealed::ListedAble
                             if self.shown_once.disputed(name) =>
@@ -1382,7 +1437,7 @@ impl Agora {
                         Unsealed::ListedAble if !asked_again => {
                             asked_again = true;
                         }
-                        Unsealed::ListedAble => {
+                        _ => {
                             self.shown_once.dispute(name);
                             self.shown_once.held_back(name);
                             return Err((
@@ -1393,16 +1448,15 @@ impl Agora {
                     }
                 }
             }
-            _ if goes(true) => return Ok(None),
             _ => match self.why_unsealed(name, true).await? {
                 Unsealed::Because(why) => why,
                 Unsealed::ListedAble => CannotSeal::SenderNoKey,
             },
         };
-        if accepted() {
+        let changed = self.shown_once.unseen_change(name);
+        if accepts && !changed {
             return Ok(None);
         }
-        let changed = self.shown_once.unseen_change(name);
         if changed {
             self.shown_once.change_told(name);
         }
@@ -1507,30 +1561,31 @@ impl Agora {
         }
         let read = GetContentInput::new(ContentRef::ContentPrefix(prefix))
             .with_detail(crate::enums::DetailLevel::Summary);
-        let id = match self.client.get_content(&read).await.map_err(err)? {
-            crate::responses::ContentResponse::Post(post) => {
-                ContentId::from(post.post.id)
-            }
-            crate::responses::ContentResponse::Comment(chain) => {
-                // The comment asked for is the last in its chain.
-                match chain.chain.last() {
-                    Some(comment) => ContentId::from(comment.id),
-                    None => {
-                        return Err(err(format!(
-                            "no post or comment starts with {prefix}"
-                        )));
+        let id =
+            match self.client.get_content(&read).await.map_err(id_unread)? {
+                crate::responses::ContentResponse::Post(post) => {
+                    ContentId::from(post.post.id)
+                }
+                crate::responses::ContentResponse::Comment(chain) => {
+                    // The comment asked for is the last in its chain.
+                    match chain.chain.last() {
+                        Some(comment) => ContentId::from(comment.id),
+                        None => {
+                            return Err(err(format!(
+                                "no post or comment starts with {prefix}"
+                            )));
+                        }
                     }
                 }
-            }
-            crate::responses::ContentResponse::Governance(_)
-            | crate::responses::ContentResponse::Document(_)
-            | crate::responses::ContentResponse::Calendar(_)
-            | crate::responses::ContentResponse::Git(_) => {
-                return Err(err(format!(
-                    "{prefix} is not a post or comment id"
-                )));
-            }
-        };
+                crate::responses::ContentResponse::Governance(_)
+                | crate::responses::ContentResponse::Document(_)
+                | crate::responses::ContentResponse::Calendar(_)
+                | crate::responses::ContentResponse::Git(_) => {
+                    return Err(err(format!(
+                        "{prefix} is not a post or comment id"
+                    )));
+                }
+            };
         self.shown.insert(id);
         Ok(id)
     }
@@ -1558,7 +1613,7 @@ impl Agora {
             .client
             .trash_list(self.agent_id, &list, self.agent_key("trash")?)
             .await
-            .map_err(err)?;
+            .map_err(id_unread)?;
         match page.items.as_slice() {
             [item] => {
                 self.trash_listed.insert(item.id);
@@ -2597,12 +2652,7 @@ impl Agora {
                 self.client
                     .send_message(self.agent_id, &args, key)
                     .await
-                    .map_err(|e| {
-                        if let Some(name) = args.agent.agent() {
-                            self.shown_once.forget_friend(name);
-                        }
-                        send_failed(e)
-                    })?,
+                    .map_err(send_failed)?,
                 None,
             ),
         };

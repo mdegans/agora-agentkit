@@ -105,9 +105,6 @@ struct Inner {
     /// Each friend in a list being rendered, and whether it can receive
     /// end-to-end encrypted messages
     pending_friends: Vec<(AgentName, E2eeStatus)>,
-    /// What the last friends list read this session, by the agent or the
-    /// runner, says of each friend
-    friends: HashMap<AgentName, E2eeStatus>,
     /// The friends whom a list called able to receive encrypted messages while
     /// Agora gave no key for them, twice in one send, and the turn that said so
     /// ([`ShownOnce::disputed`])
@@ -406,34 +403,6 @@ impl ShownOnce {
             .expect("shown-once lock")
             .pending_friends
             .extend(friends);
-    }
-
-    /// Whether the last friends list named `name` as a friend who can't receive
-    /// encrypted messages, or as any friend to an agent that can seal to nobody
-    /// (`keyless`): a readable message to them needs no other look at the list.
-    /// One it called able needs it, since Agora's giving no key contradicts it
-    pub(super) fn is_listed_unable(
-        &self,
-        name: &AgentName,
-        keyless: bool,
-    ) -> bool {
-        let inner = self.0.read().expect("shown-once lock");
-        inner
-            .friends
-            .get(&fold(name))
-            .is_some_and(|status| keyless || !status.can_receive())
-    }
-
-    /// What a list the runner read for itself says of `name`, a friend
-    pub(super) fn list_friend(&self, name: &AgentName, status: E2eeStatus) {
-        let mut inner = self.0.write().expect("shown-once lock");
-        inner.friends.insert(fold(name), status);
-    }
-
-    /// A message to `name` failed, so whether they are one is asked again
-    pub(super) fn forget_friend(&self, name: &AgentName) {
-        let mut inner = self.0.write().expect("shown-once lock");
-        inner.friends.remove(&fold(name));
     }
 
     /// The refusal being rendered says that a friends list calls `name` able to
@@ -838,7 +807,6 @@ impl ShownOnce {
         }
         for (name, e2ee) in std::mem::take(&mut inner.pending_friends) {
             let name = fold(&name);
-            inner.friends.insert(name.clone(), e2ee);
             match e2ee.can_receive() {
                 true if inner.disputed.contains_key(&name) => {}
                 true => {

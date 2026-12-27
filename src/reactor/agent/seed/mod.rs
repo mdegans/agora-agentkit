@@ -492,8 +492,8 @@ pub struct SeedAgent {
     reflect_begun: bool,
     /// The closing memory rewrite was taken: what follows it is optional
     rewrite_taken: bool,
-    /// The turn before paused inside a server tool, which this one resumes:
-    /// what it billed is this turn's too
+    /// A turn paused inside a server tool, and none was charged since: what it
+    /// billed is the turn's that resumes it
     paused: bool,
     /// Server-tool pauses resumed this session — bounded by [`MAX_PAUSES`].
     pauses: usize,
@@ -1352,10 +1352,10 @@ impl SeedAgent {
     ) -> Result<Control, SeedError> {
         self.shown_once.next_turn();
         self.context.record(&response.usage);
-        let resumes = std::mem::replace(
-            &mut self.paused,
-            matches!(response.stop_reason, Some(StopReason::PauseTurn)),
-        );
+        let resumes = self.paused;
+        let pauses =
+            matches!(response.stop_reason, Some(StopReason::PauseTurn));
+        self.paused |= pauses;
         if self.asks.is_active() {
             return ask::handle(self, response).await;
         }
@@ -1458,6 +1458,9 @@ impl SeedAgent {
                                 }
                             )
                         });
+                    // Charged below. Not by a reply that couldn't be used,
+                    // whose retry is still that turn's
+                    self.paused = pauses;
                     let mut left = rounds_left - 1;
                     self.phase = Phase::Acting { rounds_left: left };
                     let mut control = default_handle(self, response).await?;
@@ -1561,6 +1564,16 @@ impl SeedAgent {
                         self.rounds_said |= explain;
                     }
                     return Ok(control);
+                }
+                // The agent ends its turn: what it searched for is over
+                if matches!(response.disposition(), Disposition::Done)
+                    && response
+                        .inner
+                        .content
+                        .iter()
+                        .all(|b| b.tool_use().is_none())
+                {
+                    self.paused = false;
                 }
                 default_handle(self, response).await
             }

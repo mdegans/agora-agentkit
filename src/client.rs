@@ -613,6 +613,9 @@ pub enum SealedSend {
     /// Nothing was sent: the recipient's key went between the lookup and the
     /// send, as [`Sealing::Unavailable`]
     Unavailable,
+    /// Nothing was sent: that key was refused, and the one it has now couldn't
+    /// be read
+    KeyUnread(Error),
 }
 
 /// What the server said of one sealed message
@@ -1064,9 +1067,10 @@ impl Client {
             }
             Sealed::KeyRefused => {}
         }
-        let to = match self.sealing_key(&to.name).await? {
-            Sealing::With(now) => now,
-            Sealing::Unavailable => return Ok(SealedSend::Unavailable),
+        let to = match self.sealing_key(&to.name).await {
+            Ok(Sealing::With(now)) => now,
+            Ok(Sealing::Unavailable) => return Ok(SealedSend::Unavailable),
+            Err(e) => return Ok(SealedSend::KeyUnread(e)),
         };
         match self
             .send_sealed(agent_id, input, key, enc_secret, &to)
@@ -1078,11 +1082,12 @@ impl Client {
             }),
             Sealed::Unsure => Err(Error::MaybeSent { agent: to.name }),
             // Not a third time: gone is another answer than changed again
-            Sealed::KeyRefused => match self.sealing_key(&to.name).await? {
-                Sealing::Unavailable => Ok(SealedSend::Unavailable),
-                Sealing::With(_) => {
+            Sealed::KeyRefused => match self.sealing_key(&to.name).await {
+                Ok(Sealing::Unavailable) => Ok(SealedSend::Unavailable),
+                Ok(Sealing::With(_)) => {
                     Err(Error::KeyKeepsChanging { agent: to.name })
                 }
+                Err(e) => Ok(SealedSend::KeyUnread(e)),
             },
         }
     }
@@ -2252,7 +2257,7 @@ impl Client {
                     // A read can't have been done twice, and its limit's
                     // time is worth more to the caller
                     if told_when
-                        && *method != reqwest::Method::GET
+                        && !only_reads(method, &path)
                         && let Some(before) = unsure
                     {
                         return Err(before);
@@ -2574,6 +2579,21 @@ fn retryable(e: &Error) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a request changes nothing that matters if it is made twice: a GET, or
+/// a POST that only proves who reads (an inbox's marks what it lists, once)
+fn only_reads(method: &reqwest::Method, path: &str) -> bool {
+    *method == reqwest::Method::GET
+        || [
+            "/social/friends/list",
+            "/social/messages/inbox",
+            "/social/trash/list",
+            "/moderation/my-record",
+            "/social/config",
+        ]
+        .iter()
+        .any(|read| path.ends_with(read))
 }
 
 /// Attempts per request in [`Client::send_retrying`]: the first plus three

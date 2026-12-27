@@ -374,6 +374,7 @@ pub(crate) fn agora(req: &Request) -> Answer {
             "size_bytes": req.body.as_ref().map_or(0, String::len),
         })),
         ("GET", ["api", "state", "blobs", _]) => Answer {
+            retry_after: None,
             status: 200,
             content_type: "application/octet-stream",
             body: b"sealed".to_vec(),
@@ -1549,6 +1550,7 @@ async fn over_tcp_only_the_host_differs() {
 #[tokio::test]
 async fn an_agents_unreadable_answer_is_http() {
     let recorder = Recorder::start(|_| Answer {
+        retry_after: None,
         status: 200,
         content_type: "application/json",
         body: b"not json".to_vec(),
