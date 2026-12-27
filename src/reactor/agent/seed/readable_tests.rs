@@ -351,6 +351,11 @@ async fn a_yes_written_before_a_change_does_not_answer_it() {
             text.contains(", end-to-end encrypted with the key Agora "),
             "{text}"
         );
+        // A yes that wasn't asked for is said not to have been needed
+        let unneeded = " `send_even_if_agora_can_read` wasn't needed: this one \
+                        was encrypted. Set it only after a refusal, or for a \
+                        friend marked as unable to receive encrypted messages.";
+        assert_eq!(text.ends_with(unneeded), accepts == Some(true), "{text}");
     }
     world.key(false);
     let text = agent.asked(KEYLESS, Some(true)).await;
@@ -1675,7 +1680,10 @@ async fn an_encryptable_message_never_goes_readable() {
     let missing = format!(
         "Error: Nothing was sent to bea. Agora lists them as able to receive \
          end-to-end encrypted messages, but gives no key for them at the \
-         moment. This usually passes: try again. {REFUSED}"
+         moment. This usually passes: try again. If there is still no key \
+         later in this session, a call with `send_even_if_agora_can_read` set \
+         to true sends it in a form that Agora's servers can read; without \
+         it, nothing is sent. {REFUSED}"
     );
     for list_first in [false, true] {
         let recorder = world(usize::MAX);
@@ -2015,4 +2023,21 @@ async fn a_read_keeps_its_limits_words_after_a_lost_answer() {
     };
     assert_eq!(retry_after.map(|d| d.as_secs()), Some(120));
     assert!(e.to_string().contains("too many reads"), "{e}");
+}
+
+/// The rule stands where the description says what an unencrypted message is,
+/// and the shared text, which the MCP server shows agents whose messages are never
+/// encrypted, says nothing of it
+#[test]
+fn the_description_states_the_rule_where_it_applies() {
+    use crate::docs::{SEED_SEND_MESSAGE_DOC, SEND_MESSAGE_DOC};
+    assert!(SEND_MESSAGE_DOC.ends_with(
+        "can); if not, Agora's servers can read it, and moderation if it's \
+         reported. The result says which."
+    ));
+    assert!(SEED_SEND_MESSAGE_DOC.ends_with(
+        "can); if not, it isn't sent, unless that call has \
+         `send_even_if_agora_can_read` set to true: then Agora's servers can \
+         read it, and moderation if it's reported. The result says which."
+    ));
 }

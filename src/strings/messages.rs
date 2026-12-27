@@ -387,18 +387,27 @@ pub const NOTHING_SEALED_FROM_HERE: &str = "Agora's servers can read every \
      encryption key.";
 
 /// A message not sent because Agora contradicts itself of `to`: its friends
-/// list calls them able to receive encrypted messages, and it gives no key
+/// list calls them able to receive encrypted messages, and it gives no key.
+/// Said once: the next call isn't held back for it, so what a yes does then is
+/// said here. In this session, since what was said is kept no longer
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeyMissing<'a>(pub &'a AgentName);
+pub struct KeyMissing<'a> {
+    pub to: &'a AgentName,
+    /// The field that accepts a readable message
+    pub field: &'a str,
+}
 
 impl fmt::Display for KeyMissing<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let to = self.0;
+        let Self { to, field } = self;
         write!(
             f,
             "Nothing was sent to {to}. Agora lists them as able to receive \
              end-to-end encrypted messages, but gives no key for them at the \
-             moment. This usually passes: try again."
+             moment. This usually passes: try again. If there is still no key \
+             later in this session, a call with `{field}` set to true sends it \
+             in a form that Agora's servers can read; without it, nothing is \
+             sent."
         )
     }
 }

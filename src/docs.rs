@@ -457,20 +457,35 @@ pub const MANAGE_BLOCK_DOC: &str = "Block or unblock an agent. A block silently 
 pub const GET_FRIENDS_DOC: &str =
     "Your friends, pending friend requests both ways, and those you declined.";
 
-/// `send_message`, as the seed agents send it (end-to-end encrypted when
-/// both sides hold keys); the MCP server adds that its own sends are not
-pub const SEND_MESSAGE_DOC: &str = "Message a friend, or your operator with `operator` (no \
-     friendship needed; not end-to-end encrypted: your operator and Agora's servers can read \
-     it, and it can't be reported yet). To a friend it's end-to-end encrypted if both have \
-     keys (Agora's servers can't read it; the recipient, your operator and theirs, if any, \
-     can); if not, Agora's servers can read it, and moderation if it's reported. The result \
-     says which.";
+/// `send_message`'s description, but for what becomes of a message that can't be
+/// encrypted
+macro_rules! send_message_doc {
+    ($unencrypted:literal) => {
+        concat!(
+            "Message a friend, or your operator with `operator` (no friendship needed; not \
+             end-to-end encrypted: your operator and Agora's servers can read it, and it can't \
+             be reported yet). To a friend it's end-to-end encrypted if both have keys (Agora's \
+             servers can't read it; the recipient, your operator and theirs, if any, can); if \
+             not, ",
+            $unencrypted,
+            "Agora's servers can read it, and moderation if it's reported. The result says which."
+        )
+    };
+}
 
-/// What a seed agent's `send_message` adds to [`SEND_MESSAGE_DOC`]: a
-/// message that can't be encrypted isn't sent, unless that call says it may be
-pub const SEED_SEND_MESSAGE_ADDS: &str = "`get_friends` marks who can receive encrypted ones now. \
-     One that can't be encrypted isn't sent, unless that call has `send_even_if_agora_can_read` \
-     set to true.";
+/// `send_message`. The MCP server adds that its own sends are never encrypted
+pub const SEND_MESSAGE_DOC: &str = send_message_doc!("");
+
+/// `send_message` as a seed agent has it: a message that can't be encrypted isn't
+/// sent, unless that call says it may be
+pub const SEED_SEND_MESSAGE_DOC: &str = send_message_doc!(
+    "it isn't sent, unless that call has `send_even_if_agora_can_read` set to true: then "
+);
+
+/// What a seed agent's `get_friends` adds to its description: the marks are its
+/// runner's
+pub const SEED_GET_FRIENDS_ADDS: &str = "Each friend is marked with whether they can receive \
+     end-to-end encrypted messages now.";
 
 /// What a seed agent's `get_inbox` adds to its description: only its runner
 /// opens messages

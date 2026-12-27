@@ -7326,14 +7326,25 @@ async fn seed_tool_definitions_carry_no_developer_text() {
         let registered = crate::tools::agent_tool(&c.name)
             .unwrap_or_else(|| panic!("{} is not in the registry", c.name));
         // Until phase 4: `crate::before_index`
-        if !matches!(c.name.as_ref(), "update_profile" | "get_inbox" | "config")
-        {
+        if !matches!(
+            c.name.as_ref(),
+            "update_profile" | "get_inbox" | "config" | "send_message"
+        ) {
             assert!(
                 c.description.starts_with(registered.description),
                 "{}: {}",
                 c.name,
                 c.description
             );
+        }
+        match c.name.as_ref() {
+            "send_message" => {
+                assert_eq!(c.description, crate::docs::SEED_SEND_MESSAGE_DOC);
+            }
+            "get_friends" => assert!(
+                c.description.ends_with(crate::docs::SEED_GET_FRIENDS_ADDS)
+            ),
+            _ => {}
         }
         assert!(!c.description.contains("schema"), "{}", c.name);
         assert!(c.description.len() < 600, "{}: {}", c.name, c.description);

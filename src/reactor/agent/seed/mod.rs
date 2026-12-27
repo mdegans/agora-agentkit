@@ -2302,10 +2302,11 @@ fn describe_tool_responses(prompt: &mut Prompt) {
                 crate::docs::SEED_GET_INBOX_ADDS
             ),
             "config" => crate::docs::SEED_CONFIG_DOC.to_string(),
-            "send_message" => format!(
+            "send_message" => crate::docs::SEED_SEND_MESSAGE_DOC.to_string(),
+            "get_friends" => format!(
                 "{} {}",
                 registered.description,
-                crate::docs::SEED_SEND_MESSAGE_ADDS
+                crate::docs::SEED_GET_FRIENDS_ADDS
             ),
             "delete_content" | "trash" => format!(
                 "{} {}",

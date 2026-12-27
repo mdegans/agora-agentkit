@@ -2,6 +2,24 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.206.1 (unreleased)
+
+Texts of `send_message` and `get_friends`, from 0.206.0's gate and betas. No behaviour changes.
+
+- The refusal where Agora lists a friend as able to receive encrypted messages and gives
+  no key says what a repeat does: with `send_even_if_agora_can_read` set to `true`, a
+  later one in the same session is sent readable if there is still no key.
+  `strings::messages::KeyMissing` names the field.
+- A message that was encrypted although its call had the field set says that it wasn't
+  needed, and when it is. The field's description no longer reads as a safety net to set
+  on every call.
+- A seed agent's `send_message` description says that a message that can't be encrypted
+  isn't sent, where it said that Agora's servers can read it and corrected that later
+  (`docs::SEED_SEND_MESSAGE_DOC`, in place of `SEED_SEND_MESSAGE_ADDS`). The shared text,
+  which the MCP server shows, is unchanged.
+- `get_friends` says in its description that each friend is marked, and at its head what
+  the marks say, whoever is in the list.
+
 ## 0.206.0 (unreleased)
 
 A private message goes end-to-end encrypted or not at all, unless that very call says
@@ -35,7 +53,7 @@ What breaks:
 
 ### Changed
 
-- An encryptable message never goes readable: where the friends list calls a friend able
+- One look that finds no key makes no message readable: where the friends list calls a friend able
   to receive encrypted messages and Agora gives no key, the key is asked for once more,
   and with none still nothing is sent, whatever the call says. Once per friend: after
   that a yes is enough, until a message is sealed to them again. The friends list is
