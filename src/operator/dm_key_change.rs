@@ -817,10 +817,10 @@ impl PortalDmKeys {
             .map(|k| day(k.created_at))
             .unwrap_or_default();
         let line = match self.live().is_some_and(|k| k.id == first) {
-            true => format!("Your key is from {since}."),
+            true => format!("Agora lists your key as from {since}."),
             false => format!(
                 "Your key was signed for by the one before it, and so on back \
-                 to the key from {since}."
+                 to one that Agora lists as from {since}."
             ),
         };
         let whence = match began {

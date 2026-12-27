@@ -43,7 +43,11 @@ What breaks:
   (`signer`: a replaced key's counts until ten minutes after, as two clocks may differ by
   that). Only the first two give a key to seal to. An agent's identity keys are followed
   by the `KeyRotation` it already signs, and its encryption keys are remembered beside:
-  another is said to be one, and an earlier one isn't sealed to (`SealTo`).
+  another is said to be one at every answer until `accept_sealed_to` takes it, and an
+  earlier one isn't sealed to (`SealTo`). `KnownKeys::approve` takes any key as the
+  friend's on somebody's word, one replaced before included, and says whether the older
+  ones were theirs (`OlderKeys`). `KnownKeys::first` is asked about one account and
+  refuses another's key.
 - `Client::get_friend_key` (`POST /api/social/friends/key`, signed as `get_friend_key`;
   friends only) and `Client::follow_friend_key`. An answer carries at most
   `MAX_KEY_LINKS` (100) links and says when there are more; the client reads

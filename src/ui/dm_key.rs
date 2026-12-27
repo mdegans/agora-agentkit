@@ -1332,25 +1332,38 @@ impl DmKeyStore {
             && !self.holder_names(listing).is_empty()
     }
 
-    /// A rotation's recipients, one line each: a passkey's nickname and
+    /// A rotation's recipients, `shown`, one line each: a passkey's nickname and
     /// the day it was added, or the recovery words
-    fn recipients(&self, listing: &PortalDmKeys) -> Vec<String> {
+    fn recipients(
+        &self,
+        listing: &PortalDmKeys,
+        shown: &[(OperatorDmCopyKeyId, PublicKeyHex)],
+    ) -> Vec<String> {
         let passkeys = self.passkeys.peek();
-        listing
-            .copies
+        shown
             .iter()
-            .map(|c| match &c.opener {
-                DmCopyOpener::Passkey { passkey, .. } => {
-                    match passkeys.iter().find(|p| p.id == *passkey) {
-                        Some(p) => format!(
-                            "{}, added {}",
-                            p.nickname,
-                            super::format::date(p.created_at)
-                        ),
-                        None => "A passkey not listed here".to_owned(),
+            .map(|(id, public)| {
+                Listed(listing)
+                    .copy(*id)
+                    .filter(|c| c.x25519_public == *public)
+            })
+            .map(|c| match c.map(|c| &c.opener) {
+                None => "A passkey not listed here".to_owned(),
+                Some(opener) => match opener {
+                    DmCopyOpener::Passkey { passkey, .. } => {
+                        match passkeys.iter().find(|p| p.id == *passkey) {
+                            Some(p) => format!(
+                                "{}, added {}",
+                                p.nickname,
+                                super::format::date(p.created_at)
+                            ),
+                            None => "A passkey not listed here".to_owned(),
+                        }
                     }
-                }
-                DmCopyOpener::RecoveryWords => "Your recovery words".to_owned(),
+                    DmCopyOpener::RecoveryWords => {
+                        "Your recovery words".to_owned()
+                    }
+                },
             })
             .collect()
     }
@@ -2175,14 +2188,14 @@ impl DmKeyStore {
                 "The passkey you tap opens it.".into(),
                 Vec::new(),
             ),
-            Stage::Rotate { .. } => (
+            Stage::Rotate { shown, .. } => (
                 "Tap an enabled passkey".into(),
                 "These will open the new key, and the page can check only \
                  the one you tap:"
                     .into(),
                 listing
                     .as_ref()
-                    .map(|l| self.recipients(l))
+                    .map(|l| self.recipients(l, shown))
                     .unwrap_or_default(),
             ),
             Stage::Remove { copy } | Stage::Disable { copy, .. } => {
@@ -3108,10 +3121,14 @@ fn cannot_vouch(name: &str, why: &CannotVouch) -> String {
 fn holder_differs(name: &str) -> String {
     format!(
         "{name}'s answer doesn't give the copy key Agora lists for it, so \
-         none of its copy could be opened. Nothing was changed. If another \
-         passkey opens your messages, use that one. If none does, add another \
-         passkey to your account and suspend this one with it: once this one is \
-         revoked, after 72 hours, you can reset the key."
+         none of its copy could be opened. Nothing was changed. Try it in \
+         another browser or on another device first, or with another passkey \
+         that opens your messages. If nothing opens them, the last way is a \
+         reset: add another passkey to your account and suspend this one with \
+         it, and once this one is revoked, after 72 hours, you can reset the \
+         key. A reset means that the messages sent to you until now can't be \
+         opened. From the suspension until the reset, Agora's servers can read \
+         new ones."
     )
 }
 

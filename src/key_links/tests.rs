@@ -71,7 +71,7 @@ fn answer(n: Option<u8>, links: Vec<KeyLink>, more: bool) -> FriendKeyResponse {
 }
 
 fn knows(n: u8) -> KnownKeys {
-    KnownKeys::first(&served(n)).unwrap()
+    KnownKeys::first(poster(), &served(n)).unwrap()
 }
 
 /// What a reader that first met key `first` knows once it saw every
@@ -560,7 +560,7 @@ fn agent_key(n: u8, x: u8, links: Vec<KeyLink>) -> FriendKeyResponse {
 }
 
 fn first_met(answer: &FriendKeyResponse) -> KnownKeys {
-    KnownKeys::first(answer.key.as_ref().unwrap()).unwrap()
+    KnownKeys::first(poster(), answer.key.as_ref().unwrap()).unwrap()
 }
 
 fn sealed(x: u8) -> PublicKeyHex {
@@ -607,7 +607,7 @@ fn an_agents_rotations_are_links_too() {
         panic!("linked");
     };
     assert_eq!(to, SealTo::Changed(sealed(8)));
-    assert_eq!(both.sealed_to, [sealed(7), sealed(8)]);
+    assert_eq!(both.sealed_to, [sealed(7)], "not taken by itself");
 
     // The operator's word for a lost key isn't the key's
     let word = KeyRotation::operator(
@@ -634,37 +634,151 @@ fn an_agents_rotations_are_links_too() {
     );
 }
 
-/// Under one identity key, another encryption key is said to be one, and an
-/// earlier one isn't sealed to
+/// Under one identity key, another encryption key is said to be one at every
+/// answer until it is accepted, and changes nothing until then; an earlier one
+/// isn't sealed to
 #[test]
-fn an_agents_encryption_key_is_remembered() {
-    let follow = |known: &KnownKeys, x| {
+fn an_agents_encryption_key_is_taken_only_when_accepted() {
+    let follow = |known: &mut KnownKeys, x| {
         let followed = known.follow(&agent_key(1, x, vec![]));
-        let to = followed.seal_to();
-        match followed {
-            Followed::Unchanged(known, seal) => (known, seal, to.is_some()),
-            other => panic!("{other:?}"),
-        }
+        let to = followed.seal_to().is_some();
+        let Followed::Unchanged(after, seal) = followed else {
+            panic!("{followed:?}");
+        };
+        // Kept after every answer, as a reader does
+        *known = after;
+        (seal, to)
     };
-    let known = first_met(&agent_key(1, 7, vec![]));
-    assert_eq!(known.sealed_to, [sealed(7)]);
-    let (known, seal, to) = follow(&known, 7);
-    assert_eq!((seal, to), (SealTo::Known(sealed(7)), true));
-    let (known, seal, to) = follow(&known, 8);
-    assert_eq!((seal, to), (SealTo::Changed(sealed(8)), true));
-    let (known, seal, to) = follow(&known, 7);
-    let offered = sealed(7);
-    assert_eq!((seal, to), (SealTo::Returned { offered }, false));
-    // The one in use stays the one known
-    assert_eq!(known.sealed_to, [sealed(7), sealed(8)]);
-    let (_, seal, _) = follow(&known, 8);
-    assert_eq!(seal, SealTo::Known(sealed(8)));
+    let changed = |x| (SealTo::Changed(sealed(x)), true);
+    let known_as = |x| (SealTo::Known(sealed(x)), true);
+    let returned = |x| (SealTo::Returned { offered: sealed(x) }, false);
+
+    let mut known = first_met(&agent_key(1, 8, vec![]));
+    assert_eq!(known.sealed_to, [sealed(8)]);
+    // A server that serves an old key once doesn't end the real one
+    for _ in 0..3 {
+        assert_eq!(follow(&mut known, 7), changed(7));
+        assert_eq!(follow(&mut known, 8), known_as(8));
+    }
+    assert_eq!(known.sealed_to, [sealed(8)]);
+    // Accepted, it is the one; the one before it is earlier
+    known.accept_sealed_to(sealed(9));
+    assert_eq!(follow(&mut known, 9), known_as(9));
+    for _ in 0..2 {
+        assert_eq!(follow(&mut known, 8), returned(8));
+    }
+    // A backup restored: that one accepted, and listed once
+    known.accept_sealed_to(sealed(8));
+    assert_eq!(known.sealed_to, [sealed(9), sealed(8)]);
+    assert_eq!(follow(&mut known, 8), known_as(8));
+    assert_eq!(follow(&mut known, 9), returned(9));
     // None was offered before
-    let bare = KnownKeys {
+    let mut bare = KnownKeys {
         sealed_to: vec![],
         ..known
     };
-    assert_eq!(follow(&bare, 8).1, SealTo::First(sealed(8)));
+    assert_eq!(follow(&mut bare, 8).0, SealTo::First(sealed(8)));
+    assert_eq!(follow(&mut bare, 8), known_as(8));
+    // An operator's is half of its key
+    let mut operator = knows(1);
+    operator.accept_sealed_to(sealed(9));
+    assert_eq!(operator, knows(1));
+}
+
+/// First contact is with the account asked about
+#[test]
+fn a_first_key_is_the_accounts_asked_about() {
+    let refused = |agent, served: &EncryptionKeyResponse| {
+        KnownKeys::first(agent, served).unwrap_err()
+    };
+    assert_eq!(
+        refused(AgentId::new(), &served(1)),
+        NotLinked::AnotherAccount
+    );
+    let mut bad = served(1);
+    bad.x25519_public_key = "22".repeat(32);
+    assert_eq!(refused(poster(), &bad), NotLinked::BadKey);
+}
+
+/// The server said it refused a replacement, kept its link, and moved the reader
+/// along it to a key nobody holds. The friend's own key, retired by then, is
+/// approved: it is the current one, and the same link leads nowhere again
+#[test]
+fn an_approval_brings_a_retired_key_back() {
+    let trick = answer(None, vec![link(1, 2)], false);
+    let Followed::Linked(moved, _) = knows(1).follow(&trick) else {
+        panic!("linked");
+    };
+    let own = answer(Some(1), vec![], false);
+    assert!(matches!(moved.follow(&own), Followed::Earlier { .. }));
+    for older in [OlderKeys::Theirs, OlderKeys::NotTheirs] {
+        let mut known = moved.clone();
+        known.approve(key(1), older, at(500));
+        assert_eq!(known.current, key(1));
+        assert_eq!(
+            known.follow(&own),
+            Followed::Unchanged(known.clone(), half(1))
+        );
+        assert_eq!(
+            known.signer(&key(1).signing(), i64::MAX),
+            MessageSigner::Current
+        );
+        let back = NotLinked::Returned;
+        assert_eq!(
+            known.follow(&trick),
+            Followed::NotLinked {
+                known: known.clone(),
+                why: back
+            }
+        );
+        // Offered itself, that key is an earlier one
+        assert!(matches!(
+            known.follow(&answer(Some(2), vec![link(1, 2)], false)),
+            Followed::Earlier { old, .. } if old.key == key(2)
+        ));
+        // The friend's next real replacement is followed as ever
+        assert!(matches!(
+            known.follow(&answer(Some(3), vec![link(1, 3)], false)),
+            Followed::Linked(next, _) if next.current == key(3)
+        ));
+        // Whether that key's messages count is what the approval said
+        assert_eq!(
+            known
+                .signer(&key(2).signing(), at(400).timestamp())
+                .is_the_friend(),
+            older == OlderKeys::Theirs
+        );
+        // One set aside can be approved too, and the same key again is nothing
+        let before = known.clone();
+        known.approve(key(1), OlderKeys::Theirs, at(600));
+        assert_eq!(known, before);
+        known.approve(key(2), OlderKeys::Theirs, at(700));
+        assert_eq!(known.current, key(2));
+        assert!(known.set_aside.is_empty());
+    }
+}
+
+/// A key no link leads to, approved: what the old ones signed counts only if they
+/// were the friend's
+#[test]
+fn an_approval_says_whose_the_older_keys_were() {
+    let dated = at(150).timestamp();
+    let counts = |known: &KnownKeys, n| {
+        known.signer(&key(n).signing(), dated).is_the_friend()
+    };
+    for older in [OlderKeys::Theirs, OlderKeys::NotTheirs] {
+        let mut known = followed_to(1, 2);
+        known.approve(key(9), older, at(500));
+        let theirs = older == OlderKeys::Theirs;
+        assert_eq!(known.current, key(9));
+        assert_eq!((counts(&known, 1), counts(&known, 2)), (theirs, theirs));
+        for old in [1, 2] {
+            assert!(matches!(
+                known.follow(&answer(Some(old), vec![], false)),
+                Followed::Earlier { .. }
+            ));
+        }
+    }
 }
 
 #[test]

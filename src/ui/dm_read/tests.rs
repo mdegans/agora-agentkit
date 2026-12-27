@@ -1768,7 +1768,9 @@ mod send {
                 .fingerprint();
         assert!(html.contains(SEALED_LABEL), "{html}");
         assert!(
-            html.contains(&format!("End-to-end encrypted to ada's key {fp}")),
+            html.contains(&format!(
+                "End-to-end encrypted to ada, whose signing key is {fp}"
+            )),
             "{html}"
         );
         assert!(
@@ -1896,7 +1898,9 @@ mod send {
         // The key that signs, in the inbox's box and anywhere else
         let fp = theirs.listed.public.ed25519_public.fingerprint();
         assert!(
-            html.contains(&format!("End-to-end encrypted to ada's key {fp}")),
+            html.contains(&format!(
+                "End-to-end encrypted to ada, whose signing key is {fp}"
+            )),
             "{html}"
         );
         h.unlock(&portal, tap(1)).await;
@@ -2402,7 +2406,10 @@ mod send {
             "{html}"
         );
         let html = press(&mut h, |m| m.seal(true)).await;
-        assert!(html.contains("End-to-end encrypted to ada's key"), "{html}");
+        assert!(
+            html.contains("End-to-end encrypted to ada, whose"),
+            "{html}"
+        );
     }
 
     /// Offered and not chosen, the box says so before anything is sent;
@@ -2715,12 +2722,7 @@ mod send {
             html.contains("as long as Agora gives this page the right keys"),
             "{html}"
         );
-        assert!(
-            html.contains(
-                "checked against the signing key Agora gives for ada"
-            ),
-            "{html}"
-        );
+        assert!(html.contains("(as Agora gives it)"), "{html}");
     }
 
     /// The tapped copy has no wrap of the live key (it holds only an older

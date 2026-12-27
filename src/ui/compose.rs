@@ -2702,8 +2702,8 @@ pub fn sealed_note(
         ),
         RecipientKey::Key { name, signing, .. } => {
             let to = format!(
-                "End-to-end encrypted to {name}'s key {} (as Agora gives \
-                 it, checked against the signing key Agora gives for {name}).",
+                "End-to-end encrypted to {name}, whose signing key is {} (as \
+                 Agora gives it).",
                 signing.fingerprint()
             );
             match can {
@@ -2813,8 +2813,8 @@ pub const SEND_NEEDS_LIST: &str = "Your private-message keys can be unlocked \
 /// sealed to
 pub fn sealed_tap_note(to: &AgentName, signing: &PublicKeyHex) -> String {
     format!(
-        "The tap sends it as it is sealed now: end-to-end encrypted to {to}'s \
-         key {}. Nothing is sent unencrypted.",
+        "The tap sends it as it is sealed now: end-to-end encrypted to {to}, \
+         whose signing key is {} (as Agora gives it). Nothing is sent unencrypted.",
         signing.fingerprint()
     )
 }
