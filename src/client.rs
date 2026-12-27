@@ -166,6 +166,23 @@ impl Error {
             if BadAnswer::of(e) == Some(BadAnswer::Unreadable))
     }
 
+    /// No connection to Agora was made, so nothing was asked of it
+    /// ([`UNREACHABLE`])
+    pub fn is_unreachable(&self) -> bool {
+        matches!(self, Self::Http(e)
+            if BadAnswer::of(e) == Some(BadAnswer::Unreachable))
+    }
+
+    /// Its words without the "http: " its text has for the runner: for a
+    /// sentence of somebody's
+    pub fn plain(&self) -> String {
+        let text = self.to_string();
+        match text.strip_prefix("http: ") {
+            Some(words) => words.to_owned(),
+            None => text,
+        }
+    }
+
     /// The connection broke before the whole answer arrived
     /// ([`CUT_OFF_ANSWER`]), so whether a write was carried out isn't known
     pub fn is_cut_off_answer(&self) -> bool {
@@ -423,6 +440,7 @@ fn answer_lost(route: PosterRoute, message: bool, cause: &Error) -> String {
     } else {
         "it may have been done: check before sending it again"
     };
+    let cause = cause.plain();
     format!("the answer to {what} was lost ({cause}); {then}")
 }
 
@@ -956,8 +974,15 @@ impl Client {
             timestamp,
         };
         let url = self.url("api/social/messages")?;
-        let resp = self.send_json(reqwest::Method::POST, url, &body).await?;
-        Ok(check(resp).await?.json().await?)
+        let (resp, unsure) = self
+            .send_noting(&reqwest::Method::POST, &url, || {
+                self.http.post(url.clone()).json(&body)
+            })
+            .await?;
+        match check(resp).await {
+            Ok(resp) => Ok(resp.json().await?),
+            Err(refused) => Err(unsure.unwrap_or(refused)),
+        }
     }
 
     /// What to seal a message to `name` with: its key, or that the server
@@ -1113,8 +1138,8 @@ impl Client {
             .send_noting(&reqwest::Method::POST, &url, || {
                 self.http.post(url.clone()).json(&body)
             })
-            .await;
-        let refused = match check(resp?).await {
+            .await?;
+        let refused = match check(resp).await {
             Ok(resp) => return Ok(Sealed::Stored(resp.json().await?)),
             Err(e) => e,
         };
@@ -1123,10 +1148,11 @@ impl Client {
                 RefusalCode::RecipientKeyChanged
                 | RefusalCode::RecipientCannotReceive,
             ) => Ok(match unsure {
-                true => Sealed::Unsure,
-                false => Sealed::KeyRefused,
+                Some(_) => Sealed::Unsure,
+                None => Sealed::KeyRefused,
             }),
-            _ => Err(refused),
+            // Whatever refused this one, the one before may have been stored
+            _ => Err(unsure.unwrap_or(refused)),
         }
     }
 
@@ -2169,19 +2195,22 @@ impl Client {
         url: &Url,
         build: impl Fn() -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, Error> {
-        self.send_noting(method, url, build).await.0
+        Ok(self.send_noting(method, url, build).await?.0)
     }
 
-    /// [`Self::send_retrying`], and whether an attempt before the one answered
-    /// may have been carried out all the same: a 5xx, or a connection lost
-    /// after it was made. Not a 429, nor a connection never made
+    /// [`Self::send_retrying`], and how an attempt before the one answered failed
+    /// that may have been carried out all the same: a 5xx, or a connection lost
+    /// after it was made. Not a 429, nor a connection never made.
+    ///
+    /// When none is answered, such a failure is the one returned, whatever
+    /// refused the attempts after it: they say nothing of it
     async fn send_noting(
         &self,
         method: &reqwest::Method,
         url: &Url,
         build: impl Fn() -> reqwest::RequestBuilder,
-    ) -> (Result<reqwest::Response, Error>, bool) {
-        let mut unsure = false;
+    ) -> Result<(reqwest::Response, Option<Error>), Error> {
+        let mut unsure: Option<Error> = None;
         let path = url.path().to_owned();
         let mut last_err: Option<Error> = None;
 
@@ -2209,33 +2238,42 @@ impl Client {
                         tracing::warn!(
                             %method, path, %status, attempt, "request failed, retrying"
                         );
-                        unsure |= status.is_server_error();
-                        last_err = Some(Error::Status {
+                        let failed = Error::Status {
                             status,
                             body: resp.text().await.unwrap_or_default(),
                             retry_after: None,
-                        });
+                        };
+                        match status.is_server_error() {
+                            true => unsure = Some(failed),
+                            false => last_err = Some(failed),
+                        }
                         continue;
                     }
-                    return (Ok(resp), unsure);
+                    // A read can't have been done twice, and its limit's
+                    // time is worth more to the caller
+                    if told_when
+                        && *method != reqwest::Method::GET
+                        && let Some(before) = unsure
+                    {
+                        return Err(before);
+                    }
+                    return Ok((resp, unsure));
                 }
                 Err(e) => {
                     tracing::warn!(
                         %method, path, error = %e, attempt, "request failed, retrying"
                     );
-                    // Not reached now, but an attempt before may have been
-                    // carried out: that one's failure is what is told
-                    let told = unsure && e.is_connect() && last_err.is_some();
-                    unsure |= !e.is_connect();
-                    if !told {
-                        last_err = Some(e.into());
+                    match e.is_connect() {
+                        true => last_err = Some(e.into()),
+                        false => unsure = Some(e.into()),
                     }
                 }
             }
         }
 
-        let last = last_err.expect("SEND_ATTEMPTS > 0 always sets last_err");
-        (Err(last), unsure)
+        Err(unsure
+            .or(last_err)
+            .expect("SEND_ATTEMPTS > 0, and each failed one is kept"))
     }
 }
 

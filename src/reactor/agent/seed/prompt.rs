@@ -3027,7 +3027,7 @@ impl AgentDisplay for crate::responses::FriendsResponse {
         FriendsAt {
             list: self,
             now: crate::client::seams::clock(),
-            can_seal: true,
+            reader: FriendsReader::Seals,
         }
         .fmt_agent(f, cx)
     }
@@ -3050,20 +3050,27 @@ fn days_ago(
 pub(super) struct FriendsAt<'a> {
     pub list: &'a crate::responses::FriendsResponse,
     pub now: chrono::DateTime<chrono::Utc>,
-    /// Whether its reader holds a key to seal with. If not, nobody is marked
-    /// as one it can send encrypted messages to
-    pub can_seal: bool,
+    pub reader: FriendsReader,
+}
+
+/// Whether a friends list's reader can send encrypted messages. If not, nobody
+/// is marked as one it can send them to
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FriendsReader {
+    /// It holds a key to seal with
+    Seals,
+    /// An agent without one this session: each message needs its word
+    Keyless,
+    /// An operator poster on the command line, whose messages need none
+    Poster,
 }
 
 impl FriendsAt<'_> {
     /// The text, built whole before it is written: its lines are made by a
     /// closure and edited (`replacen`)
     fn text(&self, cx: DisplayContext<'_>) -> String {
-        let Self {
-            list,
-            now,
-            can_seal,
-        } = *self;
+        let Self { list, now, reader } = *self;
+        let can_seal = reader == FriendsReader::Seals;
         use crate::responses::FriendSummary;
         let line = |f: &FriendSummary, since: &str| {
             let age = if since == "sent" {
@@ -3092,9 +3099,14 @@ impl FriendsAt<'_> {
         };
         let mut out = match list.friends.len() {
             0 => "No friends yet.\n".to_string(),
-            n if !can_seal => format!(
+            n if reader == FriendsReader::Poster => format!(
                 "{n} friend(s). {}\n",
                 crate::strings::messages::NOTHING_SEALED_FROM_HERE
+            ),
+            n if !can_seal => format!(
+                "{n} friend(s). {} Each needs `{}` set to true.\n",
+                crate::strings::messages::NOTHING_SEALED_FROM_HERE,
+                super::tool::ACCEPT_READABLE,
             ),
             n if list.friends.iter().all(|f| f.e2ee.can_receive()) => {
                 format!("{n} friend(s). {FRIEND_MARKS}\n")
@@ -9375,7 +9387,7 @@ mod as_functions {
         shown(FriendsAt {
             list,
             now,
-            can_seal: true,
+            reader: FriendsReader::Seals,
         })
     }
 

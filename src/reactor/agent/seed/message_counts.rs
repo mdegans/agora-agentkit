@@ -18,6 +18,8 @@ pub struct MessageTally {
     pub held_back: u64,
     /// Refused for another reason, by the runner or the server
     pub refused: u64,
+    /// Something went wrong before it could be: certainly not sent
+    pub not_sent: u64,
     /// No clear answer: it may have been sent
     pub unclear: u64,
 }
@@ -30,6 +32,7 @@ pub(super) enum Became {
     Exempt,
     HeldBack,
     Refused,
+    NotSent,
     Unclear,
 }
 
@@ -51,6 +54,7 @@ impl MessageCounts {
             Became::Exempt => &mut tally.sent_exempt,
             Became::HeldBack => &mut tally.held_back,
             Became::Refused => &mut tally.refused,
+            Became::NotSent => &mut tally.not_sent,
             Became::Unclear => &mut tally.unclear,
         } += 1;
     }

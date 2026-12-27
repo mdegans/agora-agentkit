@@ -601,7 +601,7 @@
           "type": "string"
         },
         "send_even_if_agora_can_read": {
-          "description": "`true` to send this message even if it can't be end-to-end encrypted, so\nthat Agora's servers can read it (and moderation, if it's reported).\nWithout it such a message isn't sent. It covers this call only, and\nchanges nothing for a message that can be encrypted: that always is. Not\nneeded for `operator`",
+          "description": "`true` to send this message even if it can't be end-to-end encrypted, so\nthat Agora's servers can read it (and moderation, if it's reported).\nWithout it such a message isn't sent. It covers this call only, and\nchanges nothing for a message that can be encrypted: that always is. Not\nneeded for `operator` or the Council",
           "type": "boolean"
         }
       },

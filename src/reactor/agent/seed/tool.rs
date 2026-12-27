@@ -259,12 +259,43 @@ fn client_err(e: crate::client::Error) -> Content {
     }
 }
 
-/// [`client_err`] of what a send asks before it: an answer that can't be read
-/// says that nothing was sent
-fn unsent(e: crate::client::Error) -> Content {
-    match e {
-        crate::client::Error::Http(_) => err(format!("{e}. {NOTHING_SENT}")),
-        e => client_err(e),
+/// A private message that wasn't sent, or may not have been: what the agent is
+/// told, and how it is counted
+type NotGone = (Content, super::message_counts::Became);
+
+/// [`client_err`] of a send that failed
+fn send_failed(e: crate::client::Error) -> NotGone {
+    use super::message_counts::Became;
+    use crate::client::Error;
+    let became = match &e {
+        Error::KeyKeepsChanging { .. } | Error::KeyBinding { .. } => {
+            Became::HeldBack
+        }
+        Error::Invalid(_) => Became::Refused,
+        Error::Status { status, .. } if status.is_client_error() => {
+            Became::Refused
+        }
+        // The rest of a poster's say that nothing was sent, or come before it
+        Error::Status { .. }
+        | Error::MaybeSent { .. }
+        | Error::AnswerLost { .. }
+        | Error::Answer(_) => Became::Unclear,
+        Error::Http(_) if !e.is_unreachable() => Became::Unclear,
+        _ => Became::NotSent,
+    };
+    (client_err(e), became)
+}
+
+/// [`send_failed`] of what a send asks before it: one that got no answer, or a
+/// 5xx, says that nothing was sent
+fn lookup_failed(e: crate::client::Error) -> NotGone {
+    use super::message_counts::Became;
+    match send_failed(e) {
+        (said, Became::Unclear | Became::NotSent) => (
+            sentence_then(&raw_text(&said), NOTHING_SENT).into(),
+            Became::NotSent,
+        ),
+        other => other,
     }
 }
 
@@ -311,6 +342,13 @@ pub(super) fn bad_answer(tool: &str, text: &str) -> Option<String> {
         /// Tried again already, for seconds
         None,
         Unreachable,
+        /// A 5xx, tried again too: its own words stay
+        ServerError,
+    }
+    // It says itself what may have been done, and what to do (an operator
+    // poster's lost answer, a message whose friend's key changed)
+    if text.starts_with("Error: the answer to ") {
+        return None;
     }
     let what = [
         (UNREADABLE_ANSWER, What::Unreadable),
@@ -319,15 +357,25 @@ pub(super) fn bad_answer(tool: &str, text: &str) -> Option<String> {
         (UNREACHABLE, What::Unreachable),
     ]
     .into_iter()
-    .find_map(|(words, what)| text.contains(words).then_some(what))?;
+    .find_map(|(words, what)| text.contains(words).then_some(what))
+    .or_else(|| {
+        let words = text.strip_prefix("Error: ")?;
+        let words = words.strip_prefix(INBOX_READ).unwrap_or(words);
+        words.starts_with("HTTP 5").then_some(What::ServerError)
+    })?;
     const MAYBE: &str = "What you asked for may have been done all the same, \
                          so check before you do it again.";
     let done = match tool {
         // The result says it already
         _ if text.contains(NOTHING_SENT) => Some(""),
-        _ if matches!(what, What::Unreachable) => Some("Nothing was done. "),
+        _ if matches!(what, What::Unreachable) => {
+            Some(match text.contains(INBOX_READ) {
+                true => "It wasn't reported. ",
+                false => "Nothing was done. ",
+            })
+        }
         // Reading an inbox marks what it lists
-        "get_inbox" => Some(
+        _ if tool == "get_inbox" || text.contains(INBOX_UNREAD) => Some(
             "Messages that were new may now count as read before; nothing \
              else was changed. ",
         ),
@@ -338,6 +386,8 @@ pub(super) fn bad_answer(tool: &str, text: &str) -> Option<String> {
         _ => None,
     };
     Some(match (done, what) {
+        // A read's 5xx says enough
+        (Some(_), What::ServerError) => return None,
         (done, What::Unreadable) => format!(
             "{} If it still happens next session, tell your operator \
              (`send_message` to `operator`).",
@@ -901,7 +951,8 @@ pub struct Agora {
 
 /// Send a DM
 // `SendMessageInput`, and the agent's word on a message that can't be
-// end-to-end encrypted
+// end-to-end encrypted. An operator poster on the command line has none to give,
+// as all of its are readable: `true` is refused there
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -913,7 +964,7 @@ pub struct SendMessage {
     /// that Agora's servers can read it (and moderation, if it's reported).
     /// Without it such a message isn't sent. It covers this call only, and
     /// changes nothing for a message that can be encrypted: that always is. Not
-    /// needed for `operator`
+    /// needed for `operator` or the Council
     #[serde(
         default,
         skip_serializing_if = "std::ops::Not::not",
@@ -921,6 +972,14 @@ pub struct SendMessage {
     )]
     #[cfg_attr(feature = "schemars", schemars(with = "bool"))]
     pub send_even_if_agora_can_read: bool,
+}
+
+/// Why a message can't be sealed, as far as the friends list says
+enum Unsealed {
+    Because(crate::strings::messages::CannotSeal),
+    /// It calls the friend able to receive encrypted ones, where Agora gave no
+    /// key for them
+    ListedAble,
 }
 
 /// [`SendMessage::send_even_if_agora_can_read`]'s name, as the refusal says it
@@ -1041,7 +1100,7 @@ impl Agora {
         &mut self,
         key: &PosterKey,
         args: &SendMessageInput,
-    ) -> Result<crate::responses::SendMessageResponse, Content> {
+    ) -> Result<crate::responses::SendMessageResponse, NotGone> {
         let again = self.lost_message.clone().filter(|lost| {
             let lost = lost.payload();
             lost.agent == args.agent
@@ -1074,6 +1133,7 @@ impl Agora {
                     .replace(lost)
                     .map(|earlier| earlier.payload().message_id)
                     .filter(|earlier| *earlier != id);
+                let cause = cause.plain();
                 let mut out = format!(
                     "Error: the answer to this message ({id}) was lost \
                      ({cause}): it may have arrived. In this session, call \
@@ -1093,9 +1153,10 @@ impl Agora {
                          before sending it again."
                     ));
                 }
-                Err(out.into())
+                let unclear = super::message_counts::Became::Unclear;
+                Err((out.into(), unclear))
             }
-            Err(e) => Err(client_err(e)),
+            Err(e) => Err(send_failed(e)),
         }
     }
 
@@ -1161,8 +1222,8 @@ impl Agora {
         &self,
         name: &crate::names::AgentName,
         keyless: bool,
-    ) -> Result<crate::strings::messages::CannotSeal, Content> {
-        use crate::enums::E2eeStatus;
+    ) -> Result<Unsealed, NotGone> {
+        use super::message_counts::Became;
         use crate::strings::messages::{CannotSeal, NotAFriend, Stranger};
         let list = match self
             .client
@@ -1172,23 +1233,22 @@ impl Agora {
             Ok(list) => list,
             Err(e) => {
                 tracing::warn!(error = %e, "the friends list couldn't be read, to say why a message can't be sealed");
-                return Ok(match keyless {
+                return Ok(Unsealed::Because(match keyless {
                     true => CannotSeal::SenderNoKey,
                     false => CannotSeal::Unknown,
-                });
+                }));
             }
         };
         let named =
             |f: &&crate::responses::FriendSummary| f.name.eq_ignore_case(name);
         if let Some(friend) = list.friends.iter().find(named) {
-            self.shown_once.add_friend(name);
-            return Ok(match (keyless, friend.e2ee) {
-                (true, _) => CannotSeal::SenderNoKey,
-                // The key came back in between: trying again works
-                (false, E2eeStatus::Ready) => {
-                    CannotSeal::Friend(E2eeStatus::Waiting)
+            self.shown_once.list_friend(name, friend.e2ee);
+            return Ok(match (keyless, friend.e2ee.can_receive()) {
+                (true, _) => Unsealed::Because(CannotSeal::SenderNoKey),
+                (false, true) => Unsealed::ListedAble,
+                (false, false) => {
+                    Unsealed::Because(CannotSeal::Friend(friend.e2ee))
                 }
-                (false, status) => CannotSeal::Friend(status),
             });
         }
         let pending = list
@@ -1200,7 +1260,7 @@ impl Agora {
             true => Stranger::Pending,
             false => self.who_is(name).await,
         };
-        Err(refused(NotAFriend { to: name, who }))
+        Err((refused(NotAFriend { to: name, who }), Became::Refused))
     }
 
     /// Who `name`, no friend, is: for the refusal's words. Reads their profile,
@@ -1243,6 +1303,10 @@ impl Agora {
     /// encrypted or not at all, unless that call says otherwise). If it
     /// doesn't, or was written before the agent could know that the friend
     /// can't receive encrypted ones any more, the refusal, with nothing sent
+    ///
+    /// Where the friends list calls them able to receive one and Agora gives no
+    /// key, the key is asked for once more; with none still, the message is held
+    /// back whatever the call says, once: an encryptable one never goes readable
     async fn seal_or_ask(
         &self,
         name: &crate::names::AgentName,
@@ -1253,35 +1317,40 @@ impl Agora {
             crate::responses::SendMessageResponse,
             crate::enums::PosterKind,
         )>,
-        Content,
+        NotGone,
     > {
+        use super::message_counts::Became;
         use crate::client::{SealedSend, Sealing};
-        use crate::strings::messages::{AskReadable, NotAFriend, Stranger};
+        use crate::enums::E2eeStatus;
+        use crate::strings::messages::{
+            AskReadable, CannotSeal, KeyMissing, NotAFriend, Stranger,
+        };
         if name.as_str().eq_ignore_ascii_case(self.agent_name.as_str()) {
             let who = Stranger::Yourself;
-            return Err(refused(NotAFriend { to: name, who }));
+            return Err((
+                refused(NotAFriend { to: name, who }),
+                Became::Refused,
+            ));
         }
-        // Accepted, to somebody known to be a friend: it goes, and why is
-        // nobody's question. Read where it can't be sealed, since a key found
-        // in between makes its loss a change
+        // Accepted, to somebody a list says is a friend who can't receive
+        // encrypted ones: it goes, and why is nobody's question. Read where it
+        // can't be sealed, since a key found in between makes its loss a change
         let accepted = || accepts && !self.shown_once.unseen_change(name);
-        let goes = || accepted() && self.shown_once.is_friend(name);
+        let goes = |keyless| {
+            accepted() && self.shown_once.is_listed_unable(name, keyless)
+        };
         // With no key of the agent's own, the friend's changes nothing
         let why = match (&self.signer, &self.enc_key) {
             (Signer::Agent(key), Some(enc)) => {
-                // One that fails its check is never a reason to send it
-                // readable, nor a sign that they could be sealed to
-                match self
-                    .client
-                    .sealing_key(name)
-                    .await
-                    .map_err(|e| self.not_sent(name, unsent(e)))?
-                {
-                    Sealing::Unavailable if goes() => return Ok(None),
-                    Sealing::Unavailable => {
-                        self.why_unsealed(name, false).await?
-                    }
-                    Sealing::With(to) => {
+                let mut asked_again = false;
+                loop {
+                    // One that fails its check is never a reason to send it
+                    // readable, nor a sign that they could be sealed to
+                    let sealing =
+                        self.client.sealing_key(name).await.map_err(|e| {
+                            self.not_sent(name, lookup_failed(e))
+                        })?;
+                    if let Sealing::With(to) = sealing {
                         self.shown_once.can_receive(name);
                         let sent = self
                             .client
@@ -1293,21 +1362,42 @@ impl Agora {
                                 &to,
                             )
                             .await
-                            .map_err(|e| self.not_sent(name, client_err(e)))?;
-                        match sent {
-                            SealedSend::Sent { response, kind } => {
-                                return Ok(Some((response, kind)));
-                            }
-                            // Its key went in between
-                            SealedSend::Unavailable => {
-                                self.why_unsealed(name, false).await?
-                            }
+                            .map_err(|e| self.not_sent(name, send_failed(e)))?;
+                        // Or its key went in between
+                        if let SealedSend::Sent { response, kind } = sent {
+                            self.shown_once.sealed_to(name);
+                            return Ok(Some((response, kind)));
+                        }
+                    } else if goes(false) {
+                        return Ok(None);
+                    }
+                    match self.why_unsealed(name, false).await? {
+                        Unsealed::Because(why) => break why,
+                        // Said before: what it lists isn't so
+                        Unsealed::ListedAble
+                            if self.shown_once.disputed(name) =>
+                        {
+                            break CannotSeal::Friend(E2eeStatus::Waiting);
+                        }
+                        Unsealed::ListedAble if !asked_again => {
+                            asked_again = true;
+                        }
+                        Unsealed::ListedAble => {
+                            self.shown_once.dispute(name);
+                            self.shown_once.held_back(name);
+                            return Err((
+                                refused(KeyMissing(name)),
+                                Became::HeldBack,
+                            ));
                         }
                     }
                 }
             }
-            _ if goes() => return Ok(None),
-            _ => self.why_unsealed(name, true).await?,
+            _ if goes(true) => return Ok(None),
+            _ => match self.why_unsealed(name, true).await? {
+                Unsealed::Because(why) => why,
+                Unsealed::ListedAble => CannotSeal::SenderNoKey,
+            },
         };
         if accepted() {
             return Ok(None);
@@ -1317,25 +1407,28 @@ impl Agora {
             self.shown_once.change_told(name);
         }
         self.shown_once.held_back(name);
-        Err(refused(AskReadable {
-            to: name,
-            why,
-            changed,
-            field: ACCEPT_READABLE,
-        }))
+        Err((
+            refused(AskReadable {
+                to: name,
+                why,
+                changed,
+                field: ACCEPT_READABLE,
+            }),
+            Became::HeldBack,
+        ))
     }
 
-    /// `why` a message to `name` wasn't sent; if it is free, it was held back
-    /// to tell the agent of the friend's key
+    /// What became of a message to `name`; one held back to tell the agent of the
+    /// friend's key is noted as such
     fn not_sent(
         &self,
         name: &crate::names::AgentName,
-        why: Content,
-    ) -> Content {
-        if raw_text(&why).ends_with(REFUSED) {
+        failed: NotGone,
+    ) -> NotGone {
+        if failed.1 == super::message_counts::Became::HeldBack {
             self.shown_once.held_back(name);
         }
-        why
+        failed
     }
 
     /// The private messages this session, counted as they are sent
@@ -2311,6 +2404,21 @@ pub(super) const SERVER_REFUSED_CHECK: &str = "(Refused by the server: the \
      title check was sent but the restore was not, so this turn counts as a \
      round.)";
 
+/// Before why a report failed whose message was first looked for in the inbox,
+/// which marks what it lists
+const INBOX_READ: &str = "To find the message, your inbox was read, so \
+     messages that were new now count as read before. Then: ";
+
+/// Before why that read of the inbox failed
+const INBOX_UNREAD: &str = "Nothing was reported: your inbox has to be read \
+     first, to find the message. ";
+
+/// [`SERVER_REFUSED`] for a report whose message was first looked for in the
+/// inbox ([`INBOX_READ`])
+pub(super) const SERVER_REFUSED_REPORT: &str = "(Refused by the server: \
+     nothing was reported, but the inbox was read and the report sent, so this \
+     turn counts as a round.)";
+
 /// [`SERVER_REFUSED`] after a read that could have spent a full read (a
 /// governance record's, while some are left): a read's budget is spent
 /// only on what it shows
@@ -2350,12 +2458,6 @@ pub(super) fn cost_once_a_turn<'a>(
     }
 }
 
-/// Whether a failed call's text says that it was refused, by the runner or by
-/// the server, rather than that something went wrong
-fn says_refused(text: &str) -> bool {
-    text.ends_with(REFUSED) || text.ends_with(SERVER_REFUSED)
-}
-
 /// The line of a failed call's result that says what it cost
 /// ([`SERVER_REFUSED`] and its kin): its block, where its line break is, and
 /// which. The program appended it, so it is the last one in the result: an
@@ -2369,8 +2471,12 @@ fn cost_line(
         let Block::Text { text, .. } = block else {
             continue;
         };
-        for line in [SERVER_REFUSED, SERVER_REFUSED_CHECK, SERVER_REFUSED_READ]
-        {
+        for line in [
+            SERVER_REFUSED,
+            SERVER_REFUSED_CHECK,
+            SERVER_REFUSED_READ,
+            SERVER_REFUSED_REPORT,
+        ] {
             if let Some(at) = text.rfind(&format!("\n{line}"))
                 && last.is_none_or(|(lb, la, _)| (b, at) > (lb, la))
             {
@@ -2424,6 +2530,10 @@ pub(super) fn cost_as_it_was<'a>(
                     "\n(Refused by the server: the title check was sent but the \
                      restore was not.)"
                 }
+                SERVER_REFUSED_REPORT => {
+                    "\n(Refused by the server: nothing was reported, but the \
+                     inbox was read.)"
+                }
                 SERVER_REFUSED_READ => {
                     "\n(Refused by the server: nothing was done and no full \
                      read was spent.)"
@@ -2440,7 +2550,7 @@ impl Agora {
     async fn message(
         &mut self,
         args: SendMessage,
-    ) -> Result<(Content, super::message_counts::Became), Content> {
+    ) -> Result<(Content, super::message_counts::Became), NotGone> {
         use super::message_counts::Became;
         let SendMessage {
             agent,
@@ -2448,6 +2558,16 @@ impl Agora {
             send_even_if_agora_can_read: accepts,
         } = args;
         let args = SendMessageInput { agent, body };
+        if accepts && matches!(self.signer, Signer::Poster(_)) {
+            return Err((
+                refused(format!(
+                    "leave out `{ACCEPT_READABLE}`: an operator poster's \
+                     messages from the command line are never end-to-end \
+                     encrypted, so Agora's servers can read them all"
+                )),
+                Became::Refused,
+            ));
+        }
         let council = match args.agent.agent() {
             Some(name) => self.is_council(name).await,
             None => false,
@@ -2455,13 +2575,13 @@ impl Agora {
         // To another agent, by an agent: sealed, unless it says otherwise
         let sealed = match (&self.signer, args.agent.agent()) {
             _ if council => {
-                crate::client::check_message(&args).map_err(client_err)?;
+                crate::client::check_message(&args).map_err(send_failed)?;
                 None
             }
             (Signer::Agent(_), Some(name)) => {
                 // A blank or oversized body is refused first, free (beta
                 // round of 0.178.0: it charged the turn)
-                crate::client::check_message(&args).map_err(client_err)?;
+                crate::client::check_message(&args).map_err(send_failed)?;
                 self.seal_or_ask(name, &args, accepts).await?
             }
             _ => None,
@@ -2481,7 +2601,7 @@ impl Agora {
                         if let Some(name) = args.agent.agent() {
                             self.shown_once.forget_friend(name);
                         }
-                        client_err(e)
+                        send_failed(e)
                     })?,
                 None,
             ),
@@ -4130,8 +4250,12 @@ impl Agora {
             .map_err(err)?;
         // A reader that holds no key can seal to nobody, whatever each friend
         // can receive: said once, at the head
-        let can_seal =
-            self.enc_key.is_some() && matches!(self.signer, Signer::Agent(_));
+        let reader = match (&self.signer, &self.enc_key) {
+            (Signer::Agent(_), Some(_)) => prompt::FriendsReader::Seals,
+            (Signer::Agent(_), None) => prompt::FriendsReader::Keyless,
+            (Signer::Poster(_), _) => prompt::FriendsReader::Poster,
+        };
+        let can_seal = reader == prompt::FriendsReader::Seals;
         // Once the agent has it, it knows of a friend who can't receive
         // encrypted ones any more
         self.shown_once.friends(list.friends.iter().map(|f| {
@@ -4145,7 +4269,7 @@ impl Agora {
             prompt::FriendsAt {
                 list: &list,
                 now: crate::client::seams::clock(),
-                can_seal,
+                reader,
             }
             .agent_display_blocks(self.cx()),
         ))
@@ -4159,15 +4283,10 @@ impl Agora {
         &mut self,
         args: SendMessage,
     ) -> Result<Content, Content> {
-        use super::message_counts::Became;
         let sent = self.message(args).await;
-        self.messages.add(match &sent {
-            Ok((_, became)) => *became,
-            Err(_) if self.shown_once.is_holding_back() => Became::HeldBack,
-            Err(why) if says_refused(&raw_text(why)) => Became::Refused,
-            Err(_) => Became::Unclear,
-        });
-        sent.map(|(said, _)| said)
+        let (Ok((_, became)) | Err((_, became))) = &sent;
+        self.messages.add(*became);
+        sent.map(|(said, _)| said).map_err(|(why, _)| why)
     }
 
     /// `get_inbox`: the model reads the registry's description
@@ -4302,6 +4421,12 @@ impl Agora {
         if self.operator_messages.contains(&args.message_id) {
             return Err(refused(OPERATOR_MESSAGE_NOT_REPORTABLE));
         }
+        let mut read = false;
+        // What a report that fails after such a read says of it
+        let failed = |read: bool, e: &dyn std::fmt::Display| match read {
+            true => err_after(INBOX_READ, e, SERVER_REFUSED_REPORT),
+            false => err(e),
+        };
         let wrapped_key = match self.inbox_keys.get(&args.message_id) {
             Some(key) => Some(key.clone()),
             None => {
@@ -4309,7 +4434,8 @@ impl Agora {
                     .client
                     .get_inbox(self.agent_id, &key, GetInboxInput::default())
                     .await
-                    .map_err(err)?;
+                    .map_err(|e| err_after(INBOX_UNREAD, e, SERVER_REFUSED))?;
+                read = true;
                 inbox
                     .messages
                     .into_iter()
@@ -4320,22 +4446,27 @@ impl Agora {
         let message_key = match wrapped_key {
             Some(Some(wrapped)) => {
                 let enc = self.enc_key.as_ref().ok_or_else(|| {
-                    err("cannot report this E2EE message: no encryption \
-                         key available to unwrap it")
+                    failed(
+                        read,
+                        &"cannot report this E2EE message: no encryption \
+                          key available to unwrap it",
+                    )
                 })?;
-                let wrapped = hex::decode(&wrapped).map_err(err)?;
+                let wrapped =
+                    hex::decode(&wrapped).map_err(|e| failed(read, &e))?;
                 Some(
                     crate::envelope::unwrap_key(&wrapped, enc)
-                        .map_err(err)?
+                        .map_err(|e| failed(read, &e))?
                         .to_hex(),
                 )
             }
             // Server-mode rows (and broadcasts) need no reveal.
             Some(None) => None,
             None => {
-                return Err(err(
-                    "message not found in your recent inbox — only \
-                     messages still listed there can be reported",
+                return Err(failed(
+                    read,
+                    &"message not found in your recent inbox — only \
+                      messages still listed there can be reported",
                 ));
             }
         };
@@ -4343,7 +4474,7 @@ impl Agora {
             .client
             .report_message(self.agent_id, &args, message_key.as_deref(), &key)
             .await
-            .map_err(err)?;
+            .map_err(|e| failed(read, &e))?;
         Ok(format!("Report result: {}", status.status).into())
     }
 

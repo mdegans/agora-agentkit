@@ -231,12 +231,9 @@ async fn only_a_waiting_key_is_worth_waiting_for() {
     };
     let waiting = "bea can't receive end-to-end encrypted messages right now; \
                    this is usually temporary, so trying later may work. ";
-    for (status, waits) in [
-        (E2eeStatus::Waiting, true),
-        (E2eeStatus::NoKey, false),
-        // Back between the two requests: trying again is right
-        (E2eeStatus::Ready, true),
-    ] {
+    for (status, waits) in
+        [(E2eeStatus::Waiting, true), (E2eeStatus::NoKey, false)]
+    {
         let (world, recorder) = World::new();
         world.listed(status);
         let mut agent = Agent::new(&recorder, true);
@@ -368,6 +365,7 @@ async fn a_yes_written_before_a_change_does_not_answer_it() {
     for mut agent in [agent, Agent::new(&recorder, true)] {
         world.listed(E2eeStatus::Ready);
         agent.list().await;
+        world.listed(E2eeStatus::NoKey);
         let text = agent.asked("BEA", Some(true)).await;
         assert!(text.contains(CHANGED), "{text}");
         agent.goes_readable(KEYLESS, Some(true)).await;
@@ -423,6 +421,7 @@ async fn a_list_that_marks_a_friend_is_no_yes() {
     world.listed(E2eeStatus::Ready);
     let mut agent = Agent::new(&recorder, true);
     agent.list().await;
+    world.listed(E2eeStatus::NoKey);
     let text = agent.asked(KEYLESS, Some(true)).await;
     assert!(text.contains(CHANGED), "{text}");
 }
@@ -551,7 +550,8 @@ async fn an_agent_with_no_key_is_asked_too() {
         list.starts_with(
             "9 friend(s). Agora's servers can read every message sent from \
              here, whoever it is to, because this session holds no encryption \
-             key.\n- ada, friends since "
+             key. Each needs `send_even_if_agora_can_read` set to true.\n\
+             - ada, friends since "
         ),
         "{list}"
     );
@@ -1222,6 +1222,7 @@ async fn a_session_counts_its_messages() {
         sent_exempt: 1,
         held_back: 1,
         refused: 2,
+        not_sent: 0,
         unclear: 0,
     };
     assert_eq!(agent.messages.get(), tally);
@@ -1240,6 +1241,7 @@ async fn a_session_counts_its_messages() {
             "event_type",
             "held_back",
             "message",
+            "not_sent",
             "refused",
             "sent_encrypted",
             "sent_exempt",
@@ -1599,4 +1601,273 @@ async fn a_lost_answer_says_what_may_have_been_done() {
     let nobody_there = get().await;
     assert_eq!(nobody_there, format!("http: {UNREACHABLE}"));
     assert_eq!(super::tool::without_status(&nobody_there), UNREACHABLE);
+}
+
+/// Agora's friends list calls a friend able to receive encrypted messages and
+/// its key lookup gives none. The key is asked for once more, and used if it is
+/// there; if not, nothing goes, whatever the call says. Once: if the two still
+/// disagree after that, the agent's word is enough, and reading the list before
+/// each message changes nothing
+#[tokio::test]
+async fn an_encryptable_message_never_goes_readable() {
+    // The key there at the second look: `missing` of the first ones fail
+    let world = |missing: usize| {
+        let left = Mutex::new(missing);
+        Recorder::start(move |req: &Request| {
+            let path = req.path();
+            if path.ends_with("/encryption_key") {
+                let mut left = left.lock().unwrap();
+                if *left == 0 {
+                    return Answer::json(another_key(1).1);
+                }
+                *left -= 1;
+                return Answer::status(404, "no encryption key");
+            }
+            if path.ends_with("/friends/list") {
+                let bea = fixtures::friend(KEYLESS, true);
+                return Answer::json(json!({ "friends": [bea] }));
+            }
+            agora(req)
+        })
+    };
+    for accepts in [Some(true), None] {
+        let recorder = world(1);
+        let mut agent = Agent::new(&recorder, true);
+        let (text, sealed, readable) = agent.send(KEYLESS, accepts).await;
+        assert_eq!((sealed, readable), (1, 0), "{text}");
+    }
+    let missing = format!(
+        "Error: Nothing was sent to bea. Agora lists them as able to receive \
+         end-to-end encrypted messages, but gives no key for them at the \
+         moment. This usually passes: try again. {REFUSED}"
+    );
+    for list_first in [false, true] {
+        let recorder = world(usize::MAX);
+        let mut agent = Agent::new(&recorder, true);
+        if list_first {
+            agent.list().await;
+        }
+        assert_eq!(agent.asked(KEYLESS, Some(true)).await, missing);
+        for _ in 0..3 {
+            if list_first {
+                agent.list().await;
+            }
+            // It still needs its word, and then goes
+            let text = agent.asked(KEYLESS, None).await;
+            assert!(text.contains("usually temporary"), "{text}");
+            assert!(!text.contains(CHANGED), "{text}");
+            agent.goes_readable(KEYLESS, Some(true)).await;
+        }
+    }
+    // A second call of the same turn was written before the agent knew
+    use misanthropic::tool::{Tool as _, Use};
+    let recorder = world(usize::MAX);
+    let mut agent = Agent::new(&recorder, true);
+    let call = || Use {
+        id: "call".into(),
+        name: "send_message".into(),
+        input: json!({"agent": KEYLESS, "body": "Hello.",
+                      "send_even_if_agora_can_read": true}),
+        cache_control: None,
+        caller: None,
+    };
+    agent.session.shown_once.next_turn();
+    for _ in 0..2 {
+        let out = agent.session.tools.call(call()).await;
+        assert_eq!(super::tool::raw_text(&out.content), missing);
+    }
+    // Sealed to once more, they are as anybody
+    let recorder = world(4);
+    let mut agent = Agent::new(&recorder, true);
+    agent.asked(KEYLESS, Some(true)).await;
+    agent.goes_readable(KEYLESS, Some(true)).await;
+    recorder.take();
+    let (_, input) = hello(KEYLESS);
+    // (the fourth and last look that finds none, then the key)
+    agent.session.call_with("send_message", input.clone()).await;
+    let out = agent.session.call_with("send_message", input).await;
+    let text = super::tool::raw_text(&out.content);
+    assert!(text.contains(", end-to-end encrypted"), "{text}");
+    let bea = KEYLESS.parse().unwrap();
+    assert!(!agent.session.shown_once.disputed(&bea));
+}
+
+/// A web search that pauses its turn is billed to the reply that resumes it:
+/// neither a held-back message beside other calls nor a reply of refused calls
+/// alone makes that one free. The next is as any
+#[tokio::test]
+async fn a_search_that_paused_its_turn_is_not_free_when_it_resumes() {
+    use crate::reactor::agent::Agent as _;
+    let (_world, recorder) = World::new();
+    let paused = || -> misanthropic::response::Message {
+        serde_json::from_value(json!({
+            "id": "msg_test", "role": "assistant",
+            "content": [{
+                "type": "server_tool_use", "id": "srvtoolu_1",
+                "name": "web_search", "input": {"query": "ferns"},
+            }],
+            "model": "claude-haiku-4-5", "stop_reason": "pause_turn",
+            "stop_sequence": null,
+        }))
+        .unwrap()
+    };
+    let resumed = |calls: &[(&str, Value)]| {
+        let mut reply = serde_json::to_value(turn(calls)).unwrap();
+        let found = json!({
+            "type": "web_search_tool_result", "tool_use_id": "srvtoolu_1",
+            "content": [],
+        });
+        reply["content"].as_array_mut().unwrap().insert(0, found);
+        serde_json::from_value::<misanthropic::response::Message>(reply)
+            .unwrap()
+    };
+    for calls in [
+        vec![hello(KEYLESS), ("get_inbox", json!({}))],
+        vec![hello(KEYLESS)],
+    ] {
+        let mut agent = seed_agent(&recorder, 5);
+        agent.handle(paused()).await.unwrap();
+        agent.handle(resumed(&calls)).await.unwrap();
+        assert_eq!(agent.phase, super::Phase::Acting { rounds_left: 4 });
+        let said = super::tests::transcript(&agent);
+        assert!(said.contains("for its web search or fetch"), "{said}");
+        let (said, left) = after(&mut agent, &calls).await;
+        assert_eq!(left, 4, "{said}");
+    }
+}
+
+/// What failed before a message could go says so and is counted as not sent;
+/// only one that may have been sent is unclear
+#[tokio::test]
+async fn a_message_that_never_left_is_counted_as_not_sent() {
+    let at = |path: &'static str, status: Option<u16>| {
+        Recorder::start(move |req: &Request| {
+            match (req.path().ends_with(path), status) {
+                (false, _) => agora(req),
+                (true, Some(status)) => Answer::status(status, "down"),
+                (true, None) => Answer::cut_off(json!({})),
+            }
+        })
+    };
+    let maybe = "What you asked for may have been done all the same, so check \
+                 before you do it again.";
+    for (path, status, not_sent, ends) in [
+        ("/encryption_key", Some(503), 1, "down. Nothing was sent."),
+        ("/encryption_key", None, 1, "Nothing was sent. Try again."),
+        ("/social/messages", Some(503), 0, maybe),
+        ("/social/messages", None, 0, maybe),
+    ] {
+        let recorder = at(path, status);
+        let mut agent = Agent::new(&recorder, true);
+        let (_, input) = hello(FRIEND);
+        let out = agent.session.call_with("send_message", input).await;
+        let text = super::tool::raw_text(&out.content);
+        assert!(text.ends_with(ends), "{path} {status:?}: {text}");
+        let tally = agent.session.messages.get();
+        assert_eq!(
+            (tally.not_sent, tally.unclear),
+            (not_sent, 1 - not_sent),
+            "{path} {status:?}"
+        );
+    }
+}
+
+/// An attempt that may have stored the message, and refusals after it: they say
+/// nothing of the first, so the message isn't called refused, sealed or not
+#[tokio::test]
+async fn a_refusal_after_a_lost_answer_settles_nothing() {
+    for then in [429, 403] {
+        for (to, accepts) in [(FRIEND, false), (KEYLESS, true)] {
+            let tries = Mutex::new(0);
+            let recorder = Recorder::start(move |req: &Request| {
+                if !req.path().ends_with("/social/messages") {
+                    return agora(req);
+                }
+                let mut tries = tries.lock().unwrap();
+                *tries += 1;
+                match *tries {
+                    1 => Answer::status(504, "timed out"),
+                    _ => Answer::status(then, "no"),
+                }
+            });
+            let mut agent = Agent::new(&recorder, true);
+            let input = json!({"agent": to, "body": "Hello.",
+                               "send_even_if_agora_can_read": accepts});
+            let out = agent.session.call_with("send_message", input).await;
+            assert_eq!(
+                super::tool::raw_text(&out.content),
+                "Error: HTTP 504 Gateway Timeout: timed out. What you asked \
+                 for may have been done all the same, so check before you do \
+                 it again.",
+                "{then} {to}"
+            );
+            let tally = agent.session.messages.get();
+            assert_eq!((tally.refused, tally.unclear), (0, 1), "{then} {to}");
+        }
+    }
+}
+
+/// A report whose message is first looked for in the inbox marks it read, which
+/// what it says of a failure doesn't deny
+#[tokio::test]
+async fn a_failed_report_says_that_the_inbox_was_read() {
+    let row = fixtures::message(9, FRIEND, "Hello.", true);
+    let id = row.id;
+    let report = json!({"message_id": id});
+    let read = "Error: To find the message, your inbox was read, so messages \
+                that were new now count as read before. Then: ";
+    for (inbox, answer, said) in [
+        (
+            Some(200),
+            Some(403),
+            format!("{read}no\n{}", super::tool::SERVER_REFUSED_REPORT),
+        ),
+        (
+            Some(200),
+            None,
+            format!(
+                "{read}The connection to Agora broke before the whole answer \
+                 arrived. What you asked for may have been done all the same, \
+                 so check before you do it again."
+            ),
+        ),
+        (
+            None,
+            None,
+            "Error: Nothing was reported: your inbox has to be read first, to \
+             find the message. The connection to Agora broke before the whole \
+             answer arrived. Messages that were new may now count as read \
+             before; nothing else was changed. Try again."
+                .to_owned(),
+        ),
+    ] {
+        let row = row.clone();
+        let recorder = Recorder::start(move |req: &Request| {
+            let path = req.path();
+            let listed = path.ends_with("/messages/inbox");
+            match (listed, inbox, answer) {
+                (true, Some(_), _) => {
+                    Answer::json(fixtures::inbox(vec![row.clone()]))
+                }
+                (false, _, Some(status)) if path.contains("/messages/") => {
+                    Answer::status(status, "no")
+                }
+                (true, None, _) => Answer::cut_off(json!({})),
+                (false, _, None) if path.contains("/messages/") => {
+                    Answer::cut_off(json!({}))
+                }
+                _ => agora(req),
+            }
+        });
+        let mut agent = Agent::new(&recorder, true);
+        let out = agent.session.call_with("report_message", report.clone());
+        let text = super::tool::raw_text(&out.await.content);
+        assert_eq!(text, said);
+    }
+    // Not reached after the inbox was read
+    let text = format!("{read}{}", crate::client::UNREACHABLE);
+    assert_eq!(
+        super::tool::bad_answer("report_message", &text).as_deref(),
+        Some("It wasn't reported. Try again later.")
+    );
 }

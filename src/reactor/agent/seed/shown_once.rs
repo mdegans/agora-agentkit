@@ -105,9 +105,15 @@ struct Inner {
     /// Each friend in a list being rendered, and whether it can receive
     /// end-to-end encrypted messages
     pending_friends: Vec<(AgentName, E2eeStatus)>,
-    /// Whom a friends list named as a friend this session: a readable message
-    /// to one needs no other look to know that it isn't a stranger's
-    friends: HashSet<AgentName>,
+    /// What the last friends list read this session, by the agent or the
+    /// runner, says of each friend
+    friends: HashMap<AgentName, E2eeStatus>,
+    /// The friends whom a list called able to receive encrypted messages while
+    /// Agora gave no key for them, twice in one send, and the turn that said so
+    /// ([`ShownOnce::disputed`])
+    disputed: HashMap<AgentName, u64>,
+    /// The friend a refusal being rendered says so of
+    pending_dispute: Option<AgentName>,
     /// The friend a refusal being rendered says can't be sealed to any more
     pending_change: Option<AgentName>,
     /// The friend a send being refused was to, where the refusal tells the
@@ -312,6 +318,7 @@ impl ShownOnce {
         inner.pending_friends.clear();
         inner.pending_change = None;
         inner.pending_held = None;
+        inner.pending_dispute = None;
         inner.read = read.into();
     }
 
@@ -401,22 +408,50 @@ impl ShownOnce {
             .extend(friends);
     }
 
-    /// Whether a friends list named `name` as a friend this session
-    pub(super) fn is_friend(&self, name: &AgentName) -> bool {
+    /// Whether the last friends list named `name` as a friend who can't receive
+    /// encrypted messages, or as any friend to an agent that can seal to nobody
+    /// (`keyless`): a readable message to them needs no other look at the list.
+    /// One it called able needs it, since Agora's giving no key contradicts it
+    pub(super) fn is_listed_unable(
+        &self,
+        name: &AgentName,
+        keyless: bool,
+    ) -> bool {
         let inner = self.0.read().expect("shown-once lock");
-        inner.friends.contains(&fold(name))
+        inner
+            .friends
+            .get(&fold(name))
+            .is_some_and(|status| keyless || !status.can_receive())
     }
 
-    /// `name` is a friend, by a list the runner read for itself
-    pub(super) fn add_friend(&self, name: &AgentName) {
+    /// What a list the runner read for itself says of `name`, a friend
+    pub(super) fn list_friend(&self, name: &AgentName, status: E2eeStatus) {
         let mut inner = self.0.write().expect("shown-once lock");
-        inner.friends.insert(fold(name));
+        inner.friends.insert(fold(name), status);
     }
 
     /// A message to `name` failed, so whether they are one is asked again
     pub(super) fn forget_friend(&self, name: &AgentName) {
         let mut inner = self.0.write().expect("shown-once lock");
         inner.friends.remove(&fold(name));
+    }
+
+    /// The refusal being rendered says that a friends list calls `name` able to
+    /// receive encrypted messages and Agora gives no key for them
+    pub(super) fn dispute(&self, name: &AgentName) {
+        self.0.write().expect("shown-once lock").pending_dispute =
+            Some(name.clone());
+    }
+
+    /// Whether the agent was told so of `name` in an earlier turn, and nothing
+    /// was sealed to them since: the list isn't taken at its word again, or the
+    /// two could keep the agent from writing to them for good
+    pub(super) fn disputed(&self, name: &AgentName) -> bool {
+        let inner = self.0.read().expect("shown-once lock");
+        inner
+            .disputed
+            .get(&fold(name))
+            .is_some_and(|turn| *turn < inner.turn)
     }
 
     /// Whether `name` could be sent encrypted messages earlier this session and
@@ -447,22 +482,28 @@ impl ShownOnce {
             Some(name.clone());
     }
 
-    /// Whether the result being rendered holds a message back
-    pub(super) fn is_holding_back(&self) -> bool {
-        let inner = self.0.read().expect("shown-once lock");
-        inner.pending_held.is_some()
-    }
-
     /// The friends a message was held back from in this turn
     /// ([`Self::held_back`]), as seen by the agent
     pub(super) fn held_this_turn(&self) -> Vec<AgentName> {
         self.0.read().expect("shown-once lock").held_now.clone()
     }
 
-    /// `name` can receive encrypted messages: a later loss is a change
+    /// Agora gives a key for `name`: a later loss is a change. Not of one whose
+    /// key comes and goes ([`Self::disputed`]) until a message is sealed to it
     pub(super) fn can_receive(&self, name: &AgentName) {
         let mut inner = self.0.write().expect("shown-once lock");
-        inner.encrypted.insert(fold(name), Encrypted::Able);
+        let name = fold(name);
+        if !inner.disputed.contains_key(&name) {
+            inner.encrypted.insert(name, Encrypted::Able);
+        }
+    }
+
+    /// A message was sealed to `name` and sent
+    pub(super) fn sealed_to(&self, name: &AgentName) {
+        let mut inner = self.0.write().expect("shown-once lock");
+        let name = fold(name);
+        inner.disputed.remove(&name);
+        inner.encrypted.insert(name, Encrypted::Able);
     }
 
     /// A new turn of the agent's begins
@@ -790,10 +831,16 @@ impl ShownOnce {
             .map(fold)
             .into_iter()
             .collect();
+        if let Some(name) = inner.pending_dispute.take() {
+            let name = fold(&name);
+            inner.disputed.entry(name.clone()).or_insert(turn);
+            changed.push(name);
+        }
         for (name, e2ee) in std::mem::take(&mut inner.pending_friends) {
             let name = fold(&name);
-            inner.friends.insert(name.clone());
+            inner.friends.insert(name.clone(), e2ee);
             match e2ee.can_receive() {
+                true if inner.disputed.contains_key(&name) => {}
                 true => {
                     inner.encrypted.insert(name, Encrypted::Able);
                 }
@@ -823,6 +870,7 @@ impl ShownOnce {
         inner.pending_friends.clear();
         inner.pending_change = None;
         inner.pending_held = None;
+        inner.pending_dispute = None;
     }
 
     /// Of `post`'s comments in the context: how many, and their raw bodies'

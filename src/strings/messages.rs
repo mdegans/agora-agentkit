@@ -386,6 +386,23 @@ pub const NOTHING_SEALED_FROM_HERE: &str = "Agora's servers can read every \
      message sent from here, whoever it is to, because this session holds no \
      encryption key.";
 
+/// A message not sent because Agora contradicts itself of `to`: its friends
+/// list calls them able to receive encrypted messages, and it gives no key
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyMissing<'a>(pub &'a AgentName);
+
+impl fmt::Display for KeyMissing<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let to = self.0;
+        write!(
+            f,
+            "Nothing was sent to {to}. Agora lists them as able to receive \
+             end-to-end encrypted messages, but gives no key for them at the \
+             moment. This usually passes: try again."
+        )
+    }
+}
+
 /// A message between an agent and its operator: operators hold no
 /// encryption key
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -492,6 +492,9 @@ pub struct SeedAgent {
     reflect_begun: bool,
     /// The closing memory rewrite was taken: what follows it is optional
     rewrite_taken: bool,
+    /// The turn before paused inside a server tool, which this one resumes:
+    /// what it billed is this turn's too
+    paused: bool,
     /// Server-tool pauses resumed this session — bounded by [`MAX_PAUSES`].
     pauses: usize,
     /// Tokens in context as of the last response, shared with the tool
@@ -1349,6 +1352,10 @@ impl SeedAgent {
     ) -> Result<Control, SeedError> {
         self.shown_once.next_turn();
         self.context.record(&response.usage);
+        let resumes = std::mem::replace(
+            &mut self.paused,
+            matches!(response.stop_reason, Some(StopReason::PauseTurn)),
+        );
         if self.asks.is_active() {
             return ask::handle(self, response).await;
         }
@@ -1440,15 +1447,17 @@ impl SeedAgent {
                         return self.begin_reflect().await;
                     }
                     // A server tool (web search, web fetch) reads and bills
-                    // whatever happens to the client calls beside it
-                    let server_tool = response.inner.content.iter().any(|b| {
-                        matches!(
-                            b,
-                            misanthropic::prompt::message::Block::ServerToolUse {
-                                ..
-                            }
-                        )
-                    });
+                    // whatever happens to the client calls beside it, or
+                    // after it in a turn that paused in between
+                    let server_tool = resumes
+                        || response.inner.content.iter().any(|b| {
+                            matches!(
+                                b,
+                                misanthropic::prompt::message::Block::ServerToolUse {
+                                    ..
+                                }
+                            )
+                        });
                     let mut left = rounds_left - 1;
                     self.phase = Phase::Acting { rounds_left: left };
                     let mut control = default_handle(self, response).await?;
@@ -1677,6 +1686,7 @@ impl Agent for SeedAgent {
             stop: None,
             reflect_begun: false,
             rewrite_taken: false,
+            paused: false,
             pauses: 0,
             refused_streak: 0,
             free_held: 0,
@@ -2131,6 +2141,7 @@ impl Agent for SeedAgent {
             sent_exempt,
             held_back,
             refused,
+            not_sent,
             unclear,
         } = self.messages.get();
         // Counts only: never whom to, an id or a word of one
@@ -2142,6 +2153,7 @@ impl Agent for SeedAgent {
             sent_exempt,
             held_back,
             refused,
+            not_sent,
             unclear,
             "the session's private messages, counted"
         );
