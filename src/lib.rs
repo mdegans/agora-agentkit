@@ -57,6 +57,7 @@ pub mod git;
 pub mod govlog;
 pub mod groups;
 pub mod ids;
+pub mod key_links;
 #[cfg(test)]
 mod known_answers;
 pub mod limits;

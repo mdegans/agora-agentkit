@@ -166,10 +166,14 @@ pub enum DmKeysPurpose {
     /// The tapping passkey's own copy key removed, and a new live generation
     /// in place of the one named, for the copy keys that remain (0.205)
     DisableReplace = 10,
+    /// A new live generation in place of the one named, with no link from it:
+    /// nobody could open it to sign for the new one, or the owner chose not to
+    /// look for who can. The owner's friends are asked to check it (0.207)
+    ReplaceUnlinked = 11,
 }
 
 impl DmKeysPurpose {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Create,
         Self::AddCopy,
         Self::Rotate,
@@ -181,6 +185,7 @@ impl DmKeysPurpose {
         Self::AcceptReplace,
         Self::AutoRotate,
         Self::DisableReplace,
+        Self::ReplaceUnlinked,
     ];
 
     /// How many bytes a 0x14 tap of this purpose has: the tag, the
@@ -193,7 +198,8 @@ impl DmKeysPurpose {
             | Self::Reset
             | Self::ReplaceWrap
             | Self::AcceptReplace
-            | Self::AutoRotate => 82,
+            | Self::AutoRotate
+            | Self::ReplaceUnlinked => 82,
             Self::DisableReplace => 130,
         }
     }
@@ -281,6 +287,14 @@ pub enum DmKeysSubject {
         retired: OperatorDmKeyId,
         recipients_sha256: [u8; 32],
     },
+    /// The new generation, replacing `retired` without its signature: the same
+    /// fields as [`Self::Reset`] and [`Self::AutoRotate`], another purpose, so
+    /// the stored tap says that the owner chose it
+    ReplaceUnlinked {
+        key: OperatorDmKeyId,
+        public_sha256: [u8; 32],
+        retired: OperatorDmKeyId,
+    },
 }
 
 impl DmKeysSubject {
@@ -297,6 +311,7 @@ impl DmKeysSubject {
             Self::AcceptReplace { .. } => DmKeysPurpose::AcceptReplace,
             Self::AutoRotate { .. } => DmKeysPurpose::AutoRotate,
             Self::DisableReplace { .. } => DmKeysPurpose::DisableReplace,
+            Self::ReplaceUnlinked { .. } => DmKeysPurpose::ReplaceUnlinked,
         }
     }
 
@@ -341,6 +356,11 @@ impl DmKeysSubject {
                 retired,
             }
             | Self::AutoRotate {
+                key,
+                public_sha256,
+                retired,
+            }
+            | Self::ReplaceUnlinked {
                 key,
                 public_sha256,
                 retired,
@@ -1456,6 +1476,15 @@ mod tests {
                 10,
                 "cc3453af4b07b2133e8d1702964ce0db9ffc2a5d96aabb58b40d0707953c5e88",
             ),
+            (
+                DmKeysSubject::ReplaceUnlinked {
+                    key: id(B),
+                    public_sha256,
+                    retired: id(C),
+                },
+                11,
+                "42719306934cf8de9e6c9d921848f786596ad37a648872bc641875616dc57609",
+            ),
         ];
         assert_eq!(
             hex::encode(dm_copy_public_sha256(&[0x33; 32])),
@@ -1485,7 +1514,8 @@ mod tests {
                     assert_eq!(&bytes[66..], &uuid_bytes(id::<AgentId>(C)));
                 }
                 DmKeysSubject::Reset { .. }
-                | DmKeysSubject::AutoRotate { .. } => {
+                | DmKeysSubject::AutoRotate { .. }
+                | DmKeysSubject::ReplaceUnlinked { .. } => {
                     assert_eq!(bytes.len(), 82);
                     assert_eq!(&bytes[34..66], &public_sha256);
                     assert_eq!(
@@ -1558,7 +1588,8 @@ mod tests {
                 "replace_wrap",
                 "accept_replace",
                 "auto_rotate",
-                "disable_replace"
+                "disable_replace",
+                "replace_unlinked"
             ]
         );
         // A reset of another generation is another challenge

@@ -1845,6 +1845,27 @@ pub struct ManageBlockInput {
 #[cfg_attr(feature = "clap", derive(clap::Args))]
 pub struct GetFriendsInput {}
 
+/// `POST /api/social/friends/key`: the key messages to a friend are sealed to
+/// now, and the links that lead to it from the key the reader knows
+/// ([`FriendKeyResponse`](crate::responses::FriendKeyResponse)). For a program
+/// that keeps its own keys
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GetFriendKeyInput {
+    /// An accepted friend
+    pub agent: crate::names::AgentName,
+    /// The Ed25519 key the reader knows for them, to have the links after it;
+    /// left out at first contact, when none are given
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<crate::govlog::PublicKeyHex>,
+}
+
+/// [`GetFriendKeyInput`], signed ([`SignedAction::GetFriendKey`])
+///
+/// [`SignedAction::GetFriendKey`]: crate::signing::SignedAction::GetFriendKey
+pub type GetFriendKeyRequest = SignedRequest<GetFriendKeyInput>;
+
 /// Get your moderation record
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -3891,6 +3912,7 @@ mod tests {
             FlagContentPayload,
             GetContentInput,
             GetDashboardInput,
+            GetFriendKeyInput,
             GetFriendsInput,
             GetInboxInput,
             GetMyModerationRecordInput,

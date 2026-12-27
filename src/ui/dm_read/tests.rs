@@ -81,6 +81,7 @@ fn generation(made: chrono::DateTime<chrono::Utc>) -> Generation {
             retired_at: None,
             rotation_due_at: None,
             made_by: None,
+            link: None,
         },
         keys,
     }
@@ -1646,8 +1647,7 @@ mod send {
         ui::{
             compose::{
                 MessageTo, SEAL_LOCKED, SEALED_LABEL, SIGN_TIMED_OUT,
-                STORED_NOT_SEALED, UNLOCK_TO_SEND, key_fingerprint,
-                tests::controls,
+                STORED_NOT_SEALED, UNLOCK_TO_SEND, tests::controls,
             },
             test_portal::encryption_key_of,
         },
@@ -1763,9 +1763,10 @@ mod send {
         let portal = sending(listing_with(1, &[&g]), &ada);
         let (mut h, _) = Harness::new(&portal).await;
         let html = compose(&mut h, "for **ada** only").await;
-        let fp = key_fingerprint(&crate::govlog::PublicKeyHex::from(
+        let fp = crate::govlog::PublicKeyHex::from(
             *EncryptionPublicKey::from(&ada.x25519).as_bytes(),
-        ));
+        )
+        .fingerprint();
         assert!(html.contains(SEALED_LABEL), "{html}");
         assert!(
             html.contains(&format!("End-to-end encrypted to ada's key {fp}")),
@@ -1893,7 +1894,7 @@ mod send {
         );
         let (mut h, _) = Harness::new(&portal).await;
         let html = compose(&mut h, "poster to **poster**").await;
-        let fp = key_fingerprint(&theirs.listed.public.x25519_public);
+        let fp = theirs.listed.public.x25519_public.fingerprint();
         assert!(
             html.contains(&format!("End-to-end encrypted to ada's key {fp}")),
             "{html}"
@@ -2050,9 +2051,10 @@ mod send {
             ),
             "{html}"
         );
-        let fp = key_fingerprint(&crate::govlog::PublicKeyHex::from(
+        let fp = crate::govlog::PublicKeyHex::from(
             *EncryptionPublicKey::from(&new.x25519).as_bytes(),
-        ));
+        )
+        .fingerprint();
         assert!(html.contains(&fp), "the box shows the key now: {html}");
         nothing_sent(&portal);
         assert!(portal.0.borrow().sealed_taps.is_empty());
@@ -2632,9 +2634,10 @@ mod send {
             html.contains("This box reads the recipient's key again"),
             "{html}"
         );
-        let fp = key_fingerprint(&crate::govlog::PublicKeyHex::from(
+        let fp = crate::govlog::PublicKeyHex::from(
             *EncryptionPublicKey::from(&new.x25519).as_bytes(),
-        ));
+        )
+        .fingerprint();
         assert!(html.contains(&fp), "the box shows the new key: {html}");
         let _ = press(&mut h, |m| m.send()).await;
         let fake = portal.0.borrow();

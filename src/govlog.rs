@@ -394,6 +394,11 @@ impl PublicKeyHex {
     ) -> Result<VerifyingKey, ed25519_dalek::SignatureError> {
         VerifyingKey::from_bytes(&self.0)
     }
+
+    /// A short form, for a person to compare: its first 8 bytes, hex
+    pub fn fingerprint(&self) -> String {
+        hex::encode(&self.0[..8])
+    }
 }
 
 // ---------------------------------------------------------------------------

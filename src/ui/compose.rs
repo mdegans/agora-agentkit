@@ -2654,11 +2654,6 @@ impl RecipientKey {
     }
 }
 
-/// A key's short form, for a person to compare: its first 8 bytes, hex
-pub fn key_fingerprint(key: &PublicKeyHex) -> String {
-    key.to_hex().chars().take(16).collect()
-}
-
 /// What a box with "end-to-end encrypted" ticked says, from its
 /// recipient's key and whether this page can seal now; and whether it is
 /// an alert (Send would refuse)
@@ -2700,7 +2695,7 @@ pub fn sealed_note(
             let to = format!(
                 "End-to-end encrypted to {name}'s key {} (as Agora gives \
                  it, checked against the signing key Agora gives for {name}).",
-                key_fingerprint(x25519)
+                x25519.fingerprint()
             );
             match can {
                 CanSeal::Ready(_) => (
@@ -2808,7 +2803,7 @@ pub fn sealed_tap_note(to: &AgentName, sealed: &PortalSealedMessage) -> String {
     format!(
         "The tap sends it as it is sealed now: end-to-end encrypted to {to}'s \
          key {}. Nothing is sent unencrypted.",
-        key_fingerprint(&sealed.recipient_key)
+        sealed.recipient_key.fingerprint()
     )
 }
 

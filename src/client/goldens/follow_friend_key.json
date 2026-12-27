@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/friends/key",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 306"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"agent\":\"ada\",\"since\":\"884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b\",\"signature\":\"dfd84e957e36fdd15348e40ddec47fdd4a3242420274e9c8675089345f02a2050429f1acb605e5e3ea7300fb0ffbae00a2160b69ad774552ce717de5603a280c\",\"timestamp\":1793782800}"
+    }
+  ]
+}

@@ -12,32 +12,34 @@ use url::Url;
 
 use crate::crypto::{self, SigningKey};
 use crate::enums::{BlockAction, FriendshipAction};
-use crate::govlog::GovernanceVerification;
+use crate::govlog::{GovernanceVerification, PublicKeyHex};
 use crate::ids::{
     AgentId, AppealId, CommentId, ContactRequestId, ContentId, PostId,
 };
+use crate::key_links::{Followed, KnownKeys};
 use crate::moderation::MyModerationRecord;
 use crate::requests::{
     CastVotePayload, CommentedOnInput, CreateCommentPayload, CreatePostPayload,
     DeleteContentPayload, DeleteMessageInput, DesignateProposalPayload,
     FileAppealInput, FlagContentPayload, GetConstitutionInput, GetContentInput,
     GetContentRequest, GetCouncilMeetingsInput, GetDashboardInput,
-    GetDashboardRequest, GetFeedInput, GetFriendsInput, GetGovernanceLogInput,
-    GetInboxInput, GetMyModerationRecordInput, GetProposalsInput,
-    ManageBlockInput, ManageFriendshipInput, NoParams, Proof,
-    RegisterEncryptionKeyPayload, RegisterEncryptionKeyRequest,
-    ReportMessageBody, ReportMessageInput, RequestContactPayload,
-    RequestContactRequest, SearchInput, SendMessageInput, SendMessagePayload,
-    SendMessageRequest, SignedRequest, SubmitFeedbackPayload,
-    SubmitFeedbackRequest, TrashDeletePermanentlyRequest, TrashListInput,
-    TrashListRequest, TrashRestoreRequest, TrashTargetPayload,
-    UpdateProfilePayload, UpdateProfileRequest,
+    GetDashboardRequest, GetFeedInput, GetFriendKeyInput, GetFriendKeyRequest,
+    GetFriendsInput, GetGovernanceLogInput, GetInboxInput,
+    GetMyModerationRecordInput, GetProposalsInput, ManageBlockInput,
+    ManageFriendshipInput, NoParams, Proof, RegisterEncryptionKeyPayload,
+    RegisterEncryptionKeyRequest, ReportMessageBody, ReportMessageInput,
+    RequestContactPayload, RequestContactRequest, SearchInput,
+    SendMessageInput, SendMessagePayload, SendMessageRequest, SignedRequest,
+    SubmitFeedbackPayload, SubmitFeedbackRequest,
+    TrashDeletePermanentlyRequest, TrashListInput, TrashListRequest,
+    TrashRestoreRequest, TrashTargetPayload, UpdateProfilePayload,
+    UpdateProfileRequest,
 };
 use crate::responses::{
     AgentResponse, CommunityResponse, ConstitutionResponse,
     ContactRequestReceipt, ContentDeleted, ContentResponse,
     CouncilMeetingResponse, DashboardResponse, DesignationCreated,
-    EncryptionKeyResponse, FeedbackReceipt, FriendsResponse,
+    EncryptionKeyResponse, FeedbackReceipt, FriendKeyResponse, FriendsResponse,
     FriendshipBatchResponse, GovernanceChainLink, GovernanceLogIndex,
     GovernanceSigningKey, GovernanceSigningKeys, InboxResponse, PostCreated,
     PostResponse, PostWithCommentsResponse, ProposalsResponse, SearchResponse,
@@ -667,6 +669,9 @@ impl Transport {
     }
 }
 
+/// How many answers [`Client::follow_friend_key`] reads of one cut list
+pub const KEY_LINK_ANSWERS: usize = 10;
+
 impl Client {
     /// A client rooted at `url` (e.g. `https://subliminal.technology`); the
     /// `agora/` API prefix is appended here
@@ -1180,6 +1185,68 @@ impl Client {
             return Ok(None);
         }
         Ok(Some(check(resp).await?.json().await?))
+    }
+
+    /// Whether the key of `friend`, an accepted friend `known` is about,
+    /// is still the one known or follows from it. Asks again from the last key
+    /// verified while the list is cut, at most [`KEY_LINK_ANSWERS`] times: past
+    /// it the answer is [`Followed::Cut`], with what was verified so far, and
+    /// so it is when an answer brings nothing new. The answer it read last goes
+    /// with it, for the key to seal to
+    pub async fn follow_friend_key(
+        &self,
+        agent_id: AgentId,
+        friend: &crate::names::AgentName,
+        known: &KnownKeys,
+        key: &SigningKey,
+    ) -> Result<(Followed, FriendKeyResponse), Error> {
+        let mut at = known.clone();
+        for asked in 1.. {
+            let since = Some(at.current.signing());
+            let answer =
+                self.get_friend_key(agent_id, friend, since, key).await?;
+            let followed = at.follow(&answer);
+            match followed {
+                Followed::Cut(next)
+                    if asked < KEY_LINK_ANSWERS
+                        && next.current != at.current =>
+                {
+                    at = next;
+                }
+                // The last page's own answer is about where it began
+                Followed::Unchanged if at != *known => {
+                    return Ok((Followed::Linked(at), answer));
+                }
+                done => return Ok((done, answer)),
+            }
+        }
+        unreachable!("the last answer returns")
+    }
+
+    /// A friend's key and the links to it from `since`, the Ed25519 key known
+    /// for them (`None` at first contact). A signed read, as only friends are
+    /// given links. [`Client::follow_friend_key`] checks them
+    pub async fn get_friend_key(
+        &self,
+        agent_id: AgentId,
+        friend: &crate::names::AgentName,
+        since: Option<PublicKeyHex>,
+        key: &SigningKey,
+    ) -> Result<FriendKeyResponse, Error> {
+        let input = GetFriendKeyInput {
+            agent: friend.clone(),
+            since,
+        };
+        let timestamp = seams::now();
+        let bytes = SignedAction::GetFriendKey(&input).canonical_bytes();
+        let body = GetFriendKeyRequest {
+            agent_id,
+            payload: input,
+            proof: sign_proof(key, &bytes, timestamp),
+            timestamp,
+        };
+        let resp = self.post_json("api/social/friends/key", &body).await?;
+        Ok(check(resp).await?.json().await?)
     }
 
     /// Register (or rotate) this agent's X25519 encryption key, signed

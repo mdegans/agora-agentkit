@@ -442,13 +442,11 @@ async fn rotation_wraps_the_new_key_to_every_copy() {
     set_up(&mut h, &portal).await;
     let html = give(&mut h, &portal, 2, 1).await;
     assert!(html.contains(REPLACE_WHEN), "{html}");
+    let before = the_keys(&portal).keys[0].public;
     h.begin(DmKeyAction::Rotate).await;
-    let html = h.press(&portal, tap_without_prf(2)).await;
+    let html = h.press(&portal, tap(2)).await;
     assert!(
-        html.contains(
-            "The key was replaced, for the passkeys listed. None of them \
-             could be checked here."
-        ),
+        html.contains("The key was replaced, for the passkeys listed."),
         "{html}"
     );
     let DmKeyWrite::Rotate(sent) = portal.0.borrow().dm_writes[2].clone()
@@ -459,6 +457,8 @@ async fn rotation_wraps_the_new_key_to_every_copy() {
     assert_eq!(sent.wraps.len(), 2);
     let live = &keys.keys[0];
     assert!(live.retired_at.is_none());
+    // The key it replaced vouches for it
+    assert_eq!(sent.link.links(owner().1, &before, &live.public), Ok(()));
     for wrap in &sent.wraps {
         let n = if Some(wrap.copy)
             == Listed(&keys).copy_of(passkey_id(1)).map(|c| c.id)
@@ -702,7 +702,7 @@ async fn a_passkey_is_disabled_by_its_own_tap() {
         ),
         "{html}"
     );
-    let html = h.press(&portal, tap_without_prf(2)).await;
+    let html = h.press(&portal, tap(2)).await;
     assert!(html.contains(REPLACED), "{html}");
     let writes = portal.0.borrow().dm_writes.clone();
     let DmKeyWrite::Disable(sent) = writes.last().unwrap() else {
@@ -902,6 +902,7 @@ async fn the_set_up_prompt_shows_only_without_a_key() {
             retired_at: None,
             rotation_due_at: None,
             made_by: None,
+            link: None,
         }],
         copies: Vec::new(),
         wraps: Vec::new(),
@@ -1106,12 +1107,11 @@ async fn rotation_is_refused_with_a_copy_the_page_does_not_show() {
     assert!(!store().holds_keys());
 }
 
-/// Offered the holders' salts, a rotation checks the tapping holder's own
-/// new copy, names who gets the new key, and refuses a tap without PRF
+/// A rotation checks the tapping holder's own new copy, names who gets the new
+/// key, and refuses a tap without PRF, which couldn't open the key in use
 #[tokio::test]
-async fn a_salted_rotation_checks_the_holders_own_copy() {
+async fn a_rotation_checks_the_holders_own_copy() {
     let portal = portal_with(no_dm_keys());
-    portal.0.borrow_mut().dm_rotate_salts = true;
     let (mut h, _) =
         Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
     set_up(&mut h, &portal).await;
@@ -1124,13 +1124,12 @@ async fn a_salted_rotation_checks_the_holders_own_copy() {
             "{html}"
         );
     }
-    // Offered salts but no PRF output: rotation needs none, so it goes
-    // unchecked and says so
+    let writes = portal.0.borrow().dm_writes.len();
     let html = h.press(&portal, tap_without_prf(1)).await;
-    assert!(
-        html.contains("None of them could be checked here."),
-        "{html}"
-    );
+    assert!(html.contains("gave no PRF output here"), "{html}");
+    assert_eq!(portal.0.borrow().dm_writes.len(), writes, "nothing sent");
+    // That says nothing of the key in use
+    assert!(!html.contains(UNLINKED_SAYS), "{html}");
     h.begin(DmKeyAction::Rotate).await;
     let html = h.press(&portal, tap(1)).await;
     assert!(
@@ -3038,4 +3037,103 @@ async fn an_unused_new_key_is_dropped() {
     assert!(held(&h));
     h.dom.in_scope(ScopeId::ROOT, || store().drop_held());
     assert!(!held(&h));
+}
+
+/// A passkey whose copy of the key in use doesn't open can't have it vouch for a
+/// new one: nothing is sent, and the replacement without that is offered, saying
+/// first what it means for friends. Never by itself
+#[tokio::test]
+async fn a_key_that_cannot_vouch_is_replaced_only_when_asked() {
+    let portal = portal_with(no_dm_keys());
+    let (mut h, _) =
+        Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+    set_up(&mut h, &portal).await;
+    let html = give(&mut h, &portal, 2, 1).await;
+    assert!(!html.contains(UNLINKED_SAYS), "{html}");
+    // Passkey 2's copy of the key in use is of another
+    {
+        let mut fake = portal.0.borrow_mut();
+        let keys = fake.dm_keys.as_mut().unwrap();
+        let copy = Listed(keys).copy_of(passkey_id(2)).unwrap().clone();
+        let (other, _) = keys::new_generation();
+        let key = keys.keys[0].id;
+        let bad =
+            keys::unchecked_wrap(&other, key, copy.id, &copy.x25519_public)
+                .unwrap();
+        let wrap = keys.wraps.iter_mut().find(|w| w.copy == copy.id).unwrap();
+        *wrap = bad;
+    }
+    let handle = h.handle();
+    h.dom.in_scope(ScopeId::ROOT, || store().read(handle));
+    h.settle().await;
+    let writes = portal.0.borrow().dm_writes.len();
+    h.begin(DmKeyAction::Rotate).await;
+    let html = h.press(&portal, tap(2)).await;
+    assert!(
+        html.contains("“iphone” can't open the key in use"),
+        "{html}"
+    );
+    assert_eq!(portal.0.borrow().dm_writes.len(), writes, "nothing sent");
+    let (says, button) = (
+        html.find(UNLINKED_SAYS).expect("what it means"),
+        html.find(REPLACE_UNLINKED).expect("its button"),
+    );
+    assert!(says < button, "{html}");
+    // The other passkey still can, and that offer goes with the key
+    let retired = the_keys(&portal).keys[0].id;
+    h.begin(DmKeyAction::ReplaceUnlinked).await;
+    assert!(matches!(
+        portal.0.borrow().dm_starts.last(),
+        Some(PortalDmKeyStart::ReplaceUnlinked { retired: r, .. })
+            if *r == retired
+    ));
+    let html = h.press(&portal, tap(2)).await;
+    assert!(
+        html.contains("programs will ask them to check it"),
+        "{html}"
+    );
+    assert!(!html.contains(REPLACE_UNLINKED), "{html}");
+    assert!(html.contains("the last one didn't vouch for it"), "{html}");
+    let keys = the_keys(&portal);
+    assert_eq!(keys.keys[0].link, None);
+    let writes = portal.0.borrow().dm_writes.clone();
+    let Some(DmKeyWrite::ReplaceUnlinked(sent)) = writes.last() else {
+        panic!("one without a link: {writes:?}");
+    };
+    no_prf_sent(&sent.assertion);
+    assert!(!store().holds_keys());
+}
+
+/// A disable whose passkey gives nothing to open the key in use with, or whose
+/// copy of it doesn't open, changes nothing and becomes the plain one, which its
+/// button says before the next press
+#[tokio::test]
+async fn a_disable_that_cannot_vouch_becomes_the_plain_one() {
+    for prf_less in [true, false] {
+        let portal = portal_with(no_dm_keys());
+        let (mut h, _) =
+            Harness::new(&portal, page(vec![in_effect(1), in_effect(2)])).await;
+        set_up(&mut h, &portal).await;
+        give(&mut h, &portal, 2, 1).await;
+        h.open_iphone().await;
+        let copy = Listed(&the_keys(&portal))
+            .copy_of(passkey_id(2))
+            .unwrap()
+            .id;
+        assert_eq!(h.iphone_action(), DmKeyAction::Disable(copy));
+        let writes = portal.0.borrow().dm_writes.len();
+        let answer = match prf_less {
+            true => tap_without_prf(2),
+            // Another secret than the one its copy was made with
+            false => ceremony::answer(&credential(2), Some(prf(3)), true),
+        };
+        h.press_iphone(&portal, Ok(answer)).await;
+        assert_eq!(portal.0.borrow().dm_writes.len(), writes);
+        let row = h.row(1);
+        assert!(row.contains(DISABLE_CANNOT_VOUCH), "{row}");
+        assert!(row.contains("disable it without a new key"), "{row}");
+        assert!(row.contains("If you disable it, new messages"), "{row}");
+        assert_eq!(h.iphone_action(), DmKeyAction::Remove(copy));
+        assert!(!store().holds_keys());
+    }
 }

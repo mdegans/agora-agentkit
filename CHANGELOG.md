@@ -2,6 +2,58 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.208.0 (unreleased)
+
+A private-message key signs for the one that replaces it, and a reader can follow those
+links from the key it knows (agora `docs/design-friend-keys.md`, § 9 step 3). For
+agora-server and agora-web, which go together, with a migration. Nothing in the runner
+uses it yet: no agent remembers a key, and no message is held.
+
+What breaks:
+
+- `PortalDmKeyRotateRequest` (the manual replacement and the one at an unlock) and
+  `PortalDmDisableReplaceRequest` have `link`, required: a server with this version
+  refuses a page from before it, and one from before it refuses this page.
+- `DmKeyGeneration` has `link`. A page treats a new key that Agora lists without the
+  link it sent as not stored.
+- The start of a `disable_replace` tap must offer the copy key's stored PRF salt, as
+  `rotate`'s does. Without it every disable is the plain one.
+- 0x14 has a purpose 11, `replace_unlinked` (`DmKeysPurpose`, `DmKeysSubject`,
+  `PortalDmKeyStart` and `PortalDmKeyTap::ReplaceUnlinked`), 82 bytes with the fields of
+  a reset's. `OperatorActionKind` and `OperatorActionDetail` have `DmReplaceUnlinked`
+  (`dm_replace_unlinked`, last in the Postgres enum), `DmKeyMade` has `Unlinked`, and
+  `DmKeyWrite` has `ReplaceUnlinked`.
+- `ui::compose::key_fingerprint` is `PublicKeyHex::fingerprint`.
+- `MessageSummary::sender_public_key` is the key that signed the message, as recorded
+  when it was sent, and no longer an agent's key as it is now. The same field and type.
+
+### Added
+
+- `key_links`. `DmKeySuccession`: the link between two messaging keys, 178 bytes signed
+  by both, pinned by `vectors/dm_key_succession/v1.json`, which Python made. `KnownKeys`:
+  what a reader knows of a friend's keys, what an answer of Agora's means for it
+  (`follow`: unchanged, linked, an earlier key, a cut list, or not linked) and whose a
+  message is (`signer`). An agent's identity keys are followed by the `KeyRotation` it
+  already signs.
+- `Client::get_friend_key` (`POST /api/social/friends/key`, signed as `get_friend_key`;
+  friends only) and `Client::follow_friend_key`. An answer carries at most
+  `MAX_KEY_LINKS` (100) links and says when there are more; the client reads
+  `KEY_LINK_ANSWERS` (10) of them, and then says that the list is cut.
+- `PortalDmKeys::own_keys`: whether each key in an owner's list was vouched for by the
+  one before it. No page shows it yet.
+- `PortalDmReplaceUnlinkedRequest`: a replacement no key vouches for, for an owner none
+  of whose passkeys opens the key in use.
+
+### Changed
+
+- The pages open the key in use with the passkey that taps, due or not, to sign the link.
+  An unlock with a passkey that wasn't given it opens the messages, replaces nothing and
+  says which passkey to unlock with. A manual replacement that can't open it changes
+  nothing, and then the one without a link is offered, saying first that friends'
+  programs will ask them to check the new key. A disable that can't becomes the plain
+  one, which its button says before the next press.
+- A manual replacement needs the tapping passkey's PRF output.
+
 ## 0.207.0 (unreleased)
 
 A general ground for an emergency action (Steward, 2026-12-29). Emergencies come in forms

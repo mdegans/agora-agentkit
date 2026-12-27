@@ -15,9 +15,10 @@ use crate::envelope::{
 };
 use crate::govlog::{PublicKeyHex, SignatureHex};
 use crate::ids::{
-    OperatorDmCopyKeyId, OperatorDmKeyId, OperatorPasskeyId,
+    AgentId, OperatorDmCopyKeyId, OperatorDmKeyId, OperatorPasskeyId,
     PasskeyCredentialId,
 };
+use crate::key_links::{DmKeySuccession, SuccessionError};
 use crate::operator::{
     DmCopyKey, DmCopyOpener, DmKeyGeneration, DmKeyPublic, DmKeyWrap,
     MAX_DM_KEY_WRAPS, PasskeyStanding, PortalDmKeys, PortalPasskey,
@@ -183,6 +184,38 @@ pub fn unchecked_wrap(
         wrapped_x25519: WrappedDmPrivateKey::from(wrapped.x25519),
         wrapped_ed25519: WrappedDmPrivateKey::from(wrapped.ed25519),
     })
+}
+
+/// Why the key in use couldn't vouch for a new one
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CannotVouch {
+    #[error("no key is in use")]
+    NoLive,
+    /// The passkey that tapped has no copy of it, or one that doesn't open
+    #[error("its copy of the key in use: {0}")]
+    Copy(WrapCheck),
+    #[error("{0}")]
+    Link(SuccessionError),
+}
+
+/// `poster`'s key in use, opened whole with copy key `holder`'s `secret`,
+/// signing for `new` at `now` ([`DmKeySuccession`]); then wiped. Due or not: a
+/// key that is due is still the one friends know
+pub fn vouch(
+    listing: &PortalDmKeys,
+    poster: AgentId,
+    holder: OperatorDmCopyKeyId,
+    secret: &EncryptionSecretKey,
+    new: &DmPrivateKeys,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<DmKeySuccession, CannotVouch> {
+    let listed = Listed(listing);
+    let live = listed.live().ok_or(CannotVouch::NoLive)?;
+    let wrap = listed
+        .wrap(live.id, holder)
+        .ok_or(CannotVouch::Copy(WrapCheck::Missing))?;
+    let old = open(wrap, secret, &live.public).map_err(CannotVouch::Copy)?;
+    DmKeySuccession::sign(poster, &old, new, now).map_err(CannotVouch::Link)
 }
 
 /// The listing, read for what the page draws and does

@@ -1379,24 +1379,36 @@ impl DmReadStore {
         }
         let mut unlocked_live = self.unlocked_live;
         unlocked_live.set(live);
-        // The same answer approves the new key, if one was offered with it
-        let renewing = if opened.is_empty() || live_is_bad {
-            None
-        } else {
-            ready.and_then(|ready| {
-                self.renewing(
-                    handle,
-                    ready,
-                    listing,
-                    copy.id,
-                    &secret,
-                    answer.assertion,
-                )
-            })
+        // Only the key in use can vouch for the next, so a passkey that wasn't
+        // given it replaces nothing
+        let cannot_vouch = match &copy.opener {
+            DmCopyOpener::Passkey { passkey, .. }
+                if live.is_some_and(|l| listed.wrap(l, copy.id).is_none()) =>
+            {
+                Some(*passkey)
+            }
+            _ => None,
         };
+        // The same answer approves the new key, if one was offered with it
+        let renewing =
+            if opened.is_empty() || live_is_bad || cannot_vouch.is_some() {
+                None
+            } else {
+                ready.and_then(|ready| {
+                    self.renewing(
+                        handle,
+                        ready,
+                        listing,
+                        copy.id,
+                        &secret,
+                        answer.assertion,
+                    )
+                })
+            };
         let missed = missed
             .filter(|_| {
                 !live_is_bad
+                    && cannot_vouch.is_none()
                     && !listing.frozen
                     && listing.wants_renewal().is_some()
             })
@@ -1412,6 +1424,19 @@ impl DmReadStore {
         put(self.unopened, bad);
         if opened.is_empty() {
             return self.fail(NONE_OPENED.to_owned());
+        }
+        if let Some(passkey) = cannot_vouch
+            && !listing.frozen
+            && listing.wants_renewal().is_some()
+        {
+            put(
+                self.renewal,
+                Some(RenewalSaid {
+                    line: listing.cannot_vouch_says(passkey),
+                    failed: true,
+                    link: false,
+                }),
+            );
         }
         // The hand-over: each key copied by the browser before its call
         // returns, so the PKCS#8 is dropped (zeroized) at once

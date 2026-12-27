@@ -191,6 +191,13 @@ async fn one_tap_opens_and_renews() {
             .is_none(),
         "no PRF result leaves the page"
     );
+    // The key it replaced vouches for it, due as that was
+    let poster = fixtures::portal_session(true).poster.unwrap().id;
+    let live = fake.dm_keys.as_ref().unwrap().keys[0].public;
+    assert_eq!(
+        sent.link.links(poster, &before.keys[0].public, &live),
+        Ok(())
+    );
     drop(fake);
     assert!(!html.contains(NEW_KEY), "only in the history: {html}");
     assert!(html.contains(&unlocked_line(2, true)), "both held: {html}");
@@ -778,4 +785,79 @@ async fn a_key_whose_maker_is_gone_is_renewed_in_silence() {
     assert!(!panel(&html).contains(NEW_KEY), "{html}");
     let keys = portal.0.borrow().dm_keys.clone().unwrap();
     assert_eq!(keys.wants_renewal(), None, "only once");
+}
+
+/// Unlocked with a passkey that wasn't given the key in use: the messages it has
+/// the keys of open, nothing is replaced, as nothing could vouch for the new key,
+/// and the page says which passkey to unlock with. It isn't a failure to report
+#[tokio::test]
+async fn a_passkey_without_the_key_in_use_replaces_nothing() {
+    let mut old = generation(fixtures::at() - day() - day());
+    old.listed.retired_at = Some(fixtures::at() - day());
+    let live = generation(fixtures::at() - day());
+    let message = sealed_to(1, &sender(), public_of(&old), "the words");
+    for others in [true, false] {
+        let mut listing = listing_with(1, &[&old, &live]);
+        let (template, _) = due();
+        listing.passkeys = template.passkeys;
+        listing.passkeys[1].standing = PasskeyStanding::InEffect;
+        let [blue, phone] = [0, 1].map(|n: usize| listing.passkeys[n].id);
+        // Phone is back, with the older key alone
+        let id = OperatorDmCopyKeyId::new();
+        let (secret, public) =
+            keys::copy_key(&ceremony::PrfOutput::from(prf(2)), id);
+        let opener = |passkey, nickname: &str, n| DmCopyOpener::Passkey {
+            passkey,
+            nickname: nickname.to_owned(),
+            credential: credential(n),
+            prf_salt: PrfSalt::from(SALT),
+        };
+        listing.copies[0].opener = opener(blue, "Blue", 1);
+        listing.copies.push(DmCopyKey {
+            id,
+            opener: opener(phone, "Phone", 2),
+            x25519_public: public,
+            created_at: fixtures::at() - day(),
+        });
+        listing.wraps.push(
+            keys::checked_wrap(
+                &old.keys,
+                &old.listed.public,
+                old.listed.id,
+                id,
+                &public,
+                &secret,
+            )
+            .unwrap(),
+        );
+        if !others {
+            listing.wraps.retain(|w| w.key != live.listed.id);
+        }
+        let portal = portal(vec![message.clone()], listing.clone());
+        portal.0.borrow_mut().dm_passkeys =
+            vec![(credential(1), blue), (credential(2), phone)];
+        portal.0.borrow_mut().attention.visible = true;
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = h.unlock(&portal, tap(2)).await;
+        assert!(html.contains("the words"), "{html}");
+        assert!(writes(&portal).is_empty(), "{:?}", writes(&portal));
+        let then = match others {
+            true => "To replace it, unlock with “Blue”.",
+            false => "None of your passkeys here can.",
+        };
+        let line = format!(
+            "Your key wasn't replaced: “Phone” can't open the one in use, \
+             which has to vouch for the next. {then}"
+        );
+        assert_eq!(listing.cannot_vouch_says(phone), line);
+        assert!(html.contains(&line), "{html}");
+        if !others {
+            continue;
+        }
+        // Blue does, and Phone gets the new key
+        h.dom.in_scope(ScopeId::ROOT, || store().lock_now());
+        h.settle().await;
+        h.unlock(&portal, tap(1)).await;
+        assert!(matches!(writes(&portal)[..], [DmKeyWrite::AutoRotate(_)]));
+    }
 }

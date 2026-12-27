@@ -8472,6 +8472,11 @@ fn dm_subject() -> impl Strategy<Value = DmKeysSubject> {
                 retired: c.into(),
                 recipients_sha256: e,
             },
+            DmKeysPurpose::ReplaceUnlinked => DmKeysSubject::ReplaceUnlinked {
+                key: a.into(),
+                public_sha256: d,
+                retired: b.into(),
+            },
         })
 }
 

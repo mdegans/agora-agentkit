@@ -68,6 +68,9 @@ pub enum DmKeyMade {
     /// By the tap that disabled its maker for messages, for the passkeys that
     /// remained (0.205). Its own entry of the history says both
     Disabled,
+    /// By the owner, without the last one's signature: friends are asked to
+    /// check it (0.207)
+    Unlinked,
 }
 
 /// One entry of the key's history: a new key
@@ -525,9 +528,14 @@ impl PortalDmKeys {
 
     /// The history's entry for the live key
     pub fn live_change(&self) -> Option<&DmKeyChange> {
-        let live = self.live()?;
+        self.key_change(self.live()?.id)
+    }
+
+    /// The history's entry for `key`, unless it was left out
+    /// ([`Self::history_left_out`])
+    pub fn key_change(&self, key: OperatorDmKeyId) -> Option<&DmKeyChange> {
         self.history.iter().find_map(|e| match e {
-            DmKeyEvent::Key(c) if c.key == live.id => Some(c),
+            DmKeyEvent::Key(c) if c.key == key => Some(c),
             _ => None,
         })
     }
@@ -549,6 +557,11 @@ impl PortalDmKeys {
             }
             DmKeyMade::Replaced => format!(
                 "Your messages now use a new key: “{by}” replaced the old one."
+            ),
+            DmKeyMade::Unlinked => format!(
+                "Your messages now use a new key: “{by}” replaced the old one, \
+                 which didn't vouch for it, so your friends' programs will \
+                 ask them to check it."
             ),
             DmKeyMade::Reset => format!(
                 "Your messages now use a new key: it was reset with “{by}”."
@@ -688,6 +701,38 @@ impl PortalDmKeys {
         )
     }
 
+    /// An unlock with `passkey`, whose copy has no wrap of the key in use, so it
+    /// couldn't have that key vouch for a new one: nothing was replaced, and
+    /// which passkeys can
+    pub fn cannot_vouch_says(&self, passkey: OperatorPasskeyId) -> String {
+        let mine = self.name_of(passkey);
+        let live = self.live().map(|g| g.id);
+        let can: Vec<String> = self
+            .copies
+            .iter()
+            .filter(|c| {
+                self.wraps
+                    .iter()
+                    .any(|w| w.copy == c.id && Some(w.key) == live)
+            })
+            .filter_map(|c| match &c.opener {
+                DmCopyOpener::Passkey { nickname, .. } => {
+                    Some(format!("“{nickname}”"))
+                }
+                DmCopyOpener::RecoveryWords => None,
+            })
+            .collect();
+        let then = match can.as_slice() {
+            [] => "None of your passkeys here can.".to_owned(),
+            [one] => format!("To replace it, unlock with {one}."),
+            _ => format!("To replace it, unlock with one of {}.", listed(&can)),
+        };
+        format!(
+            "Your key wasn't replaced: “{mine}” can't open the one in use, \
+             which has to vouch for the next. {then}"
+        )
+    }
+
     /// `passkey`'s quoted name, or what it is when the account no longer
     /// lists it
     fn who(&self, passkey: OperatorPasskeyId) -> String {
@@ -732,6 +777,10 @@ impl PortalDmKeys {
             DmKeyMade::SetUp => format!("set up with {by}"),
             DmKeyMade::Reset => format!("new key, reset with {by}"),
             DmKeyMade::Replaced => format!("new key, replaced with {by}"),
+            DmKeyMade::Unlinked => format!(
+                "new key, replaced with {by}, and the last one didn't vouch \
+                 for it"
+            ),
             DmKeyMade::Disabled => {
                 format!("{by} disabled for messages, and the key replaced")
             }

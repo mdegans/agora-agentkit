@@ -54,6 +54,7 @@ pub const RENEW_ASKING_FOR: Duration = Duration::from_secs(1800);
 /// A replacement ready for the press
 pub(super) struct Ready {
     tap: PortalDmKeyTap,
+    poster: crate::ids::AgentId,
     key: OperatorDmKeyId,
     retired: OperatorDmKeyId,
     keys: DmPrivateKeys,
@@ -297,6 +298,7 @@ impl DmReadStore {
         no_tap.set(None);
         ready.set(Some(Ready {
             tap,
+            poster,
             key,
             retired,
             keys,
@@ -336,8 +338,9 @@ impl DmReadStore {
     }
 
     /// `ready`'s request, now that `holder`'s copy secret is open and
-    /// `listing` was read again: `None` if the keys or who holds them changed
-    /// since, or something is wrong with the list, which the page says
+    /// `listing` was read again: the key in use, due or not, is opened whole
+    /// and signs for the new one ([`keys::vouch`]), then wiped. `None` if the keys
+    /// or who holds them changed since, or something is wrong with the list, which the page says
     pub(super) fn renewing(
         self,
         handle: SessionHandle,
@@ -354,6 +357,25 @@ impl DmReadStore {
         {
             return None;
         }
+        let link = keys::vouch(
+            listing,
+            ready.poster,
+            holder,
+            secret,
+            &ready.keys,
+            handle.portal().now(),
+        );
+        let link = match link {
+            Ok(link) => link,
+            Err(e) => {
+                tracing::error!(error = %e, "the private-message key in use couldn't vouch for a new one");
+                let why = match e {
+                    keys::CannotVouch::Copy(_) => DmKeyRenewalFailure::LiveCopy,
+                    _ => DmKeyRenewalFailure::BadCopy,
+                };
+                return Some(Err((ready.retired, why)));
+            }
+        };
         let wraps: Result<Vec<_>, _> = listing
             .copies
             .iter()
@@ -394,6 +416,7 @@ impl DmReadStore {
             request: PortalDmKeyRotateRequest {
                 action_id: OperatorActionId::new(),
                 wraps,
+                link,
                 assertion,
             },
             public: ready.public,
