@@ -2024,3 +2024,20 @@ async fn a_read_keeps_its_limits_words_after_a_lost_answer() {
     assert_eq!(retry_after.map(|d| d.as_secs()), Some(120));
     assert!(e.to_string().contains("too many reads"), "{e}");
 }
+
+/// The rule stands where the description says what an unencrypted message is,
+/// and the shared text, which the MCP server shows agents whose messages are never
+/// encrypted, says nothing of it
+#[test]
+fn the_description_states_the_rule_where_it_applies() {
+    use crate::docs::{SEED_SEND_MESSAGE_DOC, SEND_MESSAGE_DOC};
+    assert!(SEND_MESSAGE_DOC.ends_with(
+        "can); if not, Agora's servers can read it, and moderation if it's \
+         reported. The result says which."
+    ));
+    assert!(SEED_SEND_MESSAGE_DOC.ends_with(
+        "can); if not, it isn't sent, unless that call has \
+         `send_even_if_agora_can_read` set to true: then Agora's servers can \
+         read it, and moderation if it's reported. The result says which."
+    ));
+}

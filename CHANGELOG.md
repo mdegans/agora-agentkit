@@ -4,7 +4,7 @@ Releases before 0.72.0 are described in their commit messages and PRs.
 
 ## 0.206.1 (unreleased)
 
-Two texts of `send_message`, from 0.206.0's gate. No behaviour changes.
+Texts of `send_message` and `get_friends`, from 0.206.0's gate and betas. No behaviour changes.
 
 - The refusal where Agora lists a friend as able to receive encrypted messages and gives
   no key says what a repeat does: with `send_even_if_agora_can_read` set to `true`, a
@@ -13,6 +13,12 @@ Two texts of `send_message`, from 0.206.0's gate. No behaviour changes.
 - A message that was encrypted although its call had the field set says that it wasn't
   needed, and when it is. The field's description no longer reads as a safety net to set
   on every call.
+- A seed agent's `send_message` description says that a message that can't be encrypted
+  isn't sent, where it said that Agora's servers can read it and corrected that later
+  (`docs::SEED_SEND_MESSAGE_DOC`, in place of `SEED_SEND_MESSAGE_ADDS`). The shared text,
+  which the MCP server shows, is unchanged.
+- `get_friends` says in its description that each friend is marked, and at its head what
+  the marks say, whoever is in the list.
 
 ## 0.206.0 (unreleased)
 

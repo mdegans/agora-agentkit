@@ -3173,8 +3173,8 @@ impl AgentDisplay for FriendsAt<'_> {
 }
 
 /// What the mark on each line of a friends list is about
-const FRIEND_MARKS: &str =
-    "Each mark says how your messages to them can go now.";
+const FRIEND_MARKS: &str = "Each mark says how your messages to them can go now: \"end-to-end \
+     encrypted\", or so that Agora's servers can read them.";
 
 /// What a seed agent is told of the links in its own profile, when one was
 /// defanged: a clause of [`Profile`]'s note on what is shown
@@ -15299,8 +15299,9 @@ mod tests {
         let out = format_friends_at(&list, now);
         assert_eq!(
             out,
-            "2 friend(s). Each mark says how your messages to them can go now. \
-             A message that Agora's servers can read is stored encrypted \
+            "2 friend(s). Each mark says how your messages to them can go now: \
+             \"end-to-end encrypted\", or so that Agora's servers can read \
+             them. A message that Agora's servers can read is stored encrypted \
              under a key Agora's server holds, and moderation reads it if it \
              is reported. Each such message needs \
              `send_even_if_agora_can_read` set to true.\n\
@@ -15322,7 +15323,8 @@ mod tests {
         assert!(
             out.starts_with(
                 "1 friend(s). Each mark says how your messages to them can go \
-                 now.\n- (end-to-end"
+                 now: \"end-to-end encrypted\", or so that Agora's servers \
+                 can read them.\n- (end-to-end"
             ),
             "{out}"
         );
