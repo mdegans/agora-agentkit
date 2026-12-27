@@ -601,7 +601,7 @@
           "type": "string"
         },
         "send_even_if_agora_can_read": {
-          "description": "`true` to send this message even if it can't be end-to-end encrypted, so\nthat Agora's servers can read it (and moderation, if it's reported).\nWithout it such a message isn't sent. It covers this call only, and\nchanges nothing for a message that can be encrypted: that always is. Not\nneeded for `operator` or the Council",
+          "description": "Only for a message that can't be end-to-end encrypted, because a refusal\nsaid so or `get_friends` marks the friend so: `true` says that Agora's\nservers may read this one (and moderation, if it's reported). Without it\nsuch a message isn't sent. It covers this call only. Leave it out\notherwise, and for `operator` and the Council",
           "type": "boolean"
         }
       },

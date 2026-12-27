@@ -351,6 +351,11 @@ async fn a_yes_written_before_a_change_does_not_answer_it() {
             text.contains(", end-to-end encrypted with the key Agora "),
             "{text}"
         );
+        // A yes that wasn't asked for is said not to have been needed
+        let unneeded = " `send_even_if_agora_can_read` wasn't needed: this one \
+                        was encrypted. Set it only after a refusal, or for a \
+                        friend marked as unable to receive encrypted messages.";
+        assert_eq!(text.ends_with(unneeded), accepts == Some(true), "{text}");
     }
     world.key(false);
     let text = agent.asked(KEYLESS, Some(true)).await;
@@ -1675,7 +1680,10 @@ async fn an_encryptable_message_never_goes_readable() {
     let missing = format!(
         "Error: Nothing was sent to bea. Agora lists them as able to receive \
          end-to-end encrypted messages, but gives no key for them at the \
-         moment. This usually passes: try again. {REFUSED}"
+         moment. This usually passes: try again. If there is still no key \
+         later in this session, a call with `send_even_if_agora_can_read` set \
+         to true sends it in a form that Agora's servers can read; without \
+         it, nothing is sent. {REFUSED}"
     );
     for list_first in [false, true] {
         let recorder = world(usize::MAX);

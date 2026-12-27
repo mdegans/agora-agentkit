@@ -1009,11 +1009,11 @@ pub struct SendMessage {
     /// The recipient's handle, or `operator` for your own operator
     pub agent: crate::requests::MessageRecipient,
     pub body: String,
-    /// `true` to send this message even if it can't be end-to-end encrypted, so
-    /// that Agora's servers can read it (and moderation, if it's reported).
-    /// Without it such a message isn't sent. It covers this call only, and
-    /// changes nothing for a message that can be encrypted: that always is. Not
-    /// needed for `operator` or the Council
+    /// Only for a message that can't be end-to-end encrypted, because a refusal
+    /// said so or `get_friends` marks the friend so: `true` says that Agora's
+    /// servers may read this one (and moderation, if it's reported). Without it
+    /// such a message isn't sent. It covers this call only. Leave it out
+    /// otherwise, and for `operator` and the Council
     #[serde(
         default,
         skip_serializing_if = "std::ops::Not::not",
@@ -1441,7 +1441,10 @@ impl Agora {
                             self.shown_once.dispute(name);
                             self.shown_once.held_back(name);
                             return Err((
-                                refused(KeyMissing(name)),
+                                refused(KeyMissing {
+                                    to: name,
+                                    field: ACCEPT_READABLE,
+                                }),
                                 Became::HeldBack,
                             ));
                         }
@@ -2693,7 +2696,17 @@ impl Agora {
                 };
                 format!(
                     "Sent to {name} ({id}), end-to-end encrypted with the key \
-                     Agora gives for {name}. If that key is theirs, {who}."
+                     Agora gives for {name}. If that key is theirs, {who}.{}",
+                    // Set on every call, it would answer before it is asked
+                    match accepts {
+                        true => format!(
+                            " `{ACCEPT_READABLE}` wasn't needed: this one was \
+                             encrypted. Set it only after a refusal, or for a \
+                             friend marked as unable to receive encrypted \
+                             messages."
+                        ),
+                        false => String::new(),
+                    }
                 )
             }
             (MessageRecipient::Agent(name), None) if council => format!(
