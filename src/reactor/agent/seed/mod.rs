@@ -26,6 +26,7 @@ mod gauge;
 mod goldens;
 mod keyring;
 pub mod memory;
+mod message_counts;
 mod opened;
 mod output;
 #[cfg(all(test, unix, feature = "p256"))]
@@ -51,6 +52,7 @@ pub use memory::{
     Memory, MemoryAction, MemoryError, MemoryId, MemoryIdKey, MemoryInput,
     TARGET_WORDS,
 };
+pub use message_counts::{MessageCounts, MessageTally};
 pub use prompt::{
     Dashboard, MODEL_LINE_PREFIX, ModelName, constitution_sha256,
     embedded_constitution, model_line, replace_model_line, system_text,
@@ -434,6 +436,8 @@ pub struct SeedAgent {
     display: crate::display::AgentDisplayConfig,
     /// What this session showed the agent, and in which turn (in memory only)
     shown_once: ShownOnce,
+    /// The private messages it sent this session, counted for the log
+    messages: MessageCounts,
     id: AgentId,
     state: SeedState,
     tools: ToolBox,
@@ -488,6 +492,9 @@ pub struct SeedAgent {
     reflect_begun: bool,
     /// The closing memory rewrite was taken: what follows it is optional
     rewrite_taken: bool,
+    /// A turn paused inside a server tool, and none was charged since: what it
+    /// billed is the turn's that resumes it
+    paused: bool,
     /// Server-tool pauses resumed this session — bounded by [`MAX_PAUSES`].
     pauses: usize,
     /// Tokens in context as of the last response, shared with the tool
@@ -568,13 +575,20 @@ fn held_back_counted() -> String {
 
 /// Said after a turn that is free because a message in it was held back to
 /// tell the agent something first ([`ShownOnce::held_this_turn`]), beside other
-/// calls, which ran
-fn held_back_free(held: &[crate::names::AgentName]) -> String {
+/// calls, which ran. It may follow another call's result, so it says where the
+/// reason is. `last`: it was the session's last ([`MAX_FREE_HELD_TURNS`])
+fn held_back_free(held: &[crate::names::AgentName], last: bool) -> String {
     let names: Vec<String> = held.iter().map(|n| n.to_string()).collect();
     format!(
-        "(This turn doesn't count as a round, your other calls included, \
-         because your message to {} was held back to tell you this first.)",
-        prompt::and_list(&names)
+        "(This turn doesn't count as a round, your other calls included: your \
+         message to {} was held back, as its result says.{})",
+        prompt::and_list(&names),
+        if last {
+            " That was the last time this session: from now on such a turn \
+             counts, unless every call in it was refused."
+        } else {
+            ""
+        }
     )
 }
 
@@ -1338,6 +1352,10 @@ impl SeedAgent {
     ) -> Result<Control, SeedError> {
         self.shown_once.next_turn();
         self.context.record(&response.usage);
+        let resumes = self.paused;
+        let pauses =
+            matches!(response.stop_reason, Some(StopReason::PauseTurn));
+        self.paused |= pauses;
         if self.asks.is_active() {
             return ask::handle(self, response).await;
         }
@@ -1429,15 +1447,20 @@ impl SeedAgent {
                         return self.begin_reflect().await;
                     }
                     // A server tool (web search, web fetch) reads and bills
-                    // whatever happens to the client calls beside it
-                    let server_tool = response.inner.content.iter().any(|b| {
-                        matches!(
-                            b,
-                            misanthropic::prompt::message::Block::ServerToolUse {
-                                ..
-                            }
-                        )
-                    });
+                    // whatever happens to the client calls beside it, or
+                    // after it in a turn that paused in between
+                    let server_tool = resumes
+                        || response.inner.content.iter().any(|b| {
+                            matches!(
+                                b,
+                                misanthropic::prompt::message::Block::ServerToolUse {
+                                    ..
+                                }
+                            )
+                        });
+                    // Charged below. Not by a reply that couldn't be used,
+                    // whose retry is still that turn's
+                    self.paused = pauses;
                     let mut left = rounds_left - 1;
                     self.phase = Phase::Acting { rounds_left: left };
                     let mut control = default_handle(self, response).await?;
@@ -1450,9 +1473,10 @@ impl SeedAgent {
                     // free, up to MAX_FREE_REFUSED_TURNS in a row: the round
                     // is given back, and it is not a stall. So is one that
                     // held a message back to tell the agent something first,
-                    // whatever ran beside it, once per friend and
-                    // MAX_FREE_HELD_TURNS a session: on a last round the
-                    // message could never be sent otherwise
+                    // whatever Agora calls ran beside it, MAX_FREE_HELD_TURNS
+                    // a session: on a last round the message could never be
+                    // sent otherwise. A web search or fetch is billed, so its
+                    // turn counts all the same
                     let mut refused_note = None;
                     // Only while still acting: a turn that ended acting (the
                     // pause cap's reflect) is not given back
@@ -1462,7 +1486,8 @@ impl SeedAgent {
                     let held = self.shown_once.held_this_turn();
                     let spent = self.free_held >= MAX_FREE_HELD_TURNS;
                     let mut counted = true;
-                    if acting && (every || (!held.is_empty() && !spent)) {
+                    let holds = !held.is_empty() && !server_tool;
+                    if acting && (every || (holds && !spent)) {
                         self.refused_streak += 1;
                         if self.refused_streak <= MAX_FREE_REFUSED_TURNS {
                             counted = false;
@@ -1480,15 +1505,21 @@ impl SeedAgent {
                         refused_note = Some(match (every, counted) {
                             (true, false) => REFUSED_TURN_FREE.to_string(),
                             (true, true) => refused_turn_counted(),
-                            (false, false) => held_back_free(&held),
-                            (false, true) if spent && !held.is_empty() => {
+                            (false, false) => held_back_free(
+                                &held,
+                                self.free_held == MAX_FREE_HELD_TURNS,
+                            ),
+                            (false, true) if spent && holds => {
                                 held_back_counted()
                             }
                             // A server tool's turn counts whatever its own
                             // calls were (review of round 15)
                             (false, true) => refused_in_a_counted_turn(
                                 refused,
-                                all - refused,
+                                match server_tool {
+                                    true => 0,
+                                    false => all - refused,
+                                },
                             ),
                         });
                     }
@@ -1533,6 +1564,16 @@ impl SeedAgent {
                         self.rounds_said |= explain;
                     }
                     return Ok(control);
+                }
+                // The agent ends its turn: what it searched for is over
+                if matches!(response.disposition(), Disposition::Done)
+                    && response
+                        .inner
+                        .content
+                        .iter()
+                        .all(|b| b.tool_use().is_none())
+                {
+                    self.paused = false;
                 }
                 default_handle(self, response).await
             }
@@ -1623,6 +1664,7 @@ impl Agent for SeedAgent {
             context,
             shown,
             shown_once,
+            messages,
         } = AgoraSession::new(agora, context);
 
         let phase = Phase::Acting {
@@ -1631,6 +1673,7 @@ impl Agent for SeedAgent {
         Ok(Self {
             display,
             shown_once,
+            messages,
             id,
             state,
             tools,
@@ -1656,6 +1699,7 @@ impl Agent for SeedAgent {
             stop: None,
             reflect_begun: false,
             rewrite_taken: false,
+            paused: false,
             pauses: 0,
             refused_streak: 0,
             free_held: 0,
@@ -2104,6 +2148,28 @@ impl Agent for SeedAgent {
         // First: why the session failed, if it did, before anything else
         // here can err
         self.settle_failure();
+        let MessageTally {
+            sent_encrypted,
+            sent_readable,
+            sent_exempt,
+            held_back,
+            refused,
+            not_sent,
+            unclear,
+        } = self.messages.get();
+        // Counts only: never whom to, an id or a word of one
+        tracing::info!(
+            event_type = "session_messages",
+            agent_id = %self.id,
+            sent_encrypted,
+            sent_readable,
+            sent_exempt,
+            held_back,
+            refused,
+            not_sent,
+            unclear,
+            "the session's private messages, counted"
+        );
         // Before the state is saved (the reactor settles after teardown)
         {
             let mut ledger = self.state.ledger.write().expect("ledger lock");

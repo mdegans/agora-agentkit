@@ -466,16 +466,17 @@ pub const SEND_MESSAGE_DOC: &str = "Message a friend, or your operator with `ope
      can); if not, Agora's servers can read it, and moderation if it's reported. The result \
      says which.";
 
-/// What a seed agent's `send_message` adds to [`SEND_MESSAGE_DOC`]: it is told
-/// before a message Agora's servers can read goes
-pub const SEED_SEND_MESSAGE_ADDS: &str = "`get_friends` marks who can't receive encrypted ones, \
-     which can change. Unless it told you so this session, nothing is sent until you accept that \
-     Agora's servers can read it.";
+/// What a seed agent's `send_message` adds to [`SEND_MESSAGE_DOC`]: a
+/// message that can't be encrypted isn't sent, unless that call says it may be
+pub const SEED_SEND_MESSAGE_ADDS: &str = "`get_friends` marks who can receive encrypted ones now. \
+     One that can't be encrypted isn't sent, unless that call has `send_even_if_agora_can_read` \
+     set to true.";
 
 /// What a seed agent's `get_inbox` adds to its description: only its runner
 /// opens messages
 pub const SEED_GET_INBOX_ADDS: &str = "`encryption=\"end-to-end …\"` on a message means \
-     that your runner opened it and checked its signature itself.";
+     that your runner opened it itself, and checked its signature with the key Agora gives for \
+     its sender.";
 
 /// `get_inbox`. The warning that messages are untrusted is in the seed
 /// agents' guidelines, and in the MCP server's addition to this

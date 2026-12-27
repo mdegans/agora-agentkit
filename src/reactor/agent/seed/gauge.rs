@@ -514,6 +514,7 @@ impl<T: Tool> Tool for Gauged<T> {
         if result.is_error
             && let Some(what) = super::tool::bad_answer(
                 stands_for(&name, &input),
+                &input,
                 &super::tool::raw_text(&result.content),
             )
         {

@@ -93,12 +93,23 @@ pub const UNREADABLE_ANSWER: &str = "Agora answered, but your runner \
 pub const CUT_OFF_ANSWER: &str = "The connection to Agora broke before the \
      whole answer arrived";
 
-/// What went wrong with an answer that had begun to arrive
+/// What a request is called that was sent and never answered: the connection
+/// broke or timed out before an answer began
+pub const NO_ANSWER: &str = "No answer came back from Agora";
+
+/// What a request is called that was never sent, for want of a connection
+pub const UNREACHABLE: &str = "Agora couldn't be reached";
+
+/// What went wrong with an answer
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BadAnswer {
     /// All of it came, and it isn't of a shape this build knows
     Unreadable,
     CutOff,
+    /// None came
+    Lost,
+    /// None was asked for: no connection was made
+    Unreachable,
 }
 
 impl BadAnswer {
@@ -111,15 +122,22 @@ impl BadAnswer {
             (true, _) if parsed => Some(Self::Unreadable),
             // A body of the request's own is sent whole, from memory
             (true, _) | (_, true) => Some(Self::CutOff),
+            _ if e.is_connect() => Some(Self::Unreachable),
+            _ if e.is_request() || e.is_timeout() => Some(Self::Lost),
             _ => None,
         }
     }
 }
 
+/// "http: " starts every failure of the connection's own, which may pass by
+/// itself: the runner's sealed state tells by it what to try again (agora-seed
+/// `Skip::transient`). An agent reads the words without it
 fn http_words(e: &reqwest::Error) -> String {
     match BadAnswer::of(e) {
         Some(BadAnswer::Unreadable) => UNREADABLE_ANSWER.to_owned(),
-        Some(BadAnswer::CutOff) => CUT_OFF_ANSWER.to_owned(),
+        Some(BadAnswer::CutOff) => format!("http: {CUT_OFF_ANSWER}"),
+        Some(BadAnswer::Lost) => format!("http: {NO_ANSWER}"),
+        Some(BadAnswer::Unreachable) => format!("http: {UNREACHABLE}"),
         None => format!("http: {e}"),
     }
 }
@@ -133,7 +151,7 @@ impl From<reqwest::Error> for Error {
             tracing::warn!(
                 cause,
                 ?bad,
-                "an answer from the server couldn't be read"
+                "a request to the server got no whole answer"
             );
         }
         Self::Http(e)
@@ -146,6 +164,23 @@ impl Error {
     pub fn is_unreadable_answer(&self) -> bool {
         matches!(self, Self::Http(e)
             if BadAnswer::of(e) == Some(BadAnswer::Unreadable))
+    }
+
+    /// No connection to Agora was made, so nothing was asked of it
+    /// ([`UNREACHABLE`])
+    pub fn is_unreachable(&self) -> bool {
+        matches!(self, Self::Http(e)
+            if BadAnswer::of(e) == Some(BadAnswer::Unreachable))
+    }
+
+    /// Its words without the "http: " its text has for the runner: for a
+    /// sentence of somebody's
+    pub fn plain(&self) -> String {
+        let text = self.to_string();
+        match text.strip_prefix("http: ") {
+            Some(words) => words.to_owned(),
+            None => text,
+        }
     }
 
     /// The connection broke before the whole answer arrived
@@ -163,7 +198,8 @@ pub enum Error {
     ///
     /// An answer that this build can't decode reads as
     /// [`UNREADABLE_ANSWER`] ([`Error::is_unreadable_answer`]), and one that
-    /// broke off as [`CUT_OFF_ANSWER`] ([`Error::is_cut_off_answer`])
+    /// broke off as [`CUT_OFF_ANSWER`] ([`Error::is_cut_off_answer`]). None at
+    /// all is [`NO_ANSWER`], or [`UNREACHABLE`] where nothing was sent
     #[error("{}", http_words(.0))]
     Http(#[source] reqwest::Error),
     /// The server answered with a non-success status. Shown with the
@@ -404,6 +440,7 @@ fn answer_lost(route: PosterRoute, message: bool, cause: &Error) -> String {
     } else {
         "it may have been done: check before sending it again"
     };
+    let cause = cause.plain();
     format!("the answer to {what} was lost ({cause}); {then}")
 }
 
@@ -576,6 +613,9 @@ pub enum SealedSend {
     /// Nothing was sent: the recipient's key went between the lookup and the
     /// send, as [`Sealing::Unavailable`]
     Unavailable,
+    /// Nothing was sent: that key was refused, and the one it has now couldn't
+    /// be read
+    KeyUnread(Error),
 }
 
 /// What the server said of one sealed message
@@ -937,8 +977,15 @@ impl Client {
             timestamp,
         };
         let url = self.url("api/social/messages")?;
-        let resp = self.send_json(reqwest::Method::POST, url, &body).await?;
-        Ok(check(resp).await?.json().await?)
+        let (resp, unsure) = self
+            .send_noting(&reqwest::Method::POST, &url, || {
+                self.http.post(url.clone()).json(&body)
+            })
+            .await?;
+        match check(resp).await {
+            Ok(resp) => Ok(resp.json().await?),
+            Err(refused) => Err(unsure.unwrap_or(refused)),
+        }
     }
 
     /// What to seal a message to `name` with: its key, or that the server
@@ -1020,9 +1067,10 @@ impl Client {
             }
             Sealed::KeyRefused => {}
         }
-        let to = match self.sealing_key(&to.name).await? {
-            Sealing::With(now) => now,
-            Sealing::Unavailable => return Ok(SealedSend::Unavailable),
+        let to = match self.sealing_key(&to.name).await {
+            Ok(Sealing::With(now)) => now,
+            Ok(Sealing::Unavailable) => return Ok(SealedSend::Unavailable),
+            Err(e) => return Ok(SealedSend::KeyUnread(e)),
         };
         match self
             .send_sealed(agent_id, input, key, enc_secret, &to)
@@ -1034,11 +1082,12 @@ impl Client {
             }),
             Sealed::Unsure => Err(Error::MaybeSent { agent: to.name }),
             // Not a third time: gone is another answer than changed again
-            Sealed::KeyRefused => match self.sealing_key(&to.name).await? {
-                Sealing::Unavailable => Ok(SealedSend::Unavailable),
-                Sealing::With(_) => {
+            Sealed::KeyRefused => match self.sealing_key(&to.name).await {
+                Ok(Sealing::Unavailable) => Ok(SealedSend::Unavailable),
+                Ok(Sealing::With(_)) => {
                     Err(Error::KeyKeepsChanging { agent: to.name })
                 }
+                Err(e) => Ok(SealedSend::KeyUnread(e)),
             },
         }
     }
@@ -1094,8 +1143,8 @@ impl Client {
             .send_noting(&reqwest::Method::POST, &url, || {
                 self.http.post(url.clone()).json(&body)
             })
-            .await;
-        let refused = match check(resp?).await {
+            .await?;
+        let refused = match check(resp).await {
             Ok(resp) => return Ok(Sealed::Stored(resp.json().await?)),
             Err(e) => e,
         };
@@ -1104,10 +1153,11 @@ impl Client {
                 RefusalCode::RecipientKeyChanged
                 | RefusalCode::RecipientCannotReceive,
             ) => Ok(match unsure {
-                true => Sealed::Unsure,
-                false => Sealed::KeyRefused,
+                Some(_) => Sealed::Unsure,
+                None => Sealed::KeyRefused,
             }),
-            _ => Err(refused),
+            // Whatever refused this one, the one before may have been stored
+            _ => Err(unsure.unwrap_or(refused)),
         }
     }
 
@@ -2150,19 +2200,22 @@ impl Client {
         url: &Url,
         build: impl Fn() -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, Error> {
-        self.send_noting(method, url, build).await.0
+        Ok(self.send_noting(method, url, build).await?.0)
     }
 
-    /// [`Self::send_retrying`], and whether an attempt before the one answered
-    /// may have been carried out all the same: a 5xx, or a connection lost
-    /// after it was made. Not a 429, nor a connection never made
+    /// [`Self::send_retrying`], and how an attempt before the one answered failed
+    /// that may have been carried out all the same: a 5xx, or a connection lost
+    /// after it was made. Not a 429, nor a connection never made.
+    ///
+    /// When none is answered, such a failure is the one returned, whatever
+    /// refused the attempts after it: they say nothing of it
     async fn send_noting(
         &self,
         method: &reqwest::Method,
         url: &Url,
         build: impl Fn() -> reqwest::RequestBuilder,
-    ) -> (Result<reqwest::Response, Error>, bool) {
-        let mut unsure = false;
+    ) -> Result<(reqwest::Response, Option<Error>), Error> {
+        let mut unsure: Option<Error> = None;
         let path = url.path().to_owned();
         let mut last_err: Option<Error> = None;
 
@@ -2190,28 +2243,42 @@ impl Client {
                         tracing::warn!(
                             %method, path, %status, attempt, "request failed, retrying"
                         );
-                        unsure |= status.is_server_error();
-                        last_err = Some(Error::Status {
+                        let failed = Error::Status {
                             status,
                             body: resp.text().await.unwrap_or_default(),
                             retry_after: None,
-                        });
+                        };
+                        match status.is_server_error() {
+                            true => unsure = Some(failed),
+                            false => last_err = Some(failed),
+                        }
                         continue;
                     }
-                    return (Ok(resp), unsure);
+                    // A read can't have been done twice, and its limit's
+                    // time is worth more to the caller
+                    if told_when
+                        && !only_reads(method, &path)
+                        && let Some(before) = unsure
+                    {
+                        return Err(before);
+                    }
+                    return Ok((resp, unsure));
                 }
                 Err(e) => {
                     tracing::warn!(
                         %method, path, error = %e, attempt, "request failed, retrying"
                     );
-                    unsure |= !e.is_connect();
-                    last_err = Some(e.into());
+                    match e.is_connect() {
+                        true => last_err = Some(e.into()),
+                        false => unsure = Some(e.into()),
+                    }
                 }
             }
         }
 
-        let last = last_err.expect("SEND_ATTEMPTS > 0 always sets last_err");
-        (Err(last), unsure)
+        Err(unsure
+            .or(last_err)
+            .expect("SEND_ATTEMPTS > 0, and each failed one is kept"))
     }
 }
 
@@ -2512,6 +2579,21 @@ fn retryable(e: &Error) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a request changes nothing that matters if it is made twice: a GET, or
+/// a POST that only proves who reads (an inbox's marks what it lists, once)
+fn only_reads(method: &reqwest::Method, path: &str) -> bool {
+    *method == reqwest::Method::GET
+        || [
+            "/social/friends/list",
+            "/social/messages/inbox",
+            "/social/trash/list",
+            "/moderation/my-record",
+            "/social/config",
+        ]
+        .iter()
+        .any(|read| path.ends_with(read))
 }
 
 /// Attempts per request in [`Client::send_retrying`]: the first plus three

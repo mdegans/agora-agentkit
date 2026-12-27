@@ -152,6 +152,17 @@ where
         .transpose()
 }
 
+/// [`forgiving_option_bool`] for a flag: `null` and `""` are `false`, as leaving
+/// it out is
+///
+/// Use with `#[serde(default, deserialize_with = "forgiving_flag")]`.
+pub fn forgiving_flag<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(forgiving_option_bool(deserializer)?.unwrap_or_default())
+}
+
 /// Deserialize an [`Option<bool>`] while tolerating `"true"` and `"false"`
 /// as strings, as a query string carries them.
 ///

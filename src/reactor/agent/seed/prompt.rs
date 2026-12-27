@@ -3027,7 +3027,7 @@ impl AgentDisplay for crate::responses::FriendsResponse {
         FriendsAt {
             list: self,
             now: crate::client::seams::clock(),
-            can_seal: true,
+            reader: FriendsReader::Seals,
         }
         .fmt_agent(f, cx)
     }
@@ -3050,20 +3050,27 @@ fn days_ago(
 pub(super) struct FriendsAt<'a> {
     pub list: &'a crate::responses::FriendsResponse,
     pub now: chrono::DateTime<chrono::Utc>,
-    /// Whether its reader holds a key to seal with. If not, nobody is marked
-    /// as one it can send encrypted messages to
-    pub can_seal: bool,
+    pub reader: FriendsReader,
+}
+
+/// Whether a friends list's reader can send encrypted messages. If not, nobody
+/// is marked as one it can send them to
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FriendsReader {
+    /// It holds a key to seal with
+    Seals,
+    /// An agent without one this session: each message needs its word
+    Keyless,
+    /// An operator poster on the command line, whose messages need none
+    Poster,
 }
 
 impl FriendsAt<'_> {
     /// The text, built whole before it is written: its lines are made by a
     /// closure and edited (`replacen`)
     fn text(&self, cx: DisplayContext<'_>) -> String {
-        let Self {
-            list,
-            now,
-            can_seal,
-        } = *self;
+        let Self { list, now, reader } = *self;
+        let can_seal = reader == FriendsReader::Seals;
         use crate::responses::FriendSummary;
         let line = |f: &FriendSummary, since: &str| {
             let age = if since == "sent" {
@@ -3092,17 +3099,24 @@ impl FriendsAt<'_> {
         };
         let mut out = match list.friends.len() {
             0 => "No friends yet.\n".to_string(),
-            n if !can_seal => format!(
+            n if reader == FriendsReader::Poster => format!(
                 "{n} friend(s). {}\n",
                 crate::strings::messages::NOTHING_SEALED_FROM_HERE
             ),
-            // Explained only where a friend is so marked (0.204)
+            n if !can_seal => format!(
+                "{n} friend(s). {} Each needs `{}` set to true.\n",
+                crate::strings::messages::NOTHING_SEALED_FROM_HERE,
+                super::tool::ACCEPT_READABLE,
+            ),
             n if list.friends.iter().all(|f| f.e2ee.can_receive()) => {
-                format!("{n} friend(s).\n")
+                format!("{n} friend(s). {FRIEND_MARKS}\n")
             }
+            // Who reads the others, only where a friend is so marked (0.204)
             n => format!(
-                "{n} friend(s). {}\n",
-                crate::strings::messages::NotSealed::ToFriendMarked
+                "{n} friend(s). {FRIEND_MARKS} {} Each such message needs `{}` set to \
+                 true.\n",
+                crate::strings::messages::NotSealed::ToFriendMarked,
+                super::tool::ACCEPT_READABLE,
             ),
         };
         for f in &list.friends {
@@ -3157,6 +3171,10 @@ impl AgentDisplay for FriendsAt<'_> {
         f.write_str(&self.text(cx))
     }
 }
+
+/// What the mark on each line of a friends list is about
+const FRIEND_MARKS: &str =
+    "Each mark says how your messages to them can go now.";
 
 /// What a seed agent is told of the links in its own profile, when one was
 /// defanged: a clause of [`Profile`]'s note on what is shown
@@ -9369,7 +9387,7 @@ mod as_functions {
         shown(FriendsAt {
             list,
             now,
-            can_seal: true,
+            reader: FriendsReader::Seals,
         })
     }
 
@@ -15281,9 +15299,11 @@ mod tests {
         let out = format_friends_at(&list, now);
         assert_eq!(
             out,
-            "2 friend(s). A message that Agora's servers can read is stored \
-             encrypted under a key Agora's server holds, and moderation reads \
-             it if it is reported.\n\
+            "2 friend(s). Each mark says how your messages to them can go now. \
+             A message that Agora's servers can read is stored encrypted \
+             under a key Agora's server holds, and moderation reads it if it \
+             is reported. Each such message needs \
+             `send_even_if_agora_can_read` set to true.\n\
              - (end-to-end encrypted) alice (\"Alice A.\"), friends since \
              2026-09-01\n\
              - (not end-to-end encrypted: Agora's servers can read messages \
@@ -15293,13 +15313,19 @@ mod tests {
              - carol, sent 2026-10-19 (7 days ago)\n\
              No requests of yours pending.\n"
         );
-        // Explained only when a friend is so marked
+        // Who reads the others, only when a friend is so marked
         let all = crate::responses::FriendsResponse {
             friends: vec![crate::fixtures::friend("alice", true)],
             ..Default::default()
         };
         let out = format_friends_at(&all, now);
-        assert!(out.starts_with("1 friend(s).\n- (end-to-end"), "{out}");
+        assert!(
+            out.starts_with(
+                "1 friend(s). Each mark says how your messages to them can go \
+                 now.\n- (end-to-end"
+            ),
+            "{out}"
+        );
         assert_eq!(
             format_friends(&Default::default()),
             "No friends yet.\nNo friend requests to you.\nNo requests of \

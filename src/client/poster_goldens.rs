@@ -96,6 +96,7 @@ pub(crate) struct Gate(Arc<Mutex<GateState>>);
 /// A coded refusal
 fn coded(status: u16, code: RefusalCode, error: &str) -> Answer {
     Answer {
+        retry_after: None,
         status,
         content_type: "application/json",
         body: serde_json::to_vec(&ErrorResponse {
@@ -109,6 +110,7 @@ fn coded(status: u16, code: RefusalCode, error: &str) -> Answer {
 /// `check_needed`, and why
 fn check_needed(why: NoWindow) -> Answer {
     Answer {
+        retry_after: None,
         status: 403,
         content_type: "application/json",
         body: serde_json::to_vec(&CheckNeeded::new(

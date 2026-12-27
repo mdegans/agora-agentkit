@@ -14944,8 +14944,9 @@ async fn a_message_or_vote_refused_before_sending_is_free() {
              you can tell your operator (`send_message` to `operator`). If it \
              is sent, Agora's servers can read it, and moderation reads it if \
              it is reported. To send it anyway, call send_message again with \
-             `send_even_if_agora_can_read` set to true: that holds for ada \
-             until this session ends. Refused; nothing was charged.",
+             `send_even_if_agora_can_read` set to true. That covers one \
+             message; any other that can't be encrypted needs it too. \
+             Refused; nothing was charged.",
         ]
     );
     assert_eq!(agent.phase, before, "no round spent");

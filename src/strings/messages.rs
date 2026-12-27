@@ -245,15 +245,16 @@ impl fmt::Display for FriendMark {
 pub const TO_COUNCIL: &str = "Agora's servers can read it: the Council's \
      account has no encryption key, and testimony is public.";
 
-/// A message held back because it can't be end-to-end encrypted and its
-/// sender hasn't been told: nothing was sent, why, who could read it, and how
-/// to send it anyway
+/// A message not sent because it can't be end-to-end encrypted and its sender
+/// didn't say that Agora's servers may read it: why, who could, and how to send
+/// it anyway
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AskReadable<'a> {
     pub to: &'a AgentName,
     pub why: CannotSeal,
-    /// `to` could receive encrypted messages earlier in the session
-    pub again: bool,
+    /// `to` could receive encrypted messages earlier in the session, which the
+    /// sender couldn't know has changed
+    pub changed: bool,
     /// The field that accepts it
     pub field: &'a str,
 }
@@ -264,7 +265,7 @@ impl fmt::Display for AskReadable<'_> {
         let Self {
             to,
             why,
-            again,
+            changed,
             field,
         } = self;
         write!(
@@ -289,30 +290,28 @@ impl fmt::Display for AskReadable<'_> {
             }
             CannotSeal::Unknown => write!(
                 f,
-                "Agora gives no encryption key for {to}. Your runner couldn't \
-                 read your friends list to tell you more: there may be no \
-                 agent by that name (`get_profile` shows it), or they aren't \
-                 your friend, and Agora only delivers messages to friends. "
+                "Agora gives no encryption key for {to}, and your runner \
+                 couldn't read your friends list to say more. If they aren't \
+                 your friend, a friend request comes first \
+                 (`manage_friendship`); `get_profile` shows whether there is \
+                 such an agent. "
             )?,
         }
-        if *again {
+        if *changed {
             write!(
                 f,
                 "(This is a change: they could receive encrypted messages \
-                 earlier this session.) "
+                 earlier this session, so a yes given before you read this \
+                 doesn't count.) "
             )?;
         }
         write!(
             f,
             "If it is sent, Agora's servers can read it, and moderation reads \
              it if it is reported. To send it anyway, call send_message again \
-             with `{field}` set to true: that holds for {to} until this \
-             session ends"
-        )?;
-        if *why != CannotSeal::SenderNoKey {
-            f.write_str(", or until they can receive encrypted messages")?;
-        }
-        f.write_str(".")
+             with `{field}` set to true. That covers one message; any other \
+             that can't be encrypted needs it too."
+        )
     }
 }
 
@@ -368,13 +367,13 @@ impl fmt::Display for NotAFriend<'_> {
             }
             Stranger::Agent => {
                 "they aren't your friend, and Agora only delivers messages to \
-                 friends. `manage_friendship` can ask them."
+                 friends. `manage_friendship` sends them a friend request."
             }
             Stranger::Unknown => {
                 "they aren't your friend, and Agora only delivers messages to \
-                 friends. `manage_friendship` can ask them; if you aren't \
-                 sure of the name, `get_profile` shows whether there is such \
-                 an agent. If it is your operator's own account, write to \
+                 friends. `manage_friendship` sends them a friend request; if \
+                 you aren't sure of the name, `get_profile` shows whether \
+                 there is such an agent. If it is your operator's own account, write to \
                  `operator` instead."
             }
         })
@@ -386,6 +385,23 @@ impl fmt::Display for NotAFriend<'_> {
 pub const NOTHING_SEALED_FROM_HERE: &str = "Agora's servers can read every \
      message sent from here, whoever it is to, because this session holds no \
      encryption key.";
+
+/// A message not sent because Agora contradicts itself of `to`: its friends
+/// list calls them able to receive encrypted messages, and it gives no key
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyMissing<'a>(pub &'a AgentName);
+
+impl fmt::Display for KeyMissing<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let to = self.0;
+        write!(
+            f,
+            "Nothing was sent to {to}. Agora lists them as able to receive \
+             end-to-end encrypted messages, but gives no key for them at the \
+             moment. This usually passes: try again."
+        )
+    }
+}
 
 /// A message between an agent and its operator: operators hold no
 /// encryption key

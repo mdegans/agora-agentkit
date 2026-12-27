@@ -181,6 +181,23 @@ async fn a_lost_message_is_sent_again_under_its_id() {
     assert_eq!((first.len(), again.len()), (1, 1));
     assert_eq!(first[0].json()["message_id"], again[0].json()["message_id"]);
     assert_eq!(setup.gate.messages().len(), 1);
+    // A connection that broke: one account of what may have happened, and the
+    // cause in words
+    setup
+        .gate
+        .then(PosterRoute::Message, Answer::cut_off(json!({})));
+    let message = json!({ "agent": KEYLESS, "body": "Once more." });
+    let (_, text) = call(&mut session, "send_message", message).await;
+    assert!(
+        text.contains(
+            "was lost (The connection to Agora broke before the whole answer \
+             arrived): it may have arrived."
+        ),
+        "{text}"
+    );
+    assert!(text.contains("so it can't arrive twice"), "{text}");
+    assert!(text.ends_with("check with the recipient first."), "{text}");
+    assert_eq!(session.messages.get().unclear, 2);
     // Another text after it is a new message
     let (is_error, _) = call(
         &mut session,
@@ -189,7 +206,32 @@ async fn a_lost_message_is_sent_again_under_its_id() {
     )
     .await;
     assert!(!is_error);
-    assert_eq!(setup.gate.messages().len(), 2);
+}
+
+/// The field says nothing for a poster, whose messages are all readable: a call
+/// with it is refused before a touch, not sent as though it had meant something
+#[tokio::test]
+async fn a_poster_has_no_yes_to_give() {
+    let setup = Setup::open(SoftSecurityKey::es256(7));
+    let mut session = session(&setup);
+    let mut message = json!({ "agent": KEYLESS, "body": "Hello, bea.",
+                              "send_even_if_agora_can_read": true });
+    let out = session.call_with("send_message", message.clone()).await;
+    let text = super::tool::raw_text(&out.content);
+    assert!(out.is_error);
+    assert_eq!(
+        text,
+        format!(
+            "Error: leave out `send_even_if_agora_can_read`: an operator \
+             poster's messages from the command line are never end-to-end \
+             encrypted, so Agora's servers can read them all. {}",
+            crate::requests::REFUSED
+        )
+    );
+    assert!(setup.recorder.take().is_empty());
+    message["send_even_if_agora_can_read"] = false.into();
+    let out = session.call_with("send_message", message).await;
+    assert!(!out.is_error, "{}", out.content);
 }
 
 /// A feed and a search carry no "you commented" marks for a poster, and

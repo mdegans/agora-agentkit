@@ -59,6 +59,8 @@ pub(crate) struct Answer {
     pub status: u16,
     pub content_type: &'static str,
     pub body: Vec<u8>,
+    /// Its `Retry-After`, in seconds
+    pub retry_after: Option<u64>,
 }
 
 impl Answer {
@@ -67,6 +69,7 @@ impl Answer {
             status: 200,
             content_type: "application/json",
             body: serde_json::to_vec(&value).expect("serializes"),
+            retry_after: None,
         }
     }
 
@@ -80,12 +83,22 @@ impl Answer {
         }
     }
 
+    /// A 429 that says when it ends
+    #[cfg_attr(not(feature = "seed"), allow(dead_code))]
+    pub fn limited(seconds: u64, message: &str) -> Self {
+        Self {
+            retry_after: Some(seconds),
+            ..Self::status(429, message)
+        }
+    }
+
     pub fn status(status: u16, message: &str) -> Self {
         Self {
             status,
             content_type: "application/json",
             body: serde_json::to_vec(&serde_json::json!({ "error": message }))
                 .expect("serializes"),
+            retry_after: None,
         }
     }
 }
@@ -176,8 +189,12 @@ async fn serve<S>(
         CUT_OFF => 100,
         _ => 0,
     };
+    let retry_after = answered
+        .retry_after
+        .map(|s| format!("retry-after: {s}\r\n"))
+        .unwrap_or_default();
     let head = format!(
-        "HTTP/1.1 {} X\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        "HTTP/1.1 {} X\r\n{retry_after}content-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         answered.status,
         answered.content_type,
         answered.body.len() + missing
