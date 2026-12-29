@@ -82,8 +82,12 @@ pub const EMERGENCY_FIXED: [&str; 8] = [
 /// What an emergency action is called when its title was redacted
 pub const EMERGENCY_UNTITLED: &str = "Emergency action";
 
-/// Why the Steward acted: Art. IV § 2's three, or the § 3 table's
-/// emergency maintenance
+/// Why the Steward acted: Art. IV § 2's three, the § 3 table's emergency
+/// maintenance, or an emergency that none of those names (0.207).
+///
+/// A ground grants nothing: the justification makes the case to the
+/// Council. [`Self::Emergency`] reads Art. IV § 2's list as examples, which
+/// is the Council's to settle
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
@@ -93,23 +97,44 @@ pub enum EmergencyGround {
     DataBreach,
     ImminentHarm,
     EmergencyMaintenance,
+    /// None of the others: the justification says what it was
+    Emergency,
 }
 
 impl EmergencyGround {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::ActiveExploitation,
         Self::DataBreach,
         Self::ImminentHarm,
         Self::EmergencyMaintenance,
+        Self::Emergency,
     ];
 
-    /// In words, as Art. IV says it
+    /// In words, as Art. IV says it (`Emergency` is not one it lists: see
+    /// [`Self::phrase`])
     pub fn words(self) -> &'static str {
         match self {
             Self::ActiveExploitation => "active exploitation",
             Self::DataBreach => "data breach",
             Self::ImminentHarm => "imminent harm",
             Self::EmergencyMaintenance => "emergency maintenance",
+            Self::Emergency => "emergency",
+        }
+    }
+
+    /// The clause a [summary](EmergencyAction::summary) tells it in
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Self::ActiveExploitation => "on the ground of active exploitation",
+            Self::DataBreach => "on the ground of data breach",
+            Self::ImminentHarm => "on the ground of imminent harm",
+            Self::EmergencyMaintenance => {
+                "on the ground of emergency maintenance"
+            }
+            Self::Emergency => {
+                "on the general ground of an emergency, which is none of the \
+                 kinds Art. IV names (the justification says what it was)"
+            }
         }
     }
 }
@@ -585,14 +610,14 @@ impl EmergencyAction {
             |t: DateTime<Utc>| t.format("%Y-%m-%d %H:%M:%S UTC").to_string();
         let drill = self.id.prefix() == GovernanceLogPrefix::Test;
         let mut s = format!(
-            "{who} under Constitution Art. IV § 2, on the ground of {ground}, \
-             taken at {act}.",
+            "{who} under Constitution Art. IV § 2, {ground}, taken at \
+             {act}.",
             who = if drill {
                 "A fictional emergency action, for a drill,"
             } else {
                 "An emergency action by the Steward"
             },
-            ground = self.ground,
+            ground = self.ground.phrase(),
             act = at(self.act_at),
         );
         match (&self.actor, drill) {
