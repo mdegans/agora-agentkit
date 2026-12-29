@@ -110,8 +110,7 @@ impl EmergencyGround {
         Self::Emergency,
     ];
 
-    /// In words, as Art. IV says it (`Emergency` is not one it lists: see
-    /// [`Self::phrase`])
+    /// In words, as Art. IV says it
     pub fn words(self) -> &'static str {
         match self {
             Self::ActiveExploitation => "active exploitation",
@@ -132,8 +131,8 @@ impl EmergencyGround {
                 "on the ground of emergency maintenance"
             }
             Self::Emergency => {
-                "on the general ground of an emergency, which is none of the \
-                 kinds Art. IV names (the justification says what it was)"
+                "on the general ground of an emergency, not one of the specific \
+                 grounds a record can state (the justification says what it was)"
             }
         }
     }

@@ -726,9 +726,9 @@ fn every_ground_has_words() {
 }
 
 /// The general ground writes, reads back and validates like any other, and
-/// a reader is told that Art. IV does not name it
+/// a reader is told that it is not a specific one
 #[test]
-fn the_general_ground_says_it_is_not_a_listed_one() {
+fn the_general_ground_says_it_is_not_a_specific_one() {
     let mut a = action();
     a.ground = EmergencyGround::Emergency;
     let data = serde_json::to_value(&a).unwrap();
@@ -737,11 +737,13 @@ fn the_general_ground_says_it_is_not_a_listed_one() {
     read.validate(&a.id).unwrap();
     assert_eq!(read, a);
     let s = read.summary(act());
-    assert!(s.contains("none of the kinds Art. IV names"), "{s}");
-    assert!(
-        !action().summary(act()).contains("none of the kinds"),
-        "a listed ground is told as listed"
-    );
+    assert!(s.contains("not one of the specific grounds"), "{s}");
+    assert!(!action().summary(act()).contains("general ground"));
+    let mut d = drill();
+    d.ground = EmergencyGround::Emergency;
+    d.validate_drill(&d.id, false).unwrap();
+    let s = d.summary(act());
+    assert!(s.contains("not one of the specific grounds"), "{s}");
 }
 
 #[cfg(feature = "schemars")]

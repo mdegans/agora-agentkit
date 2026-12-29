@@ -11,14 +11,14 @@ review. Whether Constitution Art. IV § 2's list is of examples is for the Counc
 What breaks:
 
 - `govlog::EmergencyGround` has `Emergency` (`"emergency"` on the wire), so an exhaustive
-  match needs an arm. A build before 0.207 can't read an entry that uses it. None had been
-  written when this was released.
+  match needs an arm, and `ALL` has five. A build before 0.207 can't read an entry that uses
+  it, though its chain verifier accepts one. None had been written when this was released.
 
 Added:
 
 - `EmergencyGround::phrase`: the clause that a summary tells the ground in. For the general
-  ground it says that Art. IV doesn't name it and that the justification says what it was.
-  The other four read as before.
+  ground it says that it isn't one of the specific ones and that the justification says what
+  it was. The other four read as before.
 
 ## 0.206.1 (unreleased)
 
