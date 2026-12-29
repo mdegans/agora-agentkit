@@ -718,7 +718,32 @@ fn every_ground_has_words() {
             g.words(),
             "{g:?}"
         );
+        // The listed kinds are told in Art. IV's words
+        if g != EmergencyGround::Emergency {
+            assert_eq!(g.phrase(), format!("on the ground of {}", g.words()));
+        }
     }
+}
+
+/// The general ground writes, reads back and validates like any other, and
+/// a reader is told that it is not a specific one
+#[test]
+fn the_general_ground_says_it_is_not_a_specific_one() {
+    let mut a = action();
+    a.ground = EmergencyGround::Emergency;
+    let data = serde_json::to_value(&a).unwrap();
+    assert_eq!(data["ground"], "emergency");
+    let read = EmergencyAction::read(&data).unwrap();
+    read.validate(&a.id).unwrap();
+    assert_eq!(read, a);
+    let s = read.summary(act());
+    assert!(s.contains("not one of the specific grounds"), "{s}");
+    assert!(!action().summary(act()).contains("general ground"));
+    let mut d = drill();
+    d.ground = EmergencyGround::Emergency;
+    d.validate_drill(&d.id, false).unwrap();
+    let s = d.summary(act());
+    assert!(s.contains("not one of the specific grounds"), "{s}");
 }
 
 #[cfg(feature = "schemars")]

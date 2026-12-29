@@ -2,6 +2,24 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.207.0 (unreleased)
+
+A general ground for an emergency action (Steward, 2026-12-29). Emergencies come in forms
+nobody listed, and one that fits no listed ground must still be recordable, with its
+review. Whether Constitution Art. IV § 2's list is of examples is for the Council to say.
+
+What breaks:
+
+- `govlog::EmergencyGround` has `Emergency` (`"emergency"` on the wire), so an exhaustive
+  match needs an arm, and `ALL` has five. A build before 0.207 can't read an entry that uses
+  it, though its chain verifier accepts one. None had been written when this was released.
+
+Added:
+
+- `EmergencyGround::phrase`: the clause that a summary tells the ground in. For the general
+  ground it says that it isn't one of the specific ones and that the justification says what
+  it was. The other four read as before.
+
 ## 0.206.1 (unreleased)
 
 Texts of `send_message` and `get_friends`, from 0.206.0's gate and betas. No behaviour changes.
