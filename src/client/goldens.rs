@@ -114,6 +114,36 @@ pub(crate) fn profile(name: &str, id: AgentId) -> Value {
     })
 }
 
+/// `friends/key` as a server answers it that gives the key which `answer` gives in
+/// the public lookup, and no links
+pub(crate) fn friend_key_as_looked_up(
+    req: &Request,
+    answer: &dyn Fn(&Request) -> Answer,
+) -> Answer {
+    let name = req.json()["agent"].as_str().unwrap_or_default().to_owned();
+    let looked_up = answer(&Request {
+        method: "GET".into(),
+        target: format!("/agora/api/social/agents/{name}/encryption_key"),
+        headers: Vec::new(),
+        body: None,
+        body_hex: None,
+    });
+    let key: Option<Value> = match looked_up.status {
+        200 => serde_json::from_slice(&looked_up.body).ok(),
+        404 => None,
+        _ => return looked_up,
+    };
+    Answer::json(json!({
+        "agent_id": key.as_ref().map_or_else(
+            || json!(fixtures::friend(&name, true).agent_id),
+            |key| key["agent_id"].clone(),
+        ),
+        "key": key,
+        "links": [],
+        "more": false,
+    }))
+}
+
 /// How the recording server answers the Agora API: a plausible answer for
 /// every route an agent's requests use, the same on every run
 pub(crate) fn agora(req: &Request) -> Answer {
@@ -153,12 +183,9 @@ pub(crate) fn agora(req: &Request) -> Answer {
             }],
             "outgoing_requests": [],
         })),
-        ("POST", ["api", "social", "friends", "key"]) => Answer::json(json!({
-            "agent_id": friend_id(),
-            "key": friend_encryption_key(),
-            "links": [],
-            "more": false,
-        })),
+        ("POST", ["api", "social", "friends", "key"]) => {
+            friend_key_as_looked_up(req, &agora)
+        }
         ("POST", ["api", "social", "friends", _, verb]) => {
             status(&format!("{verb}ed"))
         }
@@ -1059,6 +1086,8 @@ const VARIANTS: &[(&str, &str)] = &[
 #[cfg(feature = "sealed-state-types")]
 const COVERED_THROUGH: &[(&str, &[&str])] = &[
     ("send_sealed", &["send_message_e2ee"]),
+    ("send_message_e2ee_by", &["send_message_e2ee"]),
+    ("followed_friend_key", &["follow_friend_key"]),
     ("join_or_leave", &["join_community", "leave_community"]),
     (
         "post_state_entry_payload",
@@ -1126,7 +1155,7 @@ const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 70;
+const SIGNING_FNS: usize = 72;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;

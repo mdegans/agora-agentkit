@@ -255,6 +255,9 @@ pub struct AskReadable<'a> {
     /// `to` could receive encrypted messages earlier in the session, which the
     /// sender couldn't know has changed
     pub changed: bool,
+    /// When Agora last gave a key for `to`, where the sender remembers one: that
+    /// there is none now is news, whenever it began
+    pub last_given: Option<chrono::DateTime<chrono::Utc>>,
     /// The field that accepts it
     pub field: &'a str,
 }
@@ -266,6 +269,7 @@ impl fmt::Display for AskReadable<'_> {
             to,
             why,
             changed,
+            last_given,
             field,
         } = self;
         write!(
@@ -297,7 +301,20 @@ impl fmt::Display for AskReadable<'_> {
                  such an agent. "
             )?,
         }
-        if *changed {
+        if let Some(at) = last_given {
+            write!(
+                f,
+                "Before, they could receive encrypted messages: Agora last gave \
+                 the key your runner knows for them on {}. {}",
+                at.format("%Y-%m-%d"),
+                match changed {
+                    true => {
+                        "A yes given before you read this doesn't count. "
+                    }
+                    false => "",
+                }
+            )?;
+        } else if *changed {
             write!(
                 f,
                 "(This is a change: they could receive encrypted messages \
@@ -367,7 +384,9 @@ impl fmt::Display for NotAFriend<'_> {
             }
             Stranger::Agent => {
                 "they aren't your friend, and Agora only delivers messages to \
-                 friends. `manage_friendship` sends them a friend request."
+                 friends. `manage_friendship` sends them a friend request. (If \
+                 you blocked them in an earlier session, `manage_block` undoes \
+                 that first.)"
             }
             Stranger::Unknown => {
                 "they aren't your friend, and Agora only delivers messages to \

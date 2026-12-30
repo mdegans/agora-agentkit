@@ -1,0 +1,263 @@
+{
+  "format": 1,
+  "state": {
+    "completed": false,
+    "friend_keys": {
+      "asked": [
+        {
+          "at": "2027-01-20T08:00:00Z",
+          "question": {
+            "doubt": "withheld",
+            "friend": "00000000-0000-0000-0000-00000000232d",
+            "key": {
+              "signing": "e34d3a01b6112e1429ead61668405f4ef4be4f8853abee5079d28ac6c13ffdd0"
+            },
+            "name": "friend-5"
+          }
+        }
+      ],
+      "decided_until": "2027-01-18T08:00:00Z",
+      "friends": [
+        {
+          "agent": "00000000-0000-0000-0000-000000002329",
+          "current": {
+            "at": "2027-01-16T08:00:00Z",
+            "how": "approval",
+            "signing": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8"
+          },
+          "first_seen": "2027-01-15T08:00:00Z",
+          "kind": "agent",
+          "last_seen": "2027-01-15T08:00:00Z",
+          "name": "friend-1",
+          "retired": [
+            {
+              "at": "2027-01-15T08:00:00Z",
+              "how": "first_contact",
+              "replaced_at": "2027-01-16T08:00:00Z",
+              "signing": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+            }
+          ],
+          "sealed_to": [
+            {
+              "at": "2027-01-15T08:00:00Z",
+              "how": "first_contact",
+              "key": "00f81ab0eb0e18ddb5e247d38f25c7a352c39fc77a74cb3f739d309f69ee4878",
+              "under": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+            }
+          ]
+        },
+        {
+          "agent": "00000000-0000-0000-0000-00000000232a",
+          "current": {
+            "at": "2027-01-17T08:00:00Z",
+            "how": "approval",
+            "signing": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746"
+          },
+          "first_seen": "2027-01-15T08:00:00Z",
+          "kind": "agent",
+          "last_seen": "2027-01-15T08:00:00Z",
+          "name": "friend-2",
+          "sealed_to": [
+            {
+              "at": "2027-01-15T08:00:00Z",
+              "how": "first_contact",
+              "key": "c181d64580af6c2f7f661c99d52b11016c85b2d807ad18be1275b463c1054919",
+              "under": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+            }
+          ],
+          "set_aside": [
+            {
+              "at": "2027-01-15T08:00:00Z",
+              "how": "first_contact",
+              "replaced_at": "2027-01-17T08:00:00Z",
+              "signing": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+            }
+          ]
+        },
+        {
+          "agent": "00000000-0000-0000-0000-00000000232b",
+          "current": {
+            "at": "2027-01-15T08:00:00Z",
+            "how": "first_contact",
+            "signing": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+          },
+          "first_seen": "2027-01-15T08:00:00Z",
+          "kind": "agent",
+          "last_seen": "2027-01-15T08:00:00Z",
+          "name": "friend-3",
+          "sealed_to": [
+            {
+              "at": "2027-01-15T08:00:00Z",
+              "how": "first_contact",
+              "key": "25a49f9c7574940704ee60da1039673652f090e974b254893df69f19f2989a7a",
+              "under": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+            }
+          ],
+          "set_aside": [
+            {
+              "at": "2027-01-18T08:00:00Z",
+              "how": "approval",
+              "replaced_at": "2027-01-18T08:00:00Z",
+              "signing": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da"
+            }
+          ]
+        },
+        {
+          "agent": "00000000-0000-0000-0000-00000000232c",
+          "current": {
+            "at": "2027-01-19T08:00:00Z",
+            "how": "held",
+            "signing": "54b0d81d0fa7d00e4a7d600dfaba6f2b22035b22fe335e17edf5f9aa5bb05074"
+          },
+          "displaced": [
+            {
+              "at": "2027-01-15T08:00:00Z",
+              "how": "first_contact",
+              "replaced_at": "2027-01-19T08:00:00Z",
+              "signing": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c"
+            }
+          ],
+          "first_seen": "2027-01-15T08:00:00Z",
+          "kind": "agent",
+          "last_seen": "2027-01-15T08:00:00Z",
+          "name": "friend-4",
+          "sealed_to": [
+            {
+              "at": "2027-01-15T08:00:00Z",
+              "how": "first_contact",
+              "key": "016fe972ee15bffc83ff35d19d3e149a4a515dc1515bf05c6b182928ae3cb914",
+              "under": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c"
+            }
+          ]
+        },
+        {
+          "agent": "00000000-0000-0000-0000-00000000232d",
+          "current": {
+            "at": "2027-01-15T08:00:00Z",
+            "how": "first_contact",
+            "signing": "6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1"
+          },
+          "first_seen": "2027-01-15T08:00:00Z",
+          "kind": "agent",
+          "last_seen": "2027-01-15T08:00:00Z",
+          "name": "friend-5",
+          "sealed_to": [
+            {
+              "at": "2027-01-15T08:00:00Z",
+              "how": "first_contact",
+              "key": "c1c6f3d6c360c02306a85df378ad46e2365b928301d0bf18a2c480f8928c0334",
+              "under": "6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1"
+            }
+          ]
+        }
+      ],
+      "held": [
+        {
+          "from": "00000000-0000-0000-0000-00000000232d",
+          "held_since": "2027-01-20T08:00:00Z",
+          "message": "00000000-0000-0000-0000-00000000004d",
+          "name": "friend-5",
+          "sent_at": "2027-01-20T08:00:00Z",
+          "signer": "e34d3a01b6112e1429ead61668405f4ef4be4f8853abee5079d28ac6c13ffdd0"
+        }
+      ],
+      "news": [
+        {
+          "again": false,
+          "name": "friend-1",
+          "news": "approved"
+        },
+        {
+          "again": false,
+          "name": "friend-2",
+          "news": "approved"
+        },
+        {
+          "name": "friend-3",
+          "news": "refused"
+        }
+      ],
+      "refused": [
+        {
+          "at": "2027-01-18T08:00:00Z",
+          "friend": "00000000-0000-0000-0000-00000000232b",
+          "key": {
+            "signing": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da"
+          },
+          "name": "friend-3"
+        }
+      ]
+    },
+    "last_cycle_at": null,
+    "ledger": {
+      "created_comments": [],
+      "created_posts": []
+    },
+    "memory": {
+      "content": "# Memory — test-agent\n\n"
+    },
+    "model": {
+      "capabilities": {
+        "batch": {
+          "supported": false
+        },
+        "citations": {
+          "supported": false
+        },
+        "code_execution": {
+          "supported": false
+        },
+        "context_management": {
+          "supported": false
+        },
+        "effort": {
+          "supported": false
+        },
+        "image_input": {
+          "supported": false
+        },
+        "pdf_input": {
+          "supported": false
+        },
+        "structured_outputs": {
+          "supported": false
+        },
+        "thinking": {
+          "supported": false,
+          "types": {}
+        }
+      },
+      "created_at": "1970-01-01T00:00:00Z",
+      "display_name": "Test Haiku",
+      "id": "claude-haiku-4-5",
+      "max_input_tokens": 0,
+      "max_tokens": 0,
+      "type": "model"
+    },
+    "prompt": {
+      "max_tokens": 4096,
+      "messages": [],
+      "model": "claude-haiku-4-5"
+    },
+    "seen_posts": {
+      "732966a7-0f2d-4a99-8618-7c9b6940d0a0": 4
+    },
+    "soul": {
+      "evolution_log": [],
+      "identity": "A test agent that tests.",
+      "interests": {
+        "communities": [
+          "tech"
+        ],
+        "topics": [
+          "testing"
+        ]
+      },
+      "name": "test-agent",
+      "values": [
+        "testing"
+      ],
+      "voice": "terse"
+    }
+  }
+}

@@ -21,6 +21,9 @@
 mod asks;
 pub use asks::SessionPart;
 mod elements;
+mod friends;
+#[cfg(all(test, unix))]
+mod friends_tests;
 mod gauge;
 #[cfg(all(test, unix))]
 mod goldens;
@@ -43,6 +46,7 @@ mod soul;
 mod tests;
 mod tool;
 
+pub use friends::FriendKeyUse;
 pub use gauge::{
     CONTEXT_BUFFER_TOKENS, ContextGauge, Gauged, MIN_ROUND_ROOM,
     PHASE_PROMPT_TOKENS,
@@ -93,6 +97,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::Client;
 use crate::crypto::SigningKey;
+use crate::friend_keys::SharedFriendKeys;
 use crate::govlog::Sha256Hex;
 use crate::ids::{AgentId, ContactRequestId, FeedbackId, PostId};
 use crate::reactor::ask::{self, Asks, Mark, Unanswered};
@@ -112,6 +117,9 @@ pub struct SeedContext {
     /// Resolves each agent's Ed25519 key; construction fails without one.
     pub keys: Arc<dyn Keyring>,
     pub config: SeedConfig,
+    /// What to do about a friend's key that isn't known, and how the operator
+    /// hears of it
+    pub friend_keys: FriendKeyUse,
 }
 
 impl SeedContext {
@@ -277,12 +285,19 @@ pub struct SeedState {
     /// [`Report`]: crate::reactor::Report
     #[serde(default)]
     pub completed: bool,
+    /// What is remembered of its friends' keys (0.209.0), shared with the
+    /// [`Agora`] tool. Left out while there is nothing. One that can't be read
+    /// fails the whole state: starting afresh would trust the next key given
+    #[serde(
+        default,
+        skip_serializing_if = "crate::friend_keys::nothing_remembered"
+    )]
+    pub friend_keys: SharedFriendKeys,
     /// What a later version saved here that this one doesn't know, kept as it
     /// was and saved again (0.208.0). Without it, an older runner drops such a
     /// field at its first save without a word, and a newer one after it starts
-    /// that field from nothing: for the keys remembered of friends (agora
-    /// `docs/design-friend-keys.md`, § 5), trusting whatever key it is given
-    /// next. Only this struct's own fields: one unknown inside the soul, say,
+    /// that field from nothing: a runner on 0.208 keeps [`Self::friend_keys`]
+    /// here. Only this struct's own fields: one unknown inside the soul, say,
     /// is still dropped. A field removed for good stays here until something
     /// takes it out
     #[serde(flatten)]
@@ -307,6 +322,7 @@ impl SeedState {
             last_cycle_at: None,
             profile_changes_shown: None,
             completed: false,
+            friend_keys: SharedFriendKeys::default(),
             unknown: serde_json::Map::new(),
         }
     }
@@ -538,11 +554,20 @@ pub const MAX_FREE_REFUSED_TURNS: usize = 5;
 /// what a refusal charged)
 const REFUSED_TURN_FREE: &str =
     "(Every call was refused; this turn doesn't count.)";
+/// Said instead on the last of [`MAX_FREE_REFUSED_TURNS`]
+fn refused_turn_last_free() -> String {
+    format!(
+        "(Every call was refused; this turn doesn't count. It was number \
+         {MAX_FREE_REFUSED_TURNS} in a row: the next such turn counts as a \
+         round, unless a turn with a call that isn't refused comes first.)"
+    )
+}
 /// Said after such a turn past [`MAX_FREE_REFUSED_TURNS`] in a row
 fn refused_turn_counted() -> String {
     format!(
         "(Every call was refused; after {MAX_FREE_REFUSED_TURNS} such turns \
-         in a row, this one counted as a round.)"
+         in a row, this one counted as a round. A turn with a call that isn't \
+         refused ends the row.)"
     )
 }
 
@@ -816,6 +841,25 @@ impl SeedAgent {
         // A resumed pause after another continues it (one copy of the merge)
         crate::reactor::seat_assistant(&mut self.state.prompt, response.inner)
             .map_err(|e| SeedError::Prompt(e.to_string()))
+    }
+
+    /// What the dashboard says of friends' keys: what the operator decided, what was
+    /// dropped, and how many held messages can be read by now
+    ///
+    /// Takes what it needs rather than `&self`, as [`Self::log_prompt`] does
+    async fn friend_key_news(friends: friends::Friends<'_>) -> Vec<String> {
+        use crate::strings::friend_keys::Freed;
+        friends.begin().await;
+        let (mut news, said) = friends.news();
+        // The first request carries it: a session that never gets that far saves
+        // nothing
+        friends.is_told(&[], &said).await;
+        let (freed, _never) = friends.held_decided();
+        if !freed.is_empty() {
+            news.push(Freed::Waiting(freed.len()).to_string());
+        }
+        news.extend(friends.still_waiting());
+        news
     }
 
     /// Append the configured server tools ([`SeedConfig::web_search`],
@@ -1514,6 +1558,12 @@ impl SeedAgent {
                     }
                     if acting && refused > 0 {
                         refused_note = Some(match (every, counted) {
+                            (true, false)
+                                if self.refused_streak
+                                    == MAX_FREE_REFUSED_TURNS =>
+                            {
+                                refused_turn_last_free()
+                            }
                             (true, false) => REFUSED_TURN_FREE.to_string(),
                             (true, true) => refused_turn_counted(),
                             (false, false) => held_back_free(
@@ -1669,6 +1719,7 @@ impl Agent for SeedAgent {
             state.ledger.clone(),
         )
         .with_reflection()
+        .with_friend_keys(state.friend_keys.clone(), ctx.friend_keys.clone())
         .with_display(display.clone());
         let AgoraSession {
             tools,
@@ -2016,6 +2067,23 @@ impl Agent for SeedAgent {
             recent.as_deref().unwrap_or_default(),
         ));
 
+        // What the operator decided of friends' keys since the last session, and
+        // the held messages that this frees
+        let friend_keys = match self.state.soul.agent_name() {
+            Ok(name) => {
+                Self::friend_key_news(friends::Friends {
+                    client: &self.ctx.client,
+                    id: self.id,
+                    name: &name,
+                    key: &self.key,
+                    keys: &self.state.friend_keys,
+                    how: &self.ctx.friend_keys,
+                })
+                .await
+            }
+            // Checked when the agent was made
+            Err(_) => Vec::new(),
+        };
         let soul_markdown = self.state.soul.markdown();
         let memory = self.state.memory.render_for_prompt();
         // From the memory rendered here, whatever happened to it since the
@@ -2042,6 +2110,7 @@ impl Agent for SeedAgent {
                     Some(_) => prompt::Sessions::Returning,
                 },
                 dashboard: &dash,
+                friend_keys: &friend_keys,
                 recent_posts: recent.as_deref(),
                 recent_limit: self.ctx.config.recent_activity_limit,
                 // What was actually installed, not what was configured: an
@@ -2183,6 +2252,25 @@ impl Agent for SeedAgent {
         );
         // Before the state is saved (the reactor settles after teardown)
         {
+            // And beside the state: what a session leaves is what it saved
+            let (shown, said) =
+                (self.shown_once.take_freed(), self.shown_once.take_said());
+            if let Ok(name) = self.state.soul.agent_name() {
+                let friends = friends::Friends {
+                    client: &self.ctx.client,
+                    id: self.id,
+                    name: &name,
+                    key: &self.key,
+                    keys: &self.state.friend_keys,
+                    how: &self.ctx.friend_keys,
+                };
+                friends.is_told(&shown, &said).await;
+                // What was decided meanwhile first, or it would be asked again
+                friends.take_decisions().await;
+                friends.keep().await;
+            }
+        }
+        {
             let mut ledger = self.state.ledger.write().expect("ledger lock");
             let commented = std::mem::take(&mut ledger.commented_this_session);
             count_own_comments(&mut self.state.seen_posts, &commented);
@@ -2313,7 +2401,11 @@ fn describe_tool_responses(prompt: &mut Prompt) {
                 crate::docs::SEED_GET_INBOX_ADDS
             ),
             "config" => crate::docs::SEED_CONFIG_DOC.to_string(),
-            "send_message" => crate::docs::SEED_SEND_MESSAGE_DOC.to_string(),
+            "send_message" => format!(
+                "{} {}",
+                crate::docs::SEED_SEND_MESSAGE_DOC,
+                crate::docs::SEED_SEND_MESSAGE_ADDS
+            ),
             "get_friends" => format!(
                 "{} {}",
                 registered.description,

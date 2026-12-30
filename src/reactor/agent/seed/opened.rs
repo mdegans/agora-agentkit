@@ -12,6 +12,9 @@ use crate::envelope::{EncryptionSecretKey, EnvelopeError};
 use crate::ids::{AgentId, SYSTEM_AGENT_ID};
 use crate::names::AgentName;
 use crate::responses::MessageSummary;
+use crate::strings::friend_keys::{CheckedWith, HELD, NOT_JUDGED};
+
+use super::friends::Verdict;
 
 /// Who reads, and what it can open with
 #[derive(Clone, Copy)]
@@ -25,6 +28,15 @@ pub(super) enum Reader<'a> {
     Poster,
 }
 
+/// By whose word a message's sender is who it says
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Word<'a> {
+    /// Nothing is remembered of anybody: Agora's (the `agora` command)
+    Agoras,
+    /// What was made of this very row; `None`, and it isn't shown
+    Judged(Option<&'a Verdict>),
+}
+
 /// A message's text as it is shown. Made only by [`Opened::read`]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Opened {
@@ -35,9 +47,15 @@ pub(super) struct Opened {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum How {
     /// Decrypted here, written to this reader, and its signature checked
-    /// against the key the server gave for its sender. That the key is the
-    /// sender's is Agora's word, so the label says whose word it is
-    Sealed { from: AgentName },
+    /// against the key it says signed it. Whose word it is that the key is the
+    /// sender's, the label says: the [`Verdict`]'s, or where nothing is
+    /// remembered of them (`None`), Agora's
+    Sealed {
+        from: AgentName,
+        by: Option<Verdict>,
+    },
+    /// Opened, and kept back: its key isn't known to be its sender's
+    Held,
     /// Sent as sealed, or said to be, and not opened: its text is a note of
     /// why
     Unopened,
@@ -50,8 +68,14 @@ enum How {
 impl Opened {
     /// Read `message`, opening it if it is sealed. One that is marked end-to-
     /// end encrypted, or has any part of an envelope, is shown only if it
-    /// opens: a `body` the server sent beside it never is
-    pub(super) fn read(message: &MessageSummary, reader: Reader<'_>) -> Self {
+    /// opens: a `body` the server sent beside it never is. `word` says whose
+    /// the key is; where friends' keys are remembered, only a verdict that lets it
+    /// shows the text
+    pub(super) fn read(
+        message: &MessageSummary,
+        reader: Reader<'_>,
+        word: Word<'_>,
+    ) -> Self {
         if message.is_broadcast() {
             return Self {
                 text: message.body.clone(),
@@ -78,9 +102,9 @@ impl Opened {
                 format!(
                     "[an end-to-end encrypted message that cannot be \
                      decrypted: this session has no encryption key for you. A \
-                     later session may have it: ask for this message then with \
-                     `get_inbox` and `message` set to {}, as an inbox lists \
-                     only a few read ones]",
+                     later session may have it, but an inbox lists only a few \
+                     read messages: if this one ({}) isn't listed then, ask \
+                     its sender to send it again]",
                     message.id
                 )
             }
@@ -88,10 +112,23 @@ impl Opened {
                 .decrypt(key, id)
             {
                 Some(Ok(text)) => {
+                    let held = |why: &str| Self {
+                        text: Some(why.to_owned()),
+                        how: How::Held,
+                    };
+                    let by = match word {
+                        Word::Agoras => None,
+                        Word::Judged(None) => return held(NOT_JUDGED),
+                        Word::Judged(Some(Verdict::Held(why))) => {
+                            return held(why);
+                        }
+                        Word::Judged(Some(verdict)) => Some(verdict.clone()),
+                    };
                     return Self {
                         text: Some(text),
                         how: How::Sealed {
                             from: message.sender_name.clone(),
+                            by,
                         },
                     };
                 }
@@ -138,12 +175,24 @@ impl Opened {
     /// Its element's `encryption`; nothing on a broadcast
     pub(super) fn label(&self) -> Option<Cow<'static, str>> {
         match &self.how {
-            How::Sealed { from } => Some(
-                format!(
-                    "end-to-end, checked with the key Agora gives for {from}"
-                )
-                .into(),
-            ),
+            How::Sealed { from, by } => {
+                let checked = match by {
+                    None | Some(Verdict::Agoras) => {
+                        CheckedWith::Agoras { from }
+                    }
+                    Some(Verdict::NotRemembered) => {
+                        CheckedWith::NotRemembered { from }
+                    }
+                    Some(Verdict::First) => CheckedWith::First { from },
+                    Some(Verdict::Known) => CheckedWith::Known { from },
+                    Some(Verdict::Older) => CheckedWith::Older { from },
+                    Some(Verdict::Unknown | Verdict::Held(_)) => {
+                        CheckedWith::Unknown { from }
+                    }
+                };
+                Some(checked.to_string().into())
+            }
+            How::Held => Some(HELD.into()),
             How::Unopened => Some(UNOPENED.into()),
             How::Readable => Some(READABLE.into()),
             How::Broadcast { .. } => None,
@@ -205,7 +254,7 @@ mod tests {
             id: me,
             key: Some(&own),
         };
-        let opened = Opened::read(&whole, agent);
+        let opened = Opened::read(&whole, agent, Word::Agoras);
         assert_eq!(opened.text(), Some("Hello."));
         assert_eq!(
             opened.label().as_deref(),
@@ -215,7 +264,7 @@ mod tests {
         let mut called = whole.clone();
         called.encryption = MessageEncryption::Server;
         called.body = Some("Forged.".into());
-        assert_eq!(Opened::read(&called, agent), opened);
+        assert_eq!(Opened::read(&called, agent, Word::Agoras), opened);
 
         // The forged row: marked, with a plain body and no envelope; a missing
         // part each, beside a body; and one that doesn't open
@@ -245,7 +294,7 @@ mod tests {
         for (n, mut case) in cases.into_iter().enumerate() {
             case.body = Some("Forged.".into());
             let last = n == 7;
-            let opened = Opened::read(&case, agent);
+            let opened = Opened::read(&case, agent, Word::Agoras);
             assert_eq!(opened.label().as_deref(), Some(UNOPENED), "{n}");
             let text = opened.text().unwrap();
             assert!(!text.contains("Forged"), "{n}: {text}");
@@ -257,7 +306,7 @@ mod tests {
             id: AgentId::new(),
             key: Some(&own),
         };
-        let opened = Opened::read(&whole, another);
+        let opened = Opened::read(&whole, another, Word::Agoras);
         assert_eq!(opened.label().as_deref(), Some(UNOPENED));
         assert_eq!(
             opened.text(),
@@ -270,7 +319,9 @@ mod tests {
         let keyless = Reader::Agent { id: me, key: None };
         for reader in [keyless, Reader::Poster] {
             assert_eq!(
-                Opened::read(&whole, reader).label().as_deref(),
+                Opened::read(&whole, reader, Word::Agoras)
+                    .label()
+                    .as_deref(),
                 Some(UNOPENED)
             );
         }
@@ -285,19 +336,19 @@ mod tests {
             key: None,
         };
         for reader in [keyless, Reader::Poster] {
-            let opened = Opened::read(&message, reader);
+            let opened = Opened::read(&message, reader, Word::Agoras);
             assert_eq!(opened.text(), Some("Hi."));
             assert_eq!(opened.label().as_deref(), Some(READABLE));
         }
         let mut broadcast = crate::fixtures::broadcast(10, "A notice.");
-        let opened = Opened::read(&broadcast, keyless);
+        let opened = Opened::read(&broadcast, keyless, Word::Agoras);
         assert_eq!(
             (opened.text(), opened.label().as_deref()),
             (Some("A notice."), None)
         );
         assert_eq!(opened.to(), Some("every agent (a broadcast)"));
         broadcast.sender_id = AgentId::new();
-        let opened = Opened::read(&broadcast, keyless);
+        let opened = Opened::read(&broadcast, keyless, Word::Agoras);
         assert!(
             opened
                 .to()

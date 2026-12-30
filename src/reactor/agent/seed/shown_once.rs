@@ -25,7 +25,9 @@ use std::sync::{Arc, RwLock};
 
 use crate::display::Links;
 use crate::enums::E2eeStatus;
-use crate::ids::{ContentId, ContentIdPrefix, GovernanceLogId, PostId};
+use crate::ids::{
+    ContentId, ContentIdPrefix, GovernanceLogId, MessageId, PostId,
+};
 use crate::names::AgentName;
 
 /// One post or comment shown in full this session
@@ -116,6 +118,14 @@ struct Inner {
     /// The friend a send being refused was to, where the refusal tells the
     /// agent something first ([`ShownOnce::held_back`])
     pending_held: Option<AgentName>,
+    /// The messages held until now that the result being rendered shows, or says
+    /// it won't ([`ShownOnce::freed`])
+    pending_freed: Vec<MessageId>,
+    /// Those that the agent has, still to be let go of
+    freed: Vec<MessageId>,
+    /// What the result being rendered tells of friends' keys, and what it told
+    pending_said: super::friends::Said,
+    said: super::friends::Said,
     /// Those a message was held back from in this turn
     held_now: Vec<AgentName>,
     /// The [`text_key`] of the Constitution the system prompt holds, once
@@ -467,6 +477,39 @@ impl ShownOnce {
         }
     }
 
+    /// Agora gave a key for `name` in an earlier session, as far as is
+    /// remembered: its loss is a change, unless this session said so before
+    pub(super) fn could_receive(&self, name: &AgentName) {
+        let mut inner = self.0.write().expect("shown-once lock");
+        let name = fold(name);
+        if !inner.disputed.contains_key(&name) {
+            inner.encrypted.entry(name).or_insert(Encrypted::Able);
+        }
+    }
+
+    /// The inbox being rendered shows these messages, which were held until now:
+    /// let go of once it is in the context ([`Self::take_freed`]), or a result
+    /// that didn't fit would lose them
+    pub(super) fn freed(&self, messages: Vec<MessageId>) {
+        self.0.write().expect("shown-once lock").pending_freed = messages;
+    }
+
+    /// The result being rendered tells this news of friends' keys: told once it is in
+    /// the context ([`Self::take_said`])
+    pub(super) fn says(&self, said: super::friends::Said) {
+        self.0.write().expect("shown-once lock").pending_said = said;
+    }
+
+    /// What the agent was told of it by now
+    pub(super) fn take_said(&self) -> super::friends::Said {
+        std::mem::take(&mut self.0.write().expect("shown-once lock").said)
+    }
+
+    /// Those the agent has by now
+    pub(super) fn take_freed(&self) -> Vec<MessageId> {
+        std::mem::take(&mut self.0.write().expect("shown-once lock").freed)
+    }
+
     /// A message was sealed to `name` and sent
     pub(super) fn sealed_to(&self, name: &AgentName) {
         let mut inner = self.0.write().expect("shown-once lock");
@@ -788,6 +831,12 @@ impl ShownOnce {
             inner.parts.entry(link).or_insert(shown);
         }
         let turn = inner.turn;
+        let freed = std::mem::take(&mut inner.pending_freed);
+        inner.freed.extend(freed);
+        let said = std::mem::take(&mut inner.pending_said);
+        if said != Default::default() {
+            inner.said = said;
+        }
         if let Some(name) = inner.pending_held.take()
             && !inner.held_now.iter().any(|n| n.eq_ignore_case(&name))
         {
@@ -839,6 +888,8 @@ impl ShownOnce {
         inner.pending_change = None;
         inner.pending_held = None;
         inner.pending_dispute = None;
+        inner.pending_freed.clear();
+        inner.pending_said = Default::default();
     }
 
     /// Of `post`'s comments in the context: how many, and their raw bodies'

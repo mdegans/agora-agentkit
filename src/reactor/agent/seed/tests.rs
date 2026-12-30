@@ -34,7 +34,10 @@ pub(super) fn text_message(text: &str, stop: StopReason) -> response::Message {
     .expect("valid response::Message fixture")
 }
 
-fn tool_use_message(name: &str, input: serde_json::Value) -> response::Message {
+pub(super) fn tool_use_message(
+    name: &str,
+    input: serde_json::Value,
+) -> response::Message {
     serde_json::from_value(serde_json::json!({
         "id": "msg_test",
         "role": "assistant",
@@ -176,6 +179,7 @@ pub(super) fn agent_with(
     }
     let keys = Arc::new(Keys(key, encryption));
     let ctx = SeedContext {
+        friend_keys: Default::default(),
         client,
         keys,
         config,
@@ -190,6 +194,7 @@ fn agent(server: &MockServer, config: SeedConfig) -> SeedAgent {
     let (key, _) = generate_keypair();
     let keys: HashMap<AgentId, SigningKey> = [(id, key)].into_iter().collect();
     let ctx = SeedContext {
+        friend_keys: Default::default(),
         client: Client::new(Url::parse(&server.base_url()).unwrap()).unwrap(),
         keys: Arc::new(keys),
         config,
@@ -220,6 +225,7 @@ fn the_display_config_is_readable_from_context_and_agent() {
     let (key, _) = generate_keypair();
     let id = AgentId::new();
     let ctx = SeedContext {
+        friend_keys: Default::default(),
         client: Client::new(Url::parse(&server.base_url()).unwrap()).unwrap(),
         keys: Arc::new(
             [(id, key)]
@@ -1102,6 +1108,7 @@ async fn new_clears_the_completed_snapshot() {
     let (key, _) = generate_keypair();
     let keys: HashMap<AgentId, SigningKey> = [(id, key)].into_iter().collect();
     let ctx = SeedContext {
+        friend_keys: Default::default(),
         client: Client::new(Url::parse(&server.base_url()).unwrap()).unwrap(),
         keys: Arc::new(keys),
         config: quiet_config(),
@@ -2419,6 +2426,7 @@ fn state_round_trips_with_prompt_and_ledger() {
 async fn missing_key_fails_construction() {
     let server = MockServer::start();
     let ctx = SeedContext {
+        friend_keys: Default::default(),
         client: Client::new(Url::parse(&server.base_url()).unwrap()).unwrap(),
         keys: Arc::new(HashMap::new()),
         config: quiet_config(),
@@ -7366,7 +7374,14 @@ async fn seed_tool_definitions_carry_no_developer_text() {
         }
         match c.name.as_ref() {
             "send_message" => {
-                assert_eq!(c.description, crate::docs::SEED_SEND_MESSAGE_DOC);
+                assert_eq!(
+                    c.description,
+                    format!(
+                        "{} {}",
+                        crate::docs::SEED_SEND_MESSAGE_DOC,
+                        crate::docs::SEED_SEND_MESSAGE_ADDS
+                    )
+                );
             }
             "get_friends" => assert!(
                 c.description.ends_with(crate::docs::SEED_GET_FRIENDS_ADDS)
@@ -7374,7 +7389,13 @@ async fn seed_tool_definitions_carry_no_developer_text() {
             _ => {}
         }
         assert!(!c.description.contains("schema"), "{}", c.name);
-        assert!(c.description.len() < 600, "{}: {}", c.name, c.description);
+        assert!(
+            c.description.len() < 600,
+            "{} ({}): {}",
+            c.name,
+            c.description.len(),
+            c.description
+        );
         // The root's type docs are gone; the tool's description says it
         assert!(c.schema.get("description").is_none(), "{}", c.name);
         assert!(c.schema.get("title").is_none(), "{}", c.name);
@@ -9039,7 +9060,9 @@ async fn refused_turns_are_free_five_in_a_row() {
         let control = agent.handle(call).await.unwrap();
         assert_eq!(control, Control::Continue, "a free turn is no stall");
     }
-    assert_eq!(notes(&agent, super::REFUSED_TURN_FREE), 5);
+    assert_eq!(notes(&agent, super::REFUSED_TURN_FREE), 4);
+    // The last of them says so
+    assert_eq!(notes(&agent, &super::refused_turn_last_free()), 1);
     assert_eq!(agent.phase, Phase::Acting { rounds_left: 3 });
     // The sixth in a row counts, and says so
     agent.handle(bad()).await.unwrap();
@@ -9050,7 +9073,7 @@ async fn refused_turns_are_free_five_in_a_row() {
     assert_eq!(agent.phase, Phase::Acting { rounds_left: 1 });
     assert!(transcript(&agent).contains(super::ONE_ROUND_LEFT));
     agent.handle(bad()).await.unwrap();
-    assert_eq!(notes(&agent, super::REFUSED_TURN_FREE), 6);
+    assert_eq!(notes(&agent, super::REFUSED_TURN_FREE), 5);
     assert_eq!(agent.phase, Phase::Acting { rounds_left: 1 });
     // A turn with one refused call and one read counts as a round
     let mixed: response::Message = serde_json::from_value(serde_json::json!({
@@ -9069,7 +9092,7 @@ async fn refused_turns_are_free_five_in_a_row() {
     .unwrap();
     agent.handle(mixed).await.unwrap();
     assert_eq!(agent.phase, Phase::Acting { rounds_left: 0 });
-    assert_eq!(notes(&agent, super::REFUSED_TURN_FREE), 6);
+    assert_eq!(notes(&agent, super::REFUSED_TURN_FREE), 5);
     // ... and says so beside the refusal's "nothing was charged" (beta
     // round 15)
     assert_eq!(
@@ -9097,7 +9120,8 @@ async fn refused_turns_are_free_five_in_a_row() {
     );
     // One "nothing was charged" for each free turn, and none for the two
     // refusals whose turn counted
-    let free = notes(&agent, super::REFUSED_TURN_FREE);
+    let free = notes(&agent, super::REFUSED_TURN_FREE)
+        + notes(&agent, &super::refused_turn_last_free());
     assert_eq!(notes(&agent, crate::requests::REFUSED), free);
     assert_eq!(notes(&agent, super::tool::REFUSED_COUNTED), 2);
 }

@@ -731,6 +731,8 @@ fn an_inbox_shows_each_kind_of_message_by_who_wrote_it() {
             inbox: &inbox,
             once: &ShownOnce::default(),
             limit: None,
+            verdicts: None,
+            freed: &Default::default(),
         }
         .agent_display(cx)
         .to_string()
@@ -800,6 +802,8 @@ fn a_whitespace_only_message_says_it_is_empty() {
             inbox: &inbox,
             once: &ShownOnce::default(),
             limit: None,
+            verdicts: None,
+            freed: &Default::default(),
         }
         .agent_display(cx)
         .to_string()
@@ -820,6 +824,8 @@ fn a_whitespace_only_message_says_it_is_empty() {
             inbox: &self::inbox(),
             once: &ShownOnce::default(),
             limit: None,
+            verdicts: None,
+            freed: &Default::default(),
         }
         .agent_display(cx)
         .to_string()
@@ -1696,6 +1702,8 @@ fn a_listed_senders_message() {
         inbox: &inbox,
         once: &ShownOnce::default(),
         limit: None,
+        verdicts: None,
+        freed: &Default::default(),
     }
     .agent_display(cx)
     .to_string();
@@ -1778,6 +1786,8 @@ fn a_page_no_kind_names_is_a_link_in_every_view() {
             inbox: &inbox,
             once: &ShownOnce::default(),
             limit: None,
+            verdicts: None,
+            freed: &Default::default(),
         }
         .agent_display(cx)
         .to_string();
