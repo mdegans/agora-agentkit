@@ -727,6 +727,39 @@ pub fn use_dm_key_store() -> DmKeyStore {
     })
 }
 
+/// [`DmKeyStore::recipients`]: those `shown`, whatever the listing says now. One it
+/// no longer has, or has with another public key, isn't named as if it were
+fn recipient_names(
+    passkeys: &[PortalPasskey],
+    listing: &PortalDmKeys,
+    shown: &[(OperatorDmCopyKeyId, PublicKeyHex)],
+) -> Vec<String> {
+    shown
+        .iter()
+        .map(|(id, public)| {
+            Listed(listing)
+                .copy(*id)
+                .filter(|c| c.x25519_public == *public)
+        })
+        .map(|c| match c.map(|c| &c.opener) {
+            None => "A passkey not listed here".to_owned(),
+            Some(DmCopyOpener::Passkey { passkey, .. }) => {
+                match passkeys.iter().find(|p| p.id == *passkey) {
+                    Some(p) => format!(
+                        "{}, added {}",
+                        p.nickname,
+                        super::format::date(p.created_at)
+                    ),
+                    None => "A passkey not listed here".to_owned(),
+                }
+            }
+            Some(DmCopyOpener::RecoveryWords) => {
+                "Your recovery words".to_owned()
+            }
+        })
+        .collect()
+}
+
 impl DmKeyStore {
     /// A new store, its signals owned by the current `VirtualDom`'s root
     fn new_root() -> Self {
@@ -1339,33 +1372,7 @@ impl DmKeyStore {
         listing: &PortalDmKeys,
         shown: &[(OperatorDmCopyKeyId, PublicKeyHex)],
     ) -> Vec<String> {
-        let passkeys = self.passkeys.peek();
-        shown
-            .iter()
-            .map(|(id, public)| {
-                Listed(listing)
-                    .copy(*id)
-                    .filter(|c| c.x25519_public == *public)
-            })
-            .map(|c| match c.map(|c| &c.opener) {
-                None => "A passkey not listed here".to_owned(),
-                Some(opener) => match opener {
-                    DmCopyOpener::Passkey { passkey, .. } => {
-                        match passkeys.iter().find(|p| p.id == *passkey) {
-                            Some(p) => format!(
-                                "{}, added {}",
-                                p.nickname,
-                                super::format::date(p.created_at)
-                            ),
-                            None => "A passkey not listed here".to_owned(),
-                        }
-                    }
-                    DmCopyOpener::RecoveryWords => {
-                        "Your recovery words".to_owned()
-                    }
-                },
-            })
-            .collect()
+        recipient_names(&self.passkeys.peek(), listing, shown)
     }
 
     /// A new wait of the change in progress, ending the last one's timer

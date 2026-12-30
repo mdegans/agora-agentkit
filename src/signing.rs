@@ -132,7 +132,7 @@ pub enum SignedAction<'a> {
     /// as for writes. No fields — the timestamp in the signature digest
     /// provides freshness.
     ListFriends {},
-    /// Signed payload for `POST /api/social/friends/key` (0.207): a signed
+    /// Signed payload for `POST /api/social/friends/key` (0.208): a signed
     /// read of one friend's key and the links that lead to it, which only
     /// friends are given
     GetFriendKey(&'a crate::requests::GetFriendKeyInput),

@@ -227,7 +227,7 @@ pub enum RefusalCode {
     /// 400: the link in a replacement of the private-message key is dated more
     /// than [`SEALED_CLOCK_SKEW`](crate::operator::SEALED_CLOCK_SKEW) seconds from
     /// the server's clock ([`SuccessionError::Clock`]): the device's clock is
-    /// wrong. Nothing was changed (0.207)
+    /// wrong. Nothing was changed (0.208)
     ///
     /// [`SuccessionError::Clock`]: crate::key_links::SuccessionError::Clock
     ReplacementClock,

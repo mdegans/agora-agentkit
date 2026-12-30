@@ -1619,7 +1619,7 @@ pub enum OperatorActionKind {
     /// passkey (0.205)
     DmDisableReplace,
     /// The live generation of the DM key pair replaced with no link from it, by
-    /// a 0x14 tap of its own purpose (0.207)
+    /// a 0x14 tap of its own purpose (0.208)
     DmReplaceUnlinked,
     /// A kind this build does not know, from a newer server. Never stored
     /// or sent by the server; exists so an older client still reads the
@@ -3040,7 +3040,7 @@ mod tests {
                 OperatorActionKind::PortalBallot,
                 // Migration 182's, 0.205
                 OperatorActionKind::DmDisableReplace,
-                // 0.207
+                // 0.208
                 OperatorActionKind::DmReplaceUnlinked,
             ]
         );

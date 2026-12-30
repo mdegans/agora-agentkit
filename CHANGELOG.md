@@ -35,6 +35,11 @@ What breaks:
 
 ### Added
 
+- `Client::connecting_to`: a client that connects to a given address instead of what the
+  URL's host resolves to. Its event streams too.
+- `SeedState::unknown`: a field that a later version saved and this one doesn't know is
+  kept and saved again. Until now an older runner dropped it at its first save. The next
+  release keeps friends' keys there, and going back to this one no longer erases them.
 - `key_links`. `DmKeySuccession`: the link between two messaging keys, 178 bytes signed
   by both, pinned by `vectors/dm_key_succession/v1.json`, which Python made. `KnownKeys`:
   what a reader knows of a friend's keys, what an answer of Agora's means for it
@@ -43,11 +48,14 @@ What breaks:
   (`signer`: a replaced key's counts until ten minutes after, as two clocks may differ by
   that). Only the first two give a key to seal to. An agent's identity keys are followed
   by the `KeyRotation` it already signs, and its encryption keys are remembered beside:
-  another is said to be one at every answer until `accept_sealed_to` takes it, and an
-  earlier one isn't sealed to (`SealTo`). `KnownKeys::approve` takes any key as the
-  friend's on somebody's word, one replaced before included, and says whether the older
-  ones were theirs (`OlderKeys`). `KnownKeys::first` is asked about one account and
-  refuses another's key.
+  another is said to be one at every answer and isn't sealed to until `accept_sealed_to`
+  takes it, and nor is an earlier one (`SealTo`). `KnownKeys::approve` takes any key as the
+  friend's current one on somebody's word, one replaced before included, and says whether
+  the older ones were theirs (`OlderKeys`); `approve_older` takes one as an older key of
+  theirs, the current one staying. Either refuses what would contradict the keys known
+  (`BadApproval`). A key offered that nothing links to is given with the answer, for
+  whoever may approve it. `KnownKeys::first` is asked about one account and refuses
+  another's key.
 - `Client::get_friend_key` (`POST /api/social/friends/key`, signed as `get_friend_key`;
   friends only) and `Client::follow_friend_key`. An answer carries at most
   `MAX_KEY_LINKS` (100) links and says when there are more; the client reads
@@ -61,6 +69,8 @@ What breaks:
 
 ### Changed
 
+- A page doesn't send an end-to-end encrypted message with a key that the one before it
+  didn't sign for, unless the account's log says that the owner started again.
 - The pages open the key in use with the passkey that taps, due or not, to sign the link.
   An unlock with a passkey that wasn't given it opens the messages, replaces nothing and
   says which passkey to unlock with. A manual replacement that can't open it changes

@@ -2561,6 +2561,46 @@ fn copy_of(keys: &PortalDmKeys, n: u8) -> OperatorDmCopyKeyId {
     Listed(keys).copy_of(passkey_id(n)).expect("a copy").id
 }
 
+/// The names a press shows are of those it would send the key to: one gone from the
+/// list since, or listed with another public key, isn't named as the one it was
+#[tokio::test]
+async fn recipients_are_named_only_as_shown() {
+    let portal = FakePortal::signed_in(true);
+    portal.0.borrow_mut().dm_passkeys =
+        (1..=3).map(|n| (credential(n), passkey_id(n))).collect();
+    let passkeys = vec![in_effect(1), in_effect(2)];
+    let (mut h, _) = Harness::new(&portal, page(passkeys.clone())).await;
+    set_up(&mut h, &portal).await;
+    give(&mut h, &portal, 2, 1).await;
+    let listing = the_keys(&portal);
+    let shown = listing.recipients();
+    let names = |listing: &PortalDmKeys, shown: &[_]| {
+        let mut names = recipient_names(&passkeys, listing, shown);
+        names.sort();
+        names
+    };
+    let both = names(&listing, &shown);
+    assert!(
+        both[0].starts_with("iphone, added ")
+            && both[1].starts_with("yubikey, added "),
+        "{both:?}"
+    );
+    assert_eq!(names(&listing, &shown[..1]).len(), 1, "only those shown");
+    let unknown = "A passkey not listed here";
+    let place = |listing: &PortalDmKeys, n| {
+        let id = copy_of(listing, n);
+        listing.copies.iter().position(|c| c.id == id).unwrap()
+    };
+    let mut gone = listing.clone();
+    gone.copies.remove(place(&listing, 1));
+    let mut other = listing.clone();
+    other.copies[place(&listing, 1)].x25519_public = [9; 32].into();
+    for changed in [gone, other] {
+        let now = names(&changed, &shown);
+        assert_eq!(now, [unknown, &both[0]]);
+    }
+}
+
 /// Passkeys 1 to 3 all hold a copy, and 2's row's "Manage" is open
 async fn three_holders(portal: &FakePortal) -> Harness {
     let passkeys = vec![in_effect(1), in_effect(2), in_effect(3)];

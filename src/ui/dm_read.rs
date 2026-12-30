@@ -318,6 +318,12 @@ pub const SEND_BINDING_BAD: &str = "Your current private-message key, as Agora \
      other), so this page won't send end-to-end encrypted messages with it. \
      Replace it on the Security page.";
 
+/// The key in use isn't one the owner's own list vouches for
+/// ([`PortalDmKeys::own_keys`]): what it signs would pass for the owner's
+pub const SEND_UNVOUCHED: &str = "Agora lists a key as yours that the one before \
+     it didn't sign for, so somebody may have put it there. This page won't send \
+     end-to-end encrypted messages with it. The Security page says what to do.";
+
 /// The signing key went between the press and the signature
 pub const SEND_KEYS_GONE: &str = "Your private-message keys were dropped from \
      this page before it could seal the message, so nothing was sent. Unlock \
@@ -342,6 +348,7 @@ type Signing = (
 
 fn signing_key_of(
     listed: &Listed<'_>,
+    poster: Option<crate::ids::AgentId>,
     copy: crate::ids::OperatorDmCopyKeyId,
     secret: &crate::envelope::EncryptionSecretKey,
     live_opened: bool,
@@ -365,6 +372,10 @@ fn signing_key_of(
     }
     if !live.public.binding_verifies() {
         return Err(SEND_BINDING_BAD.to_owned());
+    }
+    let own = poster.map(|poster| listed.0.own_keys(poster));
+    if !matches!(own, Some(crate::key_links::OwnKeys::LinkedBackTo { .. })) {
+        return Err(SEND_UNVOUCHED.to_owned());
     }
     let key = keys::open_ed25519(wrap, secret, &live.public).map_err(|e| {
         format!(
@@ -1419,7 +1430,12 @@ impl DmReadStore {
         let live_opened = listed
             .live()
             .is_some_and(|live| opened.iter().any(|(id, ..)| *id == live.id));
-        let signing = signing_key_of(&listed, copy.id, &secret, live_opened);
+        let poster = match handle.get_untracked() {
+            Session::SignedIn(session) => session.poster().map(|p| p.id),
+            _ => None,
+        };
+        let signing =
+            signing_key_of(&listed, poster, copy.id, &secret, live_opened);
         drop(secret);
         put(self.unopened, bad);
         if opened.is_empty() {

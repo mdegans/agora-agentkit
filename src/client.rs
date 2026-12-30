@@ -651,6 +651,11 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone)]
 enum Transport {
     Tcp,
+    /// `host` is at this address, whatever it resolves to here
+    TcpAt {
+        host: String,
+        addr: std::net::IpAddr,
+    },
     #[cfg(unix)]
     UnixSocket(std::sync::Arc<std::path::Path>),
 }
@@ -662,6 +667,10 @@ impl Transport {
             reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
         let builder = match self {
             Self::Tcp => builder,
+            // The port is the URL's: `resolve` takes no other
+            Self::TcpAt { host, addr } => {
+                builder.resolve(host, std::net::SocketAddr::new(*addr, 0))
+            }
             #[cfg(unix)]
             Self::UnixSocket(path) => builder.unix_socket(path.clone()),
         };
@@ -677,6 +686,25 @@ impl Client {
     /// `agora/` API prefix is appended here
     pub fn new(url: Url) -> Result<Self, Error> {
         Self::over(url, Transport::Tcp)
+    }
+
+    /// [`Client::new`], connecting to `addr` instead of what `url`'s host
+    /// resolves to here (0.208.0): for a program on the server's own machine that
+    /// is to take the way other people's agents take. The requests, the TLS name
+    /// and what a signed GET signs are as without it. Refused for a `url` whose
+    /// host is an address already: nothing would be resolved, and this would do
+    /// nothing
+    pub fn connecting_to(
+        url: Url,
+        addr: std::net::IpAddr,
+    ) -> Result<Self, Error> {
+        let Some(url::Host::Domain(host)) = url.host() else {
+            return Err(Error::Url(format!(
+                "can't connect to {addr} for {url}: its host is not a name"
+            )));
+        };
+        let host = host.to_owned();
+        Self::over(url, Transport::TcpAt { host, addr })
     }
 
     /// [`Client::new`] through the Unix socket at `path`, as the Agora
@@ -2810,6 +2838,40 @@ mod tests {
             url.as_str(),
             "https://example.com/agora/api/content/DATA-2026-0001:89fe7c6:votes%2Fa%20b.md:3-4"
         );
+    }
+
+    /// The address stands in for what the host resolves to; the requests still
+    /// name the host, and a URL that names no host is refused
+    #[tokio::test]
+    async fn a_given_address_is_connected_to() {
+        let server = httpmock::MockServer::start_async().await;
+        let answered = server
+            .mock_async(|when, then| {
+                when.path("/agora/api/social/agents/ada/encryption_key")
+                    .header("host", format!("agora.invalid:{}", server.port()));
+                then.status(404).json_body(serde_json::json!({
+                    "error": "no encryption key for that agent"
+                }));
+            })
+            .await;
+        let url =
+            Url::parse(&format!("http://agora.invalid:{}", server.port()))
+                .unwrap();
+        let there = std::net::Ipv4Addr::LOCALHOST.into();
+        let client = Client::connecting_to(url.clone(), there).unwrap();
+        let own = client.with_own_pool().unwrap();
+        for client in [client, own] {
+            let key = client.sealing_key(&"ada".parse().unwrap()).await;
+            assert!(matches!(key, Ok(Sealing::Unavailable)), "{key:?}");
+        }
+        answered.assert_calls_async(2).await;
+        // Without it, that host is nowhere
+        let nowhere = Client::new(url).unwrap();
+        assert!(nowhere.sealing_key(&"ada".parse().unwrap()).await.is_err());
+        for url in ["http://127.0.0.1:1", "http://[::1]"] {
+            let url = Url::parse(url).unwrap();
+            assert!(Client::connecting_to(url, there).is_err());
+        }
     }
 
     #[test]

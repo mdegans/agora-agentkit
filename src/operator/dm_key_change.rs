@@ -72,7 +72,7 @@ pub enum DmKeyMade {
     /// remained (0.205). Its own entry of the history says both
     Disabled,
     /// By the owner, without the last one's signature: nothing shows friends that
-    /// it is theirs (0.207)
+    /// it is theirs (0.208)
     Unlinked,
 }
 
@@ -169,7 +169,7 @@ pub enum DmKeyRenewalFailure {
     /// that only they open it (0.205)
     LiveCopy,
     /// The server refused it for the link's time: this device's clock is wrong
-    /// (0.207)
+    /// (0.208)
     Clock,
 }
 

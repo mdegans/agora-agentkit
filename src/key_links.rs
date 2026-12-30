@@ -336,8 +336,11 @@ impl FriendKey {
         std::iter::once(signing).chain(encryption)
     }
 
-    fn shares_a_half(&self, other: &Self) -> bool {
-        self.halves().any(|half| other.halves().any(|h| h == half))
+    fn shares_a_half(
+        &self,
+        mut other: impl Iterator<Item = PublicKeyHex>,
+    ) -> bool {
+        other.any(|theirs| self.halves().any(|half| half == theirs))
     }
 
     fn same_kind(&self, other: &Self) -> bool {
@@ -354,11 +357,39 @@ impl From<DmKeyHalves> for FriendKey {
     }
 }
 
-/// A key a friend has replaced, and when, by both keys' word
+/// A key a friend no longer uses, known by its signing half: that is what a
+/// message names, and a key is never made with another's
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetiredKey {
-    pub key: FriendKey,
+    pub signing: PublicKeyHex,
+    /// An operator poster's other half, where it is known
+    /// ([`KnownKeys::approve_older`])
+    pub encryption: Option<PublicKeyHex>,
+    /// When it was replaced: by both keys' word where a link says so, and by an
+    /// approval's ([`KnownKeys::approve`], [`KnownKeys::approve_older`])
+    /// otherwise
     pub replaced_at: DateTime<Utc>,
+}
+
+impl RetiredKey {
+    fn new(key: FriendKey, replaced_at: DateTime<Utc>) -> Self {
+        let (signing, encryption) = match key {
+            FriendKey::Agent { signing } => (signing, None),
+            FriendKey::Operator {
+                signing,
+                encryption,
+            } => (signing, Some(encryption)),
+        };
+        Self {
+            signing,
+            encryption,
+            replaced_at,
+        }
+    }
+
+    fn halves(&self) -> impl Iterator<Item = PublicKeyHex> {
+        std::iter::once(self.signing).chain(self.encryption)
+    }
 }
 
 /// What a reader knows of one friend's keys: the current one, and those it
@@ -372,8 +403,9 @@ pub struct KnownKeys {
     /// an approval that says so ([`Self::approve`]), never by a link *to* a key
     /// known ([`Followed::Earlier`])
     pub retired: Vec<RetiredKey>,
-    /// Followed once, and not the friend's by an approval ([`Self::approve`]):
-    /// kept so that their return is noticed. No message of theirs counts
+    /// Known until an approval said that they aren't the friend's
+    /// ([`Self::approve`]), however they came to be known: kept so that their
+    /// return is noticed. No message of theirs counts
     pub set_aside: Vec<RetiredKey>,
     /// An agent's encryption keys in the order they were taken, the last the one
     /// in use: the first seen, and those accepted since
@@ -387,15 +419,31 @@ pub struct KnownKeys {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OlderKeys {
     /// They were the friend's, who lost them or started again: messages dated
-    /// before the approval still count
+    /// until [`RETIRED_KEY_GRACE`] after the approval still count
     Theirs,
     /// They weren't, or somebody else has them: nothing they sign counts,
     /// however it is dated
     NotTheirs,
 }
 
+/// An approval that would leave what is known contradicting itself. Nothing was
+/// changed
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BadApproval {
+    #[error("the key is of another kind of account than the friend's")]
+    AnotherKind,
+    /// Its fingerprint may be the known one's, as that covers the signing half
+    #[error("the key has one half of a key already known, and another half")]
+    HalfKnown,
+    #[error("the key is not one that can be used")]
+    BadKey,
+    #[error("the key is the friend's current one")]
+    Current,
+}
+
 /// The key messages may be sealed to, in an answer that was followed. Only
-/// [`Followed::Unchanged`] and [`Followed::Linked`] have one
+/// [`Followed::Unchanged`] and [`Followed::Linked`] have one, and it is one that was
+/// taken before: the first seen, or accepted since
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum SealTo {
@@ -408,8 +456,10 @@ pub enum SealTo {
     /// The agent's identity key signs for another than the one known, never seen
     /// before. An operator may have replaced it, and nothing else says so: the
     /// binding has no time, and the key it replaces doesn't sign. Said at every
-    /// answer until it is accepted ([`KnownKeys::accept_sealed_to`]): kept
-    /// unasked, one old key served once would make the real one an earlier one
+    /// answer until it is accepted ([`KnownKeys::accept_sealed_to`]), and nothing
+    /// to seal to until then: sealed to without being kept, the older key served
+    /// again after it would read as the known one. Not kept unasked, or one old
+    /// key served once would make the real one an earlier one
     Changed(PublicKeyHex),
     /// One this agent replaced before, offered again. Said at every answer, as
     /// [`Self::Changed`], and accepted the same way: an agent that restored a
@@ -420,11 +470,11 @@ pub enum SealTo {
 }
 
 impl SealTo {
-    /// The key, unless there is none or it is an earlier one
+    /// The key, unless there is none or it was never accepted
     pub fn key(&self) -> Option<EncryptionPublicKey> {
         match *self {
-            Self::None | Self::Returned { .. } => None,
-            Self::Known(key) | Self::First(key) | Self::Changed(key) => {
+            Self::None | Self::Changed(_) | Self::Returned { .. } => None,
+            Self::Known(key) | Self::First(key) => {
                 Some(EncryptionPublicKey::from(*key.as_bytes()))
             }
         }
@@ -464,7 +514,14 @@ pub enum Followed {
     Withheld(KnownKeys),
     /// The key offered isn't one the known key vouched for, or the links with it
     /// aren't links
-    NotLinked { known: KnownKeys, why: NotLinked },
+    NotLinked {
+        known: KnownKeys,
+        why: NotLinked,
+        /// The key offered, whole, for the one who may approve it to be shown;
+        /// asked for again, it could be another. `None` where none was, or it
+        /// isn't a key of this friend's kind of account
+        offered: Option<FriendKey>,
+    },
 }
 
 impl Followed {
@@ -529,8 +586,12 @@ pub enum MessageSigner {
     /// A key the friend had already replaced: to be treated as
     /// [`Unknown`](Self::Unknown)
     AfterReplacement { replaced_at: DateTime<Utc> },
+    /// A key that an approval said isn't the friend's. Following the links
+    /// tells no more of it, and nobody needs asking again
+    SetAside,
     /// A key the reader doesn't know. It may be a newer one: follow the links
-    /// first ([`KnownKeys::follow`])
+    /// first ([`KnownKeys::follow`]). Or one from before the reader knew the
+    /// friend ([`KnownKeys::approve_older`])
     Unknown,
 }
 
@@ -539,7 +600,9 @@ impl MessageSigner {
     pub fn is_the_friend(self) -> bool {
         match self {
             Self::Current | Self::Retired { .. } => true,
-            Self::AfterReplacement { .. } | Self::Unknown => false,
+            Self::AfterReplacement { .. } | Self::SetAside | Self::Unknown => {
+                false
+            }
         }
     }
 }
@@ -559,10 +622,7 @@ impl KeyLink {
             Self::Messaging(link) => {
                 link.verify().map_err(NotLinked::BadSuccession)?;
                 Ok((
-                    RetiredKey {
-                        key: link.old.into(),
-                        replaced_at: link.replaced_at,
-                    },
+                    RetiredKey::new(link.old.into(), link.replaced_at),
                     link.new.into(),
                 ))
             }
@@ -571,12 +631,12 @@ impl KeyLink {
                     .verify_agent_signed()
                     .map_err(NotLinked::BadRotation)?;
                 Ok((
-                    RetiredKey {
-                        key: FriendKey::Agent {
+                    RetiredKey::new(
+                        FriendKey::Agent {
                             signing: rotation.old_public_key,
                         },
-                        replaced_at: rotation.rotated_at,
-                    },
+                        rotation.rotated_at,
+                    ),
                     FriendKey::Agent {
                         signing: rotation.new_public_key,
                     },
@@ -611,35 +671,98 @@ impl KnownKeys {
     /// Every other key known until now is an earlier one from here on, or set
     /// aside, by `older`. Either way no link leads back to one, the same link
     /// shown again included. An agent's encryption keys stay as they are: the one
-    /// that goes with `key` is accepted by itself ([`Self::accept_sealed_to`])
+    /// that goes with `key` is accepted by itself ([`Self::accept_sealed_to`]).
+    /// For a key the friend used before, and doesn't now, see
+    /// [`Self::approve_older`]
     pub fn approve(
         &mut self,
         key: FriendKey,
         older: OlderKeys,
         at: DateTime<Utc>,
-    ) {
-        let before = std::mem::replace(&mut self.current, key);
-        if before != key {
-            self.retired.push(RetiredKey {
-                key: before,
-                replaced_at: at,
-            });
+    ) -> Result<(), BadApproval> {
+        if !key.same_kind(&self.current) {
+            return Err(BadApproval::AnotherKind);
         }
-        self.retired.retain(|r| r.key != key);
-        self.set_aside.retain(|r| r.key != key);
+        if let FriendKey::Operator { encryption, .. } = key {
+            usable_x25519(encryption)?;
+        }
+        key.signing()
+            .to_verifying_key()
+            .map_err(|_| BadApproval::BadKey)?;
+        // A known key whole, or nothing of any
+        let current = RetiredKey::new(self.current, at);
+        for known in self.earlier().chain([&current]) {
+            let same = known.signing == key.signing()
+                && known
+                    .encryption
+                    .is_none_or(|x| key.halves().any(|k| k == x));
+            if !same && key.shares_a_half(known.halves()) {
+                return Err(BadApproval::HalfKnown);
+            }
+        }
+        if self.current != key {
+            self.retired.push(current);
+            self.current = key;
+        }
+        self.retired.retain(|r| r.signing != key.signing());
+        self.set_aside.retain(|r| r.signing != key.signing());
         if older == OlderKeys::NotTheirs {
             self.set_aside.append(&mut self.retired);
         }
+        Ok(())
+    }
+
+    /// `signing` was the friend's before, by the word of somebody who asked them
+    /// outside Agora, and the current key stays what it is. For a message signed
+    /// with a key from before the reader knew the friend, and for one that an
+    /// approval set aside by mistake, or along with others
+    /// ([`OlderKeys::NotTheirs`]).
+    ///
+    /// Messages dated until [`RETIRED_KEY_GRACE`] after `replaced_at` count: when
+    /// the reader first knew the friend's next key is the latest it can be. A
+    /// time already known for it stays
+    pub fn approve_older(
+        &mut self,
+        signing: PublicKeyHex,
+        replaced_at: DateTime<Utc>,
+    ) -> Result<(), BadApproval> {
+        if self.current.signing() == signing {
+            return Err(BadApproval::Current);
+        }
+        signing
+            .to_verifying_key()
+            .map_err(|_| BadApproval::BadKey)?;
+        if self.retired.iter().any(|r| r.signing == signing) {
+            return Ok(());
+        }
+        let known = self.set_aside.iter().position(|r| r.signing == signing);
+        let key = match known {
+            Some(place) => self.set_aside.remove(place),
+            None => RetiredKey {
+                signing,
+                encryption: None,
+                replaced_at,
+            },
+        };
+        self.retired.push(key);
+        self.retired.sort_by_key(|r| r.replaced_at);
+        Ok(())
     }
 
     /// An agent's encryption key is `key` from here on: one that was
-    /// [`SealTo::Changed`] or [`SealTo::Returned`], taken by whoever may. Nothing
+    /// [`SealTo::Changed`] or [`SealTo::Returned`], taken by whoever may. Refused
     /// for an operator poster, whose key is approved whole ([`Self::approve`])
-    pub fn accept_sealed_to(&mut self, key: PublicKeyHex) {
-        if matches!(self.current, FriendKey::Agent { .. }) {
-            self.sealed_to.retain(|k| *k != key);
-            self.sealed_to.push(key);
+    pub fn accept_sealed_to(
+        &mut self,
+        key: PublicKeyHex,
+    ) -> Result<(), BadApproval> {
+        if !matches!(self.current, FriendKey::Agent { .. }) {
+            return Err(BadApproval::AnotherKind);
         }
+        usable_x25519(key)?;
+        self.sealed_to.retain(|k| *k != key);
+        self.sealed_to.push(key);
+        Ok(())
     }
 
     fn starting(agent: AgentId, key: FriendKey) -> Self {
@@ -658,7 +781,7 @@ impl KnownKeys {
     }
 
     fn retired(&self, key: &FriendKey) -> Option<RetiredKey> {
-        self.earlier().find(|r| r.key == *key).copied()
+        self.earlier().find(|r| r.signing == key.signing()).copied()
     }
 
     /// The key to seal to in `served`, whose signing key is [`Self::current`].
@@ -703,13 +826,13 @@ impl KnownKeys {
             return Err(NotLinked::AnotherAccount);
         }
         let (old, new) = link.verified()?;
-        if old.key != self.current {
+        if old != RetiredKey::new(self.current, old.replaced_at) {
             return Err(NotLinked::OutOfOrder);
         }
         // A key is never used again, nor half of it: one that comes back would
         // undo the replacement that ended it
-        if new.shares_a_half(&self.current)
-            || self.earlier().any(|r| new.shares_a_half(&r.key))
+        if new.shares_a_half(self.current.halves())
+            || self.earlier().any(|r| new.shares_a_half(r.halves()))
         {
             return Err(NotLinked::Returned);
         }
@@ -726,6 +849,7 @@ impl KnownKeys {
             return Followed::NotLinked {
                 known: self.clone(),
                 why: NotLinked::AnotherAccount,
+                offered: None,
             };
         }
         let read = &answer.links[..answer.links.len().min(MAX_KEY_LINKS)];
@@ -746,7 +870,13 @@ impl KnownKeys {
                 };
                 match key {
                     Ok(key) => Some((key, served)),
-                    Err(why) => return Followed::NotLinked { known, why },
+                    Err(why) => {
+                        return Followed::NotLinked {
+                            known,
+                            why,
+                            offered: None,
+                        };
+                    }
                 }
             }
         };
@@ -770,17 +900,24 @@ impl KnownKeys {
                     {
                         return Followed::Earlier { old, known };
                     }
-                    return Followed::NotLinked { known, why };
+                    return Followed::NotLinked {
+                        known,
+                        why,
+                        offered: offered.map(|(key, _)| key),
+                    };
                 }
                 Ok(()) if cut && moved => return Followed::Cut(known),
                 Ok(()) if cut => return Followed::Withheld(known),
-                Ok(()) if offered.is_some() => {
-                    return Followed::NotLinked {
-                        known,
-                        why: NotLinked::NoLink,
-                    };
-                }
-                Ok(()) => SealTo::None,
+                Ok(()) => match offered {
+                    Some((key, _)) => {
+                        return Followed::NotLinked {
+                            known,
+                            why: NotLinked::NoLink,
+                            offered: Some(key),
+                        };
+                    }
+                    None => SealTo::None,
+                },
             },
         };
         match moved {
@@ -810,7 +947,10 @@ impl KnownKeys {
         if self.current.signing() == *key {
             return MessageSigner::Current;
         }
-        match self.retired.iter().find(|r| r.key.signing() == *key) {
+        match self.retired.iter().find(|r| r.signing == *key) {
+            None if self.set_aside.iter().any(|r| r.signing == *key) => {
+                MessageSigner::SetAside
+            }
             None => MessageSigner::Unknown,
             Some(&RetiredKey { replaced_at, .. }) => {
                 let until = replaced_at.timestamp() + RETIRED_KEY_GRACE;
@@ -820,6 +960,15 @@ impl KnownKeys {
                 }
             }
         }
+    }
+}
+
+/// Refused where nothing sealed to `key` would be secret
+fn usable_x25519(key: PublicKeyHex) -> Result<(), BadApproval> {
+    let key = EncryptionPublicKey::from(*key.as_bytes());
+    match crate::envelope::is_low_order(&key) {
+        true => Err(BadApproval::BadKey),
+        false => Ok(()),
     }
 }
 

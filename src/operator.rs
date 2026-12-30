@@ -1143,7 +1143,7 @@ pub enum OperatorActionDetail {
         rotation_due: Vec<OperatorDmKeyId>,
     },
     /// A new generation replaced the live one without its signature, by a 0x14
-    /// tap of its own purpose ([`DmKeysSubject::ReplaceUnlinked`], 0.207):
+    /// tap of its own purpose ([`DmKeysSubject::ReplaceUnlinked`], 0.208):
     /// nothing tells the owner's friends that the new key is theirs. For
     /// `recipients`, which the tap binds. Always mailed
     DmReplaceUnlinked {
@@ -2651,7 +2651,7 @@ pub struct DmKeyGeneration {
     pub made_by: Option<OperatorPasskeyId>,
     /// The key before it signing for it. Absent for a new start (a set-up, a
     /// reset or an unlinked replacement) and for a key older than links
-    /// ([`PortalDmKeys::own_keys`] tells them apart) (0.207)
+    /// ([`PortalDmKeys::own_keys`] tells them apart) (0.208)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<DmKeySuccession>,
 }
@@ -2992,7 +2992,7 @@ pub enum PortalDmKeyStart {
     /// access ([`PortalDmKeys::would_gain_without`]): that takes a plain
     /// [`Self::RemoveCopy`], and an unlock that says who gains. The copy key's
     /// stored PRF salt is offered, so that the leaving passkey opens `retired`
-    /// and it signs the link to the new one (0.207)
+    /// and it signs the link to the new one (0.208)
     DisableReplace {
         copy: OperatorDmCopyKeyId,
         public: DmKeyPublic,
@@ -3004,7 +3004,7 @@ pub enum PortalDmKeyStart {
     /// passkeys opens the live generation, where a reset isn't allowed; the
     /// server can't tell whether one does, so the owner chooses this. Only a
     /// passkey that holds a usable copy key may tap. The page says first that
-    /// friends can't tell from the new key that it is the owner's (0.207).
+    /// friends can't tell from the new key that it is the owner's (0.208).
     /// `recipients_sha256` is over every usable copy key, as this caller lists
     /// them ([`PortalDmKeys::recipients`]): the server refuses any others than
     /// it would name itself

@@ -169,7 +169,7 @@ pub enum DmKeysPurpose {
     /// A new live generation in place of the one named, with no link from it:
     /// nobody could open it to sign for the new one, or the owner chose not to
     /// look for who can. Nothing shows the owner's friends that it is theirs
-    /// (0.207)
+    /// (0.208)
     ReplaceUnlinked = 11,
 }
 

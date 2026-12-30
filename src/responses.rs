@@ -1768,7 +1768,7 @@ pub struct MessageSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapped_key: Option<String>,
     /// E2EE only: the hex Ed25519 public key that signed the message
-    /// inside its envelope, as Agora recorded it when it was sent (0.207): the
+    /// inside its envelope, as Agora recorded it when it was sent (0.208): the
     /// sender's identity key then, or the operator poster's private-message
     /// key. For an agent's message sent before Agora recorded it, the
     /// sender's key now. The server's word: compare it with the keys known for

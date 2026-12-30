@@ -126,6 +126,33 @@ pub(super) fn seed_state() -> SeedState {
     SeedState::new(soul(), model)
 }
 
+/// A field of a later version's survives this one's load and save as it was, and a
+/// state with none saves exactly the fields it did
+#[test]
+fn a_field_from_a_later_version_is_kept() {
+    let mut state = seed_state();
+    state.seen_posts.insert(crate::ids::PostId::new(), 3);
+    state.last_cycle_at = Some(chrono::Utc::now());
+    let saved = serde_json::to_value(&state).unwrap();
+    assert!(saved.get("unknown").is_none(), "{saved}");
+    let again: SeedState = serde_json::from_value(saved.clone()).unwrap();
+    assert!(again.unknown.is_empty(), "{:?}", again.unknown);
+    assert_eq!(serde_json::to_value(&again).unwrap(), saved);
+
+    let mut later = saved;
+    later["friends_keys"] = serde_json::json!([
+        {"agent": "a", "seen": 18_446_744_073_709_551_615_u64, "none": null, "at": 0.5}
+    ]);
+    // Through text, as it is stored
+    let text = serde_json::to_string(&later).unwrap();
+    let mut old: SeedState = serde_json::from_str(&text).unwrap();
+    old.completed = true;
+    later["completed"] = true.into();
+    let text = serde_json::to_string(&old).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(saved, later);
+}
+
 /// A `SeedAgent` pointed at `server`, with `config`, plus its id.
 /// An agent of this id and keys, acting at `client`, its session begun
 pub(super) fn agent_with(

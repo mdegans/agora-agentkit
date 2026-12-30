@@ -628,7 +628,8 @@ async fn a_browser_without_x25519_is_refused() {
 #[tokio::test]
 async fn a_copy_wrap_that_does_not_open_is_said_by_generation() {
     let good = generation(fixtures::at() - day());
-    let bad = generation(fixtures::at() - day() * 2);
+    let mut bad = generation(fixtures::at() - day() * 2);
+    bad.listed.retired_at = Some(good.listed.created_at);
     let mut listing = listing_with(1, &[&good, &bad]);
     // `bad`'s wrap swapped for one of another key pair: it opens, and
     // must then be refused
@@ -2527,6 +2528,62 @@ mod send {
         assert!(html.contains(SEND_OWN_COPY), "{html}");
         nothing_sent(&portal);
         assert!(portal.0.borrow().sealed_taps.is_empty());
+    }
+
+    /// A key in use that the one before it didn't sign for, and that no entry of the
+    /// log explains, is somebody else's as far as this page knows: messages still
+    /// open, and nothing is signed with it. The same key, linked, sends
+    #[tokio::test]
+    async fn a_key_nobody_vouched_for_signs_nothing() {
+        for planted in [true, false] {
+            let ada = ada();
+            let mut first = generation(fixtures::at() - day() * 5);
+            let mut old = generation(fixtures::at() - day() * 3);
+            let mut live = generation(fixtures::at() - day());
+            first.listed.retired_at = Some(old.listed.created_at);
+            old.listed.retired_at = Some(live.listed.created_at);
+            let link = |old: &Generation, new: &Generation| {
+                crate::key_links::DmKeySuccession::sign(
+                    fixtures::portal_session(true).poster.unwrap().id,
+                    &old.keys,
+                    &new.keys,
+                    new.listed.created_at,
+                )
+                .unwrap()
+            };
+            old.listed.link = Some(link(&first, &old));
+            if !planted {
+                live.listed.link = Some(link(&old, &live));
+            }
+            let mut listing = listing_with(1, &[&live, &old, &first]);
+            let by = crate::ids::OperatorPasskeyId::new();
+            listing.history = vec![crate::operator::DmKeyEvent::Key(
+                crate::operator::DmKeyChange {
+                    key: live.listed.id,
+                    at: live.listed.created_at,
+                    by,
+                    made: crate::operator::DmKeyMade::Replaced,
+                },
+            )];
+            let row = sealed_to(1, &sender(), public_of(&live), "the words");
+            let portal = sending(listing, &ada);
+            {
+                let mut fake = portal.0.borrow_mut();
+                fake.inbox_answers.clear();
+                fake.inbox_answers.push_back(Ok(fixtures::inbox(vec![row])));
+            }
+            let (mut h, _) = Harness::new(&portal).await;
+            compose(&mut h, "hello").await;
+            let html = h.unlock(&portal, tap(1)).await;
+            assert!(html.contains("the words"), "reads: {html}");
+            assert_eq!(html.contains(SEND_UNVOUCHED), planted, "{html}");
+            assert_eq!(portal.0.borrow().signers.is_empty(), planted);
+            if planted {
+                let html = press(&mut h, |m| m.send()).await;
+                assert!(html.contains(SEND_UNVOUCHED), "{html}");
+                nothing_sent(&portal);
+            }
+        }
     }
 
     /// The live generation listed with another X25519 key than its own
