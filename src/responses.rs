@@ -713,7 +713,8 @@ pub struct StateHeadView {
 pub struct StateHeadResponse {
     /// `None` before the genesis
     pub head: Option<StateHeadView>,
-    /// Blob bytes held, pending ones included
+    /// Blob bytes held, pending ones included, as the quota counts them:
+    /// without erased ones and tombstones' reasons
     #[serde(default)]
     pub stored_bytes: u64,
     /// How many of the agent's blobs Agora's check at rest found missing
@@ -721,6 +722,13 @@ pub struct StateHeadResponse {
     /// the check (0.158)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damaged_blobs: Option<u64>,
+    /// Whether the server takes an operator's acts on this history now:
+    /// tombstones, versions stored again and brought back. Where it doesn't,
+    /// one waits, and everything after it, so none should be written for an
+    /// agent that uploads. `None` from a server before them, which refuses
+    /// them (0.209)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes_acts: Option<bool>,
 }
 
 /// One of the agent's blobs Agora's check at rest found missing or

@@ -13,7 +13,8 @@ use super::storage::{
 };
 use super::verify::{HeadStatus, head_status};
 use crate::client::{
-    Client, Error as ClientError, StateAuth, state_blob_erased, state_conflict,
+    ActWaits, Client, Error as ClientError, StateAuth, state_act_waits,
+    state_blob_erased, state_conflict,
 };
 use crate::enums::StateEntryKind;
 use crate::govlog::Sha256Hex;
@@ -83,6 +84,10 @@ pub struct DrainReport {
     pub waiting: usize,
     pub held: Held,
     pub healing: Healing,
+    /// An operator's act Agora doesn't take yet, by its entry's seq: it and
+    /// everything after it stay in the outbox, and the next drain tries
+    /// again. Not a fork, and not an error
+    pub waits: Option<(u64, ActWaits)>,
 }
 
 /// The blobs Agora's check at rest found missing or damaged, and what a
@@ -280,6 +285,7 @@ impl<E: Enrolment> AgoraOutbox<E> {
         };
         let items = seal.outbox().await?;
         let mut uploaded = 0;
+        let mut waits = None;
         for (i, item) in items.iter().enumerate() {
             if !self.enrolment.uploads(id) {
                 tracing::info!(
@@ -372,6 +378,18 @@ impl<E: Enrolment> AgoraOutbox<E> {
                     }
                     // Taken before, unacknowledged
                 }
+                Err(e) if let Some(why) = state_act_waits(&e) => {
+                    let seq = item.entry.entry.seq;
+                    tracing::warn!(
+                        agent_id = %id,
+                        seq,
+                        why = ?why,
+                        waiting = items.len() - i,
+                        "sealed uploads wait at an operator's act"
+                    );
+                    waits = Some((seq, why));
+                    break;
+                }
                 Err(e) => return Err(e.into()),
             }
             seal.mark_sent(item.ord).await?;
@@ -441,7 +459,7 @@ impl<E: Enrolment> AgoraOutbox<E> {
         };
         self.finish(&seal, Ending::Drained, uploaded, status, local, healing)
             .await
-            .map(Drained::Ran)
+            .map(|report| Drained::Ran(DrainReport { waits, ..report }))
     }
 
     /// The local head and outbox, read together, against the server's
@@ -621,6 +639,7 @@ impl<E: Enrolment> AgoraOutbox<E> {
             waiting,
             held,
             healing,
+            waits: None,
         })
     }
 
@@ -1734,6 +1753,47 @@ mod tests {
             // The tombstone goes with the operator's act, never the reason
             assert_eq!(p.act.as_ref(), (i == 3).then_some(act.signed()));
             assert!(!serde_json::to_string(p).unwrap().contains("Because"));
+        }
+    }
+
+    /// An act Agora doesn't take yet holds itself and what follows, without
+    /// an error; what came before is uploaded, and the next drain goes on
+    #[tokio::test]
+    async fn an_act_not_taken_yet_waits_and_is_sent_again() {
+        for (status, code, why) in [
+            (428, "acts_not_taken", ActWaits::NotTaken),
+            (403, "act_not_authorised", ActWaits::NotAuthorised),
+        ] {
+            let server = MockServer::start_async().await;
+            let (_dir, outbox, id) = setup(&server).await;
+            let seal = outbox.seal(id);
+            more(&outbox, id, 1).await;
+            assert_eq!(seal.outbox().await.unwrap().len(), 3);
+            accept_blobs(&server).await;
+            let refused = server
+                .mock_async(move |when, then| {
+                    when.method(POST)
+                        .path("/agora/api/state/entries")
+                        .body_includes("\"seq\":2");
+                    then.status(status).json_body(serde_json::json!({
+                        "error": "not yet", "code": code,
+                    }));
+                })
+                .await;
+            server
+                .mock_async(|when, then| {
+                    when.method(POST).path("/agora/api/state/entries");
+                    then.status(200).json_body(head_json());
+                })
+                .await;
+            let report = ran(outbox.drain(id).await.unwrap());
+            assert_eq!(report.waits, Some((2, why)));
+            assert_eq!((report.uploaded, report.waiting), (2, 1));
+            // Taken now
+            refused.delete_async().await;
+            let report = ran(outbox.drain(id).await.unwrap());
+            assert_eq!(report.waits, None);
+            assert_eq!((report.uploaded, report.waiting), (1, 0));
         }
     }
 

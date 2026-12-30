@@ -357,6 +357,8 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
         // The command line's alone, which the website never gets
         // And the sealed-state calls', which only a runner makes
         RefusalCode::BlobErased
+        | RefusalCode::ActsNotTaken
+        | RefusalCode::ActNotAuthorised
         | RefusalCode::PasskeyNotAttested
         | RefusalCode::PasskeySynced
         | RefusalCode::TouchNeeded

@@ -1324,6 +1324,7 @@ impl AgentSeal {
         keys: &SealKeys,
         line: &[SignedStateEntry],
         head: HeadRef,
+        signed_again: &[SealedStateAct],
     ) -> Result<Vec<Owed>, ReopenError> {
         let tombstones = self.owed_tombstones(line).await?;
         let mut among = line.to_vec();
@@ -1346,8 +1347,15 @@ impl AgentSeal {
             .map_err(SealError::from)?;
         let mut out = Vec::new();
         for tombstone in tombstones {
-            let act = self.open_tombstone(keys, &tombstone.entry).await?;
             let target = tombstone.entry.target.ok_or(ActError::AnotherDeed)?;
+            let again = signed_again.iter().find(|a| {
+                matches!(&a.act().deed, Deed::Erase { versions }
+                    if versions.contains(&target))
+            });
+            let act = match again {
+                Some(act) => act.clone(),
+                None => self.open_tombstone(keys, &tombstone.entry).await?,
+            };
             let mut again = Vec::new();
             for stranded in versions.stranded_by_erasing(&target) {
                 let version = stranded.entry_hash;
@@ -1438,12 +1446,51 @@ impl AgentSeal {
         line: &[SignedStateEntry],
         local: &serde_json::Value,
     ) -> Result<HeadRef, ReopenError> {
+        self.rebase(lock, keys, line, local, &[]).await
+    }
+
+    /// [`rebase_onto`](Self::rebase_onto), where the operator signed erases
+    /// again: `acts` stand in for the recorded act of every tombstone whose
+    /// version they name. For a tombstone Agora refuses because its key was
+    /// revoked since ([`ActWaits::NotAuthorised`]): `line` is Agora's, and
+    /// the waiting tombstones are written again after it, under the new act
+    ///
+    /// [`ActWaits::NotAuthorised`]: crate::client::ActWaits::NotAuthorised
+    pub async fn rebase_with_acts(
+        &self,
+        lock: &SealLock,
+        keys: &SealKeys,
+        line: &[SignedStateEntry],
+        local: &serde_json::Value,
+        acts: &[SealedStateAct],
+        site: &PasskeySite,
+    ) -> Result<HeadRef, ReopenError> {
+        for act in acts {
+            act.signed().verify(site)?;
+            if act.act().agent_id != self.agent_id {
+                return Err(ActError::AnotherAgent.into());
+            }
+            if !matches!(act.act().deed, Deed::Erase { .. }) {
+                return Err(ActError::AnotherDeed.into());
+            }
+        }
+        self.rebase(lock, keys, line, local, acts).await
+    }
+
+    async fn rebase(
+        &self,
+        lock: &SealLock,
+        keys: &SealKeys,
+        line: &[SignedStateEntry],
+        local: &serde_json::Value,
+        signed_again: &[SealedStateAct],
+    ) -> Result<HeadRef, ReopenError> {
         let server_head = line.last().ok_or(SealError::NoHead)?;
         let parent = HeadRef {
             entry_hash: server_head.entry_hash(),
             seq: server_head.entry.seq,
         };
-        let owed = self.owed(keys, line, parent).await?;
+        let owed = self.owed(keys, line, parent, signed_again).await?;
         let outbox = self.dir.join(OUTBOX);
         for item in self.items(OUTBOX, "json").await? {
             tokio::fs::rename(

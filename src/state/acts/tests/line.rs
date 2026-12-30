@@ -586,6 +586,53 @@ async fn a_rebase_writes_the_tombstones_again() {
     }
 }
 
+/// Agora refused the tombstone because its key was revoked: the operator
+/// signs again, and the same erase goes on under the new act
+#[tokio::test]
+async fn an_erase_signed_again_replaces_the_act_that_waited() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build(&seal).await;
+    let keys = keys();
+    let l = line(&seal).await;
+    // Agora has everything but the tombstone
+    for item in &seal.outbox().await.unwrap()[..7] {
+        seal.mark_sent(item.ord).await.unwrap();
+    }
+    let lock = seal.lock().await.unwrap();
+    seal.remove_erased_blobs(&lock, &l).await.unwrap();
+    let one = l[1].entry_hash();
+    let deed = Deed::Erase {
+        versions: vec![one],
+    };
+    let new = by_key(agent(), deed, "Signed again: the key was replaced.");
+    let mut forged = new.clone();
+    forged.signed.act.signed_at += 1;
+    let head = seal.head().await.unwrap();
+    let refused = seal
+        .rebase_with_acts(&lock, &keys, &l[..7], &state(2), &[forged], &site())
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(seal.head().await.unwrap(), head);
+    seal.rebase_with_acts(
+        &lock,
+        &keys,
+        &l[..7],
+        &state(2),
+        std::slice::from_ref(&new),
+        &site(),
+    )
+    .await
+    .unwrap();
+    let mut now = l[..7].to_vec();
+    now.extend(line(&seal).await);
+    let report = verify_chain(agent(), &now, &TrustedKeys::new(agent_vk()));
+    assert!(report.intact, "{:?}", report.problems);
+    assert!(Versions::of(&now).is_erased(&one));
+    let last = &now.last().unwrap().entry;
+    assert_eq!(seal.open_tombstone(&keys, last).await.unwrap(), new);
+}
+
 /// Where a tombstone can't be written again, the rebase is refused and
 /// nothing has changed
 #[tokio::test]

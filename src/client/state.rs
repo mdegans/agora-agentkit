@@ -358,16 +358,44 @@ impl Client {
     }
 }
 
+/// The code a refusal carries, if it is one of Agora's coded ones
+fn refusal_code(e: &Error) -> Option<crate::errors::RefusalCode> {
+    match e {
+        Error::Status { body, .. } => {
+            serde_json::from_str::<crate::errors::ApiErrorBody>(body)
+                .ok()?
+                .code()
+        }
+        _ => None,
+    }
+}
+
+/// Why Agora doesn't take a sound entry yet, if that is what it said: the
+/// entry is kept, and sent again later
+pub fn state_act_waits(e: &Error) -> Option<ActWaits> {
+    use crate::errors::RefusalCode as C;
+    match refusal_code(e)? {
+        C::ActsNotTaken => Some(ActWaits::NotTaken),
+        C::ActNotAuthorised => Some(ActWaits::NotAuthorised),
+        _ => None,
+    }
+}
+
+/// What an operator's act waits for ([`state_act_waits`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActWaits {
+    /// For Agora to take acts at all. Nothing to do here
+    NotTaken,
+    /// For the operator to sign the erase again with a key in effect
+    /// (`AgentSeal::rebase_with_acts`)
+    NotAuthorised,
+}
+
 /// Whether Agora says this blob was erased
 /// ([`RefusalCode::BlobErased`](crate::errors::RefusalCode::BlobErased)): on
 /// a download, gone for good, and on an upload, not taken again
 pub fn state_blob_erased(e: &Error) -> bool {
-    matches!(e, Error::Status { status, body, .. }
-    if *status == reqwest::StatusCode::GONE
-        && serde_json::from_str::<crate::errors::ApiErrorBody>(body)
-            .is_ok_and(|b| {
-                b.code() == Some(crate::errors::RefusalCode::BlobErased)
-            }))
+    refusal_code(e) == Some(crate::errors::RefusalCode::BlobErased)
 }
 
 /// The head a `409` from [`Client::post_state_entry`] carries

@@ -47,6 +47,11 @@ What breaks:
   server. A version is read from its own entry while that opens.
 - `AgentSeal::open_version`, `open_tombstone`, `check_reencoded`, `check_brought_back` and
   `owed_tombstones`; `OpenedState`.
+- `StateHeadResponse::takes_acts`, `RefusalCode::ActsNotTaken` (428) and
+  `ActNotAuthorised` (403): how a runner learns that an operator's act has to wait, and for
+  what. A drain then keeps it and what follows and says so (`DrainReport::waits`,
+  `client::state_act_waits`), without an error. `AgentSeal::rebase_with_acts` writes a
+  refused erase again under an act signed with a key in effect.
 - For the commands to come: `AgentSeal::prepare_tombstone`, `prepare_brought_back`,
   `prepare_stored_again`, `remove_erased_blobs` and `put_back_blob`.
 - The `memory` tool's `log`, `show` and `diff` say who erased a version, when and why, in
