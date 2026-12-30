@@ -1460,14 +1460,15 @@ impl AgentSeal {
     }
 
     /// The [`owed_tombstones`](Self::owed_tombstones) of `line`, in an order
-    /// they can be written in after the state, with what each needs written
-    /// before it. Every act is checked as when it was first written. Writes
+    /// they can be written in after `head` (and after a state sealed first,
+    /// with `state_first`), with what each needs written before it. Every act is checked as when it was first written. Writes
     /// nothing
     async fn owed(
         &self,
         keys: &SealKeys,
         line: &[SignedStateEntry],
         head: HeadRef,
+        state_first: bool,
         signed_again: &[SealedStateAct],
         site: &PasskeySite,
     ) -> Result<Vec<Owed>, ReopenError> {
@@ -1498,7 +1499,8 @@ impl AgentSeal {
                 then: line_to(&among, &tombstone).map(|l| Versions::of(&l)),
             });
         }
-        self.plan(keys, &among, &Versions::of(line), head, true, waiting)
+        let on_line = Versions::of(line);
+        self.plan(keys, &among, &on_line, head, state_first, waiting)
             .await
     }
 
@@ -1670,7 +1672,9 @@ impl AgentSeal {
             entry_hash: server_head.entry_hash(),
             seq: server_head.entry.seq,
         };
-        let owed = self.owed(keys, line, parent, signed_again, site).await?;
+        let owed = self
+            .owed(keys, line, parent, true, signed_again, site)
+            .await?;
         let outbox = self.dir.join(OUTBOX);
         for item in self.items(OUTBOX, "json").await? {
             tokio::fs::rename(
@@ -1714,7 +1718,51 @@ impl AgentSeal {
                 },
             )
             .await?;
-        let mut head = self.commit(lock, &prepared).await?;
+        let head = self.commit(lock, &prepared).await?;
+        self.write_planned(lock, keys, head, owed).await
+    }
+
+    /// Write on the line kept here the tombstones it lacks, after its head:
+    /// what [`rebase_onto`](Self::rebase_onto) does after the state, with no
+    /// state sealed and nothing in the outbox set aside. For two lines that
+    /// each hold an erase, once the operator chose one of them. Returns the
+    /// new head, or the one there was if nothing is
+    /// [owed](Self::owed_tombstones). `line` is the main line to the local
+    /// head, which the caller verified; `site` is where a passkey must have
+    /// signed.
+    ///
+    /// A version read through one to be erased is stored again first, from
+    /// this line where it opens here, else from where the tombstone's own line
+    /// reads it. Everything is worked out before anything is written, so
+    /// where that fails nothing changed: [`ReopenError::Stuck`] names a
+    /// version that doesn't open, and a line whose newest state is owed a
+    /// tombstone is refused ([`VersionProblem::NewestState`]), for a state
+    /// has to follow it.
+    ///
+    /// Run it again after a crash, with the line as it is then: each entry is
+    /// committed whole or not at all, and what is there isn't written twice.
+    /// The content goes with
+    /// [`remove_erased_blobs`](Self::remove_erased_blobs)
+    pub async fn write_owed(
+        &self,
+        lock: &SealLock,
+        keys: &SealKeys,
+        line: &[SignedStateEntry],
+        site: &PasskeySite,
+    ) -> Result<HeadRef, ReopenError> {
+        let (head, _) = self.line_here(line).await?;
+        let owed = self.owed(keys, line, head, false, &[], site).await?;
+        self.write_planned(lock, keys, head, owed).await
+    }
+
+    /// Write what [`plan`](Self::plan) worked out after `head`, the local one
+    async fn write_planned(
+        &self,
+        lock: &SealLock,
+        keys: &SealKeys,
+        mut head: HeadRef,
+        owed: Vec<Owed>,
+    ) -> Result<HeadRef, ReopenError> {
         for Owed { target, act, again } in owed {
             for (version, plaintext, state_at) in again {
                 let p = self

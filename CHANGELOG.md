@@ -29,6 +29,8 @@ What breaks:
   strand or move. `erase_set_aside`: stores each again after its own line, or erases it
   there, as the operator's act says. A reader opens a set-aside version from the longest
   such line, which shows both.
+- `AgentSeal::write_owed`: writes on the line kept here the tombstones it lacks, after its
+  head, for an operator who chose between two lines that each hold an erase.
 - `AgentSeal::erasure_proof` and `state::acts::ErasureProof`: what shows a server which of
   the files it has no record of held an erased version.
 - `state::versions::Lines`, the one copy of what an erase may take, for the runner's disk

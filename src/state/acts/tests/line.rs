@@ -6,8 +6,8 @@ use crate::crypto::VerifyingKey;
 use crate::state::codec::KeyframePolicy;
 use crate::state::crypto::StateKey;
 use crate::state::storage::{
-    AgentSeal, KeptBlob, KeyframeRef, OpenError, OutboxItem, Removed,
-    ReopenError, SealError, SealKeys, SetAside,
+    AgentSeal, HeadFile, KeptBlob, KeyframeRef, OpenError, OutboxItem, Removed,
+    ReopenError, SealError, SealKeys, SetAside, plaintext_hash,
 };
 use crate::state::verify::{TrustedKeys, verify_chain};
 use crate::state::versions::{Lines, Versions};
@@ -1242,6 +1242,246 @@ async fn a_rebase_never_needs_what_it_is_about_to_erase() {
             assert_eq!(says(&seal, &new, l[3].entry_hash()).await, state(3));
         }
     }
+}
+
+/// Make `line` the main one, as an operator's choice between two lines kept
+/// here does: its items in the outbox, every other one set aside, and the
+/// head at its last
+fn keep(seal: &AgentSeal, line: &[SignedStateEntry]) {
+    let outbox = seal.dir().join("outbox");
+    let mut items = Vec::new();
+    for f in std::fs::read_dir(&outbox).unwrap() {
+        let path = f.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        items.push(serde_json::from_slice::<OutboxItem>(&bytes).unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
+    items.sort_by_key(|i| i.ord);
+    for item in &items {
+        let name = match line.contains(&item.entry) {
+            true => format!("{:020}.json", item.ord),
+            false => {
+                format!(
+                    "{:020}-{}.displaced",
+                    item.ord,
+                    item.entry.entry_hash()
+                )
+            }
+        };
+        std::fs::write(outbox.join(name), serde_json::to_vec(item).unwrap())
+            .unwrap();
+    }
+    head_at(seal, &items, line.last().unwrap());
+}
+
+/// `head.json` as the commit of `tip` left it
+fn head_at(seal: &AgentSeal, items: &[OutboxItem], tip: &SignedStateEntry) {
+    let item = items.iter().find(|i| i.entry == *tip).unwrap();
+    let head = HeadFile {
+        head: HeadRef {
+            entry_hash: tip.entry_hash(),
+            seq: tip.entry.seq,
+        },
+        plaintext_sha256: Some(plaintext_hash(&state(4))),
+        keyframe: item.keyframe_after.clone(),
+        next_ord: items.iter().map(|i| i.ord).max().unwrap() + 1,
+        displaced: Vec::new(),
+        created_at: tip.entry.created_at,
+    };
+    std::fs::write(
+        seal.dir().join("head.json"),
+        serde_json::to_vec(&head).unwrap(),
+    )
+    .unwrap();
+}
+
+/// 0 to 4, then two lines after 4: on `a` 1 is erased, on `b` 2 is. 2, 3
+/// and 4 are read through 1, whose content is gone
+async fn two_erases(
+    seal: &AgentSeal,
+) -> (Vec<SignedStateEntry>, Vec<SignedStateEntry>) {
+    build_two(seal).await;
+    save(seal, &state(3)).await;
+    save(seal, &state(4)).await;
+    let start = on_top(seal).await;
+    erase(seal, &[start[1].entry_hash()]).await;
+    let a = on_top(seal).await;
+    keep(seal, &start);
+    erase(seal, &[start[2].entry_hash()]).await;
+    let b = on_top(seal).await;
+    (a, b)
+}
+
+async fn owed(seal: &AgentSeal) -> Result<HeadRef, ReopenError> {
+    let lock = seal.lock().await.unwrap();
+    let l = on_top(seal).await;
+    seal.write_owed(&lock, &keys(), &l, &site()).await
+}
+
+/// Two lines kept here, each with an erase the other lacks: whichever is
+/// chosen gets the other's, the versions that hang on the erased one are
+/// read from the other line's copies, and nothing else moves
+#[tokio::test]
+async fn the_line_that_is_kept_gets_the_others_erase() {
+    for keep_a in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        let (a, b) = two_erases(&seal).await;
+        let line = if keep_a { &a } else { &b };
+        keep(&seal, line);
+        let aside_before = aside(&seal, line).await.lines().to_vec();
+        let state_hash = seal.head().await.unwrap().unwrap().plaintext_sha256;
+        let head = owed(&seal).await.unwrap();
+        let l = on_top(&seal).await;
+        assert_eq!(l.last().unwrap().entry_hash(), head.entry_hash);
+        assert_eq!(l[..line.len()], line[..]);
+        let added = kinds(&l[line.len()..]);
+        match keep_a {
+            true => assert_eq!(added, [StateEntryKind::Deleted]),
+            false => assert_eq!(
+                added,
+                [
+                    StateEntryKind::Reencoded,
+                    StateEntryKind::Reencoded,
+                    StateEntryKind::Deleted
+                ]
+            ),
+        }
+        assert!(verify_chain(agent(), &l, &trusted()).intact);
+        let versions = Versions::of(&l);
+        for i in [1, 2] {
+            assert!(versions.is_erased(&l[i].entry_hash()), "{keep_a}: {i}");
+        }
+        for (i, n) in [(3, 3), (4, 4)] {
+            let v = l[i].entry_hash();
+            assert_eq!(says(&seal, &l, v).await, state(n));
+        }
+        // No state was sealed, nothing set aside, and nothing is owed
+        let now = seal.head().await.unwrap().unwrap();
+        assert_eq!(now.plaintext_sha256, state_hash);
+        assert!(now.displaced.is_empty());
+        assert_eq!(aside(&seal, &l).await.lines(), aside_before);
+        assert!(seal.owed_tombstones(&l).await.unwrap().is_empty());
+        assert_eq!(owed(&seal).await.unwrap(), head, "again: nothing to do");
+        assert_eq!(on_top(&seal).await, l);
+    }
+}
+
+/// Cut at every step, in each way a commit can be, and run again: the same
+/// line in the end, but for what each run signs anew
+#[tokio::test]
+async fn the_owed_erases_can_be_cut_anywhere_and_run_again() {
+    #[derive(Debug, Clone, Copy)]
+    enum Cut {
+        /// After an entry was committed
+        Between,
+        /// The next one prepared
+        Prepared,
+        /// The next one in the outbox, and the head not moved
+        HeadNotMoved,
+    }
+    for committed in 0..=3 {
+        for cut in [Cut::Between, Cut::Prepared, Cut::HeadNotMoved] {
+            let dir = tempfile::tempdir().unwrap();
+            let seal = AgentSeal::new(dir.path(), agent());
+            let (_, b) = two_erases(&seal).await;
+            owed(&seal).await.unwrap();
+            let whole = on_top(&seal).await;
+            assert_eq!(whole.len(), b.len() + 3);
+            // Back to where it was cut
+            let items = seal.outbox().await.unwrap();
+            let outbox = seal.dir().join("outbox");
+            let at = b.len() + committed;
+            for (n, e) in whole.iter().enumerate().skip(at) {
+                let ord = items.iter().find(|i| i.entry == *e).unwrap().ord;
+                let json = outbox.join(format!("{ord:020}.json"));
+                match cut {
+                    Cut::HeadNotMoved if n == at => {}
+                    Cut::Prepared if n == at => {
+                        let tmp = outbox.join(format!("{ord:020}.tmp"));
+                        std::fs::rename(json, tmp).unwrap();
+                    }
+                    _ => std::fs::remove_file(json).unwrap(),
+                }
+            }
+            let done: Vec<_> = items
+                .iter()
+                .filter(|i| whole[..at].contains(&i.entry))
+                .cloned()
+                .collect();
+            head_at(&seal, &done, &whole[at - 1]);
+
+            let on_line = |l: Vec<SignedStateEntry>| {
+                l.into_iter()
+                    .map(|e| (e.entry.kind, e.entry.target))
+                    .collect::<Vec<_>>()
+            };
+            owed(&seal)
+                .await
+                .unwrap_or_else(|e| panic!("{committed} {cut:?}: {e}"));
+            let l = on_top(&seal).await;
+            assert_eq!(l[..at], whole[..at], "{committed} {cut:?}");
+            assert!(verify_chain(agent(), &l, &trusted()).intact);
+            assert_eq!(
+                on_line(l.clone()),
+                on_line(whole.clone()),
+                "{committed} {cut:?}"
+            );
+            let lock = seal.lock().await.unwrap();
+            let removed = seal
+                .remove_erased_blobs(&lock, &l, &trusted())
+                .await
+                .unwrap();
+            assert!(removed.is_complete(), "{committed} {cut:?}: {removed:?}");
+            for (i, n) in [(3, 3), (4, 4)] {
+                let v = l[i].entry_hash();
+                assert_eq!(says(&seal, &l, v).await, state(n));
+            }
+        }
+    }
+}
+
+/// Where it can't be done nothing is written: the other line's copy isn't
+/// here, or what is owed a tombstone is this line's newest state
+#[tokio::test]
+async fn an_owed_erase_that_can_not_be_written_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let (a, b) = two_erases(&seal).await;
+    let three = b[3].entry_hash();
+    let copy = a
+        .iter()
+        .find(|e| {
+            e.entry.kind == StateEntryKind::Reencoded
+                && e.entry.target == Some(three)
+        })
+        .unwrap();
+    let sha = copy.entry.blob.as_ref().unwrap().sha256;
+    let path = seal.dir().join("blobs").join(sha.to_hex());
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let stuck = owed(&seal).await;
+    assert!(
+        matches!(&stuck, Err(ReopenError::Stuck { version, .. })
+            if version.entry_hash == three),
+        "{stuck:?}"
+    );
+    assert_eq!(on_top(&seal).await, b);
+    std::fs::write(&path, bytes).unwrap();
+    owed(&seal).await.unwrap();
+    // A line that isn't the main one, and one that stops at the version
+    let lock = seal.lock().await.unwrap();
+    assert!(matches!(
+        seal.write_owed(&lock, &keys(), &a, &site()).await,
+        Err(ReopenError::Seal(SealError::NotTheLine))
+    ));
+    keep(&seal, &b[..3]);
+    let newest = seal
+        .write_owed(&lock, &keys(), &b[..3], &site())
+        .await
+        .unwrap_err();
+    assert!(newest.to_string().contains("newest state"), "{newest}");
+    assert_eq!(on_top(&seal).await, b[..3]);
 }
 
 /// The proof holds every line and act, and no reason
