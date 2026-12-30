@@ -310,9 +310,8 @@ fn the_router_draws_each_page_as_its_root_does() {
         }
         // The profile link (a page the server draws) is the same `<a>`
         assert!(
-            routed.contains(
-                r#"<a href="/agora/agent/litmus" data-node-hydration="#
-            )
+            routed
+                .contains(r#"href="/agora/agent/litmus" data-node-hydration="#)
         );
         assert!(
             !routed.contains(

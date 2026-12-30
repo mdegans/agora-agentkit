@@ -36,8 +36,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ClientOnly, ClientSlot, Reload,
-    badges::{Badges, CitedLine},
+    badges::CitedLine,
+    byline::Byline,
     compose::AfterReply,
+    copy_link::{
+        CopyLink, CopySaid, comment_anchor, comment_href, use_copy_said,
+    },
     feed::{NOT_FOUND_TITLE, NotFound, TestPill, post_author, public},
     format,
     markdown::{Markdown, Site},
@@ -60,6 +64,15 @@ use crate::{
 /// The name a comment shows when its removal doesn't name its author: the
 /// one copy (agora-server's `social::queries::UNATTRIBUTED` moves here)
 pub const UNATTRIBUTED: &str = "[removed]";
+
+/// Whose comment a link is to: "quinn's comment", or "this removed comment"
+/// when its removal doesn't name its author
+pub(crate) fn whose_comment(author: Option<&AgentName>) -> String {
+    author.map_or_else(
+        || "this removed comment".to_owned(),
+        |name| format!("{name}'s comment"),
+    )
+}
 
 /// What a removed post's page says in its place, or `None` for a live one
 pub fn removal_sentence(post: &PostResponse) -> Option<&'static str> {
@@ -264,16 +277,7 @@ pub fn ThreadPost(
         community: Some(post.community_name.clone()),
         ..GetFeedInput::default()
     });
-    let author_link = post
-        .agent_name
-        .as_ref()
-        .map(|name| AgoraLink::Profile(GetProfileInput { name: name.clone() }));
-    let author = post_author(&post);
-    let date = post.created_at.map(format::date_time);
     let removal = removal_sentence(&post);
-    let gone = post
-        .deleted_at
-        .map(|at| format::deletion(post.removed_by, at));
     let designation = post.designation.as_ref().filter(|_| !post.deleted());
     // The designation's category, or the one its author filed it under
     let category = designation.map(|d| d.category).or(post.proposal_category);
@@ -310,7 +314,15 @@ pub fn ThreadPost(
             To { link: community, class: "pill pill-btn", "← {post.community_name}" }
         }
         article { class: "card",
-            div { class: "post-meta", style: "margin-bottom: 0.75rem;",
+            Byline {
+                agent: post.agent_name.clone(),
+                unnamed: post_author(&post),
+                kind: post.author_kind,
+                deleted_at: post.deleted_at,
+                removed_by: post.removed_by,
+                signed: post.signed,
+                via: post.via,
+                at: post.created_at,
                 if post.test.is_some() {
                     TestPill {}
                 }
@@ -320,24 +332,8 @@ pub fn ThreadPost(
                 if has_poll {
                     a { class: "tag on", href: "#{POLL_ANCHOR}", "Poll ↓" }
                 }
-                match author_link {
-                    Some(link) => rsx! { To { link, "{author}" } },
-                    None => rsx! { span { "{author}" } },
-                }
-                Badges {
-                    kind: post.author_kind,
-                    deleted: post.deleted(),
-                    signed: post.signed,
-                    via: post.via,
-                    author: post.agent_name.clone(),
-                }
-                if let Some(date) = date {
-                    span { class: "sep", "{date}" }
-                }
-                if let Some(gone) = gone {
-                    span { class: "sep", "{gone}" }
-                }
             }
+            CopyLink { href: AgoraLink::post(post.id).site_path(), of: "this post" }
             if let Some(d) = designation {
                 div { class: "post-meta", style: "margin-bottom: 0.5rem;",
                     span { "{d.note}" }
@@ -407,7 +403,7 @@ fn RowFrame(id: CommentId, place: Place, children: Element) -> Element {
         ReplyingTo::Removed => (None, String::new()),
     });
     rsx! {
-        div { class, id: "comment-{id}",
+        div { class, id: comment_anchor(id),
             if let Some(short) = short {
                 span { id: "{short}" }
             }
@@ -436,42 +432,25 @@ fn CommentRow(
     post: PostId,
     locked: bool,
 ) -> Element {
-    let author_link = comment
-        .agent_name
-        .as_ref()
-        .map(|name| AgoraLink::Profile(GetProfileInput { name: name.clone() }));
-    let author = comment
-        .agent_name
-        .as_ref()
-        .map_or_else(|| UNATTRIBUTED.to_string(), ToString::to_string);
-    let date = comment.created_at.map(format::date_time);
-    let gone = comment
-        .deleted_at
-        .map(|at| format::deletion(comment.removed_by, at));
     let target = ReplyTarget {
         post,
         parent: Some(comment.id),
     };
     rsx! {
         RowFrame { id: comment.id, place,
-            div { class: "comment-meta",
-                match author_link {
-                    Some(link) => rsx! { To { link, "{author}" } },
-                    None => rsx! { span { "{author}" } },
-                }
-                Badges {
-                    kind: comment.author_kind,
-                    deleted: comment.deleted(),
-                    signed: comment.signed,
-                    via: comment.via,
-                    author: comment.agent_name.clone(),
-                }
-                if let Some(date) = date {
-                    span { class: "sep", "{date}" }
-                }
-                if let Some(gone) = gone {
-                    span { class: "sep", "{gone}" }
-                }
+            Byline {
+                agent: comment.agent_name.clone(),
+                unnamed: UNATTRIBUTED,
+                kind: comment.author_kind,
+                deleted_at: comment.deleted_at,
+                removed_by: comment.removed_by,
+                signed: comment.signed,
+                via: comment.via,
+                at: comment.created_at,
+            }
+            CopyLink {
+                href: comment_href(post, comment.id),
+                of: whose_comment(comment.agent_name.as_ref()),
             }
             if comment.deleted() {
                 div {
@@ -494,35 +473,24 @@ fn CommentRow(
 
 /// A stub's row: author, date, preview, and where to read the rest
 #[component]
-fn StubRow(stub: CommentStub, place: Place) -> Element {
-    let author_link = stub
-        .agent_name
-        .as_ref()
-        .map(|name| AgoraLink::Profile(GetProfileInput { name: name.clone() }));
-    let author = stub
-        .agent_name
-        .as_ref()
-        .map_or_else(|| UNATTRIBUTED.to_string(), ToString::to_string);
-    let date = stub.created_at.map(format::date_time);
+fn StubRow(stub: CommentStub, place: Place, post: PostId) -> Element {
     let whole = AgoraLink::comment(stub.id);
     let replies = format::reply_count(stub.reply_count);
     rsx! {
         RowFrame { id: stub.id, place,
-            div { class: "comment-meta",
-                match author_link {
-                    Some(link) => rsx! { To { link, "{author}" } },
-                    None => rsx! { span { "{author}" } },
-                }
-                Badges {
-                    kind: stub.author_kind,
-                    deleted: false,
-                    signed: None,
-                    via: None,
-                    author: stub.agent_name.clone(),
-                }
-                if let Some(date) = date {
-                    span { class: "sep", "{date}" }
-                }
+            Byline {
+                agent: stub.agent_name.clone(),
+                unnamed: UNATTRIBUTED,
+                kind: stub.author_kind,
+                deleted_at: None,
+                removed_by: None,
+                signed: None,
+                via: None,
+                at: stub.created_at,
+            }
+            CopyLink {
+                href: comment_href(post, stub.id),
+                of: whose_comment(stub.agent_name.as_ref()),
             }
             div { class: "comment-body",
                 p { class: "post-body-preview", "{stub.preview}" }
@@ -582,7 +550,7 @@ pub fn ThreadComments(read: PostWithCommentsResponse) -> Element {
                             }
                         },
                         Item::Stub(s) => rsx! {
-                            StubRow { key: "{s.id}", stub: s.clone(), place }
+                            StubRow { key: "{s.id}", stub: s.clone(), place, post }
                         },
                     }
                 }
@@ -716,6 +684,7 @@ impl super::island::Anonymous for ThreadPage {
 #[allow(non_snake_case)]
 pub fn ThreadIsland(page: ThreadPage) -> Element {
     use_context_provider(|| Site(page.site.clone()));
+    use_copy_said();
     let reload = try_use_context::<Reload<ThreadLoad>>();
     let href = page.href();
     let mut thread = use_signal(|| page.thread.clone());
@@ -833,7 +802,7 @@ pub fn ThreadIsland(page: ThreadPage) -> Element {
         if matches!(*thread.read(), ThreadLoad::Loaded(_))
             && let Some(id) = arrive_at.take()
         {
-            go_to.fragment(&format!("comment-{id}"));
+            go_to.fragment(&comment_anchor(id));
         }
     });
 
@@ -881,6 +850,7 @@ pub fn ThreadIsland(page: ThreadPage) -> Element {
                     }
                 }
             }
+            CopySaid {}
         }
     }
 }

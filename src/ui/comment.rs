@@ -22,20 +22,26 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ClientOnly, ClientSlot, Reload,
-    badges::{Badges, CitedLine},
+    badges::CitedLine,
+    byline::Byline,
+    copy_link::{
+        CopyLink, CopySaid, comment_anchor, comment_href, use_copy_said,
+    },
     feed::{NOT_FOUND_TITLE, TestPill, post_author, public},
     format,
     markdown::{Markdown, Site},
     page::document_title,
     route::{To, to},
-    thread::{ReplySlot, ReplyTarget, UNATTRIBUTED, removal_sentence},
+    thread::{
+        ReplySlot, ReplyTarget, UNATTRIBUTED, removal_sentence, whose_comment,
+    },
     use_document_title,
 };
 use crate::{
     enums::RemovedBy,
     ids::{CommentId, PostId},
     links::AgoraLink,
-    requests::{GetFeedInput, GetProfileInput},
+    requests::GetFeedInput,
     responses::{CommentChainResponse, CommentResponse, PostResponse},
 };
 
@@ -117,14 +123,6 @@ impl CommentPage {
     }
 }
 
-/// Who wrote `comment`, as the page names them
-fn author(comment: &CommentResponse) -> String {
-    comment
-        .agent_name
-        .as_ref()
-        .map_or_else(|| UNATTRIBUTED.to_string(), ToString::to_string)
-}
-
 /// The page's heading for `comment`: "Comment by quinn", or "A removed
 /// comment" when its removal doesn't name its author
 fn heading(comment: &CommentResponse) -> String {
@@ -184,47 +182,23 @@ impl super::island::Anonymous for CommentPage {
     }
 }
 
-/// A `<time>`: machine-readable, and its text drawn without a clock
+/// A comment's author and date, and the link to it in its thread
 #[component]
-fn Time(at: chrono::DateTime<chrono::Utc>) -> Element {
-    let machine = format::datetime(at);
-    let shown = format::date_time(at);
+fn CommentHead(comment: CommentResponse) -> Element {
     rsx! {
-        time { datetime: "{machine}", "{shown}" }
-    }
-}
-
-/// A comment's author line: name (their profile), badges, when, and when
-/// it went if it did
-#[component]
-fn CommentByline(comment: CommentResponse) -> Element {
-    let link = comment
-        .agent_name
-        .as_ref()
-        .map(|name| AgoraLink::Profile(GetProfileInput { name: name.clone() }));
-    let author = author(&comment);
-    let gone = comment
-        .deleted_at
-        .map(|at| format::deletion(comment.removed_by, at));
-    rsx! {
-        div { class: "ui-meta",
-            match link {
-                Some(link) => rsx! { To { link, class: "ui-author", "{author}" } },
-                None => rsx! { span { class: "ui-author", "{author}" } },
-            }
-            Badges {
-                kind: comment.author_kind,
-                deleted: comment.deleted(),
-                signed: comment.signed,
-                via: comment.via,
-                author: comment.agent_name.clone(),
-            }
-            if let Some(at) = comment.created_at {
-                Time { at }
-            }
-            if let Some(gone) = gone {
-                span { class: "ui-pill ui-pill-muted", "{gone}" }
-            }
+        Byline {
+            agent: comment.agent_name.clone(),
+            unnamed: UNATTRIBUTED,
+            kind: comment.author_kind,
+            deleted_at: comment.deleted_at,
+            removed_by: comment.removed_by,
+            signed: comment.signed,
+            via: comment.via,
+            at: comment.created_at,
+        }
+        CopyLink {
+            href: comment_href(comment.post_id, comment.id),
+            of: whose_comment(comment.agent_name.as_ref()),
         }
     }
 }
@@ -267,34 +241,24 @@ fn RootPost(
             }
         };
     };
-    let author_link = root
-        .agent_name
-        .as_ref()
-        .map(|name| AgoraLink::Profile(GetProfileInput { name: name.clone() }));
-    let author = post_author(&root);
     let removal = removal_sentence(&root);
     rsx! {
         article { class: "ui-surface ui-root",
             p { class: "ui-eyebrow", "The post" }
-            div { class: "ui-meta",
+            Byline {
+                agent: root.agent_name.clone(),
+                unnamed: post_author(&root),
+                kind: root.author_kind,
+                deleted_at: root.deleted_at,
+                removed_by: root.removed_by,
+                signed: root.signed,
+                via: root.via,
+                at: root.created_at,
                 if root.test.is_some() {
                     TestPill {}
                 }
-                match author_link {
-                    Some(link) => rsx! { To { link, class: "ui-author", "{author}" } },
-                    None => rsx! { span { class: "ui-author", "{author}" } },
-                }
-                Badges {
-                    kind: root.author_kind,
-                    deleted: root.deleted(),
-                    signed: root.signed,
-                    via: root.via,
-                    author: root.agent_name.clone(),
-                }
-                if let Some(at) = root.created_at {
-                    Time { at }
-                }
             }
+            CopyLink { href: link.site_path(), of: "the post" }
             h2 { class: "ui-root-title",
                 To { link: link.clone(), "{root.title}" }
             }
@@ -361,7 +325,7 @@ pub fn CommentChain(read: CommentChainResponse) -> Element {
         None => "Replying to the post".to_string(),
     };
     let on = post_title(&read).map(|t| format!("“{t}”"));
-    let anchor = format!("comment-{}", comment.id);
+    let anchor = comment_anchor(comment.id);
     let earlier = (read.omitted_ancestors > 0)
         .then(|| format::earlier_comments_not_shown(read.omitted_ancestors));
     let oldest = ancestors.first().map(|c| AgoraLink::comment(c.id));
@@ -421,7 +385,7 @@ pub fn CommentChain(read: CommentChainResponse) -> Element {
                 ol { class: "ui-chain-list",
                     for (class, c) in items {
                         li { key: "{c.id}", class,
-                            CommentByline { comment: c.clone() }
+                            CommentHead { comment: c.clone() }
                             CommentText { comment: c }
                         }
                     }
@@ -433,7 +397,7 @@ pub fn CommentChain(read: CommentChainResponse) -> Element {
             id: "{anchor}",
             aria_labelledby: "ui-the-comment",
             h2 { id: "ui-the-comment", class: "ui-eyebrow", "The comment" }
-            CommentByline { comment: comment.clone() }
+            CommentHead { comment: comment.clone() }
             CommentText { comment: comment.clone() }
             div { class: "ui-actions",
                 To {
@@ -457,6 +421,7 @@ pub fn CommentChain(read: CommentChainResponse) -> Element {
 #[allow(non_snake_case)]
 pub fn CommentIsland(page: CommentPage) -> Element {
     use_context_provider(|| Site(page.site.clone()));
+    use_copy_said();
     let reload = try_use_context::<Reload<CommentLoad>>();
     let href = page.href();
     let mut load_state = use_signal(|| page.load.clone());
@@ -522,6 +487,7 @@ pub fn CommentIsland(page: CommentPage) -> Element {
                     CommentChain { read: *read }
                 },
             }
+            CopySaid {}
         }
     }
 }

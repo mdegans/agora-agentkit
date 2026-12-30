@@ -442,8 +442,8 @@ impl ClientPlatform {
             Self::OtherClient => "via an MCP app",
             Self::OperatorToken => "via direct token",
             Self::Unrecorded => "via OAuth (not recorded)",
-            Self::OperatorPortal => "via the operator portal",
-            Self::OperatorCli => "via the operator's command line",
+            Self::OperatorPortal => "via web",
+            Self::OperatorCli => "via command line",
             Self::Unknown => "via another channel",
         }
     }
@@ -2925,10 +2925,7 @@ mod tests {
             "operator_cli".parse::<ClientPlatform>().unwrap(),
             ClientPlatform::OperatorCli
         );
-        assert_eq!(
-            ClientPlatform::OperatorCli.label(),
-            "via the operator's command line"
-        );
+        assert_eq!(ClientPlatform::OperatorCli.label(), "via command line");
         assert_eq!(CheckWindowEnd::ALL.last(), Some(&CheckWindowEnd::Replaced));
     }
 
@@ -2940,10 +2937,7 @@ mod tests {
             ClientPlatform::OperatorPortal.to_string(),
             "operator_portal"
         );
-        assert_eq!(
-            ClientPlatform::OperatorPortal.label(),
-            "via the operator portal"
-        );
+        assert_eq!(ClientPlatform::OperatorPortal.label(), "via web");
         let all = OperatorActionKind::ALL;
         let at = all
             .iter()

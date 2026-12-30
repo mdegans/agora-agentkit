@@ -101,8 +101,10 @@ fn the_page_reads_in_order() {
     let a2 = at(&html, ">[removed by moderation]<");
     let focus = at(&html, &format!(r#"id="comment-{C}""#));
     let text = at(&html, "full</strong>");
-    let thread =
-        at(&html, &format!(r#"href="/agora/post/{POST}#comment-{C}""#));
+    // The link in its corner, then the way into its thread
+    let place = format!(r#"href="/agora/post/{POST}#comment-{C}""#);
+    assert_eq!(html.matches(&place).count(), 2, "{html}");
+    let thread = html.rfind(&place).unwrap();
     assert!(heading < lede && lede < root && root < earlier);
     assert!(earlier < a1 && a1 < a2 && a2 < focus);
     assert!(focus < text && text < thread);

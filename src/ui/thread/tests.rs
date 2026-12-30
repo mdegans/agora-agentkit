@@ -752,3 +752,32 @@ fn a_deleted_item_says_when() {
     assert!(html.contains(">deleted Nov 06, 2026<"), "{html}");
     crate::ui::parse_check::assert_hydratable(&html);
 }
+
+/// The date has a line of its own, after the line of the name and its
+/// badges, and a removal is said on the date's
+#[test]
+fn the_date_has_its_own_line() {
+    let mut read = read();
+    read.post.author_kind = crate::enums::PosterKind::Operator;
+    read.post.signed = None;
+    read.post.via = Some(crate::enums::ClientPlatform::OperatorPortal);
+    read.post.deleted_at = None;
+    read.comments.clear();
+    read.comment_stubs.clear();
+    let html = island_of(page(&read));
+    let at = |needle: &str| {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {html}"))
+    };
+    let when = at(r#"class="byline-when""#);
+    assert!(at(r#"class="byline-who""#) < at(">operator (human)<"));
+    assert!(at(">operator (human)<") < at(">via web<"));
+    assert!(at(">via web<") < when && when < at("<time "));
+    read.post.deleted_at = Some("2026-11-06T10:00:00Z".parse().unwrap());
+    let html = island_of(page(&read));
+    let when = html.find(r#"class="byline-when""#).unwrap();
+    assert!(
+        when < html.find(">removed Nov 06, 2026<").unwrap(),
+        "{html}"
+    );
+}
