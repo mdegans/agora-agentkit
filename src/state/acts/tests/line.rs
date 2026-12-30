@@ -1404,6 +1404,23 @@ async fn an_erase_that_does_not_count_frees_nothing() {
     assert_eq!(none.needed[&sha].entry_hash, two.entry_hash());
 }
 
+/// And so must what it is read through, though that one's own erase counts
+#[tokio::test]
+async fn an_erase_that_does_not_count_keeps_its_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build_two(&seal).await;
+    save(&seal, &state(3)).await;
+    let l = on_top(&seal).await;
+    let (one, two) = (l[1].entry_hash(), l[2].entry_hash());
+    let base = l[1].entry.blob.as_ref().unwrap().sha256;
+    erase(&seal, &[one, two]).await;
+    let lines = Lines::of([on_top(&seal).await]);
+    let content = lines.content(|version| *version == one);
+    assert_eq!(content.needed[&base].entry_hash, two);
+    assert_eq!(content.gone().count(), 0);
+}
+
 /// A copy in a save that was never finished goes with the version
 #[tokio::test]
 async fn an_unfinished_copy_goes_too() {
@@ -1940,6 +1957,13 @@ async fn an_erase_signed_again_replaces_the_act_that_waited() {
     assert!(Versions::of(&now).is_erased(&one));
     let last = &now.last().unwrap().entry;
     assert_eq!(seal.open_tombstone(&keys, last).await.unwrap(), new);
+    // The act it replaced is still recorded here. Another rebase keeps to the
+    // last one
+    seal.rebase_onto(&lock, &keys, &l[..7], &state(2), &site())
+        .await
+        .unwrap();
+    let last = line(&seal).await.pop().unwrap().entry;
+    assert_eq!(seal.open_tombstone(&keys, &last).await.unwrap(), new);
 }
 
 /// Where a tombstone can't be written again, the rebase is refused and

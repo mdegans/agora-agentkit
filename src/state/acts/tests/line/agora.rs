@@ -216,6 +216,82 @@ async fn nothing_goes_before_agora_took_the_tombstone() {
     assert!(checked(&seal, &[], &[two]).await.is_done());
 }
 
+/// An act that names a version only a set-aside line has, which is never sent:
+/// that one waits with the others. And one whose erase was only written beside
+/// a line so far (a run cut short) is live on the main line, and stays
+#[tokio::test]
+async fn a_set_aside_version_waits_with_its_act() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let mut agora = uploaded(&seal, 3).await;
+    save(&seal, &state(4)).await;
+    let old = on_top(&seal).await;
+    rebase(&seal, &agora.line, 5).await;
+    let (one, two, four) = (
+        old[1].entry_hash(),
+        old[2].entry_hash(),
+        old[4].entry_hash(),
+    );
+    // 4 is read through 1: this writes beside its line, and nothing else
+    let first = act_for(vec![one], 1);
+    {
+        let lock = seal.lock().await.unwrap();
+        let l = on_top(&seal).await;
+        let leave = EraseLeave::said_yes(&first);
+        let written = seal
+            .erase_set_aside(
+                &lock,
+                &keys(),
+                &l,
+                &trusted(),
+                &[],
+                &leave,
+                &first,
+                &site(),
+            )
+            .await
+            .unwrap();
+        assert!(!written.is_empty());
+    }
+    let removed = remove(&seal, &[]).await.unwrap();
+    assert_eq!(removed.waiting.len(), 1);
+    assert_eq!(removed.waiting[0].entry_hash, one);
+    assert!(seal.read_blob(&sha(&old[1])).await.is_ok());
+    write(&seal, &first, &[]).await.unwrap();
+    assert!(agora.drain(&seal).await.is_none());
+    assert!(remove(&seal, &[]).await.unwrap().is_complete());
+
+    let act = act_for(vec![two, four], 2);
+    write(&seal, &act, &[]).await.unwrap();
+    let removed = remove(&seal, &[]).await.unwrap();
+    assert_eq!((removed.blobs, removed.waiting.len()), (0, 2));
+    assert!(seal.read_blob(&sha(&old[4])).await.is_ok());
+    assert!(agora.drain(&seal).await.is_none());
+    assert!(remove(&seal, &[]).await.unwrap().is_complete());
+    assert!(seal.read_blob(&sha(&old[4])).await.is_err());
+}
+
+/// Agora took the erase once and lost it with a restored database: the
+/// tombstone waits again, and the content, put back for the rebase say, needn't
+#[tokio::test]
+async fn an_erase_agora_took_once_was_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let mut agora = uploaded(&seal, 3).await;
+    let l = on_top(&seal).await;
+    let two = l[2].entry_hash();
+    let blob = seal.read_blob(&sha(&l[2])).await.unwrap();
+    write(&seal, &act_for(vec![two], 1), &[]).await.unwrap();
+    assert!(agora.drain(&seal).await.is_none());
+    assert_eq!(remove(&seal, &[]).await.unwrap().blobs, 1);
+    rebase(&seal, &l, 6).await;
+    assert_eq!(seal.outbox().await.unwrap().len(), 2);
+    let path = seal.dir().join("blobs").join(sha(&l[2]).to_hex());
+    std::fs::write(&path, blob).unwrap();
+    let removed = remove(&seal, &[]).await.unwrap();
+    assert_eq!((removed.blobs, removed.waiting.len()), (1, 0));
+}
+
 /// Said to be kept here only, a version Agora holds waits all the same; and
 /// what was never sent doesn't
 #[tokio::test]
@@ -563,7 +639,12 @@ async fn the_same_state_without_a_record_is_found_too() {
             .await
             .unwrap()
     };
-    assert_eq!(checked(&[]).await.left.unfinished.len(), 1);
+    let left = checked(&[]).await.left;
+    assert_eq!(left.unfinished.len(), 1);
+    assert!(!left.is_complete());
+    let mut settled = left;
+    settled.unfinished.clear();
+    assert!(settled.is_complete(), "only that held it up: {settled:?}");
     // Another save passes it
     save(&seal, &state(4)).await;
     assert!(seal.read_blob(&sha(&cut_short)).await.is_ok());
