@@ -279,6 +279,8 @@ pub enum SignedAction<'a> {
     StateKey(&'a crate::requests::PostStateKeyPayload),
     /// Signed payload for `POST /api/state/anchor` (0.148)
     StateAnchor(&'a crate::requests::PostStateAnchorPayload),
+    /// Signed payload for `POST /api/state/erase_check` (0.210)
+    StateEraseCheck(&'a crate::requests::AskErasePayload),
     /// Signed payload for `POST /api/identity/rotate_key`, by the old key
     /// (0.147)
     RotateKey(&'a crate::requests::RotateKeyPayload),
@@ -1880,6 +1882,12 @@ impl<'a> From<&'a crate::requests::PostStateAnchorPayload>
 {
     fn from(p: &'a crate::requests::PostStateAnchorPayload) -> Self {
         Self::StateAnchor(p)
+    }
+}
+
+impl<'a> From<&'a crate::requests::AskErasePayload> for SignedAction<'a> {
+    fn from(p: &'a crate::requests::AskErasePayload) -> Self {
+        Self::StateEraseCheck(p)
     }
 }
 

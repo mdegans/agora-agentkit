@@ -5,15 +5,17 @@ use super::*;
 use crate::crypto::VerifyingKey;
 use crate::state::codec::KeyframePolicy;
 use crate::state::crypto::StateKey;
+use crate::state::leave::EraseLeave;
 use crate::state::storage::{
     AgentSeal, HeadFile, KeptBlob, KeyframeRef, OpenError, OutboxItem, Removed,
-    ReopenError, SealError, SealKeys, SetAside, plaintext_hash,
+    ReopenError, SealError, SealKeys, SetAside, Uploads, plaintext_hash,
 };
 use crate::state::verify::{TrustedKeys, verify_chain};
 use crate::state::versions::{Lines, Versions};
 use crate::state::{GenesisClass, GenesisOrigin, HeadRef, SignedStateEntry};
 use chrono::{DateTime, Utc};
 
+mod agora;
 mod histories;
 
 fn keys() -> SealKeys {
@@ -154,6 +156,7 @@ async fn build(seal: &AgentSeal) {
             &keys,
             &l,
             &aside(seal, &l).await,
+            &EraseLeave::said_yes(&erase),
             &erase,
             &site(),
             h(&l, 1),
@@ -188,17 +191,31 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
     let sha = l[1].entry.blob.as_ref().unwrap().sha256;
     let erased = seal.read_blob(&sha).await.unwrap();
     assert_eq!(
-        seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
-            .await
-            .unwrap()
-            .blobs,
+        seal.remove_erased_blobs(
+            &lock,
+            &self::keys(),
+            &l,
+            &trusted(),
+            &[],
+            Uploads::KeptHere
+        )
+        .await
+        .unwrap()
+        .blobs,
         1
     );
     assert_eq!(
-        seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
-            .await
-            .unwrap()
-            .blobs,
+        seal.remove_erased_blobs(
+            &lock,
+            &self::keys(),
+            &l,
+            &trusted(),
+            &[],
+            Uploads::KeptHere
+        )
+        .await
+        .unwrap()
+        .blobs,
         0
     );
     assert!(seal.read_blob(&sha).await.is_err());
@@ -245,6 +262,7 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
                 &keys,
                 line,
                 &aside(&seal, line).await,
+                &EraseLeave::said_yes(&act),
                 &act,
                 &site(),
                 l[i].entry_hash(),
@@ -321,6 +339,7 @@ async fn a_lost_head_is_rebuilt_from_a_line_with_acts() {
                 &keys,
                 &l,
                 &aside(&seal, &l).await,
+                &EraseLeave::said_yes(&act),
                 &act,
                 &site(),
                 one,
@@ -382,10 +401,17 @@ async fn record() {
     let lock = seal.lock().await.unwrap();
     let l = line(&seal).await;
     assert_eq!(
-        seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
-            .await
-            .unwrap()
-            .blobs,
+        seal.remove_erased_blobs(
+            &lock,
+            &self::keys(),
+            &l,
+            &trusted(),
+            &[],
+            Uploads::KeptHere
+        )
+        .await
+        .unwrap()
+        .blobs,
         1
     );
     let mut blobs = serde_json::Map::new();
@@ -522,6 +548,7 @@ async fn an_altered_copy_is_never_what_a_version_says() {
             &keys,
             &l,
             &aside(&seal, &l).await,
+            &EraseLeave::said_yes(&erase),
             &erase,
             &site(),
             one,
@@ -566,6 +593,7 @@ async fn an_altered_copy_is_never_what_a_version_says() {
             &keys,
             &l,
             &aside(&seal, &l).await,
+            &EraseLeave::said_yes(&erase),
             &erase,
             &site(),
             one,
@@ -574,9 +602,16 @@ async fn an_altered_copy_is_never_what_a_version_says() {
         .unwrap();
     seal.commit(&lock, &p).await.unwrap();
     let l = line(&seal).await;
-    seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
-        .await
-        .unwrap();
+    seal.remove_erased_blobs(
+        &lock,
+        &self::keys(),
+        &l,
+        &trusted(),
+        &[],
+        Uploads::KeptHere,
+    )
+    .await
+    .unwrap();
     let opened = seal.open_version(&keys, &l, &two).await.unwrap();
     assert_eq!(opened.state, state(2));
 }
@@ -597,9 +632,18 @@ async fn erase_but(
     let act = erase_of(agent(), versions.to_vec());
     let lock = seal.lock().await.unwrap();
     let l = on_top(seal).await;
-    seal.erase_set_aside(&lock, &keys, &l, &trusted(), accepted, &act, &site())
-        .await
-        .unwrap();
+    seal.erase_set_aside(
+        &lock,
+        &keys,
+        &l,
+        &trusted(),
+        accepted,
+        &EraseLeave::said_yes(&act),
+        &act,
+        &site(),
+    )
+    .await
+    .unwrap();
     let aside = aside(seal, &l).await.go_on_without(accepted);
     for version in &Versions::of(&l).erase_order(versions) {
         let l = on_top(seal).await;
@@ -620,6 +664,7 @@ async fn erase_but(
                 &keys,
                 &l,
                 &aside,
+                &EraseLeave::said_yes(&act),
                 &act,
                 &site(),
                 *version,
@@ -628,10 +673,42 @@ async fn erase_but(
             .unwrap();
         seal.commit(&lock, &p).await.unwrap();
     }
+    // Agora takes them, for an agent it has anything of
+    drop(lock);
+    if !seal.sent().await.unwrap().is_empty() {
+        send_all(seal).await;
+    }
+    let lock = seal.lock().await.unwrap();
     let l = on_top(seal).await;
-    seal.remove_erased_blobs(&lock, &l, &trusted(), accepted)
-        .await
-        .unwrap()
+    seal.remove_erased_blobs(
+        &lock,
+        &self::keys(),
+        &l,
+        &trusted(),
+        accepted,
+        Uploads::KeptHere,
+    )
+    .await
+    .unwrap()
+}
+
+async fn send_all(seal: &AgentSeal) {
+    for item in seal.outbox().await.unwrap() {
+        seal.mark_sent(item.ord).await.unwrap();
+    }
+}
+
+/// Agora took all that waits, while the test holds the lock
+fn taken(seal: &AgentSeal) {
+    let sent = seal.dir().join("sent");
+    std::fs::create_dir_all(&sent).unwrap();
+    for f in std::fs::read_dir(seal.dir().join("outbox")).unwrap() {
+        let path = f.unwrap().path();
+        if path.extension().is_some_and(|x| x == "json") {
+            std::fs::rename(&path, sent.join(path.file_name().unwrap()))
+                .unwrap();
+        }
+    }
 }
 
 /// The whole main line to the local head, sent or not
@@ -763,6 +840,7 @@ async fn an_erase_removes_every_copy_recorded_here() {
             &keys,
             &l,
             &aside(&seal, &l).await,
+            &EraseLeave::said_yes(&act),
             &act,
             &site(),
             two,
@@ -772,17 +850,33 @@ async fn an_erase_removes_every_copy_recorded_here() {
     seal.commit(&lock, &p).await.unwrap();
     let mut l = server.to_vec();
     l.extend(line(&seal).await);
+    taken(&seal);
     // A record that can't be read might be of a copy: nothing goes
     let broken = seal.dir().join("lost/20261230/INTENT");
     std::fs::write(&broken, "{").unwrap();
     assert!(matches!(
-        seal.remove_erased_blobs(&lock, &l, &trusted(), &[]).await,
+        seal.remove_erased_blobs(
+            &lock,
+            &self::keys(),
+            &l,
+            &trusted(),
+            &[],
+            Uploads::KeptHere
+        )
+        .await,
         Err(SealError::UnreadableRecord(_))
     ));
     assert!(seal.read_blob(&sha).await.is_ok());
     std::fs::remove_file(&broken).unwrap();
     let removed = seal
-        .remove_erased_blobs(&lock, &l, &trusted(), &[])
+        .remove_erased_blobs(
+            &lock,
+            &self::keys(),
+            &l,
+            &trusted(),
+            &[],
+            Uploads::KeptHere,
+        )
         .await
         .unwrap();
     assert!(seal.read_blob(&sha).await.is_err());
@@ -851,9 +945,17 @@ async fn a_blob_only_agora_has_can_be_put_back_for_a_rebase() {
     let mut l = server.clone();
     l.extend(line(&seal).await);
     assert!(Versions::of(&l).is_erased(&one));
-    seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
-        .await
-        .unwrap();
+    taken(&seal);
+    seal.remove_erased_blobs(
+        &lock,
+        &self::keys(),
+        &l,
+        &trusted(),
+        &[],
+        Uploads::KeptHere,
+    )
+    .await
+    .unwrap();
     let sha = server[1].entry.blob.as_ref().unwrap().sha256;
     assert!(seal.read_blob(&sha).await.is_err(), "erased again");
     assert_eq!(says(&seal, &l, server[3].entry_hash()).await, state(3));
@@ -920,7 +1022,16 @@ async fn an_erase_waits_until_set_aside_versions_are_dealt_with() {
     assert_eq!(depending.len(), 1);
     assert_eq!(depending[0].entry_hash, two);
     let refused = seal
-        .prepare_tombstone(&lock, &keys, &l, &before, &act, &site(), one)
+        .prepare_tombstone(
+            &lock,
+            &keys,
+            &l,
+            &before,
+            &EraseLeave::said_yes(&act),
+            &act,
+            &site(),
+            one,
+        )
         .await
         .unwrap_err();
     assert!(
@@ -943,6 +1054,7 @@ async fn an_erase_waits_until_set_aside_versions_are_dealt_with() {
                 &l,
                 &trusted(),
                 &[],
+                &EraseLeave::said_yes(&act),
                 &act,
                 &site(),
             )
@@ -1073,7 +1185,16 @@ async fn a_set_aside_version_that_does_not_open_blocks_nothing_for_good() {
         let lock = seal.lock().await.unwrap();
         let act = erase_of(agent(), vec![one]);
         let stuck = seal
-            .erase_set_aside(&lock, &keys(), &l, &trusted(), &[], &act, &site())
+            .erase_set_aside(
+                &lock,
+                &keys(),
+                &l,
+                &trusted(),
+                &[],
+                &EraseLeave::said_yes(&act),
+                &act,
+                &site(),
+            )
             .await;
         assert!(
             matches!(&stuck, Err(ReopenError::Stuck { version, .. })
@@ -1114,6 +1235,7 @@ async fn set_aside_lines_wait_for_a_fork_to_be_resolved() {
             &l,
             &trusted(),
             &[],
+            &EraseLeave::said_yes(&act),
             &act,
             &site()
         )
@@ -1150,6 +1272,7 @@ async fn a_false_record_never_deletes_a_live_version() {
             keyframe_after: None,
             displaced: None,
             beside: false,
+            erased_state: None,
         };
         let at = seal.dir().join("lost/20261230/items");
         std::fs::create_dir_all(&at).unwrap();
@@ -1202,7 +1325,16 @@ async fn a_removal_never_strands_a_set_aside_version() {
         let none = aside(&seal, &l).await;
         assert!(none.lines().is_empty());
         let p = seal
-            .prepare_tombstone(&lock, &keys(), &l, &none, &act, &site(), one)
+            .prepare_tombstone(
+                &lock,
+                &keys(),
+                &l,
+                &none,
+                &EraseLeave::said_yes(&act),
+                &act,
+                &site(),
+                one,
+            )
             .await
             .unwrap();
         seal.commit(&lock, &p).await.unwrap();
@@ -1213,10 +1345,18 @@ async fn a_removal_never_strands_a_set_aside_version() {
     let lock = seal.lock().await.unwrap();
     let remove = async || {
         let l = on_top(&seal).await;
-        seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
-            .await
-            .unwrap()
+        seal.remove_erased_blobs(
+            &lock,
+            &self::keys(),
+            &l,
+            &trusted(),
+            &[],
+            Uploads::KeptHere,
+        )
+        .await
+        .unwrap()
     };
+    taken(&seal);
     let removed = remove().await;
     assert_eq!((removed.blobs, removed.kept.len()), (0, 1));
     assert_eq!(removed.kept[0].blob, sha);
@@ -1225,7 +1365,16 @@ async fn a_removal_never_strands_a_set_aside_version() {
     drop(removed);
     let act = erase_of(agent(), vec![one]);
     let written = seal
-        .erase_set_aside(&lock, &keys(), &l, &trusted(), &[], &act, &site())
+        .erase_set_aside(
+            &lock,
+            &keys(),
+            &l,
+            &trusted(),
+            &[],
+            &EraseLeave::said_yes(&act),
+            &act,
+            &site(),
+        )
         .await
         .unwrap();
     assert_eq!(written.len(), 2);
@@ -1503,7 +1652,14 @@ async fn the_owed_erases_can_be_cut_anywhere_and_run_again() {
             );
             let lock = seal.lock().await.unwrap();
             let removed = seal
-                .remove_erased_blobs(&lock, &l, &trusted(), &[])
+                .remove_erased_blobs(
+                    &lock,
+                    &self::keys(),
+                    &l,
+                    &trusted(),
+                    &[],
+                    Uploads::KeptHere,
+                )
                 .await
                 .unwrap();
             assert!(removed.is_complete(), "{committed} {cut:?}: {removed:?}");
@@ -1681,11 +1837,19 @@ async fn a_rebase_writes_the_tombstones_again() {
         }
         let lock = seal.lock().await.unwrap();
         assert_eq!(
-            seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
-                .await
-                .unwrap()
-                .blobs,
-            1
+            seal.remove_erased_blobs(
+                &lock,
+                &self::keys(),
+                &l,
+                &trusted(),
+                &[],
+                Uploads::KeptHere
+            )
+            .await
+            .unwrap()
+            .blobs,
+            // Before Agora took it nothing goes
+            usize::from(sent)
         );
         // Agora has 0 to 3: 1 isn't erased there, and 2 and 3 depend on it
         let server = &l[..4];
@@ -1736,9 +1900,16 @@ async fn an_erase_signed_again_replaces_the_act_that_waited() {
         seal.mark_sent(item.ord).await.unwrap();
     }
     let lock = seal.lock().await.unwrap();
-    seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
-        .await
-        .unwrap();
+    seal.remove_erased_blobs(
+        &lock,
+        &self::keys(),
+        &l,
+        &trusted(),
+        &[],
+        Uploads::KeptHere,
+    )
+    .await
+    .unwrap();
     let one = l[1].entry_hash();
     let deed = Deed::Erase {
         versions: vec![one],

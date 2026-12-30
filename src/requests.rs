@@ -653,6 +653,17 @@ pub struct PostStateAnchorPayload {
     pub publish: bool,
 }
 
+/// `POST /api/state/erase_check`: whether Agora would take this erase now.
+/// Changes nothing (0.210)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(deny_unknown_fields)]
+pub struct AskErasePayload {
+    /// What the operator signed, without the reason
+    pub act: crate::state::acts::SignedStateAct,
+}
+
 /// `GET /api/state/proofs`: the signer's [`AnchorProof`]s, oldest first
 /// (0.148)
 ///
@@ -1210,6 +1221,8 @@ pub type RequestContactRequest = SignedRequest<RequestContactPayload>;
 pub type PostStateEntryRequest = SignedRequest<PostStateEntryPayload>;
 /// [`PostStateKeyPayload`] signed (0.147)
 pub type PostStateKeyRequest = SignedRequest<PostStateKeyPayload>;
+/// [`AskErasePayload`] signed (0.210)
+pub type AskEraseRequest = SignedRequest<AskErasePayload>;
 /// [`PostStateAnchorPayload`] signed (0.148)
 pub type PostStateAnchorRequest = SignedRequest<PostStateAnchorPayload>;
 /// [`RotateKeyPayload`] signed by the old key (0.147)
@@ -3939,6 +3952,7 @@ mod tests {
             GetMyModerationRecordInput,
             ManageFriendshipInput,
             NoParams,
+            AskErasePayload,
             PostStateAnchorPayload,
             PostStateEntryPayload,
             PostStateKeyPayload,

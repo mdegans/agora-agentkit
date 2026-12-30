@@ -448,6 +448,9 @@ pub(crate) fn agora(req: &Request) -> Answer {
         ("POST", ["api", "state", "anchor"]) => {
             Answer::json(json!({ "publish": true }))
         }
+        ("POST", ["api", "state", "erase_check"]) => {
+            Answer::json(json!({ "held": [], "erased": [], "unknown": [] }))
+        }
         ("POST" | "GET", ["api", "state", "keys"]) => {
             Answer::json(json!({ "keys": [] }))
         }
@@ -602,6 +605,8 @@ const CASES: &[&str] = &[
     "get_state_proofs",
     #[cfg(feature = "sealed-state-types")]
     "post_state_anchor",
+    #[cfg(feature = "sealed-state-types")]
+    "ask_erase",
     #[cfg(feature = "sealed-state-types")]
     "post_state_key",
     #[cfg(feature = "sealed-state-types")]
@@ -936,6 +941,10 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
                 .await?;
         }
         #[cfg(feature = "sealed-state-types")]
+        "ask_erase" => {
+            client.ask_erase(auth, &state_act()).await?;
+        }
+        #[cfg(feature = "sealed-state-types")]
         "get_state_head" => {
             client.get_state_head(auth).await?;
         }
@@ -1130,7 +1139,12 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
     ),
     (
         "signed",
-        &["create_post", "join_community", "post_state_anchor"],
+        &[
+            "create_post",
+            "join_community",
+            "post_state_anchor",
+            "ask_erase",
+        ],
     ),
     ("sign_proof", &["send_message", "register_encryption_key"]),
     ("sign_hex", &["update_profile", "events"]),
@@ -1186,7 +1200,7 @@ const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 77;
+const SIGNING_FNS: usize = 78;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;

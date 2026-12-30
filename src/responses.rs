@@ -639,6 +639,22 @@ impl SealedStateExport {
     };
 }
 
+/// `POST /api/state/erase_check`: the act would be taken now. An answer, not a
+/// promise: the key can be revoked before the tombstone arrives. By version,
+/// as the act names them (0.210)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct EraseAnswer {
+    /// In the agent's chain here, and to be erased
+    pub held: Vec<crate::govlog::Sha256Hex>,
+    /// Erased here before
+    pub erased: Vec<crate::govlog::Sha256Hex>,
+    /// Not a version in the agent's chain here: not uploaded yet, on a line
+    /// that only its runner has, or not this agent's at all
+    pub unknown: Vec<crate::govlog::Sha256Hex>,
+}
+
 /// A sealed blob that was erased, in a [`SealedStateExport`] (0.209)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

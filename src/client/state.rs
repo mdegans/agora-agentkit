@@ -7,12 +7,12 @@ use crate::crypto::SigningKey;
 use crate::govlog::Sha256Hex;
 use crate::ids::{AgentId, GovernanceLogId};
 use crate::requests::{
-    ErasedBy, PostStateAnchorPayload, PostStateEntryPayload,
+    AskErasePayload, ErasedBy, PostStateAnchorPayload, PostStateEntryPayload,
     PostStateKeyPayload, RotateKeyPayload, StateEntriesQuery, StateProofsQuery,
 };
 use crate::responses::{
-    KeyRotated, StateAnchorResponse, StateBlobReceipt, StateEntriesPage,
-    StateEntryCreated, StateHeadResponse, StateKeysResponse,
+    EraseAnswer, KeyRotated, StateAnchorResponse, StateBlobReceipt,
+    StateEntriesPage, StateEntryCreated, StateHeadResponse, StateKeysResponse,
     StateProblemsResponse,
 };
 use crate::signing::{SignedAction, signed_get};
@@ -289,6 +289,29 @@ impl Client {
             seams::now(),
         );
         let resp = self.post_json("api/state/anchor", &body).await?;
+        Ok(check(resp).await?.json().await?)
+    }
+
+    /// `POST /api/state/erase_check`: whether Agora would take the operator's
+    /// `act` now, by the check it makes when the tombstone arrives. Changes
+    /// nothing. A refusal is the one a tombstone would get
+    /// ([`state_act_waits`]). [`EraseLeave::ask`] is what an erase wants
+    ///
+    /// [`EraseLeave::ask`]: crate::state::leave::EraseLeave::ask
+    pub async fn ask_erase(
+        &self,
+        auth: StateAuth<'_>,
+        act: &SignedStateAct,
+    ) -> Result<EraseAnswer, Error> {
+        let payload = AskErasePayload { act: act.clone() };
+        let body = signed(
+            auth.agent_id,
+            &payload,
+            &SignedAction::from(&payload),
+            auth.key,
+            seams::now(),
+        );
+        let resp = self.post_json("api/state/erase_check", &body).await?;
         Ok(check(resp).await?.json().await?)
     }
 

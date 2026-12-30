@@ -16,20 +16,22 @@ What breaks:
   doesn't open. `prepare_tombstone` refuses with `SealError::SetAside` while a version on
   one is read through the version to be erased, and with `NotBelieved` while a record
   doesn't verify (`SetAside::go_on_without` is the operator's word to go on).
-- `AgentSeal::remove_erased_blobs` takes the keys a line is verified under, and the records
-  the operator goes on without. It believes a record off the main line only if its line
-  verifies, and never deletes a blob that a version not erased holds, or can only be read
-  through. `Removed` has `same_state`, `state_unknown`, `kept`, `not_believed` and
-  `accepted`, and `is_complete`, which is false while another version still holds an erased
-  one's state.
-- `OutboxItem` has `beside`: written after a set-aside line by an erase, so neither it nor
-  what it follows is a fork that waits, and its number isn't its name.
+- `AgentSeal::remove_erased_blobs` takes the keys a line is verified under, the records the
+  operator goes on without, and whether the agent uploads (`Uploads`). **It deletes nothing
+  before Agora took the tombstone**, and lists those versions as `waiting`. It believes a
+  record off the main line only if its line verifies, and never deletes a blob that a
+  version not erased holds, or can only be read through. It also sweeps what nothing names. `Removed` has `same_state`, `state_unknown`,
+  `waiting`, `unfinished`, `kept`, `not_believed` and `accepted`, and `is_complete`, which is
+  false while any but the last has something in it.
+- `OutboxItem` has `erased_state`, a tombstone's local record of the state it erased, and
+  `beside`: written after a set-aside line by an erase, so neither it nor what it follows
+  is a fork that waits, and its number isn't its name.
 - `ApiErrorBody::code` is the code in the body for every coded refusal, not the one its
   shape suggests, and `state_act_waits` goes by it.
 - `ReopenError` has `Stuck`, which names the version that has to be stored again and
   doesn't open here; a rebase said `Open` for it. `SealError` has `SetAside`, `Fork`,
-  `NotBelieved`, `StillCurrent`, `Taken`, `NothingToWithdraw` and `ContentRemoved`, and
-  `OpenError` has `ContentRemoved`.
+  `NotBelieved`, `StillCurrent`, `NotAsked` and `AskAgora`, and `OpenError` has
+  `DamagedRecord`. A record that doesn't parse is `UnreadableRecord`, with its path.
 - `RefusalCode` has `ActKeyTooNew` (403), whose body is `errors::ActKeyTooNew` with the
   time it ends, `ApiErrorBody` a variant for it, and `ActWaits` has `KeyTooNew { until }`.
 
@@ -40,9 +42,10 @@ What breaks:
   strand or move. `erase_set_aside`: stores each again after its own line, or erases it
   there, as the operator's act says. A reader opens a set-aside version from the longest
   such line, which shows both.
-- `AgentSeal::withdraw_erases` and `withdrawals`: an erase Agora never took, and nobody will
-  sign, is withdrawn with a reason, so that uploads go on. A record of the runner's, not of
-  the sealed history. It doesn't bring back what was deleted.
+- `POST /api/state/erase_check`: `Client::ask_erase`, `AskErasePayload` and `EraseAnswer`.
+  Whether Agora would take an operator's act now, by the check a tombstone gets; it changes
+  nothing. `state::leave::EraseLeave` holds the answer, or says that nobody was asked, for an
+  agent Agora holds nothing of. The functions that write an erase want one.
 - For the erase command: `Versions::erase_order`, `AgentSeal::same_state` (what else holds
   the same state, before the operator signs), `check_erase` (what the records here say
   before it says "done"), `versions_here` and `open_anywhere`.

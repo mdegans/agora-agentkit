@@ -666,7 +666,9 @@ mod tests {
     use crate::state::SignedStateEntry;
     use crate::state::codec::KeyframePolicy;
     use crate::state::crypto::StateKey;
+    use crate::state::leave::EraseLeave;
     use crate::state::storage::SealKeys;
+    use crate::state::storage::Uploads;
     use crate::state::verify::{TrustedKeys, verify_chain};
     use crate::state::{GenesisClass, GenesisOrigin};
     use httpmock::prelude::*;
@@ -1709,6 +1711,7 @@ mod tests {
                     &keys,
                     &l,
                     &seal.set_aside(&l, &trusted).await.unwrap(),
+                    &EraseLeave::said_yes(&act),
                     &act,
                     &crate::state::acts::tests::site(),
                     version,
@@ -1718,10 +1721,17 @@ mod tests {
             seal.commit(&lock, &p).await.unwrap();
             let l = line().await;
             assert_eq!(
-                seal.remove_erased_blobs(&lock, &l, &trusted, &[])
-                    .await
-                    .unwrap()
-                    .blobs,
+                seal.remove_erased_blobs(
+                    &lock,
+                    &keys,
+                    &l,
+                    &trusted,
+                    &[],
+                    Uploads::KeptHere,
+                )
+                .await
+                .unwrap()
+                .blobs,
                 1
             );
         }

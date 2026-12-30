@@ -34,10 +34,8 @@ pub struct SetAside {
     lines: Vec<Vec<SignedStateEntry>>,
     not_believed: Vec<HeadRef>,
     accepted: Vec<HeadRef>,
-    /// Tombstones that don't count ([`AgentSeal::withdraw_erases`])
-    withdrawn: HashSet<Sha256Hex>,
-    /// Versions whose erase was withdrawn once their content was gone
-    removed: HashSet<Sha256Hex>,
+    /// Versions that a tombstone among the ones not believed is about
+    claimed: HashMap<Sha256Hex, HeadRef>,
 }
 
 impl SetAside {
@@ -85,6 +83,17 @@ impl SetAside {
     }
 }
 
+/// Whether the agent's chain is uploaded to Agora
+/// ([`Enrolment::uploads`]). What an erase may delete here depends on it, so it
+/// is asked for each time. Said wrongly, a version Agora holds still waits for
+/// Agora; one that only waits to be uploaded doesn't
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uploads {
+    ToAgora,
+    /// Kept on this machine only
+    KeptHere,
+}
+
 /// What [`AgentSeal::remove_erased_blobs`] did, and what it left
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Removed {
@@ -98,9 +107,20 @@ pub struct Removed {
     /// erased one's. **They still hold it, too**: brought back, saved again,
     /// or the current state written after a set-aside line
     pub same_state: Vec<HeadRef>,
-    /// Erased versions whose state was never recorded here (another machine's,
-    /// a copy from before a loss): what else holds the same isn't known
+    /// Versions, erased or not, whose state was never recorded here and that
+    /// don't open here either (another machine's, say): whether one is the
+    /// same as an erased one isn't known. Somebody has to say that it doesn't
+    /// matter: name them among `accepted`
     pub state_unknown: Vec<HeadRef>,
+    /// Erased versions **whose content is still here because Agora hasn't
+    /// taken their tombstone**. They read as erased already. Drain, and ask
+    /// again; where Agora refuses it, the operator signs the erase again
+    /// ([`AgentSeal::rebase_with_acts`])
+    pub waiting: Vec<HeadRef>,
+    /// Saves that were never finished, whose state is still in a file: of no
+    /// version, so no tombstone names one. The next save, or the runner's
+    /// start, settles each
+    pub unfinished: Vec<HeadRef>,
     /// Blobs of erased versions **left in place**, because a version that
     /// wasn't erased is recorded as holding or needing them
     pub kept: Vec<KeptBlob>,
@@ -112,14 +132,15 @@ pub struct Removed {
 }
 
 impl Removed {
-    /// Whether nothing recorded here is known to hold an erased version still.
-    /// False while a version brought back or with the same state is there: it
-    /// has to be erased too. It says nothing of
-    /// [`accepted`](Self::accepted) and [`state_unknown`](Self::state_unknown),
-    /// which are the operator's to be told
+    /// Whether nothing recorded here holds an erased version still, or might.
+    /// [`accepted`](Self::accepted) doesn't change that, and is to be said
+    /// beside it
     pub fn is_complete(&self) -> bool {
         self.brought_back.is_empty()
             && self.same_state.is_empty()
+            && self.state_unknown.is_empty()
+            && self.waiting.is_empty()
+            && self.unfinished.is_empty()
             && self.kept.is_empty()
             && self.not_believed.is_empty()
     }
@@ -131,7 +152,9 @@ impl Removed {
 /// that still opens ([`AgentSeal::open_anywhere`]); the agent's local
 /// archives, rescue files, notices, search index and logs; whether Agora
 /// answers that each blob is gone, and its files that no row names
-/// ([`AgentSeal::erasure_proof`]); backups; and the model's provider
+/// ([`AgentSeal::erasure_proof`]); backups; and the model's provider. A save
+/// cut short is looked for in `sealed/` only: its plain copy beside
+/// `state.json` is the runner's
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EraseCheck {
     /// Versions asked about with no tombstone on any line
@@ -151,14 +174,12 @@ pub struct EraseCheck {
     /// reason (sealed on Agora only, say). Not the erase's doing, but nobody
     /// looked into them either
     pub not_here: Vec<HeadRef>,
-    /// Tombstones Agora hasn't taken yet, if this agent uploads at all
-    pub waiting: Vec<HeadRef>,
 }
 
 impl EraseCheck {
-    /// Whether this machine is done. [`waiting`](Self::waiting),
-    /// [`not_here`](Self::not_here) and [`Removed::accepted`] don't change
-    /// that, and are to be said beside it
+    /// Whether this machine is done, and Agora has every tombstone it is to
+    /// have. [`not_here`](Self::not_here) and [`Removed::accepted`] don't
+    /// change that, and are to be said beside it
     pub fn is_done(&self) -> bool {
         self.without_tombstone.is_empty()
             && self.owed.is_empty()
@@ -260,19 +281,43 @@ fn lines_of(
         .collect();
     let mut start = starts.iter();
     lines.retain(|_| !start.next().expect("one each"));
+    let claimed = not_believed
+        .values()
+        .filter_map(|h| {
+            let e = &pool.get(&h.entry_hash)?.entry;
+            let version =
+                e.target.filter(|_| e.kind == StateEntryKind::Deleted)?;
+            Some((version, *h))
+        })
+        .collect();
     SetAside {
         lines,
         not_believed: not_believed.into_values().collect(),
         accepted: Vec::new(),
-        withdrawn: HashSet::new(),
-        removed: HashSet::new(),
+        claimed,
     }
 }
 
-/// The lines here, the main one first
-fn known(main: &[SignedStateEntry], aside: &SetAside) -> Lines {
-    Lines::of(std::iter::once(main.to_vec()).chain(aside.lines.iter().cloned()))
-        .without(aside.withdrawn.clone())
+/// The lines here, the main one first, and [`SetAside::claimed`]
+pub(super) struct Known {
+    lines: Lines,
+    claimed: HashMap<Sha256Hex, HeadRef>,
+}
+
+impl std::ops::Deref for Known {
+    type Target = Lines;
+
+    fn deref(&self) -> &Lines {
+        &self.lines
+    }
+}
+
+fn known(main: &[SignedStateEntry], aside: &SetAside) -> Known {
+    let main = std::iter::once(main.to_vec());
+    Known {
+        lines: Lines::of(main.chain(aside.lines.iter().cloned())),
+        claimed: aside.claimed.clone(),
+    }
 }
 
 /// The versions only a set-aside line has that are read through `gone` there,
@@ -356,19 +401,11 @@ impl AgentSeal {
         let (agent_id, main) = (self.agent_id, main.to_vec());
         let trusted = trusted.clone();
         // Signatures by the hundred
-        let withdrawals = self.withdrawals().await?;
-        let withdrawn = withdrawn::tombstones_of(&withdrawals);
-        let removed = withdrawn::removed_of(&withdrawals);
-        let aside = tokio::task::spawn_blocking(move || {
+        Ok(tokio::task::spawn_blocking(move || {
             lines_of(agent_id, &main, &entries, &trusted)
         })
         .await
-        .map_err(std::io::Error::other)?;
-        Ok(SetAside {
-            withdrawn,
-            removed,
-            ..aside
-        })
+        .map_err(std::io::Error::other)?)
     }
 
     /// The versions only on set-aside lines that couldn't be opened, or would
@@ -407,9 +444,10 @@ impl AgentSeal {
     /// Everything is worked out first: where a version can't be opened here
     /// nothing is written, and [`ReopenError::Stuck`] names it. Its blob can
     /// be put back ([`put_back_blob`](Self::put_back_blob)), or it can be
-    /// erased too. And ([`SealError::StillCurrent`]) where the agent's state now
-    /// is the same as one to be erased. Run again after a crash: what was written is found, and the
-    /// rest follows. `main` is the main line to the local head, which the
+    /// erased too. And ([`SealError::StillCurrent`]) where the agent's state
+    /// now is the same as one to be erased. Run again after a crash: what was
+    /// written is found, and the rest follows. `leave` is what was asked about
+    /// `act` before anything was written ([`EraseLeave`]). `main` is the main line to the local head, which the
     /// caller verified. Refused while a fork waits for the operator, since
     /// which line is set aside isn't decided yet, and while a record off the
     /// main line doesn't verify, unless it is among `accepted`
@@ -422,9 +460,11 @@ impl AgentSeal {
         main: &[SignedStateEntry],
         trusted: &TrustedKeys,
         accepted: &[HeadRef],
+        leave: &EraseLeave,
         act: &SealedStateAct,
         site: &PasskeySite,
     ) -> Result<Vec<HeadRef>, ReopenError> {
+        leave.ensure_for(act)?;
         let named = self.erase_named(act, site)?;
         if self.is_refused().await.map_err(SealError::from)? {
             return Err(SealError::Refused.into());
@@ -432,6 +472,20 @@ impl AgentSeal {
         self.line_here(main).await?;
         if self.head().await?.is_some_and(|h| !h.displaced.is_empty()) {
             return Err(SealError::Fork.into());
+        }
+        if leave.asked_nobody() {
+            let held = self.agora_holds(main).await?;
+            let named: Vec<HeadRef> = main
+                .iter()
+                .map(head_of)
+                .filter(|h| {
+                    held.contains(&h.entry_hash)
+                        && named.contains(&h.entry_hash)
+                })
+                .collect();
+            if !named.is_empty() {
+                return Err(SealError::AskAgora(named).into());
+            }
         }
         let aside =
             self.set_aside(main, trusted).await?.go_on_without(accepted);
@@ -446,8 +500,8 @@ impl AgentSeal {
         }
         // Erased while the agent has it still, it would be in the next save
         // again, and in what is written after a line below
+        let (states, _) = self.states_of(keys, &known).await?;
         if let Some(now) = on_main.newest().map(|v| v.head.entry_hash) {
-            let states = self.states_here().await?;
             let same = |v: &HeadRef| {
                 named.contains(&v.entry_hash)
                     && states.contains_key(&now)
@@ -533,6 +587,7 @@ impl AgentSeal {
                         head_of(last),
                         current_state,
                         waiting,
+                        Some(&known),
                     )
                     .await?,
             });
@@ -549,7 +604,7 @@ impl AgentSeal {
                 // Only the state: an ordinary snapshot, also where this one
                 // was brought back and has the act beside it. Its hash as
                 // recorded, for whoever looks for the same state
-                let hash = self.states_here().await?.remove(&v.entry_hash);
+                let hash = states.get(&v.entry_hash).copied();
                 let plaintext = match entry.target {
                     None => plaintext,
                     Some(_) => codec::plaintext(&state),
@@ -565,7 +620,6 @@ impl AgentSeal {
         let mut written = Vec::new();
         for plan in plans {
             let mut after = (plan.tip, plan.created_at);
-            let snapshot = StateEntryKind::Snapshot;
             if let Some((plaintext, hash, at)) =
                 newest.as_ref().filter(|_| plan.current_state)
             {
@@ -573,37 +627,39 @@ impl AgentSeal {
                     lock,
                     keys,
                     &mut after,
-                    snapshot,
+                    About::Nothing,
                     (plaintext, Some(*hash)),
                     *at,
-                    None,
                 )
                 .await?;
                 written.push(after.0);
             }
-            for Owed { target, act, again } in plan.owed {
+            for Owed {
+                target,
+                state,
+                act,
+                again,
+            } in plan.owed
+            {
                 let again =
                     again.into_iter().map(|(version, plaintext, at)| {
-                        (StateEntryKind::Reencoded, version, plaintext, at)
+                        (About::Again(version, None), plaintext, at)
                     });
                 let tombstone = (
-                    StateEntryKind::Deleted,
-                    target,
+                    About::Erased(target, state),
                     Zeroizing::new(act.plaintext().to_vec()),
                     Utc::now(),
                 );
-                for (kind, target, plaintext, at) in
+                for (about, plaintext, at) in
                     again.chain(std::iter::once(tombstone))
                 {
-                    let target = Some(target);
                     self.write_beside(
                         lock,
                         keys,
                         &mut after,
-                        kind,
+                        about,
                         (&plaintext, None),
                         at,
-                        target,
                     )
                     .await?;
                     written.push(after.0);
@@ -622,9 +678,7 @@ impl AgentSeal {
     ) -> Result<SealedStateAct, ReopenError> {
         let mut failed = OpenError::NotAVersion;
         for (line, _, v) in known.versions() {
-            let Some(t) = v
-                .erased_by
-                .filter(|t| v.head.entry_hash == *target && known.counts(t))
+            let Some(t) = v.erased_by.filter(|_| v.head.entry_hash == *target)
             else {
                 continue;
             };
@@ -639,17 +693,20 @@ impl AgentSeal {
 
     /// Seal one entry after a set-aside line's last, `after`, and move that:
     /// the blob, then the record, whole or not there
-    #[allow(clippy::too_many_arguments)]
     async fn write_beside(
         &self,
         _lock: &SealLock,
         keys: &SealKeys,
         after: &mut (HeadRef, i64),
-        kind: StateEntryKind,
+        about: About<'_>,
         (plaintext, state): (&[u8], Option<Sha256Hex>),
         state_at: DateTime<Utc>,
-        target: Option<Sha256Hex>,
     ) -> Result<(), SealError> {
+        let kind = match about {
+            About::Again(..) => StateEntryKind::Reencoded,
+            About::Erased(..) => StateEntryKind::Deleted,
+            About::Nothing | About::Whole(_) => StateEntryKind::Snapshot,
+        };
         let append = Append {
             kind,
             plaintext,
@@ -663,7 +720,7 @@ impl AgentSeal {
                 &KeyframePolicy::default(),
                 &append,
                 Some(after.1),
-                target,
+                about.target(),
                 None,
             )
             .await?;
@@ -676,6 +733,7 @@ impl AgentSeal {
             keyframe_after: None,
             displaced: None,
             beside: true,
+            erased_state: about.erased_state(),
         };
         let path = self
             .dir
@@ -686,60 +744,171 @@ impl AgentSeal {
         Ok(())
     }
 
-    /// The recorded hash of each version's state, by its entry
-    async fn states_here(
+    /// The recorded hash of each version's state, by its entry: the save's
+    /// own, or its tombstone's
+    pub(super) async fn states_here(
         &self,
     ) -> Result<HashMap<Sha256Hex, Sha256Hex>, SealError> {
         let (items, _) = self.items_here(false).await?;
-        Ok(items
-            .iter()
-            .filter_map(|i| Some((i.entry.entry_hash(), i.plaintext_sha256?)))
-            .collect())
+        let mut out = HashMap::new();
+        for i in &items {
+            if let Some(state) = i.plaintext_sha256 {
+                out.insert(i.entry.entry_hash(), state);
+            }
+            if let (Some(version), Some(state)) =
+                (i.entry.entry.target, i.erased_state)
+            {
+                out.entry(version).or_insert(state);
+            }
+        }
+        Ok(out)
     }
 
-    /// The versions on any line, not erased, whose recorded state is the same
-    /// as one of `versions`', which aren't listed. **Ask before the operator
-    /// signs**, and name these in the act too: each holds what they hold. Only
-    /// a whole state counts as the same; the words may be in others as well
+    /// The hash of every version's state: as recorded, else of what it says,
+    /// where it opens here. And the versions for which neither is so
+    async fn states_of(
+        &self,
+        keys: &SealKeys,
+        known: &Known,
+    ) -> Result<(HashMap<Sha256Hex, Sha256Hex>, Vec<HeadRef>), SealError> {
+        let mut states = self.states_here().await?;
+        let mut unknown = Vec::new();
+        for v in versions_of(known) {
+            if states.contains_key(&v.entry_hash) {
+                continue;
+            }
+            let said = self.read_anywhere(keys, known, &v.entry_hash).await;
+            match said.ok().and_then(|(.., p)| sealed_state_hash(&p).ok()) {
+                Some(state) => {
+                    states.insert(v.entry_hash, state);
+                }
+                None => unknown.push(v),
+            }
+        }
+        Ok((states, unknown))
+    }
+
+    /// The versions on any line, not erased, whose state is the same as one of
+    /// `versions`', which aren't listed. **Ask before the operator signs**,
+    /// and name these in the act too: each holds what they hold. Only a whole
+    /// state counts as the same; the words may be in others as well. One that
+    /// was never recorded and doesn't open here can't be compared, and is in
+    /// [`Removed::state_unknown`] afterwards
     pub async fn same_state(
         &self,
+        keys: &SealKeys,
         main: &[SignedStateEntry],
         aside: &SetAside,
         versions: &[Sha256Hex],
     ) -> Result<Vec<HeadRef>, SealError> {
-        let states = self.states_here().await?;
-        Ok(same_state(&known(main, aside), &states, |h| {
-            versions.contains(h)
-        }))
+        let known = known(main, aside);
+        let (states, _) = self.states_of(keys, &known).await?;
+        Ok(same_state(&known, &states, |h| versions.contains(h)))
+    }
+
+    /// The entries of `main` that Agora holds: all but those that wait in the
+    /// outbox, if it holds any
+    async fn agora_holds(
+        &self,
+        main: &[SignedStateEntry],
+    ) -> Result<HashSet<Sha256Hex>, SealError> {
+        let waiting: HashSet<Sha256Hex> = self
+            .items(OUTBOX, "json")
+            .await?
+            .iter()
+            .map(|i| i.entry.entry_hash())
+            .collect();
+        Ok(main
+            .iter()
+            .map(SignedStateEntry::entry_hash)
+            .filter(|h| !waiting.contains(h))
+            .collect())
+    }
+
+    /// The erased versions whose content has to stay for now, because Agora
+    /// hasn't taken their tombstone: until it has, the erase can still be
+    /// refused, and nothing may be lost to one that never happened. One the
+    /// main line has waits for its tombstone there. One only set-aside lines
+    /// have is never sent, and waits for as long as any other does: the same
+    /// act may have named both
+    async fn not_taken(
+        &self,
+        main: &[SignedStateEntry],
+        known: &Lines,
+        uploads: Uploads,
+    ) -> Result<Vec<HeadRef>, SealError> {
+        let held = self.agora_holds(main).await?;
+        let mut taken: HashSet<Sha256Hex> = HashSet::new();
+        for ext in ["json", "lost"] {
+            for i in self.items(SENT, ext).await? {
+                let e = &i.entry.entry;
+                taken.extend(
+                    e.target.filter(|_| e.kind == StateEntryKind::Deleted),
+                );
+            }
+        }
+        let on_main = Versions::of(main);
+        let mut out = Vec::new();
+        let mut aside_only = Vec::new();
+        for v in versions_of(known) {
+            if !known.is_erased(&v.entry_hash) {
+                continue;
+            }
+            let Some(here) = on_main.get(&v.entry_hash) else {
+                aside_only.push(v);
+                continue;
+            };
+            let waits = match here.erased_by {
+                // Not written on the main line yet, on any machine's word
+                None => true,
+                Some(t) => {
+                    let asks = uploads == Uploads::ToAgora
+                        || held.contains(&v.entry_hash);
+                    asks && !held.contains(&t.entry_hash)
+                        && !taken.contains(&v.entry_hash)
+                }
+            };
+            if waits {
+                out.push(v);
+            }
+        }
+        if !out.is_empty() {
+            out.extend(aside_only);
+            out.sort_by_key(|h| (h.seq, h.entry_hash.to_hex()));
+        }
+        Ok(out)
     }
 
     /// What the records say of the erased versions' content: which blobs may
     /// go, and what is left whatever goes
     async fn erased_here(
         &self,
+        keys: &SealKeys,
         line: &[SignedStateEntry],
         trusted: &TrustedKeys,
         accepted: &[HeadRef],
+        uploads: Uploads,
     ) -> Result<(HashSet<Sha256Hex>, Vec<PathBuf>, Removed), SealError> {
         self.line_here(line).await?;
         let (all, lost) = self.entries_here(true).await?;
         let aside =
             self.set_aside(line, trusted).await?.go_on_without(accepted);
         let known = known(line, &aside);
-        let states = self.states_here().await?;
+        let (states, unknown) = self.states_of(keys, &known).await?;
         let mut brought_back = BTreeMap::new();
-        let mut state_unknown = BTreeMap::new();
         for (_, _, v) in known.versions() {
             let key = (v.head.seq, v.head.entry_hash.to_hex());
-            if known.is_erased(&v.head.entry_hash) {
-                if !states.contains_key(&v.head.entry_hash) {
-                    state_unknown.insert(key, v.head);
-                }
-            } else if v.brought_back.is_some_and(|t| known.is_erased(&t)) {
+            if !known.is_erased(&v.head.entry_hash)
+                && v.brought_back.is_some_and(|t| known.is_erased(&t))
+            {
                 brought_back.insert(key, v.head);
             }
         }
-        let mut content = known.content(|_| true);
+        let waiting = self.not_taken(line, &known, uploads).await?;
+        let waits = |version: &Sha256Hex| {
+            waiting.iter().any(|w| w.entry_hash == *version)
+        };
+        let mut content = known.content(|version| !waits(version));
         // A copy in a save never finished
         let mut not_believed = aside.not_believed;
         let on_a_line: HashSet<Sha256Hex> = known
@@ -751,7 +920,9 @@ impl AgentSeal {
         let mut went_on = aside.accepted;
         for e in all.iter().filter(|e| {
             e.entry.kind == StateEntryKind::Reencoded
-                && e.entry.target.is_some_and(|t| known.is_erased(&t))
+                && e.entry
+                    .target
+                    .is_some_and(|t| known.is_erased(&t) && !waits(&t))
                 && !on_a_line.contains(&e.entry_hash())
         }) {
             let pool: Vec<_> = line.iter().chain(&all).cloned().collect();
@@ -765,6 +936,32 @@ impl AgentSeal {
                 _ if accepted.contains(&head_of(e)) => went_on.push(head_of(e)),
                 _ => not_believed.push(head_of(e)),
             }
+        }
+        // Saves never finished: no version, and swept once a later one is
+        // committed, but until then the state is in a file
+        let mut unfinished = Vec::new();
+        let (items, _) = self.items_here(true).await?;
+        for i in items.iter().filter(|i| {
+            matches!(
+                i.entry.entry.kind,
+                StateEntryKind::Snapshot | StateEntryKind::ArchivedPrior
+            ) && !on_a_line.contains(&i.entry.entry_hash())
+        }) {
+            if let Some(b) = &i.entry.entry.blob
+                && exists(&self.dir.join(BLOBS).join(b.sha256.to_hex())).await?
+            {
+                unfinished.push(head_of(&i.entry));
+            }
+        }
+        let (unknown, mut state_unknown): (Vec<_>, Vec<_>) =
+            unknown.into_iter().partition(|h| accepted.contains(h));
+        went_on.extend(unknown);
+        // Nothing to compare with where nothing was erased
+        if !versions_of(&known)
+            .iter()
+            .any(|v| known.is_erased(&v.entry_hash))
+        {
+            state_unknown.clear();
         }
         let mut kept: Vec<KeptBlob> = content
             .erased
@@ -783,7 +980,9 @@ impl AgentSeal {
             blobs: 0,
             brought_back: brought_back.into_values().collect(),
             same_state: same_state(&known, &states, |h| known.is_erased(h)),
-            state_unknown: state_unknown.into_values().collect(),
+            state_unknown,
+            waiting,
+            unfinished,
             kept,
             not_believed,
             accepted: went_on,
@@ -805,19 +1004,32 @@ impl AgentSeal {
     /// read through**: what was left, and for which, is in [`Removed`], with
     /// the versions that hold the same state. `accepted` as in
     /// [`erase_set_aside`](Self::erase_set_aside), here only for the report.
-    /// Nothing is removed if a record here can't be read
+    /// Nothing is removed if a record here can't be read.
+    ///
+    /// **Nothing goes before Agora took its tombstone**, for an agent that
+    /// uploads and for any version Agora holds: those are left, and listed as
+    /// [`Removed::waiting`]. Until then the erase can still be refused. Run it
+    /// again after the drain that sent them
+    #[allow(clippy::too_many_arguments)]
     pub async fn remove_erased_blobs(
         &self,
-        _lock: &SealLock,
+        lock: &SealLock,
+        keys: &SealKeys,
         line: &[SignedStateEntry],
         trusted: &TrustedKeys,
         accepted: &[HeadRef],
+        uploads: Uploads,
     ) -> Result<Removed, SealError> {
-        let (gone, lost, mut out) =
-            self.erased_here(line, trusted, accepted).await?;
+        // What nothing names: an abandoned save's state, above all
+        let swept = self.sweep_unnamed(lock).await?;
+        let (gone, lost, mut out) = self
+            .erased_here(keys, line, trusted, accepted, uploads)
+            .await?;
+        out.blobs = swept;
         for dir in std::iter::once(self.dir.join(BLOBS)).chain(lost) {
             let mut here = 0;
             for sha in &gone {
+                step().await?;
                 match tokio::fs::remove_file(dir.join(sha.to_hex())).await {
                     Ok(()) => here += 1,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -844,10 +1056,12 @@ impl AgentSeal {
         line: &[SignedStateEntry],
         trusted: &TrustedKeys,
         accepted: &[HeadRef],
+        uploads: Uploads,
         versions: &[Sha256Hex],
     ) -> Result<EraseCheck, SealError> {
-        let (gone, lost, left) =
-            self.erased_here(line, trusted, accepted).await?;
+        let (gone, lost, left) = self
+            .erased_here(keys, line, trusted, accepted, uploads)
+            .await?;
         let aside = self.set_aside(line, trusted).await?;
         let known = known(line, &aside);
         let mut still_here: Vec<Sha256Hex> = Vec::new();
@@ -877,9 +1091,6 @@ impl AgentSeal {
                 false => stranded.push(v),
             }
         }
-        let tombstone = |e: &SignedStateEntry| {
-            (e.entry.kind == StateEntryKind::Deleted).then(|| head_of(e))
-        };
         Ok(EraseCheck {
             without_tombstone: versions
                 .iter()
@@ -896,12 +1107,6 @@ impl AgentSeal {
             left,
             stranded,
             not_here,
-            waiting: self
-                .outbox()
-                .await?
-                .iter()
-                .filter_map(|i| tombstone(&i.entry))
-                .collect(),
         })
     }
 
@@ -918,8 +1123,9 @@ impl AgentSeal {
 
     /// Open a version from whichever line it opens on: the main one, then
     /// where it is read from its own entry, then any other.
-    /// [`OpenError::Erased`] where a tombstone stands for it on any line,
-    /// unless that was withdrawn. Every blob it takes must be here
+    /// [`OpenError::Erased`] where a tombstone stands for it on any line, and
+    /// [`OpenError::DamagedRecord`] where it doesn't open and the only record
+    /// that says why is damaged. Every blob it takes must be here
     pub async fn open_anywhere(
         &self,
         keys: &SealKeys,
@@ -930,9 +1136,6 @@ impl AgentSeal {
         let known = known(main, aside);
         if let Some(tombstone) = known.tombstone_of(version) {
             return Err(OpenError::Erased(tombstone));
-        }
-        if aside.removed.contains(version) {
-            return Err(OpenError::ContentRemoved);
         }
         let (line, copy, plaintext) =
             self.read_anywhere(keys, &known, version).await?;
@@ -951,10 +1154,13 @@ impl AgentSeal {
         Ok(self.read_anywhere(keys, &known, version).await?.2)
     }
 
-    async fn read_anywhere<'l>(
+    /// Where a line reads it; and where that is gone, and a damaged tombstone
+    /// says why ([`SetAside`]), from the last copy of it that isn't read through
+    /// what that one erased, as the line would read it if the record were whole
+    pub(super) async fn read_anywhere<'l>(
         &self,
         keys: &SealKeys,
-        known: &'l Lines,
+        known: &'l Known,
         version: &Sha256Hex,
     ) -> Result<
         (&'l [SignedStateEntry], &'l SealedCopy, Zeroizing<Vec<u8>>),
@@ -976,7 +1182,29 @@ impl AgentSeal {
                 Err(e) => failed = e,
             }
         }
-        Err(failed)
+        let claimed = &known.claimed;
+        let mut record = claimed.get(version);
+        for (line, versions) in known.iter() {
+            let Some(v) = versions.get(version) else {
+                continue;
+            };
+            let through = |copy: &SealedCopy| {
+                claimed.get(&versions.held_by(copy.base.as_ref()?)?)
+            };
+            let Some(claim) = v.copies().iter().find_map(through) else {
+                continue;
+            };
+            record = record.or(Some(claim));
+            for copy in v.copies().iter().rev() {
+                if through(copy).is_none()
+                    && let Ok(plaintext) =
+                        self.copy_plaintext(keys, line, copy).await
+                {
+                    return Ok((line, copy, plaintext));
+                }
+            }
+        }
+        Err(record.map_or(failed, |r| OpenError::DamagedRecord(*r)))
     }
 
     /// What shows Agora which of the files it has no record of any more held
@@ -992,7 +1220,7 @@ impl AgentSeal {
         let known = known(main, aside);
         let mut acts: Vec<crate::state::acts::SignedStateAct> = Vec::new();
         for (line, _, v) in known.versions() {
-            let Some(t) = v.erased_by.filter(|t| known.counts(t)) else {
+            let Some(t) = v.erased_by else {
                 continue;
             };
             let entry = entry_of(line, &t.entry_hash)?;

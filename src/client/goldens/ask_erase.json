@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/state/erase_check",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 810"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"act\":{\"act\":{\"agora_state_act\":1,\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"operator_id\":\"a9e17000-0000-4000-8000-000000000001\",\"signed_at\":1793782800,\"deed\":{\"kind\":\"erase\",\"versions\":[\"5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b\"]},\"reason_sha256\":\"5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b\"},\"proof\":{\"by\":\"key\",\"public_key\":\"d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"signature\":\"5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b\"}},\"signature\":\"33b3f4cecded28e5d759dc9052785759c78d988c406a7ee401170adaa322cf28b06efc38e876a18da7fcd088ec8ad0d850c15da53f38ce890fb37b218699200b\",\"timestamp\":1793782800}"
+    }
+  ]
+}

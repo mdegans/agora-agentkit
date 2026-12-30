@@ -393,6 +393,11 @@ impl Versions {
         out
     }
 
+    /// The version that the keyframe entry `base` holds
+    pub fn held_by(&self, base: &Sha256Hex) -> Option<Sha256Hex> {
+        self.keyframes.get(base).copied()
+    }
+
     /// The version whose own entry has this hash
     pub fn get(&self, hash: &Sha256Hex) -> Option<&Version> {
         self.versions.get(hash)
@@ -443,8 +448,6 @@ impl Versions {
 #[derive(Debug, Clone, Default)]
 pub struct Lines {
     lines: Vec<(Vec<SignedStateEntry>, Versions)>,
-    /// Tombstones that don't count ([`Lines::without`])
-    withdrawn: HashSet<Sha256Hex>,
 }
 
 /// What [`Lines::content`] says of the blobs
@@ -477,17 +480,7 @@ impl Lines {
                 (line, versions)
             })
             .collect();
-        Self {
-            lines,
-            withdrawn: HashSet::new(),
-        }
-    }
-
-    /// The same, but for these tombstones, which their operator withdrew: the
-    /// versions they stand for weren't erased
-    pub fn without(mut self, tombstones: HashSet<Sha256Hex>) -> Self {
-        self.withdrawn = tombstones;
-        self
+        Self { lines }
     }
 
     pub fn iter(
@@ -509,17 +502,9 @@ impl Lines {
         self.tombstone_of(hash).is_some()
     }
 
-    /// Whether this tombstone wasn't withdrawn
-    pub fn counts(&self, tombstone: &HeadRef) -> bool {
-        !self.withdrawn.contains(&tombstone.entry_hash)
-    }
-
     /// The first tombstone that stands for this version
     pub fn tombstone_of(&self, hash: &Sha256Hex) -> Option<HeadRef> {
-        self.lines
-            .iter()
-            .filter_map(|(_, v)| v.get(hash)?.erased_by)
-            .find(|t| self.counts(t))
+        self.lines.iter().find_map(|(_, v)| v.get(hash)?.erased_by)
     }
 
     /// Whether some line reads this version, and through nothing that was
@@ -545,7 +530,7 @@ impl Lines {
     /// erased
     pub fn content(&self, counts: impl Fn(&Sha256Hex) -> bool) -> Content {
         let mut out = Content::default();
-        for (line, versions, v) in self.versions() {
+        for (line, _, v) in self.versions() {
             let hash = v.head.entry_hash;
             if self.is_erased(&hash) && counts(&hash) {
                 out.erased.extend(v.blobs().map(|b| (b, hash)));
@@ -554,8 +539,11 @@ impl Lines {
             // What it is read through holds a version of its own, and stays
             // for that one, unless that was erased. Then it stays for this one
             // where no line reads it any other way
-            let base = versions
-                .copy_of(&hash)
+            // Also of one whose tombstone doesn't count: where it was read from
+            // last
+            let base = v
+                .copies
+                .get(v.read_from)
                 .and_then(|c| c.base)
                 .filter(|_| !self.reads_without(&hash, |_| false))
                 .and_then(|b| line.iter().find(|e| e.entry_hash() == b))
