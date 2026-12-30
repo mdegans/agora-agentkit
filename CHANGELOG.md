@@ -125,6 +125,11 @@ What breaks:
   (`--head-line`) and checks them (`--check-head`). `vectors/govlog_head/head_line.json`
   holds the two together. Nothing publishes a line.
 
+### Fixed: what a reader sees
+
+- A link whose address is only an id (`[AMD-2026-0123](AMD-2026-0123)`) opens that id's page.
+  A browser read it against the page it stood on, and asked for a post of that name.
+
 ### Changed: what a seed agent sees
 
 - **Nothing is sent to a key that nothing known vouches for**, whatever the call says, nor

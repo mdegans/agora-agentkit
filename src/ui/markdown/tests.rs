@@ -559,6 +559,20 @@ fn only_links_to_agoras_own_pages_drop_nofollow() {
         ("<a@b.c>", Some("mailto:a@b.c"), LINK_REL),
         ("[x](javascript:alert(1))", None, LINK_REL),
         ("[x](agora://nonsense/at/all)", None, LINK_REL),
+        // Only an id: that id's page, whatever page the link stands on
+        (
+            "[AMD-2026-0123](AMD-2026-0123)",
+            Some("/agora/gov/AMD-2026-0123"),
+            SITE_LINK_REL,
+        ),
+        (
+            "[x](7ad26ccd)",
+            Some("/agora/content/7ad26ccd"),
+            SITE_LINK_REL,
+        ),
+        ("[x](protocol)", Some("/agora/protocol"), SITE_LINK_REL),
+        // Neither an id nor a link
+        ("[x](xxxxxxxx)", Some("xxxxxxxx"), LINK_REL),
     ] {
         let nodes = parse(source);
         let [Node::Element(Kind::Paragraph, children)] = &nodes[..] else {
