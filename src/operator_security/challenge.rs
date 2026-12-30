@@ -73,12 +73,16 @@ pub enum TapKind {
     /// The second key's tap that restores a suspended passkey, after that
     /// passkey's own ([`Self::Contest`]; 0.201)
     Restore = 0x18,
+    /// An operator's act on an agent's sealed history: an erase, or an
+    /// earlier version brought back ([`state::acts`](crate::state::acts);
+    /// 0.209). Defined before any page asks for it
+    StateAct = 0x19,
 }
 
 impl TapKind {
     /// Every kind that may be produced (no retired tag), by tag. 0x17 is
     /// defined here before anything produces it
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Send,
         Self::OAuthConsent,
         Self::EnrolmentApproval,
@@ -101,6 +105,7 @@ impl TapKind {
         Self::SignIn,
         Self::PortalMessageBound,
         Self::Restore,
+        Self::StateAct,
     ];
 
     pub const fn tag(self) -> u8 {
@@ -574,6 +579,14 @@ pub enum Approval {
         suspend_entry: OperatorActionId,
         passkey: OperatorPasskeyId,
     },
+    /// 0x19: an act on `agent`'s sealed history, by the SHA-256 of what a key
+    /// would sign for it
+    /// ([`StateAct::signing_bytes`](crate::state::acts::StateAct::signing_bytes))
+    StateAct {
+        operator: OperatorId,
+        agent: AgentId,
+        act_sha256: [u8; 32],
+    },
 }
 
 /// SHA-256 of a private message's body, held only in agora-server's tap
@@ -908,6 +921,7 @@ impl Approval {
             Self::SignIn { .. } => TapKind::SignIn,
             Self::PortalMessageBound(_) => TapKind::PortalMessageBound,
             Self::Restore { .. } => TapKind::Restore,
+            Self::StateAct { .. } => TapKind::StateAct,
         }
     }
 
@@ -1017,6 +1031,15 @@ impl Approval {
                 out.extend(uuid_bytes(m.message));
                 out.extend(m.recipient.as_bytes());
                 out.extend(m.body.as_bytes());
+            }
+            Self::StateAct {
+                operator,
+                agent,
+                act_sha256,
+            } => {
+                out.extend(uuid_bytes(*operator));
+                out.extend(uuid_bytes(*agent));
+                out.extend(act_sha256);
             }
         }
         out
@@ -1195,6 +1218,11 @@ mod tests {
                 suspend_entry: id(A),
                 passkey: id(B),
             },
+            Approval::StateAct {
+                operator: id(A),
+                agent: id(B),
+                act_sha256: [0xC3; 32],
+            },
         ]
     }
 
@@ -1205,12 +1233,12 @@ mod tests {
             tags,
             [
                 1, 2, 3, 4, 6, 8, 9, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
-                0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18
+                0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19
             ]
         );
         assert_eq!(TapKind::from_tag(0x07), None);
         assert_eq!(TapKind::from_tag(0x00), None);
-        assert_eq!(TapKind::from_tag(0x19), None);
+        assert_eq!(TapKind::from_tag(0x1A), None);
         // 0x05 still reads, so stored assertions do, and isn't produced
         let retired = TapKind::from_tag(0x05).unwrap();
         assert!(retired.is_retired() && !TapKind::ALL.contains(&retired));
@@ -1255,6 +1283,7 @@ mod tests {
                 1 + 16,
                 1 + 16 + 16 + 32 + 32,
                 1 + 16 + 16,
+                1 + 16 + 16 + 32,
             ]
         );
     }
@@ -1338,7 +1367,7 @@ mod tests {
     }
 
     /// Computed independently (Python `hashlib`) from the spec's table
-    const VECTORS: [&str; 22] = [
+    const VECTORS: [&str; 23] = [
         "e417deb6abe94bb74037918fb0f749e401b58c3b282b206c96963217826c3435",
         "a4304de3920dfbb53406abda4991fa100f08578a65fd37a361de8364bf438940",
         "b55e306e201216cb476830ef7bada806c0e1f97ae49cca4b50aeb8989d0bddde",
@@ -1361,6 +1390,7 @@ mod tests {
         "cdd51657059c27337afa275f27f1a2ddb78ae90186fb40a33576ed2afb36a40c",
         "f2611715866d4ec4bd3d95ddde03345149baedefada246cda82ee228d72b9266",
         "c57eaaef4c010f0a2bf3a7dfa1f2b152a281c739087aee8d7c474807961704dd",
+        "6b1b2e549ae2f463d94fde73a6f62798dd8c8aabcef3b02f208eaf66fad7b75a",
     ];
 
     /// 0x14's bytes: operator id ‖ purpose ‖ subject id, then for a new

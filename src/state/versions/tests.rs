@@ -129,6 +129,13 @@ fn no_erase_strands_another_version() {
     l.erase(2).unwrap();
     assert_eq!(l.erase(1), Err(P::Strands { seq: 3 }));
     let again = l.add(K::Reencoded, WHOLE, Some(h[3])).unwrap();
+    // Read from its own entry while that opens, whatever was stored since
+    let own = *l.versions.copy_of(&h[3]).unwrap();
+    assert_eq!((own.entry.entry_hash, own.base), (h[3], Some(h[1])));
+    let moved = l.versions.moved_by_erasing(&h[1]);
+    assert_eq!(moved.len(), 1);
+    assert_eq!((moved[0].0, moved[0].1), (h[3], own));
+    assert_eq!(moved[0].2.entry.entry_hash, again);
     l.erase(1).unwrap();
     let copy = l.versions.copy_of(&h[3]).unwrap();
     assert_eq!((copy.entry.entry_hash, copy.base), (again, None));
@@ -154,7 +161,6 @@ fn an_erase_takes_every_place_a_version_is_stored_in() {
     let h = l.hashes.clone();
     l.add(K::Reencoded, WHOLE, Some(h[2])).unwrap();
     l.erase(2).unwrap();
-    let blob = |seq: u8| Sha256Hex::from([seq + 1; 32]);
     assert_eq!(l.versions.erased_blobs(), HashSet::from([blob(2), blob(5)]));
 }
 
@@ -181,8 +187,64 @@ fn sealed_content_is_needed_whole_and_its_own() {
     }
     // A "reason" that is the erased version's own content
     let mut same = l.entry(K::Deleted, WHOLE, Some(two));
-    same.blob.as_mut().unwrap().sha256 = Sha256Hex::from([3; 32]);
+    same.blob.as_mut().unwrap().sha256 = blob(2);
     assert_eq!(l.put(same), Err(P::ContentReused));
+    // A copy from before a loss is never a difference
+    let delta = BlobEncoding::Delta { base: one };
+    assert_eq!(l.add(K::ArchivedPrior, delta, None), Err(P::NotWhole));
+}
+
+/// `Line::entry`'s content at `seq`
+fn blob(seq: u8) -> Sha256Hex {
+    Sha256Hex::from([seq + 1; 32])
+}
+
+/// No entry of any kind takes a tombstone's reason for its content, so none
+/// can be erased with it; nor what was erased
+#[test]
+fn a_reason_and_what_was_erased_are_nobodys_content() {
+    let mut l = Line::five();
+    l.erase(2).unwrap();
+    let three = Some(l.hashes[3]);
+    for taken in [blob(5), blob(2)] {
+        for (kind, target) in [
+            (K::Snapshot, None),
+            (K::ArchivedPrior, None),
+            (K::Genesis, None),
+            (K::Snapshot, three),
+            (K::Reencoded, three),
+            (K::Deleted, three),
+        ] {
+            let mut e = l.entry(kind, WHOLE, target);
+            e.blob.as_mut().unwrap().sha256 = taken;
+            assert_eq!(l.put(e), Err(P::ContentReused), "{kind:?}");
+        }
+    }
+    // A line that has one all the same (nobody checked it) loses neither
+    // the reason nor what is known to be erased
+    let mut w = l.entry(K::Snapshot, WHOLE, None);
+    w.blob.as_mut().unwrap().sha256 = blob(5);
+    let hash = w.entry_hash();
+    assert_eq!(l.versions.add(hash, &w), Err(P::ContentReused));
+    l.hashes.push(hash);
+    l.add(K::Snapshot, WHOLE, None).unwrap();
+    l.erase(6).unwrap();
+    assert_eq!(l.versions.erased_blobs(), HashSet::from([blob(2)]));
+}
+
+/// Two ordinary versions may name one content (a line from before these
+/// rules could): erasing one leaves it to the other
+#[test]
+fn shared_content_goes_only_with_its_last_version() {
+    let mut l = Line::five();
+    let mut same = l.entry(K::Snapshot, WHOLE, None);
+    same.blob.as_mut().unwrap().sha256 = blob(2);
+    l.put(same).unwrap();
+    l.add(K::Snapshot, WHOLE, None).unwrap();
+    l.erase(2).unwrap();
+    assert!(l.versions.erased_blobs().is_empty());
+    l.erase(5).unwrap();
+    assert_eq!(l.versions.erased_blobs(), HashSet::from([blob(2)]));
 }
 
 #[test]

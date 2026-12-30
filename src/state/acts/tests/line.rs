@@ -6,7 +6,8 @@ use crate::crypto::VerifyingKey;
 use crate::state::codec::KeyframePolicy;
 use crate::state::crypto::StateKey;
 use crate::state::storage::{
-    AgentSeal, KeyframeRef, OpenError, OutboxItem, SealKeys,
+    AgentSeal, KeyframeRef, OpenError, OutboxItem, ReopenError, SealError,
+    SealKeys,
 };
 use crate::state::verify::{TrustedKeys, verify_chain};
 use crate::state::versions::Versions;
@@ -80,15 +81,16 @@ async fn build(seal: &AgentSeal) {
     let lock = seal.lock().await.unwrap();
     let l = line(seal).await;
     let h = |l: &[SignedStateEntry], i: usize| l[i].entry_hash();
-    let back = by_key(act(
+    let back = by_key(
+        agent(),
         Deed::BringBack {
             version: h(&l, 2),
             after: h(&l, 3),
         },
         "Version 3 took a post's instructions for its own.",
-    ));
+    );
     let (p, value) = seal
-        .prepare_brought_back(&lock, &keys, &l, &back)
+        .prepare_brought_back(&lock, &keys, &l, &back, &site())
         .await
         .unwrap();
     assert_eq!(value, state(2));
@@ -115,14 +117,15 @@ async fn build(seal: &AgentSeal) {
     for i in [5, 6] {
         assert!(seal.check_reencoded(&keys, &l, &h(&l, i)).await.unwrap());
     }
-    let erase = by_key(act(
+    let erase = by_key(
+        agent(),
         Deed::Erase {
             versions: vec![h(&l, 1)],
         },
         "It held somebody's phone number.",
-    ));
+    );
     let p = seal
-        .prepare_tombstone(&lock, &keys, &l, &erase, h(&l, 1))
+        .prepare_tombstone(&lock, &keys, &l, &erase, &site(), h(&l, 1))
         .await
         .unwrap();
     seal.commit(&lock, &p).await.unwrap();
@@ -184,36 +187,45 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
     // the rules don't allow
     let lock = seal.lock().await.unwrap();
     let erase = |i: usize| {
-        by_key(act(
+        by_key(
+            agent(),
             Deed::Erase {
                 versions: vec![l[i].entry_hash()],
             },
             "Because.",
-        ))
+        )
     };
     let tombstone =
-        async |line: &[SignedStateEntry], act: SignedStateAct, i: usize| {
-            seal.prepare_tombstone(&lock, &keys, line, &act, l[i].entry_hash())
-                .await
-                .unwrap_err()
-                .to_string()
+        async |line: &[SignedStateEntry], act: SealedStateAct, i: usize| {
+            seal.prepare_tombstone(
+                &lock,
+                &keys,
+                line,
+                &act,
+                &site(),
+                l[i].entry_hash(),
+            )
+            .await
+            .unwrap_err()
+            .to_string()
         };
     assert!(tombstone(&l, erase(3), 4).await.contains("another version"),);
     assert!(tombstone(&l[..8], erase(3), 3).await.contains("local head"));
     assert!(tombstone(&l, erase(8), 8).await.contains("newest state"));
     assert!(tombstone(&l, erase(1), 1).await.contains("was erased"));
     let mut forged = erase(3);
-    forged.act.signed_at += 1;
+    forged.signed.act.signed_at += 1;
     assert!(tombstone(&l, forged, 3).await.contains("signature"));
-    let late = by_key(act(
+    let late = by_key(
+        agent(),
         Deed::BringBack {
             version: l[2].entry_hash(),
             after: l[7].entry_hash(),
         },
         "Because.",
-    ));
+    );
     let refused = seal
-        .prepare_brought_back(&lock, &keys, &l, &late)
+        .prepare_brought_back(&lock, &keys, &l, &late, &site())
         .await
         .unwrap_err();
     assert!(refused.to_string().contains("another place"), "{refused}");
@@ -250,10 +262,17 @@ async fn a_lost_head_is_rebuilt_from_a_line_with_acts() {
             .unwrap();
         seal.commit(&lock, &p).await.unwrap();
         let l = line(&seal).await;
-        // Not the version's own content: a runner opens the later one
+        let one = l[1].entry_hash();
+        let act = erase_of(agent(), vec![one]);
+        let p = seal
+            .prepare_tombstone(&lock, &keys, &l, &act, &site(), one)
+            .await
+            .unwrap();
+        seal.commit(&lock, &p).await.unwrap();
+        // Only where it was stored again: its own base is erased
         let sha = l[3].entry.blob.as_ref().unwrap().sha256;
         blobs.insert(sha, seal.read_blob(&sha).await.unwrap());
-        l
+        line(&seal).await
     };
     for l in [&l[..5], &l[..8], &again[..]] {
         let fresh = tempfile::tempdir().unwrap();
@@ -340,18 +359,22 @@ async fn the_vectors_line_verifies_and_opens() {
     };
     assert_eq!(tombstone.seq, 7);
     let said = seal.open_tombstone(&keys, &l[7].entry).await.unwrap();
-    said.verify().unwrap();
-    assert_eq!(said.act.reason.as_str(), "It held somebody's phone number.");
+    said.signed().verify(&site()).unwrap();
+    assert_eq!(said.reason().as_str(), "It held somebody's phone number.");
     // Stored again: each opens though its first base is gone
     for i in [2, 3] {
         let opened = seal.open_version(&keys, &l, &h(i)).await.unwrap();
         assert_eq!(opened.state, state(i as u32));
         assert!(opened.brought_back.is_none());
+        // And says where from
+        assert_eq!(opened.stored_again.unwrap().seq, i as u64 + 3);
     }
     // Brought back: its state, and the act beside it
     let opened = seal.open_version(&keys, &l, &h(4)).await.unwrap();
     assert_eq!(opened.state, state(2));
-    opened.brought_back.unwrap().unwrap().verify().unwrap();
+    let act = opened.brought_back.unwrap().unwrap();
+    act.signed().verify(&site()).unwrap();
+    assert!(seal.check_brought_back(&keys, &l, &h(4)).await.unwrap());
     // As a reader from before opens it, by the entry alone
     assert_eq!(
         seal.open_state(&keys, &l[4].entry, None).await.unwrap(),
@@ -360,4 +383,224 @@ async fn the_vectors_line_verifies_and_opens() {
     let versions = Versions::of(&l);
     assert_eq!(versions.newest().unwrap().head.seq, 4);
     assert_eq!(versions.newest().unwrap().brought_back, Some(h(2)));
+}
+
+fn plaintext(state: &serde_json::Value) -> Zeroizing<Vec<u8>> {
+    crate::state::codec::plaintext(state)
+}
+
+/// Whoever holds the agent's key can store a version again as something
+/// else. It is never read while the version's own entry opens, and the erase
+/// that would make it read is refused
+#[tokio::test]
+async fn an_altered_copy_is_never_what_a_version_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build_two(&seal).await;
+    save(&seal, &state(3)).await;
+    let keys = keys();
+    let l = line(&seal).await;
+    let (one, two) = (l[1].entry_hash(), l[2].entry_hash());
+    let kind = StateEntryKind::Reencoded;
+    let altered = plaintext(&state(66));
+    let copy = seal
+        .append_unchecked(&keys, kind, Some(two), &altered)
+        .await;
+    let l = line(&seal).await;
+    // Nobody can tell from the line alone
+    assert!(verify_chain(agent(), &l, &TrustedKeys::new(agent_vk())).intact);
+    let opened = seal.open_version(&keys, &l, &two).await.unwrap();
+    assert_eq!(opened.state, state(2));
+    assert_eq!(opened.stored_again, None);
+    assert!(
+        !seal
+            .check_reencoded(&keys, &l, &copy.entry_hash)
+            .await
+            .unwrap()
+    );
+    // 3 is stored again honestly; erasing 1 would still change what 2 says
+    let lock = seal.lock().await.unwrap();
+    let p = seal
+        .prepare_stored_again(&lock, &keys, &l, l[3].entry_hash(), None)
+        .await
+        .unwrap();
+    seal.commit(&lock, &p).await.unwrap();
+    let l = line(&seal).await;
+    let erase = erase_of(agent(), vec![one, two]);
+    let refused = seal
+        .prepare_tombstone(&lock, &keys, &l, &erase, &site(), one)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            ReopenError::Seal(SealError::NotTheSame { seq: 2, again: 4 })
+        ),
+        "{refused}"
+    );
+    // The way out: 2 goes as well
+    for version in [two, one] {
+        let l = line(&seal).await;
+        let p = seal
+            .prepare_tombstone(&lock, &keys, &l, &erase, &site(), version)
+            .await
+            .unwrap();
+        seal.commit(&lock, &p).await.unwrap();
+    }
+}
+
+/// What a dishonest writer can put beside a state, or in a tombstone, says
+/// what is wrong with it and never keeps the state from opening
+#[tokio::test]
+async fn what_an_entry_holds_is_checked_against_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build_two(&seal).await;
+    let keys = keys();
+    let snapshot = StateEntryKind::Snapshot;
+    let back = |l: &[SignedStateEntry]| {
+        let deed = Deed::BringBack {
+            version: l[1].entry_hash(),
+            after: l.last().unwrap().entry_hash(),
+        };
+        by_key(agent(), deed, "Because.")
+    };
+    let one = line(&seal).await[1].entry_hash();
+    // A good act beside another state
+    let act = back(&line(&seal).await);
+    let other = crate::state::codec::plaintext_brought_back(&state(66), &act);
+    let h = seal
+        .append_unchecked(&keys, snapshot, Some(one), &other)
+        .await;
+    let l = line(&seal).await;
+    let opened = seal.open_version(&keys, &l, &h.entry_hash).await.unwrap();
+    assert_eq!(opened.state, state(66));
+    assert!(opened.brought_back.unwrap().is_ok());
+    assert!(
+        !seal
+            .check_brought_back(&keys, &l, &h.entry_hash)
+            .await
+            .unwrap()
+    );
+    // None, one for another place, and one not in its canonical form
+    let late = crate::state::codec::plaintext_brought_back(&state(1), &act);
+    let act = back(&l);
+    let good = crate::state::codec::plaintext_brought_back(&state(1), &act);
+    let spaced = String::from_utf8(good.to_vec()).unwrap().replacen(
+        "\"restored\":",
+        "\"restored\": ",
+        1,
+    );
+    let bare = plaintext(&state(1));
+    for (sealed, why) in [
+        (&bare[..], ActError::Missing),
+        (&late[..], ActError::AnotherPlace),
+        (spaced.as_bytes(), ActError::NotCanonical),
+    ] {
+        let h = seal
+            .append_unchecked(&keys, snapshot, Some(one), sealed)
+            .await;
+        let l = line(&seal).await;
+        let opened = seal.open_version(&keys, &l, &h.entry_hash).await.unwrap();
+        assert_eq!(opened.state, state(1));
+        assert_eq!(opened.brought_back, Some(Err(why)));
+    }
+    // A tombstone with an act about another version
+    let l = line(&seal).await;
+    let act = erase_of(agent(), vec![l[2].entry_hash()]);
+    let deleted = StateEntryKind::Deleted;
+    let target = Some(l[3].entry_hash());
+    seal.append_unchecked(&keys, deleted, target, &act.plaintext())
+        .await;
+    let tombstone = line(&seal).await.pop().unwrap();
+    assert!(matches!(
+        seal.open_tombstone(&keys, &tombstone.entry).await,
+        Err(OpenError::Act(ActError::AnotherVersion))
+    ));
+    // Nor does the writer take an act nobody signed
+    let l = line(&seal).await;
+    let mut forged = back(&l);
+    forged.signed.act.signed_at += 1;
+    let lock = seal.lock().await.unwrap();
+    let refused = seal
+        .prepare_brought_back(&lock, &keys, &l, &forged, &site())
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("signature"), "{refused}");
+}
+
+/// A rebase never drops a tombstone, whether it waited or Agora lost it with
+/// a restored database: it is written again, and what depended on the erased
+/// version is stored again before it, from the copies here
+#[tokio::test]
+async fn a_rebase_writes_the_tombstones_again() {
+    for sent in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        build(&seal).await;
+        let keys = keys();
+        let l = line(&seal).await;
+        if sent {
+            for item in seal.outbox().await.unwrap() {
+                seal.mark_sent(item.ord).await.unwrap();
+            }
+        } else {
+            for item in &seal.outbox().await.unwrap()[..4] {
+                seal.mark_sent(item.ord).await.unwrap();
+            }
+        }
+        let lock = seal.lock().await.unwrap();
+        assert_eq!(seal.remove_erased_blobs(&lock, &l).await.unwrap(), 1);
+        // Agora has 0 to 3: 1 isn't erased there, and 2 and 3 depend on it
+        let server = &l[..4];
+        assert_eq!(seal.owed_tombstones(server).await.unwrap(), l[7..]);
+        let head = seal
+            .rebase_onto(&lock, &keys, server, &state(2))
+            .await
+            .unwrap();
+        let mut now = server.to_vec();
+        now.extend(line(&seal).await);
+        assert_eq!(now.last().unwrap().entry_hash(), head.entry_hash);
+        let report = verify_chain(agent(), &now, &TrustedKeys::new(agent_vk()));
+        assert!(report.intact, "{:?}", report.problems);
+        let one = l[1].entry_hash();
+        assert!(Versions::of(&now).is_erased(&one));
+        for i in [2, 3] {
+            let version = l[i].entry_hash();
+            let opened =
+                seal.open_version(&keys, &now, &version).await.unwrap();
+            assert_eq!(opened.state, state(i as u32));
+        }
+        // The operator's word, as it was signed
+        let said = seal
+            .open_tombstone(&keys, &now.last().unwrap().entry)
+            .await
+            .unwrap();
+        said.signed().verify(&site()).unwrap();
+        assert!(seal.owed_tombstones(&now).await.unwrap().is_empty());
+        // The local state is still the head's
+        assert_eq!(
+            seal.head().await.unwrap().unwrap().plaintext_sha256,
+            Some(crate::state::storage::plaintext_hash(&state(2)))
+        );
+    }
+}
+
+/// Where a tombstone can't be written again, the rebase is refused and
+/// nothing has changed
+#[tokio::test]
+async fn a_rebase_that_would_drop_a_tombstone_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build(&seal).await;
+    let keys = keys();
+    let l = line(&seal).await;
+    let sha = l[7].entry.blob.as_ref().unwrap().sha256;
+    std::fs::remove_file(seal.dir().join("blobs").join(sha.to_hex())).unwrap();
+    let head = seal.head().await.unwrap();
+    let lock = seal.lock().await.unwrap();
+    let refused = seal.rebase_onto(&lock, &keys, &l[..4], &state(2)).await;
+    assert!(matches!(refused, Err(ReopenError::Open(_))), "{refused:?}");
+    assert_eq!(seal.head().await.unwrap(), head);
+    assert_eq!(line(&seal).await, l);
 }

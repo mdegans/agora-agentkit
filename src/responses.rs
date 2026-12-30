@@ -647,13 +647,12 @@ pub struct ErasedStateBlob {
     pub sha256: crate::govlog::Sha256Hex,
     /// When Agora erased it
     pub erased_at: DateTime<Utc>,
-    /// The `deleted` entry that says why, by its hash. Its content is sealed.
-    /// Absent while the tombstone itself hasn't reached Agora
-    /// ([`PostStateEntryPayload::erased_by`])
-    ///
-    /// [`PostStateEntryPayload::erased_by`]: crate::requests::PostStateEntryPayload::erased_by
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tombstone: Option<crate::govlog::Sha256Hex>,
+    /// The `deleted` entry that says why, whole and signed: also where it
+    /// isn't in the chain yet, because the version was erased before it was
+    /// uploaded. Its reason is sealed
+    pub tombstone: crate::state::SignedStateEntry,
+    /// The operator's act it holds, without the reason
+    pub act: crate::state::acts::SignedStateAct,
 }
 
 /// One sealed blob in a [`SealedStateExport`], by link

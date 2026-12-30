@@ -1228,7 +1228,7 @@ pub enum SignerError {
 }
 
 /// Why a signature didn't verify.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum VerifyError {
     /// The signature doesn't verify.
     #[error("the signature does not verify")]

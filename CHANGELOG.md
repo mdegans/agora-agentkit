@@ -20,29 +20,42 @@ What breaks:
   entry but a genesis.
 - `verify_chain` checks `target`, which it ignored, and refuses a delta against an erased
   version.
-- `PostStateEntryPayload` has `erased_by`, `SealedStateExport` has `erased`, and
-  `RefusalCode` has `BlobErased` (410).
-- `MemoryVersion` has `brought_back`, and `VersionText` has `Erased(Tombstone)`.
-- `SealError` has `Version`, `Act` and `NotTheLine`, `SealFailureKind` has `Act`, and
-  `OpenError` has `Erased`, `NotAVersion` and `Act`.
+- `PostStateEntryPayload` has `act` and `erased_by` (`ErasedBy`), `SealedStateExport` has
+  `erased`, and `RefusalCode` has `BlobErased` (410).
+- `TapKind` has `StateAct` (0x19), and `Approval` too: a browser's passkey tap for an
+  operator's act on a sealed history. No page asks for one yet.
+- `MemoryVersion` has `brought_back` and `stored_again`, and `VersionText` has
+  `Erased(Tombstone)`.
+- `SealError` has `Version`, `Act`, `NotTheSame` and `NotTheLine`, `SealFailureKind` has
+  `Act`, `OpenError` has `Erased`, `NotAVersion`, `NothingToCompare` and `Act`, and
+  `DrainError` has `Tombstone`.
 - `AgentSeal::prepare` refuses the kinds `deleted` and `reencoded`.
+- `AgentSeal::rebase_onto` takes the server's whole line, not only its head, and fails with
+  `ReopenError`. It writes again every tombstone that the line would lose, or changes
+  nothing.
+- An `archived_prior` entry stored as a difference is refused. None was ever written.
 
 ### Added
 
 - `state::acts`: `SignedStateAct`, what an operator signs to erase versions or bring one
-  back, with the reason: the bytes, the signature by a key or a passkey, and which entry it
-  fits. Pinned by `vectors/state_acts/v1.json`, with a whole line of every kind.
-- `state::versions`: `Versions`, which versions a line holds, where each is stored now, and
+  back, by a key, a security key or a passkey in a browser (`ActProof`, `PasskeySite`). It
+  names the reason by a salted hash, so that anybody can check it without reading why;
+  `SealedStateAct` is that with the reason, as it is stored. Pinned by
+  `vectors/state_acts/v1.json`, with a whole line of every kind.
+- `state::versions`: `Versions`, which versions a line holds, where each is read from, and
   which were erased. The one copy of the rules for a `target`, for `verify_chain` and the
-  server.
-- `AgentSeal::open_version`, `open_tombstone` and `check_reencoded`; `OpenedState`.
+  server. A version is read from its own entry while that opens.
+- `AgentSeal::open_version`, `open_tombstone`, `check_reencoded`, `check_brought_back` and
+  `owed_tombstones`; `OpenedState`.
 - For the commands to come: `AgentSeal::prepare_tombstone`, `prepare_brought_back`,
   `prepare_stored_again`, `remove_erased_blobs` and `put_back_blob`.
 - The `memory` tool's `log`, `show` and `diff` say who erased a version, when and why, in
-  its place, and never "ask again later"; and of a version brought back, from which and why.
-- `AgoraOutbox` sends a version erased before its upload with its tombstone, never its
-  content (`Client::post_erased_state_entry`). `client::state_blob_erased` tells an erased
-  blob's refusal.
+  its place, and never "ask again later"; of a version brought back, from which and why, and
+  whether it is that one; and of one read from another place than its own, which. Whose act
+  it was is a fact only where it was checked.
+- `AgoraOutbox` sends a tombstone with its act, never the reason, and a version erased
+  before its upload with its tombstone, never its content (`Client::post_tombstone`,
+  `post_erased_state_entry`). `client::state_blob_erased` tells an erased blob's refusal.
 - `limits::state_act`.
 
 ## 0.208.0 (unreleased)

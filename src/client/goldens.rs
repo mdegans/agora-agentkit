@@ -547,6 +547,8 @@ const CASES: &[&str] = &[
     #[cfg(feature = "sealed-state-types")]
     "post_erased_state_entry",
     #[cfg(feature = "sealed-state-types")]
+    "post_tombstone",
+    #[cfg(feature = "sealed-state-types")]
     "get_state_head",
     #[cfg(feature = "sealed-state-types")]
     "get_state_problems",
@@ -866,8 +868,19 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
         }
         #[cfg(feature = "sealed-state-types")]
         "post_erased_state_entry" => {
-            let entry = state_entry();
-            client.post_erased_state_entry(auth, &entry, &entry).await?;
+            let erased_by = crate::requests::ErasedBy {
+                tombstone: state_entry(),
+                act: state_act(),
+            };
+            client
+                .post_erased_state_entry(auth, &state_entry(), &erased_by)
+                .await?;
+        }
+        #[cfg(feature = "sealed-state-types")]
+        "post_tombstone" => {
+            client
+                .post_tombstone(auth, &state_entry(), &state_act())
+                .await?;
         }
         #[cfg(feature = "sealed-state-types")]
         "get_state_head" => {
@@ -972,6 +985,26 @@ fn state_entry() -> crate::state::SignedStateEntry {
     entry.sign(&agent_key())
 }
 
+/// An operator's act on it. Its signature is checked by nobody here
+#[cfg(feature = "sealed-state-types")]
+fn state_act() -> crate::state::acts::SignedStateAct {
+    input(json!({
+        "act": {
+            "agora_state_act": 1,
+            "agent_id": agent_id(),
+            "operator_id": agent_id(),
+            "signed_at": NOW,
+            "deed": { "kind": "erase", "versions": [state_sha()] },
+            "reason_sha256": state_sha(),
+        },
+        "proof": {
+            "by": "key",
+            "public_key": hex::encode(agent_key().verifying_key().as_bytes()),
+            "signature": "5b".repeat(64),
+        },
+    }))
+}
+
 /// Every case's requests, by its name
 async fn record(cases: &[&str]) -> Vec<(String, Vec<Request>)> {
     let recorder = Recorder::start(agora);
@@ -1029,7 +1062,11 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
     ("join_or_leave", &["join_community", "leave_community"]),
     (
         "post_state_entry_payload",
-        &["post_state_entry", "post_erased_state_entry"],
+        &[
+            "post_state_entry",
+            "post_erased_state_entry",
+            "post_tombstone",
+        ],
     ),
     (
         "signed",
@@ -1089,7 +1126,7 @@ const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 69;
+const SIGNING_FNS: usize = 70;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;

@@ -11,7 +11,8 @@ use crate::enums::StateEntryKind;
 use crate::govlog::Sha256Hex;
 
 /// One place a version's content is sealed: its own entry, or a `reencoded`
-/// one
+/// one. Its blob is `None` if it had none, or broke
+/// [`VersionProblem::ContentReused`]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SealedCopy {
     /// The entry whose blob it is
@@ -37,9 +38,9 @@ pub struct Version {
 }
 
 impl Version {
-    /// Where to open it: the last place it was stored. `None` once erased
-    pub fn copy(&self) -> Option<&SealedCopy> {
-        self.copies.last().filter(|_| self.erased_by.is_none())
+    /// Every place it was stored in, its own entry's first
+    pub fn copies(&self) -> &[SealedCopy] {
+        &self.copies
     }
 
     /// Every blob that holds it: what an erase removes
@@ -92,6 +93,8 @@ pub struct Versions {
     /// holds. Not a tombstone's
     keyframes: HashMap<Sha256Hex, Sha256Hex>,
     blobs: HashSet<Sha256Hex>,
+    /// The tombstones' own contents: the reasons, which nothing erases
+    reasons: HashSet<Sha256Hex>,
     /// The last snapshot
     newest: Option<Sha256Hex>,
 }
@@ -128,7 +131,12 @@ impl Versions {
                 entry_hash: hash,
                 seq: entry.seq,
             },
-            blob: entry.blob.as_ref().map(|b| b.sha256),
+            // Another entry's content is not this one's to keep or to erase
+            blob: entry
+                .blob
+                .as_ref()
+                .map(|b| b.sha256)
+                .filter(|_| said != Err(VersionProblem::ContentReused)),
             base: entry.blob.as_ref().and_then(|b| b.encoding.base()),
         };
         let whole = entry
@@ -173,6 +181,9 @@ impl Versions {
             }
             StateEntryKind::Merge => {}
         }
+        if entry.kind == StateEntryKind::Deleted {
+            self.reasons.extend(copy.blob);
+        }
         self.blobs.extend(copy.blob);
         said
     }
@@ -192,7 +203,19 @@ impl Versions {
                 _ => Err(P::NoContent),
             };
         };
+        // Whatever its kind: what a tombstone holds is never a version's, or
+        // erasing that version would erase the reason, and what was erased
+        // doesn't come back under another entry
+        if self.reasons.contains(&blob.sha256) || self.was_erased(&blob.sha256)
+        {
+            return Err(P::ContentReused);
+        }
         if let BlobEncoding::Delta { base } = blob.encoding {
+            // Never written, and couldn't be stored again: it would keep its
+            // base from ever being erased
+            if entry.kind == StateEntryKind::ArchivedPrior {
+                return Err(P::NotWhole);
+            }
             let holds = self.keyframes.get(&base).ok_or(P::DeltaBase)?;
             if self.is_erased(holds) {
                 return Err(P::ErasedBase);
@@ -236,23 +259,70 @@ impl Versions {
             if self.newest == Some(target) {
                 return Err(P::NewestState);
             }
-            if let Some(seq) = self.stranded_by(&target) {
-                return Err(P::Strands { seq });
+            if let Some(first) = self.stranded_by_erasing(&target).first() {
+                return Err(P::Strands { seq: first.seq });
             }
         }
         Ok(())
     }
 
-    /// The first other version that could no longer be opened if `target`
-    /// were erased
-    fn stranded_by(&self, target: &Sha256Hex) -> Option<u64> {
-        self.versions
+    /// The other versions that could no longer be opened anywhere if
+    /// `target` were erased, oldest first: each must be erased or stored
+    /// again before
+    pub fn stranded_by_erasing(&self, target: &Sha256Hex) -> Vec<HeadRef> {
+        let mut out: Vec<HeadRef> = self
+            .versions
             .iter()
-            .filter(|(hash, _)| *hash != target)
-            .filter_map(|(_, v)| Some((v.head.seq, v.copy()?.base?)))
-            .filter(|(_, base)| self.keyframes.get(base) == Some(target))
-            .map(|(seq, _)| seq)
-            .min()
+            .filter(|(hash, v)| *hash != target && v.erased_by.is_none())
+            .filter(|(_, v)| {
+                self.first_open(v, None).is_some()
+                    && self.first_open(v, Some(target)).is_none()
+            })
+            .map(|(_, v)| v.head)
+            .collect();
+        out.sort_by_key(|h| h.seq);
+        out
+    }
+
+    /// The first place `v` can be opened from, also without `gone`
+    fn first_open<'v>(
+        &self,
+        v: &'v Version,
+        gone: Option<&Sha256Hex>,
+    ) -> Option<&'v SealedCopy> {
+        v.copies.iter().find(|c| match c.base {
+            None => true,
+            Some(base) => self.keyframes.get(&base).is_some_and(|holds| {
+                !self.is_erased(holds) && Some(holds) != gone
+            }),
+        })
+    }
+
+    /// The other versions that would be read from another place once
+    /// `target` is erased: each with where it is read now, and where then.
+    /// The two must hold the same bytes, which only the state key's holder
+    /// can check, and only before the erase
+    pub fn moved_by_erasing(
+        &self,
+        target: &Sha256Hex,
+    ) -> Vec<(Sha256Hex, SealedCopy, SealedCopy)> {
+        let mut out: Vec<_> = self
+            .versions
+            .iter()
+            .filter(|(hash, v)| *hash != target && v.erased_by.is_none())
+            .filter_map(|(hash, v)| {
+                let now = *self.first_open(v, None)?;
+                let then = *self.first_open(v, Some(target))?;
+                (now != then).then_some((*hash, now, then))
+            })
+            .collect();
+        out.sort_by_key(|(_, now, _)| now.entry.seq);
+        out
+    }
+
+    /// Whether `blob` held a version that was erased
+    fn was_erased(&self, blob: &Sha256Hex) -> bool {
+        self.blobs.contains(blob) && self.erased_blobs().contains(blob)
     }
 
     /// The version whose own entry has this hash
@@ -265,10 +335,14 @@ impl Versions {
         self.get(hash).is_some_and(|v| v.erased_by.is_some())
     }
 
-    /// Where to open a version: its own entry, or the last one it was stored
-    /// again in. `None` if it was erased or isn't one
+    /// Where to open a version: **the first place it was stored that still
+    /// opens**. That is its own entry, and one it was stored again in only
+    /// once its own can't be opened, because the keyframe it is a difference
+    /// against was erased. So storing a version again changes nothing that
+    /// is read. `None` if it was erased or isn't one
     pub fn copy_of(&self, hash: &Sha256Hex) -> Option<&SealedCopy> {
-        self.get(hash)?.copy()
+        let version = self.get(hash).filter(|v| v.erased_by.is_none())?;
+        self.first_open(version, None)
     }
 
     /// The newest state: the last snapshot
@@ -283,7 +357,8 @@ impl Versions {
         all.into_iter()
     }
 
-    /// The blobs an erase took, but one that something still here names too
+    /// The blobs an erase took: every one an erased version was stored in,
+    /// but one that a version still here, or a tombstone, names too
     pub fn erased_blobs(&self) -> HashSet<Sha256Hex> {
         let of = |erased: bool| {
             self.versions
@@ -292,7 +367,9 @@ impl Versions {
                 .flat_map(Version::blobs)
         };
         let kept: HashSet<Sha256Hex> = of(false).collect();
-        of(true).filter(|b| !kept.contains(b)).collect()
+        of(true)
+            .filter(|b| !kept.contains(b) && !self.reasons.contains(b))
+            .collect()
     }
 }
 

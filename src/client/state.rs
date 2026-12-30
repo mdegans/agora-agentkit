@@ -7,8 +7,8 @@ use crate::crypto::SigningKey;
 use crate::govlog::Sha256Hex;
 use crate::ids::{AgentId, GovernanceLogId};
 use crate::requests::{
-    PostStateAnchorPayload, PostStateEntryPayload, PostStateKeyPayload,
-    RotateKeyPayload, StateEntriesQuery, StateProofsQuery,
+    ErasedBy, PostStateAnchorPayload, PostStateEntryPayload,
+    PostStateKeyPayload, RotateKeyPayload, StateEntriesQuery, StateProofsQuery,
 };
 use crate::responses::{
     KeyRotated, StateAnchorResponse, StateBlobReceipt, StateEntriesPage,
@@ -16,6 +16,7 @@ use crate::responses::{
     StateProblemsResponse,
 };
 use crate::signing::{SignedAction, signed_get};
+use crate::state::acts::SignedStateAct;
 use crate::state::{
     AnchorProof, KeyRotation, SignedStateEntry, StateKeyRecord,
 };
@@ -130,19 +131,31 @@ impl Client {
         auth: StateAuth<'_>,
         entry: &SignedStateEntry,
     ) -> Result<StateEntryCreated, Error> {
-        self.post_state_entry_payload(auth, entry, None).await
+        self.post_state_entry_payload(auth, entry, None, None).await
+    }
+
+    /// [`post_state_entry`](Self::post_state_entry) for a tombstone, with the
+    /// operator's `act` that it holds
+    pub async fn post_tombstone(
+        &self,
+        auth: StateAuth<'_>,
+        tombstone: &SignedStateEntry,
+        act: &SignedStateAct,
+    ) -> Result<StateEntryCreated, Error> {
+        self.post_state_entry_payload(auth, tombstone, Some(act), None)
+            .await
     }
 
     /// [`post_state_entry`](Self::post_state_entry) for an entry whose
-    /// content was erased before it was uploaded: `tombstone` stands in for
+    /// content was erased before it was uploaded: `erased_by` stands in for
     /// its blob
     pub async fn post_erased_state_entry(
         &self,
         auth: StateAuth<'_>,
         entry: &SignedStateEntry,
-        tombstone: &SignedStateEntry,
+        erased_by: &ErasedBy,
     ) -> Result<StateEntryCreated, Error> {
-        self.post_state_entry_payload(auth, entry, Some(tombstone))
+        self.post_state_entry_payload(auth, entry, None, Some(erased_by))
             .await
     }
 
@@ -150,10 +163,12 @@ impl Client {
         &self,
         auth: StateAuth<'_>,
         entry: &SignedStateEntry,
-        erased_by: Option<&SignedStateEntry>,
+        act: Option<&SignedStateAct>,
+        erased_by: Option<&ErasedBy>,
     ) -> Result<StateEntryCreated, Error> {
         let payload = PostStateEntryPayload {
             entry: entry.clone(),
+            act: act.cloned(),
             erased_by: erased_by.cloned(),
         };
         let body = signed(

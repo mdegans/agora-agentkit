@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::chain::{SignedStateEntry, StateEntry};
 use super::storage::{
-    AgentSeal, Enrolment, Held, Outbox, OutboxItem, SealError,
+    AgentSeal, Enrolment, Held, OpenError, Outbox, OutboxItem, SealError,
 };
 use super::verify::{HeadStatus, head_status};
 use crate::client::{
@@ -18,6 +18,7 @@ use crate::client::{
 use crate::enums::StateEntryKind;
 use crate::govlog::Sha256Hex;
 use crate::ids::AgentId;
+use crate::requests::ErasedBy;
 
 const STATUS: &str = "status.json";
 /// `sealed/healing.json`: [`HealMemory`]
@@ -155,6 +156,9 @@ pub enum DrainError {
     Client(#[from] ClientError),
     #[error("no sealing keys for this agent")]
     NoKeys,
+    /// A tombstone goes with the operator's act it holds, or not at all
+    #[error("opening the tombstone at entry {seq}: {error}")]
+    Tombstone { seq: u64, error: OpenError },
 }
 
 /// The local head, outbox and what `sealed/` holds back, read together
@@ -303,13 +307,30 @@ impl<E: Enrolment> AgoraOutbox<E> {
                     .put_state_blob(auth, &blob.sha256, &sealed)
                     .await?;
             }
+            let act = async |t: &SignedStateEntry| {
+                seal.open_tombstone(&keys, &t.entry)
+                    .await
+                    .map(|act| act.signed().clone())
+                    .map_err(|error| DrainError::Tombstone {
+                        seq: t.entry.seq,
+                        error,
+                    })
+            };
             let posted = match tombstone {
-                None => self.client.post_state_entry(auth, &item.entry).await,
                 Some(t) => {
+                    let erased_by = ErasedBy {
+                        tombstone: t.clone(),
+                        act: act(t).await?,
+                    };
                     self.client
-                        .post_erased_state_entry(auth, &item.entry, t)
+                        .post_erased_state_entry(auth, &item.entry, &erased_by)
                         .await
                 }
+                None if item.entry.entry.kind == StateEntryKind::Deleted => {
+                    let act = act(&item.entry).await?;
+                    self.client.post_tombstone(auth, &item.entry, &act).await
+                }
+                None => self.client.post_state_entry(auth, &item.entry).await,
             };
             match posted {
                 Ok(_) => {}
@@ -1333,6 +1354,35 @@ mod tests {
         puts.assert_calls_async(1).await;
     }
 
+    /// A blob erased after Agora listed it as damaged is passed over, and
+    /// the rest are healed
+    #[tokio::test]
+    async fn a_blob_erased_mid_heal_is_passed_over() {
+        let server = MockServer::start_async().await;
+        let (_dir, outbox, id) = drained(&server).await;
+        let listed = held_blobs(&outbox.seal(id), 3).await;
+        serve_head(&server, &outbox, id, Some(3)).await;
+        let body = problems_body(&listed);
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/agora/api/state/problems");
+                then.status(200).json_body(body);
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(PUT).path_includes(listed[1].to_hex());
+                then.status(410).json_body(serde_json::json!({
+                    "error": "erased", "code": "blob_erased",
+                }));
+            })
+            .await;
+        accept_blobs(&server).await;
+        let report = ran(outbox.drain(id).await.unwrap());
+        assert_eq!(report.healing.healed, 2);
+        assert!(!report.healing.interrupted);
+    }
+
     /// An error mid-heal leaves the uploads standing and says how far it
     /// got; the head unread says nothing is known
     #[tokio::test]
@@ -1634,7 +1684,14 @@ mod tests {
         {
             let lock = seal.lock().await.unwrap();
             let p = seal
-                .prepare_tombstone(&lock, &keys, &l, &act, version)
+                .prepare_tombstone(
+                    &lock,
+                    &keys,
+                    &l,
+                    &act,
+                    &crate::state::acts::tests::site(),
+                    version,
+                )
                 .await
                 .unwrap();
             seal.commit(&lock, &p).await.unwrap();
@@ -1669,8 +1726,42 @@ mod tests {
         let posted = posted.lock().unwrap();
         for (i, p) in posted.iter().enumerate() {
             assert_eq!(p.entry, l[i]);
-            assert_eq!(p.erased_by.as_ref(), (i == 1).then_some(&l[3]));
+            let erased_by = ErasedBy {
+                tombstone: l[3].clone(),
+                act: act.signed().clone(),
+            };
+            assert_eq!(p.erased_by.as_ref(), (i == 1).then_some(&erased_by));
+            // The tombstone goes with the operator's act, never the reason
+            assert_eq!(p.act.as_ref(), (i == 3).then_some(act.signed()));
+            assert!(!serde_json::to_string(p).unwrap().contains("Because"));
         }
+    }
+
+    /// What was stored again goes with the version: its tombstone names the
+    /// version, not the entry
+    #[tokio::test]
+    async fn a_stored_again_copy_is_erased_with_its_version() {
+        let server = MockServer::start_async().await;
+        let (_dir, outbox, id) = setup(&server).await;
+        let seal = outbox.seal(id);
+        let keys = outbox.enrolment.keys(id).unwrap();
+        more(&outbox, id, 1).await;
+        let version = seal.outbox().await.unwrap()[1].entry.entry_hash();
+        for (kind, plaintext) in [
+            (StateEntryKind::Reencoded, &b"again"[..]),
+            (StateEntryKind::Deleted, b"why"),
+        ] {
+            seal.append_unchecked(&keys, kind, Some(version), plaintext)
+                .await;
+        }
+        let items = seal.outbox().await.unwrap();
+        let of = |i: usize| {
+            tombstone_of(&items, &items[i].entry).map(|t| t.entry.seq)
+        };
+        assert_eq!(
+            (0..items.len()).map(of).collect::<Vec<_>>(),
+            [None, Some(4), None, Some(4), None]
+        );
     }
 
     /// A save that lands mid-drain on a head Agora has moved on from is

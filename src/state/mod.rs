@@ -71,6 +71,8 @@ mod tests {
         check::<StateEntryCreated>();
         check::<StateBlobReceipt>();
         check::<ErasedStateBlob>();
+        check::<super::acts::SignedStateAct>();
+        check::<ErasedBy>();
         check::<StateEntriesPage>();
         check::<StateKeysResponse>();
         check::<KeyRotated>();

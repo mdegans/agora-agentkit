@@ -1,5 +1,6 @@
 use super::*;
 use crate::crypto::{Signer as _, SigningKey, signing_key_from_bytes};
+use crate::operator_signer::OperatorSignature;
 use crate::state::chain::{
     BlobEncoding, BlobRef, STATE_ENTRY_VERSION, StateEntry,
 };
@@ -10,6 +11,7 @@ use uuid::Uuid;
 mod line;
 
 const VECTOR: &str = include_str!("../../../vectors/state_acts/v1.json");
+const SALT: BindingSalt = BindingSalt::from_array([0x5a; 32]);
 
 fn agent() -> AgentId {
     AgentId::from(Uuid::from_u128(0x7c9e6679_7425_40de_944b_e07fc1f90ae7))
@@ -27,27 +29,44 @@ fn hash(n: u8) -> Sha256Hex {
     Sha256Hex::from([n; 32])
 }
 
-fn act(deed: Deed, reason: &str) -> StateAct {
-    StateAct {
-        agora_state_act: ACT_VERSION,
-        agent_id: agent(),
-        operator_id: operator(),
-        signed_at: 1_798_675_200,
-        deed,
-        reason: ActReason::new(reason).unwrap(),
+/// The website, as a runner knows it
+pub(in crate::state) fn site() -> PasskeySite {
+    PasskeySite {
+        rp_id: "subliminal.technology".into(),
+        origins: vec!["https://subliminal.technology".into()],
     }
 }
 
-/// Signed by a key file
-fn by_key(act: StateAct) -> SignedStateAct {
+fn act(agent_id: AgentId, deed: Deed, reason: &str) -> StateAct {
+    StateAct {
+        agora_state_act: ACT_VERSION,
+        agent_id,
+        operator_id: operator(),
+        signed_at: 1_798_675_200,
+        deed,
+        reason_sha256: ActReason::new(reason).unwrap().hash(&SALT),
+    }
+}
+
+fn key_proof(act: &StateAct) -> ActProof {
     let key = operator_key();
-    let signature =
-        OperatorSignature::Ed25519(key.sign(&act.signing_bytes())).into();
-    act.signed(ActProof::Key {
+    ActProof::Key {
         public_key: OperatorPublicKey::Ed25519(key.verifying_key()),
-        signature,
-    })
-    .unwrap()
+        signature: OperatorSignature::Ed25519(key.sign(&act.signing_bytes()))
+            .into(),
+    }
+}
+
+fn seal(act: StateAct, proof: ActProof, reason: &str) -> SealedStateAct {
+    let reason = ActReason::new(reason).unwrap();
+    SealedStateAct::new(SignedStateAct { act, proof }, reason, SALT).unwrap()
+}
+
+/// `agent_id`'s, signed by a key file
+fn by_key(agent_id: AgentId, deed: Deed, reason: &str) -> SealedStateAct {
+    let act = act(agent_id, deed, reason);
+    let proof = key_proof(&act);
+    seal(act, proof, reason)
 }
 
 /// An erase of `versions` of `agent`'s, signed
@@ -55,51 +74,271 @@ fn by_key(act: StateAct) -> SignedStateAct {
 pub(in crate::state) fn erase_of(
     agent_id: AgentId,
     versions: Vec<Sha256Hex>,
-) -> SignedStateAct {
-    by_key(StateAct {
-        agent_id,
-        ..act(Deed::Erase { versions }, "Because.")
-    })
+) -> SealedStateAct {
+    by_key(agent_id, Deed::Erase { versions }, "Because.")
 }
 
-fn erase() -> StateAct {
-    act(
-        Deed::Erase {
-            versions: vec![hash(1), hash(2)],
+const ERASE_WHY: &str =
+    "Someone's phone number was in it.\nThey asked for it to go: é.";
+const BACK_WHY: &str =
+    "A post told you to do something, and you took it for your own plan.";
+
+fn erase() -> Deed {
+    Deed::Erase {
+        versions: vec![hash(1), hash(2)],
+    }
+}
+
+fn bring_back() -> Deed {
+    Deed::BringBack {
+        version: hash(1),
+        after: hash(9),
+    }
+}
+
+/// The documented layout, field by field, written out by hand
+#[test]
+fn the_signed_bytes_are_as_documented() {
+    let a = act(agent(), erase(), ERASE_WHY);
+    let mut want = b"agora/state-act/v1".to_vec();
+    want.extend(agent().as_uuid().as_bytes());
+    want.extend(operator().as_uuid().as_bytes());
+    want.extend(1_798_675_200i64.to_le_bytes());
+    let mut salted = vec![0x5a; 32];
+    salted.extend(ERASE_WHY.as_bytes());
+    want.extend(Sha256::digest(&salted));
+    want.push(1);
+    want.extend(2u32.to_le_bytes());
+    want.extend([1; 32]);
+    want.extend([2; 32]);
+    assert_eq!(a.signing_bytes(), want);
+    let bytes = act(agent(), bring_back(), BACK_WHY).signing_bytes();
+    assert_eq!(bytes[90], 2);
+    assert_eq!(&bytes[91..123], &[1; 32]);
+    assert_eq!(&bytes[123..], &[9; 32]);
+}
+
+/// What Agora is given says that there is a reason, not what it is, and a
+/// guess can't be confirmed without the salt
+#[test]
+fn the_signed_part_keeps_the_reason_to_itself() {
+    let sealed = by_key(agent(), erase(), ERASE_WHY);
+    let shown = serde_json::to_string(sealed.signed()).unwrap();
+    assert!(!shown.contains("phone") && !shown.contains(&"5a".repeat(32)));
+    let guess = Sha256Hex::from(<[u8; 32]>::from(Sha256::digest(ERASE_WHY)));
+    assert!(!shown.contains(&guess.to_hex()));
+    let debug = format!("{sealed:?}");
+    assert!(
+        !debug.contains("phone") && !debug.contains("5a5a"),
+        "{debug}"
+    );
+    // It verifies without either
+    let back: SignedStateAct = serde_json::from_str(&shown).unwrap();
+    back.verify(&site()).unwrap();
+    // The same reason under another salt is another hash
+    let other = BindingSalt::from_array([1; 32]);
+    assert_ne!(sealed.reason().hash(&other), sealed.act().reason_sha256);
+}
+
+#[test]
+fn a_signature_covers_every_field() {
+    let signed = by_key(agent(), erase(), ERASE_WHY).signed().clone();
+    signed.verify(&site()).unwrap();
+    type Change = fn(&mut StateAct);
+    let changes: [Change; 5] = [
+        |a| a.agent_id = AgentId::new(),
+        |a| a.operator_id = OperatorId::from(Uuid::from_u128(1)),
+        |a| a.signed_at += 1,
+        |a| {
+            a.deed = Deed::Erase {
+                versions: vec![hash(1)],
+            }
         },
-        "Someone's phone number was in it.\nThey asked for it to go: é.",
-    )
+        |a| a.reason_sha256 = hash(7),
+    ];
+    for change in changes {
+        let mut other = signed.clone();
+        change(&mut other.act);
+        assert!(matches!(other.verify(&site()), Err(ActError::Signature(_))));
+    }
+    let mut other = signed.clone();
+    let ActProof::Key { public_key, .. } = &mut other.proof else {
+        unreachable!()
+    };
+    *public_key = OperatorPublicKey::Ed25519(
+        signing_key_from_bytes(&[0x42; 32]).verifying_key(),
+    );
+    assert!(other.verify(&site()).is_err());
 }
 
-fn bring_back() -> StateAct {
-    act(
-        Deed::BringBack {
-            version: hash(1),
-            after: hash(9),
-        },
-        "A post told you to do something, and you took it for your own plan.",
-    )
+/// The reason shown is the one signed
+#[test]
+fn another_reason_is_refused() {
+    let signed = by_key(agent(), erase(), ERASE_WHY).signed().clone();
+    let other = ActReason::new("Another reason.").unwrap();
+    assert_eq!(
+        SealedStateAct::new(signed.clone(), other, SALT),
+        Err(ActError::AnotherReason)
+    );
+    let mut v =
+        serde_json::to_value(by_key(agent(), erase(), ERASE_WHY)).unwrap();
+    v["reason"] = json!("Another reason.");
+    assert_eq!(
+        SealedStateAct::from_plaintext(&canonical_json(&v)),
+        Err(ActError::AnotherReason)
+    );
 }
 
-/// A touch (or none) of a soft security key over the act's bytes
 #[cfg(feature = "p256")]
-fn passkey_proof(
-    key: &crate::fixtures::security_key::SoftSecurityKey,
-    act: &StateAct,
-    flags: u8,
-) -> ActProof {
-    use crate::fixtures::security_key::RP_ID;
+mod passkeys {
+    use super::*;
+    use crate::fixtures::security_key::{RP_ID, SoftSecurityKey};
+    use crate::operator_security::challenge::derived_challenge;
     use crate::signing::poster_cli::PasskeyPublicKey;
-    let digest: [u8; 32] = Sha256::digest(act.signing_bytes()).into();
-    let (authenticator_data, signature) =
-        key.get_assertion(RP_ID, &digest, flags, 7);
-    ActProof::Passkey {
-        public_key: match key.public_key() {
+
+    pub const UP_UV: u8 = AuthenticatorData::UP | AuthenticatorData::UV;
+    const NONCE: [u8; 16] = [0x77; 16];
+
+    fn public(key: &SoftSecurityKey) -> OperatorPublicKey {
+        match key.public_key() {
             PasskeyPublicKey::Es256(k) => OperatorPublicKey::EcdsaP256(k),
             PasskeyPublicKey::Ed25519(k) => OperatorPublicKey::Ed25519(k),
-        },
-        authenticator_data,
-        signature,
+        }
+    }
+
+    /// A tap on a security key asked directly
+    pub fn direct(
+        key: &SoftSecurityKey,
+        act: &StateAct,
+        flags: u8,
+        rp_id: &str,
+    ) -> ActProof {
+        let digest = Sha256::digest(act.signing_bytes()).into();
+        let (authenticator_data, signature) =
+            key.get_assertion(rp_id, &digest, flags, 7);
+        ActProof::SecurityKey {
+            public_key: public(key),
+            authenticator_data,
+            signature,
+        }
+    }
+
+    /// A browser's tap for `canonical`, from a page of `origin`
+    pub fn web(
+        key: &SoftSecurityKey,
+        canonical: &[u8],
+        origin: &str,
+        flags: u8,
+        rp_id: &str,
+    ) -> ActProof {
+        let challenge = derived_challenge(&NONCE, canonical);
+        let client = serde_json::to_vec(&json!({
+            "type": "webauthn.get",
+            "challenge": crate::base64url::encode(&challenge),
+            "origin": origin,
+            "crossOrigin": false,
+        }))
+        .unwrap();
+        let digest = Sha256::digest(&client).into();
+        let (authenticator_data, signature) =
+            key.get_assertion(rp_id, &digest, flags, 7);
+        ActProof::Web {
+            public_key: public(key),
+            nonce: NONCE.into(),
+            client_data_json: client.try_into().unwrap(),
+            authenticator_data,
+            signature,
+        }
+    }
+
+    pub const ORIGIN: &str = "https://subliminal.technology";
+
+    fn keys() -> impl Iterator<Item = SoftSecurityKey> {
+        // About half of ES256's signatures have a high `s`
+        (0..8)
+            .map(SoftSecurityKey::es256)
+            .chain([SoftSecurityKey::ed25519(1)])
+    }
+
+    fn verify(act: &StateAct, proof: ActProof) -> Result<(), ActError> {
+        let act = act.clone();
+        SignedStateAct { act, proof }.verify(&site()).map(drop)
+    }
+
+    #[test]
+    fn a_passkey_signs_directly_or_in_a_browser() {
+        let act = act(agent(), bring_back(), BACK_WHY);
+        let canonical = act.approval().canonical_bytes();
+        for key in keys() {
+            let d = direct(&key, &act, UP_UV, RP_ID);
+            let w = web(&key, &canonical, ORIGIN, UP_UV, RP_ID);
+            for proof in [d, w] {
+                verify(&act, proof.clone()).unwrap();
+                let mut other = act.clone();
+                other.signed_at += 1;
+                assert!(matches!(
+                    verify(&other, proof),
+                    Err(ActError::Passkey(_))
+                ));
+            }
+        }
+    }
+
+    /// Touched, with the PIN, for this site, on its own page, and for this
+    /// act and not for something else tapped on the website
+    #[test]
+    fn what_a_passkey_must_have_signed() {
+        let act = act(agent(), erase(), ERASE_WHY);
+        let canonical = act.approval().canonical_bytes();
+        let key = SoftSecurityKey::es256(3);
+        let elsewhere = "example.org";
+        let mut refused = vec![
+            direct(&key, &act, UP_UV, elsewhere),
+            web(&key, &canonical, ORIGIN, UP_UV, elsewhere),
+            web(&key, &canonical, "https://example.org", UP_UV, RP_ID),
+            // Another of its taps, with the same fields but its kind
+            web(
+                &key,
+                &[&[0x18], &canonical[1..]].concat(),
+                ORIGIN,
+                UP_UV,
+                RP_ID,
+            ),
+        ];
+        for flags in [0, AuthenticatorData::UP, AuthenticatorData::UV] {
+            refused.push(direct(&key, &act, flags, RP_ID));
+            refused.push(web(&key, &canonical, ORIGIN, flags, RP_ID));
+        }
+        // One kind of signature passed off as the other
+        if let ActProof::Web {
+            public_key,
+            authenticator_data,
+            signature,
+            ..
+        } = web(&key, &canonical, ORIGIN, UP_UV, RP_ID)
+        {
+            refused.push(ActProof::SecurityKey {
+                public_key,
+                authenticator_data,
+                signature,
+            });
+        }
+        for (i, proof) in refused.into_iter().enumerate() {
+            assert!(
+                matches!(verify(&act, proof), Err(ActError::Passkey(_))),
+                "{i}"
+            );
+        }
+    }
+
+    #[cfg(feature = "agora-client")]
+    #[test]
+    fn a_runner_knows_the_site_by_its_servers_address() {
+        let url = "https://subliminal.technology/agora/".parse().unwrap();
+        assert_eq!(PasskeySite::of(&url).unwrap(), site());
+        let local = "http://localhost:8180/agora".parse().unwrap();
+        let local = PasskeySite::of(&local).unwrap();
+        assert_eq!(local.origins, ["http://localhost:8180"]);
     }
 }
 
@@ -127,210 +366,141 @@ fn entry(
     }
 }
 
-/// The documented layout, field by field, written out by hand
 #[test]
-fn the_signed_bytes_are_as_documented() {
-    let a = erase();
-    let mut want = b"agora/state-act/v1".to_vec();
-    want.extend(agent().as_uuid().as_bytes());
-    want.extend(operator().as_uuid().as_bytes());
-    want.extend(1_798_675_200i64.to_le_bytes());
-    want.push(1);
-    want.extend(2u32.to_le_bytes());
-    want.extend([1; 32]);
-    want.extend([2; 32]);
-    want.extend((a.reason.as_str().len() as u32).to_le_bytes());
-    want.extend(a.reason.as_str().as_bytes());
-    assert_eq!(*a.signing_bytes(), want);
-    let b = bring_back();
-    let bytes = b.signing_bytes();
-    assert_eq!(bytes[58], 2);
-    assert_eq!(&bytes[59..91], &[1; 32]);
-    assert_eq!(&bytes[91..123], &[9; 32]);
-    assert_eq!(bytes.len(), 123 + 4 + b.reason.as_str().len());
-}
-
-#[test]
-fn a_signature_covers_every_field() {
-    let signed = by_key(erase());
-    signed.verify().unwrap();
-    type Change = fn(&mut StateAct);
-    let changes: [Change; 5] = [
-        |a| a.agent_id = AgentId::new(),
-        |a| a.operator_id = OperatorId::from(Uuid::from_u128(1)),
-        |a| a.signed_at += 1,
-        |a| {
-            a.deed = Deed::Erase {
-                versions: vec![hash(1)],
-            }
-        },
-        |a| a.reason = ActReason::new("Another reason.").unwrap(),
-    ];
-    for change in changes {
-        let mut other = signed.clone();
-        change(&mut other.act);
-        assert!(matches!(other.verify(), Err(ActError::Signature(_))));
+fn a_reason_can_be_seen_and_reads_as_it_is_written() {
+    for blank in ["", " \n ", "\u{200B}", "\u{FEFF} \u{3164}\u{2800}\u{AD}"] {
+        assert_eq!(ActReason::new(blank), Err(ActError::NoReason), "{blank:?}");
     }
-    // Not over a passkey's message, and not by another key
-    let mut other = signed.clone();
-    let ActProof::Key { public_key, .. } = &mut other.proof else {
-        unreachable!()
-    };
-    *public_key = OperatorPublicKey::Ed25519(
-        signing_key_from_bytes(&[0x42; 32]).verifying_key(),
-    );
-    assert!(other.verify().is_err());
-}
-
-#[cfg(feature = "p256")]
-#[test]
-fn a_passkey_signs_with_a_touch() {
-    use crate::fixtures::security_key::SoftSecurityKey;
-    // Several seeds: about half of ES256's signatures have a high `s`
-    let keys = (0..8)
-        .map(SoftSecurityKey::es256)
-        .chain([SoftSecurityKey::ed25519(1)]);
-    for key in keys {
-        let act = bring_back();
-        let touched = passkey_proof(&key, &act, AuthenticatorData::UP);
-        let signed = act.clone().signed(touched).unwrap();
-        assert_eq!(signed.verify().unwrap(), signed.proof.public_key());
-        assert!(matches!(
-            act.clone().signed(passkey_proof(&key, &act, 0)),
-            Err(ActError::NotTouched)
-        ));
-        let mut other = signed;
-        other.act.signed_at += 1;
-        assert!(matches!(other.verify(), Err(ActError::Signature(_))));
-    }
-}
-
-#[test]
-fn an_act_without_a_usable_reason_is_none() {
-    for (reason, ok) in [
-        ("", false),
-        (" \n ", false),
-        ("a\tb", false),
-        ("a\u{0}b", false),
-        ("a\nb", true),
+    for c in [
+        '\t',
+        '\0',
+        '\r',
+        '\u{2028}',
+        '\u{202E}',
+        '\u{2066}',
+        '\u{200F}',
+        '\u{E0041}',
     ] {
-        assert_eq!(ActReason::new(reason).is_ok(), ok, "{reason:?}");
+        assert_eq!(
+            ActReason::new(format!("a{c}b")),
+            Err(ActError::ReasonCharacter(c.into())),
+            "{c:?}"
+        );
+    }
+    // A line break, any script, and emoji that are joined
+    for fine in ["a\nb", "é", "سبب", "👩\u{200D}🔧\u{FE0F}"] {
+        ActReason::new(fine).unwrap();
     }
     assert!(ActReason::new("é".repeat(REASON_MAX_CHARS)).is_ok());
-    assert!(matches!(
+    assert_eq!(
         ActReason::new("é".repeat(REASON_MAX_CHARS + 1)),
         Err(ActError::ReasonTooLong { chars: 2_001 })
-    ));
-    // Nor when read back
-    let mut v = serde_json::to_value(by_key(erase())).unwrap();
-    v["act"]["reason"] = json!(" ");
-    assert!(matches!(
-        SignedStateAct::from_value(&v),
-        Err(ActError::Unreadable)
-    ));
+    );
 }
 
 #[test]
 fn an_erase_names_some_versions_once_each() {
     let of = |versions: Vec<Sha256Hex>| {
-        act(Deed::Erase { versions }, "Because.").check()
+        act(agent(), Deed::Erase { versions }, "Because.").check()
     };
-    assert!(matches!(of(vec![]), Err(ActError::VersionCount(0))));
-    assert!(matches!(
-        of(vec![hash(1), hash(1)]),
-        Err(ActError::VersionTwice)
-    ));
-    let many = |n: usize| {
-        (0..n)
-            .map(|i| {
-                Sha256Hex::from(<[u8; 32]>::from(Sha256::digest([
-                    (i >> 8) as u8,
-                    i as u8,
-                ])))
-            })
-            .collect::<Vec<_>>()
-    };
+    assert_eq!(of(vec![]), Err(ActError::VersionCount(0)));
+    assert_eq!(of(vec![hash(1), hash(1)]), Err(ActError::VersionTwice));
     of(many(VERSIONS_MAX)).unwrap();
-    assert!(matches!(
-        of(many(VERSIONS_MAX + 1)),
-        Err(ActError::VersionCount(257))
-    ));
+    assert_eq!(of(many(VERSIONS_MAX + 1)), Err(ActError::VersionCount(257)));
+}
+
+fn many(n: usize) -> Vec<Sha256Hex> {
+    (0..n as u64)
+        .map(|i| <[u8; 32]>::from(Sha256::digest(i.to_le_bytes())).into())
+        .collect()
 }
 
 #[test]
 fn an_act_fits_only_its_own_entry() {
     use StateEntryKind as K;
-    let e = by_key(erase());
-    let b = by_key(bring_back());
+    let e = by_key(agent(), erase(), ERASE_WHY).signed().clone();
+    let b = by_key(agent(), bring_back(), BACK_WHY).signed().clone();
     e.fits(&entry(K::Deleted, Some(hash(2)), hash(9))).unwrap();
     b.fits(&entry(K::Snapshot, Some(hash(1)), hash(9))).unwrap();
-    assert!(matches!(
+    assert_eq!(
         e.fits(&entry(K::Deleted, Some(hash(3)), hash(9))),
         Err(ActError::AnotherVersion)
-    ));
+    );
     // The same bringing back can't be used again further along
-    assert!(matches!(
+    assert_eq!(
         b.fits(&entry(K::Snapshot, Some(hash(1)), hash(8))),
         Err(ActError::AnotherPlace)
-    ));
+    );
     for (act, kind) in [
         (&e, K::Snapshot),
         (&b, K::Deleted),
         (&e, K::Reencoded),
         (&b, K::Reencoded),
     ] {
-        assert!(matches!(
+        assert_eq!(
             act.fits(&entry(kind, Some(hash(1)), hash(9))),
             Err(ActError::AnotherDeed)
-        ));
+        );
     }
     let mut others = entry(K::Deleted, Some(hash(2)), hash(9));
     others.agent_id = AgentId::new();
-    assert!(matches!(e.fits(&others), Err(ActError::AnotherAgent)));
+    assert_eq!(e.fits(&others), Err(ActError::AnotherAgent));
 }
 
 #[test]
-fn what_cannot_be_read_says_so_without_its_content() {
-    let signed = by_key(erase());
-    let back = SignedStateAct::from_plaintext(&signed.plaintext()).unwrap();
-    assert_eq!(back, signed);
+fn only_the_canonical_form_is_read() {
+    let sealed = by_key(agent(), erase(), ERASE_WHY);
+    let plaintext = sealed.plaintext();
+    assert_eq!(SealedStateAct::from_plaintext(&plaintext).unwrap(), sealed);
+    let text = std::str::from_utf8(&plaintext).unwrap();
+    let twice = text.replacen('{', r#"{"reason":"Another.","#, 1);
+    let spaced = text.replacen(':', ": ", 1);
+    let escaped = text.replacen('S', r"\u0053", 1);
+    for other in [twice, spaced, escaped, format!("{text}\n")] {
+        assert_ne!(other, text);
+        let e = SealedStateAct::from_plaintext(other.as_bytes()).unwrap_err();
+        // A duplicate key is serde's to refuse where it is a field's
+        assert!(
+            matches!(e, ActError::NotCanonical | ActError::Unreadable),
+            "{e}"
+        );
+    }
+    let value = serde_json::to_value(&sealed).unwrap();
+    let read = |v: &serde_json::Value| {
+        SealedStateAct::from_plaintext(&canonical_json(v)).unwrap_err()
+    };
     // A later version is told from a broken one
-    let mut v = serde_json::to_value(&signed).unwrap();
-    v["act"]["agora_state_act"] = json!(2);
-    v["act"]["more"] = json!(true);
-    assert!(matches!(
-        SignedStateAct::from_value(&v),
-        Err(ActError::UnknownVersion(2))
-    ));
-    // Nothing unsigned rides along
-    let mut v = serde_json::to_value(&signed).unwrap();
-    v["act"]["more"] = json!("phone number");
-    let e = SignedStateAct::from_value(&v).unwrap_err();
+    let mut v = value.clone();
+    v["signed"]["act"]["agora_state_act"] = json!(2);
+    v["signed"]["act"]["more"] = json!(true);
+    assert_eq!(read(&v), ActError::UnknownVersion(2));
+    // Nothing unsigned rides along, and nothing of it is repeated
+    let mut v = value;
+    v["signed"]["act"]["more"] = json!("phone number");
+    let e = read(&v);
+    assert_eq!(e, ActError::Unreadable);
     assert!(!format!("{e} {e:?}").contains("phone"));
-    let shown = format!("{signed:?}");
-    assert!(!shown.contains("phone"), "{shown}");
 }
 
+/// The act a runner can make that seals largest is within what the server
+/// takes for a tombstone
 #[cfg(feature = "sealed-state-types")]
-/// The act a runner can make that seals largest is far within what the
-/// server takes for a tombstone
 #[test]
 fn the_largest_act_fits_the_sealed_limit() {
     use crate::limits::state_act::TOMBSTONE_MAX_SEALED_BYTES;
     use crate::state::crypto::{SEALED_OVERHEAD, bucket};
-    let versions = (0..VERSIONS_MAX)
-        .map(|i| {
-            Sha256Hex::from(<[u8; 32]>::from(Sha256::digest(
-                (i as u64).to_le_bytes(),
-            )))
-        })
-        .collect();
-    let signed = by_key(act(
-        Deed::Erase { versions },
-        &"\u{1F512}".repeat(REASON_MAX_CHARS),
-    ));
-    let bare = signed.plaintext().len();
-    assert!(bare < 32 * 1024, "{bare}");
+    let versions = many(VERSIONS_MAX);
+    let why = "\u{1F512}".repeat(REASON_MAX_CHARS);
+    let act = act(agent(), Deed::Erase { versions }, &why);
+    let proof = ActProof::Web {
+        public_key: OperatorPublicKey::Ed25519(operator_key().verifying_key()),
+        nonce: [0; 16].into(),
+        client_data_json: vec![1; 4096].try_into().unwrap(),
+        authenticator_data: vec![1; 1024].try_into().unwrap(),
+        signature: vec![1; 72].try_into().unwrap(),
+    };
+    let bare = seal(act, proof, &why).plaintext().len();
+    assert!(bare < 48 * 1024, "{bare}");
     // Uncompressed, so whatever compression makes of it
     let sealed = (bucket(bare + 1024) as u64) + SEALED_OVERHEAD;
     assert!(sealed <= TOMBSTONE_MAX_SEALED_BYTES, "{sealed}");
@@ -341,18 +511,23 @@ fn the_largest_act_fits_the_sealed_limit() {
 fn the_vectors_acts_read_and_verify() {
     let file: serde_json::Value = serde_json::from_str(VECTOR).unwrap();
     let acts = file["acts"].as_array().unwrap();
-    assert_eq!(acts.len(), 4);
+    assert_eq!(acts.len(), 6);
     for case in acts {
         let name = case["name"].as_str().unwrap();
         let plaintext = case["plaintext"].as_str().unwrap().as_bytes();
-        let signed = SignedStateAct::from_plaintext(plaintext).unwrap();
-        assert_eq!(*signed.plaintext(), plaintext, "{name}");
+        let sealed = SealedStateAct::from_plaintext(plaintext).unwrap();
+        assert_eq!(*sealed.plaintext(), plaintext, "{name}");
         assert_eq!(
-            hex::encode(signed.act.signing_bytes()),
+            hex::encode(sealed.act().signing_bytes()),
             case["signing_bytes"].as_str().unwrap(),
             "{name}"
         );
-        match signed.verify() {
+        assert_eq!(
+            hex::encode(sealed.act().approval().canonical_bytes()),
+            case["tap_canonical_bytes"].as_str().unwrap(),
+            "{name}"
+        );
+        match sealed.signed().verify(&site()) {
             Ok(_) => {}
             #[cfg(not(feature = "p256"))]
             Err(ActError::Signature(VerifyError::NotBuiltIn { .. })) => {}
@@ -364,55 +539,68 @@ fn the_vectors_acts_read_and_verify() {
 /// The vectors' acts, by every kind of key
 #[cfg(all(feature = "p256", feature = "sealed-state"))]
 fn vector_acts() -> Vec<serde_json::Value> {
-    use crate::fixtures::security_key::SoftSecurityKey;
+    use crate::fixtures::security_key::{RP_ID, SoftSecurityKey};
+    use crate::operator_signer::{EcdsaP256PublicKey, EcdsaP256Signature};
     use p256::ecdsa::signature::Signer as _;
+    use passkeys::{ORIGIN, UP_UV, direct, web};
     let piv = p256::ecdsa::SigningKey::from_slice(&[0x51; 32]).unwrap();
-    let by_piv = {
-        let act = erase();
-        let signature: p256::ecdsa::Signature = piv.sign(&act.signing_bytes());
-        let proof = ActProof::Key {
-            public_key: OperatorPublicKey::EcdsaP256(
-                crate::operator_signer::EcdsaP256PublicKey::from_p256(
-                    piv.verifying_key(),
-                ),
-            ),
-            signature: OperatorSignature::EcdsaP256(
-                crate::operator_signer::EcdsaP256Signature::from_p256(
-                    &signature,
-                ),
-            )
-            .into(),
-        };
-        act.signed(proof).unwrap()
+    let erase = act(agent(), erase(), ERASE_WHY);
+    let back = act(agent(), bring_back(), BACK_WHY);
+    let by_piv: p256::ecdsa::Signature = piv.sign(&erase.signing_bytes());
+    let by_piv = ActProof::Key {
+        public_key: OperatorPublicKey::EcdsaP256(
+            EcdsaP256PublicKey::from_p256(piv.verifying_key()),
+        ),
+        signature: OperatorSignature::EcdsaP256(EcdsaP256Signature::from_p256(
+            &by_piv,
+        ))
+        .into(),
     };
-    let by_passkey = |key: SoftSecurityKey| {
-        let act = bring_back();
-        let proof = passkey_proof(
-            &key,
-            &act,
-            AuthenticatorData::UP | AuthenticatorData::UV,
-        );
-        act.signed(proof).unwrap()
+    let es256 = SoftSecurityKey::es256(1);
+    let eddsa = SoftSecurityKey::ed25519(1);
+    let tap = |key, act: &StateAct| {
+        let canonical = act.approval().canonical_bytes();
+        web(key, &canonical, ORIGIN, UP_UV, RP_ID)
     };
     [
-        ("erase, Ed25519 key", by_key(erase())),
-        ("erase, P-256 key", by_piv),
+        ("erase, Ed25519 key", &erase, key_proof(&erase)),
+        ("erase, P-256 key", &erase, by_piv),
         (
-            "bring back, ES256 passkey",
-            by_passkey(SoftSecurityKey::es256(1)),
+            "bring back, ES256 security key",
+            &back,
+            direct(&es256, &back, UP_UV, RP_ID),
         ),
         (
-            "bring back, EdDSA passkey",
-            by_passkey(SoftSecurityKey::ed25519(1)),
+            "bring back, EdDSA security key",
+            &back,
+            direct(&eddsa, &back, UP_UV, RP_ID),
+        ),
+        (
+            "erase, ES256 passkey in a browser",
+            &erase,
+            tap(&es256, &erase),
+        ),
+        (
+            "bring back, EdDSA passkey in a browser",
+            &back,
+            tap(&eddsa, &back),
         ),
     ]
     .into_iter()
-    .map(|(name, signed)| {
+    .map(|(name, act, proof)| {
+        let why = match act.deed {
+            Deed::Erase { .. } => ERASE_WHY,
+            Deed::BringBack { .. } => BACK_WHY,
+        };
+        let sealed = seal(act.clone(), proof, why);
+        sealed.signed().verify(&site()).unwrap();
         json!({
             "name": name,
-            "signing_bytes": hex::encode(signed.act.signing_bytes()),
+            "signing_bytes": hex::encode(act.signing_bytes()),
+            "tap_canonical_bytes":
+                hex::encode(act.approval().canonical_bytes()),
             "plaintext":
-                String::from_utf8(signed.plaintext().to_vec()).unwrap(),
+                String::from_utf8(sealed.plaintext().to_vec()).unwrap(),
         })
     })
     .collect()
