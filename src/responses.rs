@@ -725,8 +725,8 @@ pub struct StateHeadResponse {
     /// Whether the server takes an operator's acts on this history now:
     /// tombstones, versions stored again and brought back. Where it doesn't,
     /// one waits, and everything after it, so none should be written for an
-    /// agent that uploads. `None` from a server before them, which refuses
-    /// them (0.209)
+    /// agent that uploads. `None` in a `409`'s body, and from a server before
+    /// them, which refuses them (0.209)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub takes_acts: Option<bool>,
 }

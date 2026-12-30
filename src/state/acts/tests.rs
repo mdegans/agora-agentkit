@@ -223,7 +223,8 @@ mod passkeys {
         }
     }
 
-    /// A browser's tap for `canonical`, from a page of `origin`
+    /// A synced passkey's, with `extension` as its extension data
+    #[cfg(feature = "sealed-state")]
     pub fn web_with(
         key: &SoftSecurityKey,
         canonical: &[u8],
@@ -255,6 +256,7 @@ mod passkeys {
         }
     }
 
+    /// A browser's tap for `canonical`, from a page of `origin`
     pub fn web(
         key: &SoftSecurityKey,
         canonical: &[u8],
