@@ -34,6 +34,22 @@
 //! asked all go by it. A key the operator refused counts for nothing, and what this
 //! program knows of its own agents ([`OwnAgents`]) comes before what Agora says.
 //!
+//! Before a message is sealed, the key it goes to is judged so once more, however it was
+//! come by.
+//!
+//! # Known limits
+//!
+//! - Refusing a key doesn't put in doubt what it had already led to: a key that it signed
+//!   for before stays the friend's, until that one is refused too.
+//! - [`MAX_ASKED`] refusals are kept. A refused key that is still the only one known for a
+//!   friend counts again once as many newer refusals have pushed its own out.
+//! - After "show nothing signed with it" for the key an agent knows, the friend's next key
+//!   is asked about, even where the friend changed it properly.
+//! - A decision dated ahead, by a clock that was wrong, answers what is asked about the same
+//!   key until then: the question isn't on the operator's list.
+//! - A message signed with a key held here counts whatever its date, also where the agent
+//!   has since moved away and changed its key.
+//!
 //! # Nothing in it stops an agent
 //!
 //! Part of what is remembered is chosen by others: a friend's keys, the ids and names
@@ -504,6 +520,30 @@ impl FriendRecord {
 
     pub fn cut(&self) -> Cut {
         self.cut
+    }
+
+    /// Whether the current key is one of `own`, or links alone lead from one of them to
+    /// it. An approval doesn't: it may have been given while the operator said that the
+    /// agent isn't run here, and taken back with that
+    pub fn follows_from(&self, own: &OwnKeys) -> bool {
+        let current = self.signing();
+        if own.signing.contains(&current) {
+            return true;
+        }
+        let (ours, others): (Vec<&RetiredKey>, Vec<&RetiredKey>) = self
+            .known
+            .retired
+            .iter()
+            .partition(|r| own.signing.contains(&r.signing));
+        let Some(since) = ours.iter().map(|r| r.replaced_at).max() else {
+            return false;
+        };
+        let linked = |key: &PublicKeyHex| self.learnt(key).how == Learned::Link;
+        linked(&current)
+            && others
+                .iter()
+                .filter(|r| r.replaced_at >= since)
+                .all(|r| linked(&r.signing))
     }
 
     /// The keys that were known for it until better was learned, and that nobody decided
@@ -1213,6 +1253,14 @@ impl FriendKeys {
             }
             Whose::Same => self.get(friend).expect("known"),
         };
+        // What the record says of one of ours holds only as far as it starts from our key
+        if let Some(own) = &own.keys
+            && !record.follows_from(own)
+        {
+            return Standing::Unknown {
+                first_seen: record.first_seen,
+            };
+        }
         let now = i64::MAX;
         match record
             .known
@@ -1632,10 +1680,14 @@ impl FriendKeys {
             || self.get(d.friend).is_some()
             || self.named(&d.name).is_some()
             || self.is_lost(d.friend, &d.name);
-        if d.everyone && !concerned {
-            return Ok(false);
+        let taken = match d.everyone && !concerned {
+            true => false,
+            false => self.take(d, waited)?,
+        };
+        // Approved for all, it is refused by none, met or not
+        if !taken && d.what.approves() {
+            return Ok(self.unrefuse(d));
         }
-        let taken = self.take(d, waited)?;
         // To one that never met the change, nothing happened
         if taken && (waited || !d.everyone) {
             let name = d.name.clone();
@@ -1790,17 +1842,23 @@ impl FriendKeys {
             }
             Decided::NotSealing { .. } => self.refuse(d),
         }
-        let about = d.what.about();
         if d.what.approves() {
-            self.refused.retain(|r| {
-                r.friend != friend
-                    || Some(r.key) != about
-                    || !r.name.eq_ignore_case(name)
-            });
+            self.unrefuse(d);
         }
         // Any other question about them is asked again if it still stands
         self.asked.retain(|a| !a.question.name.eq_ignore_case(name));
         Ok(true)
+    }
+
+    /// Take back a refusal of the key that `d` approves, if there is one
+    fn unrefuse(&mut self, d: &Decision) -> bool {
+        let (about, before) = (d.what.about(), self.refused.len());
+        self.refused.retain(|r| {
+            r.friend != d.friend
+                || Some(r.key) != about
+                || !r.name.eq_ignore_case(&d.name)
+        });
+        self.refused.len() != before
     }
 
     /// The decision is about somebody this agent doesn't know
@@ -2179,7 +2237,10 @@ impl OwnView {
         };
         Self {
             keys: own.keys_of(friend),
-            another: own.named(name).is_some_and(|id| id != friend),
+            another: {
+                let ours = own.named(name);
+                !ours.is_empty() && !ours.contains(&friend)
+            },
         }
     }
 
@@ -2194,8 +2255,9 @@ impl OwnView {
 ///
 /// Not one that the operator says isn't run here any more, whose secrets may be old
 pub trait OwnAgents: Send + Sync {
-    /// Whose name it is, among them
-    fn named(&self, name: &AgentName) -> Option<AgentId>;
+    /// Whose name it is, among them: more than one where an agent was registered anew
+    /// under its old name, say, and both have a state here
+    fn named(&self, name: &AgentName) -> Vec<AgentId>;
     /// `None` where it isn't one, or its keys can't be read
     fn keys_of(&self, agent: AgentId) -> Option<OwnKeys>;
 }

@@ -268,14 +268,44 @@ impl Friends<'_> {
         }
     }
 
-    /// What Agora says of `name`'s key now, and what is known of it after
+    /// What Agora says of `name`'s key now, and what is known of it after. However it was
+    /// come by, a key is one to seal to only if [`Self::standing`] says that it is theirs
     pub(super) async fn contact(
         &self,
         name: &AgentName,
     ) -> Result<Contact, Error> {
+        let contact = self.asked_contact(name).await?;
+        let Contact::Known { to, .. } = &contact else {
+            return Ok(contact);
+        };
+        let (friend, key) = to.whole().ok_or_else(|| binding(name))?;
+        let doubt = match self.standing(friend, name, key.signing(), None) {
+            Standing::Ours | Standing::Current => return Ok(contact),
+            Standing::Refused => return Ok(Contact::Refused),
+            Standing::False => Doubt::FalseKey,
+            other => {
+                tracing::error!(
+                    event_type = "friend_key_contradicted",
+                    agent_id = %self.id,
+                    standing = ?other,
+                    "a friend's key was to be used that isn't known to be theirs"
+                );
+                Doubt::NotLinked {
+                    why: "it isn't the key known".to_owned(),
+                }
+            }
+        };
+        self.ask_about(friend, name, Some(key), doubt)
+            .map(|q| Contact::Doubted(Box::new(q)))
+            .ok_or_else(|| binding(name))
+    }
+
+    async fn asked_contact(&self, name: &AgentName) -> Result<Contact, Error> {
         let mut doubted = false;
-        // One of ours by that name: its key is known without Agora
-        if let Some(id) = self.how.own.as_ref().and_then(|o| o.named(name)) {
+        // One of ours by that name: its key is known without Agora. Of two, Agora's answer
+        // says which it is
+        let ours = self.how.own.as_ref().map(|o| o.named(name));
+        if let Some(&[id]) = ours.as_deref() {
             self.seed_own(id, name);
         }
         for _ in 0..TRIES {
@@ -323,6 +353,14 @@ impl Friends<'_> {
             // An approval given while Agora was being asked comes first, and
             // the answer is to be asked for again
             self.take_decisions().await;
+            // A link may lead to a key refused before this agent met the friend
+            let after = followed.known();
+            let line = std::iter::once(after.current.signing())
+                .chain(after.retired.iter().map(|r| r.signing));
+            let line: Vec<_> = line
+                .map(|key| (before.agent, name, AskedKey::Signing(key)))
+                .collect();
+            self.learn_refusals(&line).await;
             let settled =
                 self.write(|keys| keys.settle(&before, &followed, self.now()));
             let (taken, counts) = match settled {
@@ -428,14 +466,7 @@ impl Friends<'_> {
         };
         let seeded = self.write(|keys| {
             let stands = keys.whose(friend, name) == Whose::Same
-                && keys.get(friend).is_some_and(|r| {
-                    let known = r.known();
-                    own.signing.contains(&known.current.signing())
-                        || known
-                            .retired
-                            .iter()
-                            .any(|r| own.signing.contains(&r.signing))
-                });
+                && keys.get(friend).is_some_and(|r| r.follows_from(&own));
             match stands {
                 true => Ok(false),
                 false => self.take_held(
@@ -1380,7 +1411,8 @@ impl Friends<'_> {
                 };
             }
             _ if unchecked => HeldWhy::Unchecked,
-            Standing::New | Standing::Lost => HeldWhy::UnknownKey,
+            Standing::Lost => HeldWhy::Lost,
+            Standing::New => HeldWhy::UnknownKey,
             Standing::NameOfAnother { .. } => HeldWhy::AnotherAccount,
             Standing::AnotherName { .. } => HeldWhy::AnotherName,
             Standing::Late { replaced_at } => HeldWhy::Replaced { replaced_at },

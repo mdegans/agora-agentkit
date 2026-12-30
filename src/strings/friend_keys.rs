@@ -200,6 +200,8 @@ pub enum HeldWhy {
     BeforeFirstSeen { first_seen: DateTime<Utc> },
     /// The key had been replaced by the time the message is dated
     Replaced { replaced_at: DateTime<Utc> },
+    /// What was known of the sender's key can't be read
+    Lost,
     /// The sender's name is known, for another account
     AnotherAccount,
     /// The sender's account is known, by another name
@@ -238,6 +240,11 @@ impl fmt::Display for Held<'_> {
                 f,
                 "It is written with a key that {from} stopped using on {}.",
                 day(replaced_at)
+            )?,
+            HeldWhy::Lost => write!(
+                f,
+                "What your runner knew of {from}'s key was damaged, so it can't \
+                 tell whether this is from them."
             )?,
             HeldWhy::AnotherAccount => write!(
                 f,
@@ -672,8 +679,9 @@ impl fmt::Display for CheckedWith<'_> {
             }
             Self::Unknown { from } => write!(
                 f,
-                "MAY NOT BE FROM {from}: their key has changed and nobody has \
-                 checked it; your operator chose to have such messages shown"
+                "MAY NOT BE FROM {from}: your runner can't tell that the key it is \
+                 written with is theirs; your operator chose to have such \
+                 messages shown"
             ),
         }
     }

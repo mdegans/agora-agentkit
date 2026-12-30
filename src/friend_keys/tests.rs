@@ -1353,3 +1353,48 @@ fn an_approval_keeps_what_it_does_not_name() {
     assert_eq!(standing(&keys, 1, 1), Standing::Unknown { first_seen });
     round_trip(&keys);
 }
+
+/// An older key of one of ours counts up to when it was replaced, and not for ever
+#[test]
+fn a_past_key_of_ours_has_an_end() {
+    let keys = FriendKeys::default();
+    let own = OwnView {
+        keys: Some(OwnKeys {
+            signing: vec![signing(2)],
+            sealing: Vec::new(),
+            past: vec![(signing(1), day(3))],
+        }),
+        another: false,
+    };
+    let of = |n, sent: Option<i64>| {
+        keys.standing(&own, agent(1), &ada(), signing(n), sent.map(day))
+    };
+    let replaced_at = day(3);
+    assert_eq!(of(2, Some(9)), Standing::Ours);
+    assert_eq!(of(1, Some(2)), Standing::Older { replaced_at });
+    for sent in [Some(5), None] {
+        assert_eq!(of(1, sent), Standing::Late { replaced_at });
+    }
+}
+
+/// Two of ours by one name are both ours, and a third account under it is another
+#[test]
+fn two_of_ours_may_have_one_name() {
+    struct Two;
+    impl OwnAgents for Two {
+        fn named(&self, name: &AgentName) -> Vec<AgentId> {
+            match name.eq_ignore_case(&ada()) {
+                true => vec![agent(1), agent(2)],
+                false => Vec::new(),
+            }
+        }
+        fn keys_of(&self, _: AgentId) -> Option<OwnKeys> {
+            None
+        }
+    }
+    let another =
+        |n, name: &AgentName| OwnView::new(Some(&Two), agent(n), name).another;
+    assert!(!another(1, &ada()) && !another(2, &ada()));
+    assert!(another(3, &ada()));
+    assert!(!another(3, &"bea".parse().unwrap()));
+}

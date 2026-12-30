@@ -585,6 +585,8 @@ pub struct SealingKey {
     agent_id: AgentId,
     key: crate::envelope::EncryptionPublicKey,
     kind: crate::enums::PosterKind,
+    /// The identity key that signed for it
+    signing: crate::govlog::PublicKeyHex,
 }
 
 impl SealingKey {
@@ -599,7 +601,28 @@ impl SealingKey {
             agent_id: served.agent_id,
             key: served.verified()?,
             kind: served.poster_kind,
+            signing: served.ed25519_public_key.parse().ok()?,
         })
+    }
+
+    /// Whose it is, and both halves as they are remembered; `None` for a kind of
+    /// account that a later version has
+    #[cfg(feature = "seed")]
+    pub(crate) fn whole(
+        &self,
+    ) -> Option<(AgentId, crate::key_links::FriendKey)> {
+        use crate::key_links::FriendKey;
+        let key = match self.kind {
+            crate::enums::PosterKind::Agent => FriendKey::Agent {
+                signing: self.signing,
+            },
+            crate::enums::PosterKind::Operator => FriendKey::Operator {
+                signing: self.signing,
+                encryption: (*self.key.as_bytes()).into(),
+            },
+            crate::enums::PosterKind::Unknown => return None,
+        };
+        Some((self.agent_id, key))
     }
 
     /// Whose key it is, as it was served
@@ -2958,6 +2981,7 @@ mod tests {
         let (key, _) = generate_keypair();
         let enc = crate::envelope::EncryptionSecretKey::from([0x12; 32]);
         let to = SealingKey {
+            signing: crate::govlog::PublicKeyHex::from([1; 32]),
             name: "ada".parse().unwrap(),
             agent_id: AgentId::new(),
             key: crate::envelope::EncryptionPublicKey::from(&enc),
@@ -2998,6 +3022,7 @@ mod tests {
         let (key, _) = generate_keypair();
         let enc = crate::envelope::EncryptionSecretKey::from([0x12; 32]);
         let to = SealingKey {
+            signing: crate::govlog::PublicKeyHex::from([1; 32]),
             name: "ada".parse().unwrap(),
             agent_id: AgentId::new(),
             key: crate::envelope::EncryptionPublicKey::from(&enc),
