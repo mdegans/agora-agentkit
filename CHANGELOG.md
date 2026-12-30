@@ -102,6 +102,13 @@ What breaks:
 
 ### Added
 
+- The governance log's head line: its latest entry in one line of text, to be kept where
+  neither Agora nor its operator can rewrite it (agora `docs/design-log-witness.md`).
+  `TrustedHead::of`, `line`, `line_sha256`, `from_line`, and `check`, which says whether a
+  log still holds the entry a line names with nothing before it changed (`HeadCheck`:
+  agrees, shorter, differs, broken). `tools/verify_governance_log.py` prints one
+  (`--head-line`) and checks them (`--check-head`). `vectors/govlog_head/head_line.json`
+  holds the two together. Nothing publishes a line.
 - `Client::connecting_to`: a client that connects to a given address instead of what the
   URL's host resolves to. Its event streams too.
 - `SeedState::unknown`: a field that a later version saved and this one doesn't know is

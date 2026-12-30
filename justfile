@@ -267,6 +267,9 @@ vectors:
     cargo test --all-features govlog::vectors::regenerate_the_vectors \
         -- --ignored --exact --nocapture
     cargo test --all-features --lib \
+        govlog::head::tests::regenerate_the_head_line_vectors \
+        -- --ignored --exact --nocapture
+    cargo test --all-features --lib \
         signing::tests::renamed_fields_vector::regenerate_the_vector \
         -- --ignored --exact --nocapture
     cargo test --all-features --lib \

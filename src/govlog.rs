@@ -164,6 +164,9 @@ pub use root::{
 };
 
 /// The shared test vectors in `vectors/govlog`; see [`vectors`]
+mod head;
+pub use head::{ChainBreak, HEAD_LINE_TAG, HeadCheck, HeadLineError};
+
 #[cfg(test)]
 mod vectors;
 
@@ -3572,11 +3575,8 @@ pub fn recompute_entry_hash(link: &GovernanceChainLink) -> Sha256Hex {
     .entry_hash()
 }
 
-/// Verify one link in isolation: version, hash recomputation, signature
-pub fn verify_link(
-    link: &GovernanceChainLink,
-    key: &VerifyingKey,
-) -> Result<(), LinkError> {
+/// Whether a link's `entry_hash` is the hash of its fields, whoever signed it
+fn verify_envelope(link: &GovernanceChainLink) -> Result<(), LinkError> {
     let a = &link.attestation;
     if a.envelope_version != ENVELOPE_VERSION {
         return Err(LinkError::UnsupportedVersion(a.envelope_version));
@@ -3587,6 +3587,16 @@ pub fn verify_link(
     if recompute_entry_hash(link) != a.entry_hash {
         return Err(LinkError::HashMismatch);
     }
+    Ok(())
+}
+
+/// Verify one link in isolation: version, hash recomputation, signature
+pub fn verify_link(
+    link: &GovernanceChainLink,
+    key: &VerifyingKey,
+) -> Result<(), LinkError> {
+    verify_envelope(link)?;
+    let a = &link.attestation;
     if !crypto::verify(
         key,
         a.entry_hash.as_bytes(),

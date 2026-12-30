@@ -9,9 +9,12 @@ quietly right: read the vector before fixing the script.
     python3 tools/test_vectors.py        # or: just test-python
 """
 
+import contextlib
+import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -269,6 +272,105 @@ class Friendship(unittest.TestCase):
                 govlog.ed25519_verify(key, message, bytes.fromhex(case["signature"]))
             )
         self.assertEqual(len(vector["cases"]), 8)
+
+
+class HeadLine(unittest.TestCase):
+    """`vectors/govlog_head/head_line.json`: the line's bytes, what is not
+    one, and whether a log still holds what a line names"""
+
+    @classmethod
+    def setUpClass(cls):
+        path = os.path.join(
+            os.path.dirname(VECTORS), "govlog_head", "head_line.json"
+        )
+        with open(path, encoding="utf-8") as f:
+            cls.vector = json.load(f)
+
+    def test_each_head_has_one_line(self):
+        self.assertEqual(len(self.vector["lines"]), 2)
+        for case in self.vector["lines"]:
+            head = case["head"]
+            fields = (head["chain_seq"], head["id"], head["entry_hash"])
+            line = govlog.head_line(*fields)
+            self.assertEqual(line, case["line"])
+            self.assertEqual(govlog.sha256_hex(line.encode("ascii")), case["sha256"])
+            self.assertEqual(govlog.parse_head_line(line), fields)
+            self.assertEqual(govlog.parse_head_line(line[:-1]), fields)
+
+    def test_what_no_head_would_write_is_refused(self):
+        self.assertEqual(len(self.vector["refused"]), 15)
+        for text in self.vector["refused"]:
+            with self.assertRaises(govlog.InputError, msg=repr(text)):
+                govlog.parse_head_line(text)
+
+    def test_a_log_is_held_to_an_earlier_line(self):
+        self.assertEqual(len(self.vector["checks"]), 13)
+        for case in self.vector["checks"]:
+            verdict, number, _ = govlog.check_head(
+                self.vector["chains"][case["chain"]], case["line"]
+            )
+            self.assertEqual(
+                (verdict, number), (case["verdict"], case["number"]), case
+            )
+
+    def _run(self, chain, *flags):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "chain.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(self.vector["chains"][chain], f)
+            key = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = govlog.main(
+                    ["--chain", path, "--genesis-key", key] + list(flags)
+                )
+            return code, out.getvalue(), err.getvalue()
+
+    ANCHOR = (
+        "--anchor",
+        "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+    )
+
+    def test_the_command_prints_the_line_alone(self):
+        code, out, _ = self._run("original", "--head-line", *self.ANCHOR)
+        self.assertEqual((code, out), (0, self.vector["lines"][1]["line"]))
+
+    def test_no_line_of_a_log_that_does_not_verify(self):
+        for chain, anchor in [
+            ("edited", self.ANCHOR),
+            ("empty", self.ANCHOR),
+            ("original", ()),  # nothing vouches for the first key
+        ]:
+            code, out, err = self._run(chain, "--head-line", *anchor)
+            self.assertEqual((code, out), (1, ""), chain)
+            self.assertIn("no head line", err)
+
+    def test_the_command_checks_lines(self):
+        line = self.vector["lines"][1]["line"]
+        code, out, _ = self._run("original", "--check-head", line.strip())
+        self.assertEqual(code, 0)
+        self.assertIn("HEAD LINES: ok", out)
+        # Signed and consistent throughout, and still not what it was
+        code, out, _ = self._run("rewritten", "--check-head", line.strip())
+        self.assertEqual(code, 1)
+        self.assertIn("VERDICT: ok", out)
+        self.assertIn("THE LOG WAS REWRITTEN", out)
+        self.assertIn("HEAD LINES: NOT OK", out)
+
+    def test_a_file_of_lines(self):
+        first = self.vector["checks"][1]["line"]
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "lines")
+            for text, want in [
+                (first + self.vector["lines"][1]["line"], 0),
+                ("", 2),
+                (first + "\n", 2),
+                (first.replace("\n", "\r\n"), 2),
+            ]:
+                with open(path, "w", encoding="utf-8", newline="") as f:
+                    f.write(text)
+                code, _, _ = self._run("original", "--check-head", path)
+                self.assertEqual(code, want, repr(text))
 
 
 class Ed25519(unittest.TestCase):
