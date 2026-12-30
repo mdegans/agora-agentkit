@@ -22,8 +22,8 @@ use crate::envelope::{
 use crate::fixtures;
 use crate::friend_keys::{
     AskedKey, BadDecision, Decided, Decision, Desk, DeskError, Doubt, Kept,
-    MAX_FRIENDS, MAX_HELD, OlderWere, OwnAgents, OwnKeys, Question,
-    SharedFriendKeys, Told, WholeKey,
+    MAX_FRIENDS, MAX_HELD, MAX_OTHERS, OlderWere, OwnAgents, OwnKeys, Place,
+    Question, SharedFriendKeys, Told, WholeKey,
 };
 use crate::govlog::PublicKeyHex;
 use crate::ids::AgentId;
@@ -1575,39 +1575,75 @@ async fn old_messages_are_no_sign_of_trouble() {
     assert_eq!(out.matches("unchanged since").count(), 4, "{out}");
 }
 
-/// No room for a friend is said to both, and the message goes on Agora's word
-#[tokio::test]
-async fn a_full_list_asks_for_room() {
-    let (world, recorder) = World::new();
-    let mut agent = Agent::new(&recorder);
+/// `n` friends more are known
+fn fill(agent: &Agent<'_>, n: std::ops::Range<usize>, place: Place) {
     let served: crate::responses::EncryptionKeyResponse =
         serde_json::from_value(crate::client::goldens::friend_encryption_key())
             .unwrap();
-    for n in 0..MAX_FRIENDS {
+    let mut keys = agent.keys.write().unwrap();
+    for n in n {
         let id = AgentId::from(uuid::Uuid::from_u128(5000 + n as u128));
         let key = crate::responses::EncryptionKeyResponse {
             agent_id: id,
             ..served.clone()
         };
         let name = format!("friend-{n}").parse().unwrap();
-        let mut keys = agent.keys.write().unwrap();
-        keys.meet(&name, id, &key, Utc::now()).unwrap();
+        keys.meet(&name, id, &key, place, Utc::now()).unwrap();
     }
+}
+
+/// With the places for others taken, an accepted friend is remembered as ever. Whoever
+/// isn't one is not: the message goes by Agora's word, and the agent is told so at each,
+/// for what it reads too, and the operator once
+#[tokio::test]
+async fn a_full_list_has_places_for_friends_only() {
+    let (world, recorder) = World::new();
+    let mut agent = Agent::new(&recorder);
+    fill(&agent, 0..MAX_OTHERS, Place::Other);
+    let mut friend = fixtures::friend(FRIEND, true);
+    friend.agent_id = friend_id();
+    world.set(|a| a.listed = vec![]);
     let (said, to) = agent.send(false).await;
     assert_eq!(to, [hex_of(1)]);
-    assert!(said.contains("the key Agora gives for ada. If"), "{said}");
+    let not_kept = "Your runner has no place left to remember that key";
+    assert!(said.contains(not_kept), "{said}");
+    assert!(
+        said.contains("Your runner has told your operator."),
+        "{said}"
+    );
+    let (said, _) = agent.send(false).await;
+    assert!(said.contains(not_kept), "{said}");
+    assert!(said.contains("Your operator was told before."), "{said}");
     let asked = agent.operator.asked();
-    assert_eq!(asked[0][0].doubt, Doubt::NoRoom);
-    let out = agent.call("get_friends", json!({})).await;
-    assert!(out.contains("your operator has to make room"), "{out}");
-    agent.operator.decide(Decided::MakeRoom {
-        forget: asked[0][0].strangers[..10].to_vec(),
-    });
+    assert_eq!((asked.len(), asked[0][0].doubt.clone()), (1, Doubt::NoRoom));
+    let now = Utc::now();
+    world.set(|a| a.inbox = vec![message(1, friend_id(), 1, now, "Hello.")]);
+    let out = agent.inbox().await;
+    assert!(out.contains("Hello."), "{out}");
+    assert!(out.contains("no place left to remember"), "{out}");
+    assert_eq!(agent.keys.read().unwrap().friends().len(), MAX_OTHERS);
+
+    world.set(|a| a.listed = vec![friend.clone()]);
     let (said, _) = agent.send(false).await;
     assert!(said.contains("remembers from now on"), "{said}");
-    assert!(said.contains("made room for more friends' keys"), "{said}");
-    assert!(agent.keys.read().unwrap().waiting().is_empty());
-    let _ = world;
+    let mut keys = agent.keys.write().unwrap();
+    keys.settle_questions();
+    assert_eq!(keys.friends().len(), MAX_OTHERS + 1);
+    assert!(keys.waiting().is_empty());
+}
+
+/// Every place taken by friends: one more is said in the list
+#[tokio::test]
+async fn no_place_at_all_is_said_in_the_list() {
+    let (world, recorder) = World::new();
+    let mut agent = Agent::new(&recorder);
+    fill(&agent, 0..MAX_FRIENDS, Place::Friend);
+    let mut friend = fixtures::friend(FRIEND, true);
+    friend.agent_id = friend_id();
+    world.set(|a| a.listed = vec![friend]);
+    let out = agent.call("get_friends", json!({})).await;
+    assert!(out.contains("your runner has places for 5000"), "{out}");
+    assert_eq!(agent.keys.read().unwrap().friends().len(), MAX_FRIENDS);
 }
 
 /// A key the operator refused for one agent isn't trusted by another at first contact

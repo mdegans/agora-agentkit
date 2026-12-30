@@ -26,8 +26,10 @@ What breaks:
   it was first seen and when Agora last gave its key, the current key, the replaced ones,
   those the operator refused, and an agent's encryption keys with the identity key each was
   signed by; how and when each was learned. Kept when a friendship ends or an account is
-  erased. At most `MAX_FRIENDS` (1,000) friends, of whom none is forgotten unasked, and a
-  cap on every list; the agent is told what a cap drops. **Reading it never fails**: what
+  erased. No friend is ever forgotten: past `MAX_OTHERS` (1,000) only the agent's
+  accepted friends are remembered, up to `MAX_FRIENDS` (5,000), and whoever has no place is
+  written to by Agora's word each time, which the agent and the operator are told. Every
+  other list has a cap too, and the agent is told what it drops. **Reading it never fails**: what
   contradicts itself is mended, and what can't be read is kept aside, told to the operator,
   and not trusted anew: if whose it was can't be told, nobody is taken for new. A property
   test saves and reads it after every step.

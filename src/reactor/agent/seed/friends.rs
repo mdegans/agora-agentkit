@@ -16,8 +16,8 @@ use crate::crypto::SigningKey;
 use crate::envelope::EncryptionSecretKey;
 use crate::friend_keys::{
     AskedKey, Cut, Desk, Doubt, FriendKeys, HeldMessage, KnownThen, LATELY,
-    MeetError, OwnAgents, OwnView, Question, SharedFriendKeys, Standing, Told,
-    Unsettled, Whose,
+    MeetError, OwnAgents, OwnView, Place, Question, SharedFriendKeys, Standing,
+    Told, Unsettled, Whose,
 };
 use crate::govlog::PublicKeyHex;
 use crate::ids::{AgentId, MessageId};
@@ -53,9 +53,6 @@ pub(super) const FIRST_CONTACTS: usize = 20;
 
 /// The most messages freed in one inbox read: each is a request
 pub(super) const FREED_A_READ: usize = 5;
-
-/// The most named to an operator as those who may be forgotten to make room
-const STRANGERS: usize = 100;
 
 /// The most friends looked at again in one read, for messages held while Agora didn't
 /// answer
@@ -107,6 +104,8 @@ pub(super) enum Contact {
 pub(super) enum Verdict {
     /// Nothing is remembered of them: Agora's
     Agoras,
+    /// The same, and there is no place left to remember that key
+    NotRemembered,
     First,
     Known,
     Older,
@@ -643,9 +642,20 @@ impl Friends<'_> {
             return Ok(Some(Contact::Refused));
         }
         let now = self.now();
-        let met = self.write(|keys| {
-            keys.meet(name, answer.agent_id, served, now).map(|_| ())
-        });
+        let meet = |place| {
+            self.write(|keys| {
+                keys.meet(name, friend, served, place, now).map(|_| ())
+            })
+        };
+        let mut met = meet(Place::Other);
+        if met == Err(MeetError::Full) {
+            // An accepted friend has a place all the same. If the list can't be read,
+            // this waits for the next time rather than go on as with a stranger
+            let list = self.client.list_friends(self.id, self.key).await?;
+            if list.friends.iter().any(|f| f.agent_id == friend) {
+                met = meet(Place::Friend);
+            }
+        }
         match met {
             Ok(()) => {
                 tracing::info!(
@@ -664,7 +674,7 @@ impl Friends<'_> {
                 tracing::warn!(
                     event_type = "friend_keys_full",
                     agent_id = %self.id,
-                    max = crate::friend_keys::MAX_FRIENDS,
+                    remembered = self.read(|keys| keys.friends().len()),
                     "a friend's key isn't remembered: no more are"
                 );
                 let question = Question {
@@ -676,7 +686,6 @@ impl Friends<'_> {
                     quiet: false,
                     known: None,
                     operator: None,
-                    strangers: self.read(|keys| keys.strangers(STRANGERS)),
                 };
                 Ok(Some(Contact::NotRemembered(to, Box::new(question))))
             }
@@ -802,7 +811,6 @@ impl Friends<'_> {
             quiet: false,
             known,
             operator: None,
-            strangers: Vec::new(),
         })
     }
 
@@ -907,9 +915,6 @@ impl Friends<'_> {
             }
         }
         let _knows = self.raise(&questions).await;
-        self.write(|keys| {
-            list.friends.iter().for_each(|f| keys.is_close(f.agent_id));
-        });
         self.read(|keys| {
             list.friends
                 .iter()
@@ -959,15 +964,6 @@ impl Friends<'_> {
             of(Standing::is_theirs),
             of(|s| matches!(s, Standing::Refused | Standing::False)),
         )
-    }
-
-    /// The agent wrote to them
-    pub(super) fn wrote_to(&self, name: &AgentName) {
-        self.write(|keys| {
-            if let Some(friend) = keys.named(name).map(|r| r.agent()) {
-                keys.is_close(friend);
-            }
-        });
     }
 
     /// The agent has these messages, or was told that it won't, and what
@@ -1133,6 +1129,7 @@ impl Friends<'_> {
                         asked.first.insert(from);
                     }
                     Some(Contact::NotRemembered(_, q)) => {
+                        asked.no_room.insert(from);
                         asked.questions.push(*q);
                     }
                     Some(Contact::Doubted(q)) => asked.questions.push(*q),
@@ -1343,8 +1340,13 @@ impl Friends<'_> {
                 };
                 return (Verdict::Held(held.to_string()), false);
             }
-            // Agora gives no key for them, or there is no room to remember it
-            Standing::New if !unchecked => return (Verdict::Agoras, false),
+            // Agora gives no key for them, or there is no room to remember it: said
+            Standing::New if !unchecked => {
+                return match asked.no_room.contains(&s.from) {
+                    true => (Verdict::NotRemembered, false),
+                    false => (Verdict::Agoras, false),
+                };
+            }
             _ if unchecked => HeldWhy::Unchecked,
             Standing::New | Standing::Lost => HeldWhy::UnknownKey,
             Standing::NameOfAnother { .. } => HeldWhy::AnotherAccount,
@@ -1416,6 +1418,8 @@ impl<'a> Signed<'a> {
 struct Asked {
     /// Whose key was seen for the first time
     first: BTreeSet<AgentId>,
+    /// Whose key can't be remembered, for want of room
+    no_room: BTreeSet<AgentId>,
     /// Whose key couldn't be looked at just now
     unchecked: BTreeSet<AgentId>,
     questions: Vec<Question>,

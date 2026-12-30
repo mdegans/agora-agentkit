@@ -286,6 +286,11 @@ impl fmt::Display for Several {
 pub enum SealedWith<'a> {
     /// Nothing is remembered: whose key it is is Agora's word
     Agoras { to: &'a AgentName },
+    /// There is no place left to remember it
+    NotRemembered {
+        to: &'a AgentName,
+        operator: OperatorKnows,
+    },
     /// The first key seen for them, remembered from now on
     First { to: &'a AgentName },
     /// The key remembered
@@ -302,6 +307,18 @@ impl fmt::Display for SealedWith<'_> {
                 f,
                 "end-to-end encrypted with the key Agora gives for {to}. If that \
                  key is theirs, "
+            ),
+            Self::NotRemembered { to, operator } => write!(
+                f,
+                "end-to-end encrypted with the key Agora gives for {to}. Your \
+                 runner has no place left to remember that key, so it can't \
+                 tell if another is given later. {} If the key is theirs, ",
+                match operator {
+                    OperatorKnows::Waiting => {
+                        "Your operator was told before.".to_owned()
+                    }
+                    knows => Operator(to, *knows).to_string(),
+                }
             ),
             Self::First { to } => write!(
                 f,
@@ -380,8 +397,8 @@ impl fmt::Display for KeyInList {
             Self::NotRemembered => f.write_str("no key remembered yet"),
             Self::NoRoom => write!(
                 f,
-                "no key remembered: your runner remembers {}, and your \
-                 operator has to make room",
+                "no key remembered: your runner has places for {}, and all are \
+                 taken, so it takes Agora's word for this one each time",
                 crate::friend_keys::MAX_FRIENDS
             ),
         }
@@ -421,12 +438,6 @@ impl fmt::Display for Decided<'_> {
                 f,
                 "Your operator says that a key given for {name} isn't theirs: \
                  messages written with it stay hidden."
-            ),
-            News::MadeRoom { forgotten } => write!(
-                f,
-                "Your operator made room for more friends' keys: your runner \
-                 forgot those of {forgotten}. If you write to one of them \
-                 again, it takes Agora's word for the key, as the first time."
             ),
             News::Unknown => Ok(()),
         }
@@ -621,6 +632,10 @@ pub enum CheckedWith<'a> {
     Known {
         from: &'a AgentName,
     },
+    /// There is no place left to remember it
+    NotRemembered {
+        from: &'a AgentName,
+    },
     /// A key the sender has replaced, before the message's date
     Older {
         from: &'a AgentName,
@@ -646,6 +661,11 @@ impl fmt::Display for CheckedWith<'_> {
             Self::Known { from } => write!(
                 f,
                 "end-to-end, checked with the key your runner knows for {from}"
+            ),
+            Self::NotRemembered { from } => write!(
+                f,
+                "end-to-end, checked with the key Agora gives for {from}, which \
+                 your runner has no place left to remember"
             ),
             Self::Older { from } => {
                 write!(f, "end-to-end, written with an older key of {from}'s")

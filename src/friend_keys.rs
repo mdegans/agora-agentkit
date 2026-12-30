@@ -60,9 +60,23 @@ use crate::names::AgentName;
 use crate::responses::EncryptionKeyResponse;
 
 /// The most friends remembered. One past it isn't, and the agent and its operator are
-/// told ([`MeetError::Full`]); none is forgotten to make room unasked, or whoever
-/// could add friends could have a key forgotten ([`Decided::MakeRoom`])
-pub const MAX_FRIENDS: usize = 1000;
+/// told ([`MeetError::Full`]). None is ever forgotten to make room: whoever could add
+/// friends could have a key forgotten
+pub const MAX_FRIENDS: usize = 5000;
+
+/// From how many on only the agent's accepted friends are remembered ([`Place`]), so that
+/// nobody else takes the places of those
+pub const MAX_OTHERS: usize = 1000;
+
+/// Who is met, which decides whether there is a place for them
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// On the agent's list of accepted friends, or known by the word of its operator:
+    /// one of up to [`MAX_FRIENDS`]
+    Friend,
+    /// Anybody else, while fewer than [`MAX_OTHERS`] are remembered
+    Other,
+}
 
 /// The most older keys kept of one friend, those set aside apart: past it the
 /// oldest goes ([`Cut`]). One that comes back is then asked about as unknown
@@ -179,9 +193,7 @@ pub struct FriendRecord {
     cut: Cut,
     /// When an approval gave the name to another account
     name_passed: Option<DateTime<Utc>>,
-    /// The agent wrote to them, or had them on its friends list: forgotten only where
-    /// the operator names them ([`FriendKeys::strangers`])
-    close: bool,
+
     /// What was mended of it when it was read. Not saved
     mended: u64,
     unknown: serde_json::Map<String, serde_json::Value>,
@@ -206,8 +218,6 @@ struct Stored {
     cut: Cut,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name_passed: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "no")]
-    close: bool,
     /// What a later version saved here, kept
     #[serde(flatten)]
     unknown: serde_json::Map<String, serde_json::Value>,
@@ -297,7 +307,7 @@ impl From<FriendRecord> for Stored {
             last_seen: r.last_seen,
             cut: r.cut,
             name_passed: r.name_passed,
-            close: r.close,
+
             unknown: r.unknown,
         }
     }
@@ -375,7 +385,7 @@ impl TryFrom<Stored> for FriendRecord {
             learnt_sealing,
             cut: s.cut,
             name_passed: s.name_passed,
-            close: s.close,
+
             mended,
             unknown: s.unknown,
         })
@@ -415,7 +425,7 @@ impl FriendRecord {
             learnt_sealing: HashMap::new(),
             cut: Cut::default(),
             name_passed: None,
-            close: false,
+
             mended: 0,
             unknown: serde_json::Map::new(),
         };
@@ -692,7 +702,7 @@ impl Standing {
 /// Why a friend's key isn't remembered
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MeetError {
-    #[error("{MAX_FRIENDS} friends' keys are remembered, and no more are")]
+    #[error("as many friends' keys are remembered as there are places for")]
     Full,
     #[error("the account or its name is known already")]
     Known,
@@ -727,8 +737,7 @@ pub enum News {
     Older { name: AgentName },
     /// It said that a key isn't
     Refused { name: AgentName },
-    /// It had the keys of friends forgotten to make room
-    MadeRoom { forgotten: u64 },
+
     /// Something a later version tells
     #[serde(other)]
     Unknown,
@@ -977,6 +986,7 @@ impl FriendKeys {
         name: &AgentName,
         agent: AgentId,
         served: &EncryptionKeyResponse,
+        place: Place,
         at: DateTime<Utc>,
     ) -> Result<&FriendRecord, MeetError> {
         let known = KnownKeys::first(agent, served)?;
@@ -992,7 +1002,7 @@ impl FriendKeys {
         {
             return Err(NotLinked::BadKey.into());
         }
-        self.add(name.clone(), known, Learned::FirstContact, at)
+        self.add(name.clone(), known, Learned::FirstContact, place, at)
     }
 
     fn add(
@@ -1000,9 +1010,14 @@ impl FriendKeys {
         name: AgentName,
         known: KnownKeys,
         how: Learned,
+        place: Place,
         at: DateTime<Utc>,
     ) -> Result<&FriendRecord, MeetError> {
-        if self.friends.len() >= MAX_FRIENDS {
+        let most = match place {
+            Place::Friend => MAX_FRIENDS,
+            Place::Other => MAX_OTHERS,
+        };
+        if self.friends.len() >= most {
             return Err(MeetError::Full);
         }
         self.friends.push(FriendRecord::new(name, known, how, at));
@@ -1192,6 +1207,14 @@ impl FriendKeys {
         if self.is_refused(*friend, name, *key) {
             return false;
         }
+        // Said of one, it is said of all: these must not crowd out what is to be decided
+        if question.doubt == Doubt::NoRoom {
+            return self.asked_of(name).is_none()
+                && !self
+                    .asked
+                    .iter()
+                    .any(|a| a.question.doubt == Doubt::NoRoom);
+        }
         match self.waiting_for(name) {
             None => true,
             Some(w) if w.quiet && !question.quiet => true,
@@ -1273,7 +1296,7 @@ impl FriendKeys {
         let mut before = self.friends.clone();
         if self.get(friend).is_none() {
             let known = KnownKeys::of(friend, FriendKey::Agent { signing });
-            self.add(name.clone(), known, Learned::Held, at)?;
+            self.add(name.clone(), known, Learned::Held, Place::Friend, at)?;
         }
         let record = self.get_mut(friend).expect("just added");
         let mut known = record.known.clone();
@@ -1369,22 +1392,6 @@ impl FriendKeys {
             q.doubt != Doubt::FalseKey || ours(q.friend, &q.name)
         });
         before - self.asked.len()
-    }
-
-    /// The agent wrote to `friend`, or has it on its friends list
-    pub fn is_close(&mut self, friend: AgentId) {
-        if let Some(r) = self.get_mut(friend) {
-            r.close = true;
-        }
-    }
-
-    /// Those who may be forgotten to make room, the longest unseen first: never on the
-    /// agent's friends list, and never written to
-    pub fn strangers(&self, most: usize) -> Vec<AgentName> {
-        let mut of: Vec<&FriendRecord> =
-            self.friends.iter().filter(|r| !r.close).collect();
-        of.sort_by_key(|r| r.last_seen);
-        of.into_iter().take(most).map(|r| r.name.clone()).collect()
     }
 
     /// Take out the questions that answered themselves: a link came after all and the
@@ -1574,9 +1581,6 @@ impl FriendKeys {
                 Decided::NotTheirs { .. } | Decided::NotSealing { .. } => {
                     News::Refused { name }
                 }
-                Decided::MakeRoom { forget } => News::MadeRoom {
-                    forgotten: forget.len() as u64,
-                },
             });
         }
         Ok(taken)
@@ -1647,7 +1651,13 @@ impl FriendKeys {
                     }
                     None => {
                         let known = KnownKeys::of(friend, key.into());
-                        self.add(name.clone(), known, Learned::Approval, d.at)?;
+                        self.add(
+                            name.clone(),
+                            known,
+                            Learned::Approval,
+                            Place::Friend,
+                            d.at,
+                        )?;
                     }
                 }
                 self.name_is(friend, name, d.at);
@@ -1713,17 +1723,6 @@ impl FriendKeys {
                 }
             }
             Decided::NotSealing { .. } => self.refuse(d),
-            Decided::MakeRoom { forget } => {
-                let goes = |r: &FriendRecord| {
-                    forget.iter().any(|n| r.name.eq_ignore_case(n))
-                };
-                for r in self.friends.iter().filter(|r| goes(r)) {
-                    self.cut_told.forget(&r.cut);
-                }
-                self.friends.retain(|r| !goes(r));
-                self.asked.retain(|a| a.question.doubt != Doubt::NoRoom);
-                return Ok(true);
-            }
         }
         let about = d.what.about();
         if d.what.approves() {
@@ -1775,13 +1774,6 @@ impl FriendKeys {
         if let Some(key) = d.what.about() {
             self.learn_refusal(d.friend, &d.name, key, d.at);
         }
-    }
-}
-
-impl Cut {
-    /// A friend's record goes, and what was told of it with it
-    fn forget(&mut self, gone: &Self) {
-        *self = self.since(gone);
     }
 }
 
@@ -1893,8 +1885,8 @@ pub enum Doubt {
     /// program holds the real one ([`OwnAgents`]). Nothing to decide: Agora gives a
     /// false key, or lists a false message
     FalseKey,
-    /// [`MAX_FRIENDS`] are remembered, and this friend can't be: its key is Agora's
-    /// word until there is room ([`Decided::MakeRoom`])
+    /// There is no place for this friend ([`MeetError::Full`]), so its key is Agora's word
+    /// each time. Nothing to decide
     NoRoom,
 }
 
@@ -1952,9 +1944,7 @@ pub struct Question {
     /// room for it
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known: Option<KnownThen>,
-    /// For want of room: who could be forgotten ([`FriendKeys::strangers`])
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub strangers: Vec<AgentName>,
+
     /// Whose agent Agora says the friend is
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<OperatorId>,
@@ -2020,8 +2010,6 @@ pub enum Decided {
     },
     /// The encryption key isn't to be used
     NotSealing { key: PublicKeyHex },
-    /// Forget the keys of these friends: the next key given for each is Agora's word again
-    MakeRoom { forget: Vec<AgentName> },
 }
 
 impl Decided {
@@ -2035,7 +2023,6 @@ impl Decided {
             Self::Sealing { key } | Self::NotSealing { key } => {
                 AskedKey::Sealing(*key)
             }
-            Self::MakeRoom { .. } => return None,
         })
     }
 

@@ -180,6 +180,9 @@ impl Opened {
                     None | Some(Verdict::Agoras) => {
                         CheckedWith::Agoras { from }
                     }
+                    Some(Verdict::NotRemembered) => {
+                        CheckedWith::NotRemembered { from }
+                    }
                     Some(Verdict::First) => CheckedWith::First { from },
                     Some(Verdict::Known) => CheckedWith::Known { from },
                     Some(Verdict::Older) => CheckedWith::Older { from },

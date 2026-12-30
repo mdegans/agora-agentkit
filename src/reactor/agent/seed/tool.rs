@@ -1021,6 +1021,8 @@ struct KeyBy {
     first: bool,
     /// It changed since the last look, and nothing is wrong
     changed: bool,
+    /// It can't be remembered for want of room, and what the operator knows of that
+    no_room: Option<crate::strings::friend_keys::OperatorKnows>,
 }
 
 /// What can be sealed to, for one recipient ([`Agora::key_of`])
@@ -1233,22 +1235,25 @@ impl Agora {
                 first,
                 since,
                 changed,
-            } => {
-                // Whoever the agent writes to is no stranger to forget
-                friends.wrote_to(name);
+            } => key(
+                Sealing::With(to),
+                KeyBy {
+                    known_since: Some(since),
+                    first,
+                    changed,
+                    no_room: None,
+                },
+            ),
+            Contact::NotRemembered(to, no_room) => {
+                // It goes on Agora's word, and both are told
+                let knows = friends.raise(&[*no_room]).await;
                 key(
                     Sealing::With(to),
                     KeyBy {
-                        known_since: Some(since),
-                        first,
-                        changed,
+                        no_room: knows.first().copied(),
+                        ..KeyBy::default()
                     },
                 )
-            }
-            Contact::NotRemembered(to, no_room) => {
-                // It goes on Agora's word, and the operator is asked for room
-                let _knows = friends.raise(&[*no_room]).await;
-                key(Sealing::With(to), KeyBy::default())
             }
             Contact::Refused => return Err(held(&RefusedKey(name))),
             Contact::NoKey { last_seen } => KeyOf {
@@ -2949,7 +2954,12 @@ impl Agora {
                 use crate::strings::friend_keys::{KeyChanged, SealedWith};
                 use crate::strings::messages::{SealedReaders, Sender};
                 let with = match by.known_since {
-                    None => SealedWith::Agoras { to: name },
+                    None => match by.no_room {
+                        None => SealedWith::Agoras { to: name },
+                        Some(operator) => {
+                            SealedWith::NotRemembered { to: name, operator }
+                        }
+                    },
                     Some(_) if by.first => SealedWith::First { to: name },
                     Some(since) => SealedWith::Known { to: name, since },
                 };

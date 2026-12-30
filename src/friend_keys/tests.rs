@@ -76,8 +76,14 @@ fn operator_link(old: u8, new: u8, at: DateTime<Utc>) -> KeyLink {
 
 fn met(kind: PosterKind) -> FriendKeys {
     let mut keys = FriendKeys::default();
-    keys.meet(&ada(), agent(1), &served(agent(1), 1, 1, kind), day(0))
-        .unwrap();
+    keys.meet(
+        &ada(),
+        agent(1),
+        &served(agent(1), 1, 1, kind),
+        Place::Other,
+        day(0),
+    )
+    .unwrap();
     keys
 }
 
@@ -123,7 +129,6 @@ fn question(n: u8, quiet: bool, whole: bool) -> Question {
             last_seen: Some(day(0)),
         }),
         operator: None,
-        strangers: Vec::new(),
     }
 }
 
@@ -271,11 +276,13 @@ fn a_name_and_an_account_go_together() {
     let other = served(agent(2), 5, 5, PosterKind::Agent);
     let own = served(agent(1), 5, 5, PosterKind::Agent);
     assert_eq!(
-        keys.meet(&named("ADA"), agent(2), &other, day(1)).err(),
+        keys.meet(&named("ADA"), agent(2), &other, Place::Other, day(1))
+            .err(),
         Some(MeetError::Known)
     );
     assert_eq!(
-        keys.meet(&named("bea"), agent(1), &own, day(1)).err(),
+        keys.meet(&named("bea"), agent(1), &own, Place::Other, day(1))
+            .err(),
         Some(MeetError::Known)
     );
     // Once the operator says that the other account is the friend, the name is
@@ -563,17 +570,37 @@ fn every_list_is_bounded_and_says_so() {
         (id, served(id, 1, 1, PosterKind::Agent))
     };
     let mut full = FriendKeys::default();
-    for n in 0..=MAX_FRIENDS {
+    let mut meet = |n: usize, place| {
         let (id, served) = key(n);
         let name = format!("friend-{n}").parse().unwrap();
-        let met = full.meet(&name, id, &served, day(0)).map(|_| ());
-        let room = if n < MAX_FRIENDS {
-            Ok(())
-        } else {
-            Err(MeetError::Full)
-        };
-        assert_eq!(met, room);
+        full.meet(&name, id, &served, place, day(0)).map(|_| ())
+    };
+    // Others leave the most places to accepted friends, who have one until all are taken
+    for n in 0..MAX_OTHERS {
+        assert_eq!(meet(n, Place::Other), Ok(()));
     }
+    for n in MAX_OTHERS..MAX_FRIENDS {
+        if n % 500 == 0 {
+            assert_eq!(meet(n, Place::Other), Err(MeetError::Full));
+        }
+        assert_eq!(meet(n, Place::Friend), Ok(()));
+    }
+    for place in [Place::Other, Place::Friend] {
+        assert_eq!(meet(MAX_FRIENDS, place), Err(MeetError::Full));
+    }
+    // The first is there still
+    let first = "friend-0".parse().unwrap();
+    assert_eq!(full.whose(key(0).0, &first), Whose::Same);
+    // One notice, however many find no place
+    let no_room = |n: u8| Question {
+        name: format!("late-{n}").parse().unwrap(),
+        friend: agent(n),
+        doubt: Doubt::NoRoom,
+        ..question(n, false, true)
+    };
+    assert!(full.ask(&no_room(1), day(1)));
+    assert!(!full.ask(&no_room(1), day(1)) && !full.ask(&no_room(2), day(1)));
+    assert_eq!(waiting(&full).len(), 1);
     let bytes = serde_json::to_vec(&full).unwrap().len();
     assert!(bytes < 800 * MAX_FRIENDS, "{bytes} bytes for {MAX_FRIENDS}");
 }
@@ -695,7 +722,9 @@ fn a_decision_for_everyone_is_no_step_back() {
     // Met later, with a newer key
     let mut later = FriendKeys::default();
     let served3 = served(agent(1), 3, 3, PosterKind::Agent);
-    later.meet(&ada(), agent(1), &served3, day(5)).unwrap();
+    later
+        .meet(&ada(), agent(1), &served3, Place::Other, day(5))
+        .unwrap();
     assert_eq!(later.decide(&everyone(1, current(2))), Ok(false));
     assert_eq!(later.get(agent(1)).unwrap().signing(), signing(3));
     // Unless it is what it asked about
@@ -744,42 +773,6 @@ fn a_held_message_is_freed_only_under_its_own_name() {
     assert_eq!(freed(&keys), [held(2, "Ada")]);
 }
 
-/// Room is made by those who were named, and those offered for it are strangers: an
-/// honest friend that wasn't looked at for long isn't among them, however many newer ones
-/// there are
-#[test]
-fn room_is_made_by_strangers() {
-    let mut keys = met(PosterKind::Agent);
-    keys.is_close(agent(1));
-    let names: Vec<AgentName> = (0..5)
-        .map(|n| {
-            let id = AgentId::from(uuid::Uuid::from_u128(1000 + n));
-            let name: AgentName = format!("stranger-{n}").parse().unwrap();
-            let key = served(id, 5, 5, PosterKind::Agent);
-            keys.meet(&name, id, &key, day(10 + n as i64)).unwrap();
-            name
-        })
-        .collect();
-    assert_eq!(keys.strangers(3), names[..3]);
-    assert_eq!(keys.strangers(100), names);
-    round_trip(&keys);
-    let no_room = Question {
-        name: "cyd".parse().unwrap(),
-        friend: agent(3),
-        doubt: Doubt::NoRoom,
-        strangers: keys.strangers(3),
-        ..question(6, false, true)
-    };
-    keys.ask(&no_room, day(20));
-    let forget = names[..3].to_vec();
-    keys.decide(&decision(21, Decided::MakeRoom { forget }))
-        .unwrap();
-    assert_eq!(keys.friends().len(), 3);
-    assert_eq!(keys.whose(agent(1), &ada()), Whose::Same);
-    assert!(keys.waiting().is_empty());
-    assert_eq!(keys.news(), [News::MadeRoom { forgotten: 3 }]);
-}
-
 /// Nothing saved stops the state from being read: what contradicts itself is mended,
 /// what can't be read is kept aside and isn't trusted anew
 #[test]
@@ -820,7 +813,7 @@ fn damage_is_mended_or_set_aside() {
         assert_eq!(lost.whose(agent(9), &ada()), Whose::Lost);
         assert_eq!(lost.whose(agent(9), &"bea".parse().unwrap()), Whose::New);
         let given = served(agent(1), 1, 1, PosterKind::Agent);
-        let met = lost.meet(&ada(), agent(1), &given, day(1));
+        let met = lost.meet(&ada(), agent(1), &given, Place::Other, day(1));
         assert_eq!(met.err(), Some(MeetError::Known), "not trusted anew");
         lost.damage_told();
         assert_eq!(lost.damaged(), 0);
@@ -885,7 +878,8 @@ fn a_key_with_the_bytes_of_another_is_not_taken() {
     let own = same(1, signing(1));
     assert!(own.verified().is_some(), "Agora takes it");
     assert_eq!(
-        keys.meet(&ada(), agent(1), &own, day(0)).err(),
+        keys.meet(&ada(), agent(1), &own, Place::Other, day(0))
+            .err(),
         Some(MeetError::Key(NotLinked::BadKey))
     );
     let mut keys = met(PosterKind::Agent);
@@ -994,7 +988,7 @@ mod props {
                         let key = gives(f, id, x, kind);
                         let name = &names[usize::from(name)];
                         let _met = keys
-                            .meet(name, agent(f + 1), &key, at)
+                            .meet(name, agent(f + 1), &key, Place::Other, at)
                             .map(|_| ());
                     }
                     Step::Give(f, id, x, kind, from) => {
@@ -1042,10 +1036,7 @@ mod props {
                                 signing: key,
                                 encryption: None,
                             },
-                            5 => Decided::NotSealing { key },
-                            _ => Decided::MakeRoom {
-                                forget: vec![names[1].clone()],
-                            },
+                            _ => Decided::NotSealing { key },
                         };
                         let _decided = keys.decide(&Decision {
                             at,
@@ -1157,7 +1148,8 @@ fn an_approval_speaks_of_the_keys_it_names() {
     let asked = |id: u8| {
         let mut keys = FriendKeys::default();
         let key = served(agent(1), id, 1, PosterKind::Agent);
-        keys.meet(&ada(), agent(1), &key, day(0)).unwrap();
+        keys.meet(&ada(), agent(1), &key, Place::Other, day(0))
+            .unwrap();
         keys.ask(&question(2, false, true), day(1));
         keys
     };
@@ -1256,7 +1248,9 @@ fn a_key_held_here_is_the_start() {
     // Another account that had the name loses it
     let mut taken = FriendKeys::default();
     let key = served(agent(2), 6, 6, PosterKind::Agent);
-    taken.meet(&ada(), agent(2), &key, day(0)).unwrap();
+    taken
+        .meet(&ada(), agent(2), &key, Place::Other, day(0))
+        .unwrap();
     taken
         .take_held(agent(1), &ada(), real, &past, day(1))
         .unwrap();
