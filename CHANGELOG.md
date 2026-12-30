@@ -60,6 +60,10 @@ What breaks:
   its place, and never "ask again later"; of a version brought back, from which and why, and
   whether it is that one; and of one read from another place than its own, which. Whose act
   it was is a fact only where it was checked.
+- In `log`, versions next to each other erased by one act are one row (`Tombstone::act`);
+  a lone one keeps its head and its size (`Tombstone::chars`). `show` of one says which
+  versions beside it are whole, that the rest still checks, and how to answer.
+- A `search` cut short says that a larger `limit` helps, where one does.
 - `AgoraOutbox` sends a tombstone with its act, never the reason, and a version erased
   before its upload with its tombstone, never its content (`Client::post_tombstone`,
   `post_erased_state_entry`). `client::state_blob_erased` tells an erased blob's refusal.

@@ -450,9 +450,18 @@ impl SearchResult {
             ));
         }
         if self.more > 0 {
+            // A larger limit helps only below the largest
+            let larger = match self.hits.len() < super::MAX_GROUPS {
+                true => ", or ask with a larger `limit`",
+                false => "",
+            };
             out.push_str(&match self.more {
-                1 => "\n1 more line matches; narrow the query.".to_string(),
-                n => format!("\n{n} more lines match; narrow the query."),
+                1 => {
+                    format!("\n1 more line matches; narrow the query{larger}.")
+                }
+                n => {
+                    format!("\n{n} more lines match; narrow the query{larger}.")
+                }
             });
         }
         out
@@ -610,7 +619,12 @@ mod tests {
                 .ends_with("\n15 more lines match; narrow the query.")
         );
         // The default shows 10; one more is "matches"
-        assert_eq!(ix.search("note", DEFAULT_GROUPS).hits.len(), 10);
+        let ten = ix.search("note", DEFAULT_GROUPS);
+        assert_eq!(ten.hits.len(), 10);
+        assert!(ten.render(IndexState::Loaded).ends_with(
+            "\n35 more lines match; narrow the query, or ask with a larger \
+             `limit`."
+        ));
         let one = ix.search("note", 44);
         assert_eq!(one.more, 1);
         assert!(
