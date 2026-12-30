@@ -10,7 +10,7 @@ use crate::state::storage::{
     ReopenError, SealError, SealKeys, SetAside,
 };
 use crate::state::verify::{TrustedKeys, verify_chain};
-use crate::state::versions::Versions;
+use crate::state::versions::{Lines, Versions};
 use crate::state::{GenesisClass, GenesisOrigin, HeadRef, SignedStateEntry};
 use chrono::{DateTime, Utc};
 
@@ -1166,6 +1166,26 @@ async fn a_removal_never_strands_a_set_aside_version() {
     assert!(removed.is_complete() && removed.blobs == 1, "{removed:?}");
     let side = aside(&seal, &l).await.lines()[0].clone();
     assert_eq!(says(&seal, &side, two).await, state(2));
+}
+
+/// A tombstone that doesn't count (Agora wants the operator's act for it) is
+/// none: what its version holds must stay
+#[tokio::test]
+async fn an_erase_that_does_not_count_frees_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build_two(&seal).await;
+    save(&seal, &state(3)).await;
+    let two = on_top(&seal).await[2].clone();
+    let sha = two.entry.blob.as_ref().unwrap().sha256;
+    erase(&seal, &[two.entry_hash()]).await;
+    let lines = Lines::of([on_top(&seal).await]);
+    let counted = lines.content(|_| true);
+    assert_eq!(counted.gone().map(|(b, _)| *b).collect::<Vec<_>>(), [sha]);
+    assert!(!counted.needed.contains_key(&sha));
+    let none = lines.content(|_| false);
+    assert_eq!(none.gone().count(), 0);
+    assert_eq!(none.needed[&sha].entry_hash, two.entry_hash());
 }
 
 /// A copy in a save that was never finished goes with the version
