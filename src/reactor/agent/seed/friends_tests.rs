@@ -1587,18 +1587,13 @@ async fn old_messages_are_no_sign_of_trouble() {
 
 /// `n` friends more are known
 fn fill(agent: &Agent<'_>, n: std::ops::Range<usize>, place: Place) {
-    let served: crate::responses::EncryptionKeyResponse =
-        serde_json::from_value(crate::client::goldens::friend_encryption_key())
-            .unwrap();
     let mut keys = agent.keys.write().unwrap();
+    let one = signing(200);
     for n in n {
         let id = AgentId::from(uuid::Uuid::from_u128(5000 + n as u128));
-        let key = crate::responses::EncryptionKeyResponse {
-            agent_id: id,
-            ..served.clone()
-        };
         let name = format!("friend-{n}").parse().unwrap();
-        keys.meet(&name, id, &key, place, Utc::now()).unwrap();
+        keys.add_unchecked(name, id, one, place, Utc::now())
+            .unwrap();
     }
 }
 

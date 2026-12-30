@@ -1130,6 +1130,21 @@ impl FriendKeys {
         Ok(self.friends.last().expect("just added"))
     }
 
+    /// Know `friend` by `signing`, whose signature nobody checks: thousands are slow to
+    #[cfg(test)]
+    pub(crate) fn add_unchecked(
+        &mut self,
+        name: AgentName,
+        friend: AgentId,
+        signing: PublicKeyHex,
+        place: Place,
+        at: DateTime<Utc>,
+    ) -> Result<(), MeetError> {
+        let known = KnownKeys::of(friend, FriendKey::Agent { signing });
+        self.add(name, known, Learned::FirstContact, place, at)
+            .map(|_| ())
+    }
+
     /// What an answer of Agora's said, asked for when `before` was known. Every
     /// link that verified is kept, whatever the answer was, and a new encryption key
     /// that an agent's known identity key signed for is taken: `true` where one was

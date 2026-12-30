@@ -565,15 +565,12 @@ fn every_list_is_bounded_and_says_so() {
     assert_eq!(keys.cut(), Cut::default());
     round_trip(&keys);
 
-    let key = |n: usize| {
-        let id = AgentId::from(uuid::Uuid::from_u128(1000 + n as u128));
-        (id, served(id, 1, 1, PosterKind::Agent))
-    };
+    let id = |n: usize| AgentId::from(uuid::Uuid::from_u128(1000 + n as u128));
     let mut full = FriendKeys::default();
+    let one = signing(1);
     let mut meet = |n: usize, place| {
-        let (id, served) = key(n);
         let name = format!("friend-{n}").parse().unwrap();
-        full.meet(&name, id, &served, place, day(0)).map(|_| ())
+        full.add_unchecked(name, id(n), one, place, day(0))
     };
     // Others leave the most places to accepted friends, who have one until all are taken
     for n in 0..MAX_OTHERS {
@@ -590,7 +587,7 @@ fn every_list_is_bounded_and_says_so() {
     }
     // The first is there still
     let first = "friend-0".parse().unwrap();
-    assert_eq!(full.whose(key(0).0, &first), Whose::Same);
+    assert_eq!(full.whose(id(0), &first), Whose::Same);
     // One notice, however many find no place
     let no_room = |n: u8| Question {
         name: format!("late-{n}").parse().unwrap(),
