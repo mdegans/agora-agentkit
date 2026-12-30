@@ -82,9 +82,9 @@ pub(super) enum Contact {
         to: SealingKey,
         /// It is the first seen for them
         first: bool,
-        since: DateTime<Utc>,
-        /// It changed since the last look, by the word of the key known
-        changed: bool,
+        by: say::KnownBy,
+        /// What changed since the last look, by the word of the key known
+        changed: Option<Changed>,
     },
     /// Agora gives a key and it can't be remembered: there is no room, which the
     /// operator is asked for
@@ -99,6 +99,15 @@ pub(super) enum Contact {
     Refused,
 }
 
+/// Which of a friend's keys was replaced
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Changed {
+    /// The one it signs with and is known by
+    Key,
+    /// Only the one messages are sealed to
+    Encryption,
+}
+
 /// Whose word a sealed message's sender is
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Verdict {
@@ -106,8 +115,9 @@ pub(super) enum Verdict {
     Agoras,
     /// The same, and there is no place left to remember that key
     NotRemembered,
-    First,
-    Known,
+    /// Just met
+    First(DateTime<Utc>),
+    Known(say::KnownBy),
     Older,
     Held(String),
     /// Not known, and shown all the same ([`FriendKeyUse::show_unknown`])
@@ -386,18 +396,19 @@ impl Friends<'_> {
                 let Some(served) = served else {
                     return Ok(Contact::NoKey { last_seen });
                 };
-                let since = self
-                    .read(|keys| keys.named(name).map(|r| r.unchanged_since()));
+                let by = self.read(|keys| keys.named(name).map(known_by));
                 if self.write(|keys| keys.is_right(name)) {
                     self.keep().await;
                 }
-                return match (SealingKey::of(name, served), since) {
-                    (Some(to), Some(since)) => Ok(Contact::Known {
+                return match (SealingKey::of(name, served), by) {
+                    (Some(to), Some(by)) => Ok(Contact::Known {
                         to,
                         first: false,
-                        since,
-                        changed: taken
-                            || matches!(followed, Followed::Linked(..)),
+                        by,
+                        changed: match followed {
+                            Followed::Linked(..) => Some(Changed::Key),
+                            _ => taken.then_some(Changed::Encryption),
+                        },
                     }),
                     _ => Err(binding(name)),
                 };
@@ -435,6 +446,11 @@ impl Friends<'_> {
             "what is known of {name}'s key changed while Agora was being \
              asked about it, several times in a row; nothing was done"
         )))
+    }
+
+    /// The agent's own key, as its friends' are shown
+    pub(super) fn own_fingerprint(&self) -> String {
+        PublicKeyHex::from(&self.key.verifying_key()).fingerprint()
     }
 
     /// What this program knows of its own agents says of the account and the name
@@ -556,18 +572,20 @@ impl Friends<'_> {
                 let known = before.sealed_to.last().copied();
                 self.take_held(keys, friend, name, key, &own.past).map(|_| {
                     let waited = keys.is_right(name);
-                    let changed = before.current.signing() != signing
-                        || known.is_some_and(|k| k != sealing);
+                    let changed = match before.current.signing() == signing {
+                        false => Some(Changed::Key),
+                        true => known
+                            .is_some_and(|k| k != sealing)
+                            .then_some(Changed::Encryption),
+                    };
                     (changed, waited)
                 })
             })
             .ok()?;
-        let since =
-            self.read(|keys| keys.get(friend).map(|r| r.unchanged_since()))?;
         let known = Contact::Known {
             to,
             first: false,
-            since,
+            by: say::KnownBy::HeldHere,
             changed,
         };
         Some((known, waited))
@@ -729,8 +747,8 @@ impl Friends<'_> {
                 Ok(Some(Contact::Known {
                     to,
                     first: true,
-                    since: now,
-                    changed: false,
+                    by: say::KnownBy::FirstSeen { on: now },
+                    changed: None,
                 }))
             }
             Err(MeetError::Full) => {
@@ -989,23 +1007,28 @@ impl Friends<'_> {
                         None => say::KeyInList::NotRemembered,
                         Some(r) => {
                             let fingerprint = r.signing().fingerprint();
-                            let since = r.unchanged_since();
+                            let own = self.own(f.agent_id, &f.name).keys;
+                            let by = match own {
+                                Some(own)
+                                    if own.signing.contains(&r.signing()) =>
+                                {
+                                    say::KnownBy::HeldHere
+                                }
+                                _ => known_by(r),
+                            };
                             let waits = keys.waiting_for(&f.name).filter(|q| {
                                 !q.quiet && q.doubt != Doubt::FalseKey
                             });
                             match waits {
                                 None => {
-                                    say::KeyInList::Known { fingerprint, since }
+                                    say::KeyInList::Known { fingerprint, by }
                                 }
                                 Some(q) if q.doubt.is_about_a_change() => {
-                                    say::KeyInList::Doubted {
-                                        fingerprint,
-                                        since,
-                                    }
+                                    say::KeyInList::Doubted { fingerprint, by }
                                 }
                                 Some(_) => say::KeyInList::MessageHeld {
                                     fingerprint,
-                                    since,
+                                    by,
                                 },
                             }
                         }
@@ -1383,11 +1406,20 @@ impl Friends<'_> {
         let key = AskedKey::Signing(s.key);
         let unchecked = asked.unchecked.contains(&s.from);
         let why = match self.stands(s) {
-            Standing::Ours | Standing::Current => {
-                return match asked.first.contains(&s.from) {
-                    true => (Verdict::First, false),
-                    false => (Verdict::Known, false),
+            Standing::Ours => {
+                return (Verdict::Known(say::KnownBy::HeldHere), false);
+            }
+            Standing::Current => {
+                let first = asked.first.contains(&s.from);
+                let by = self.read(|keys| keys.get(s.from).map(known_by));
+                let verdict = match by {
+                    Some(say::KnownBy::FirstSeen { on }) if first => {
+                        Verdict::First(on)
+                    }
+                    Some(by) => Verdict::Known(by),
+                    None => Verdict::Agoras,
                 };
+                return (verdict, false);
             }
             Standing::Older { .. } => return (Verdict::Older, false),
             // Nothing to wait for, so neither is held, nor shown where the operator has
@@ -1500,6 +1532,21 @@ pub struct Said {
 fn binding(name: &AgentName) -> Error {
     Error::KeyBinding {
         agent: name.clone(),
+    }
+}
+
+/// By what the current key of `r` is known, whoever holds it
+fn known_by(r: &crate::friend_keys::FriendRecord) -> say::KnownBy {
+    use crate::friend_keys::Learned;
+    let on = r.unchanged_since();
+    match r.current_learned() {
+        Learned::FirstContact => say::KnownBy::FirstSeen { on },
+        Learned::Link => say::KnownBy::Replaced { on },
+        Learned::Approval => say::KnownBy::Approved { on },
+        // A key held here once, and not any more, is no proof
+        Learned::Held | Learned::Signed | Learned::Unknown => {
+            say::KnownBy::Since { on }
+        }
     }
 }
 

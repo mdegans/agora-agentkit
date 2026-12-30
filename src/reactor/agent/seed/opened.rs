@@ -183,8 +183,12 @@ impl Opened {
                     Some(Verdict::NotRemembered) => {
                         CheckedWith::NotRemembered { from }
                     }
-                    Some(Verdict::First) => CheckedWith::First { from },
-                    Some(Verdict::Known) => CheckedWith::Known { from },
+                    Some(Verdict::First(on)) => {
+                        CheckedWith::First { from, on: *on }
+                    }
+                    Some(Verdict::Known(by)) => {
+                        CheckedWith::Known { from, by: *by }
+                    }
                     Some(Verdict::Older) => CheckedWith::Older { from },
                     Some(Verdict::Unknown | Verdict::Held(_)) => {
                         CheckedWith::Unknown { from }

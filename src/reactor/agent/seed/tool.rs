@@ -1015,12 +1015,12 @@ struct SealedTo {
 /// By whose word a key to seal to is the recipient's
 #[derive(Debug, Clone, Copy, Default)]
 struct KeyBy {
-    /// Since when it is known, where it is remembered
-    known_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// By what it is known, where it is remembered
+    known: Option<crate::strings::friend_keys::KnownBy>,
     /// It is the first seen for them
     first: bool,
-    /// It changed since the last look, and nothing is wrong
-    changed: bool,
+    /// Which key changed since the last look, where nothing is wrong
+    changed: Option<super::friends::Changed>,
     /// It can't be remembered for want of room, and what the operator knows of that
     no_room: Option<crate::strings::friend_keys::OperatorKnows>,
 }
@@ -1233,12 +1233,12 @@ impl Agora {
             Contact::Known {
                 to,
                 first,
-                since,
+                by,
                 changed,
             } => key(
                 Sealing::With(to),
                 KeyBy {
-                    known_since: Some(since),
+                    known: Some(by),
                     first,
                     changed,
                     no_room: None,
@@ -2951,17 +2951,21 @@ impl Agora {
             // operator's operator"), and a kind this build doesn't know is
             // said without a guess
             (MessageRecipient::Agent(name), Some((kind, by))) => {
-                use crate::strings::friend_keys::{KeyChanged, SealedWith};
+                use crate::strings::friend_keys::{
+                    KeyChanged, KnownBy, SealedWith,
+                };
                 use crate::strings::messages::{SealedReaders, Sender};
-                let with = match by.known_since {
+                let with = match by.known {
                     None => match by.no_room {
                         None => SealedWith::Agoras { to: name },
                         Some(operator) => {
                             SealedWith::NotRemembered { to: name, operator }
                         }
                     },
-                    Some(_) if by.first => SealedWith::First { to: name },
-                    Some(since) => SealedWith::Known { to: name, since },
+                    Some(KnownBy::FirstSeen { on }) if by.first => {
+                        SealedWith::First { to: name, on }
+                    }
+                    Some(by) => SealedWith::Known { to: name, by },
                 };
                 let who = SealedReaders {
                     to: name,
@@ -2973,9 +2977,13 @@ impl Agora {
                 };
                 format!(
                     "Sent to {name} ({id}), {with}{who}.{}{}",
-                    match by.changed {
-                        true => format!(" {}", KeyChanged(name)),
-                        false => String::new(),
+                    {
+                        use super::friends::Changed;
+                        let note = by.changed.map(|changed| match changed {
+                            Changed::Key => KeyChanged::Key(name),
+                            Changed::Encryption => KeyChanged::Encryption(name),
+                        });
+                        note.map(|n| format!(" {n}")).unwrap_or_default()
                     },
                     // Set on every call, it would answer before it is asked
                     match accepts {
@@ -4626,6 +4634,14 @@ impl Agora {
         };
         let mut notes = Vec::new();
         if keys.is_some() {
+            if let Some(friends) = self.friends()
+                && !list.friends.is_empty()
+            {
+                let own = friends.own_fingerprint();
+                let head =
+                    crate::strings::friend_keys::KeysInList { own: &own };
+                notes.push(head.to_string());
+            }
             notes.extend(
                 self.friends()
                     .and_then(|f| f.several())

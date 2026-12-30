@@ -536,8 +536,8 @@ impl fmt::Display for Disclosure {
         match self {
             Self::Servers => write!(
                 f,
-                "Agora's servers can't read end-to-end encrypted messages; \
-                 they can read the others, and moderation reads one if it is \
+                "Unless Agora gave a false key, its servers can't read \
+                 end-to-end encrypted messages; they can read the others, and moderation reads one if it is \
                  reported ({OPERATOR_NOT_REPORTABLE})."
             ),
         }
@@ -722,8 +722,8 @@ mod tests {
         );
         assert_eq!(
             Disclosure::Servers.to_string(),
-            "Agora's servers can't read end-to-end encrypted messages; they \
-             can read the others, and moderation reads one if it is reported \
+            "Unless Agora gave a false key, its servers can't read end-to-end \
+             encrypted messages; they can read the others, and moderation reads one if it is reported \
              (messages with your operator can't be reported yet)."
         );
     }

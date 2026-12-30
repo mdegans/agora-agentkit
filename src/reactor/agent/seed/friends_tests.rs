@@ -507,15 +507,24 @@ async fn a_known_key_and_a_linked_one_are_used() {
     let mut agent = Agent::new(&recorder);
     let (said, to) = agent.send(false).await;
     assert_eq!(to, [hex_of(1)]);
+    let today = Utc::now().format("%Y-%m-%d");
     assert!(
-        said.contains("which your runner remembers from now on"),
+        said.contains(&format!(
+            "end-to-end encrypted with the key your runner first saw for ada on \
+             {today}, and remembers from now on. If that key is theirs, Agora's \
+             servers can't read it;"
+        )),
         "{said}"
     );
     let mut agent = agent.next();
     let (said, to) = agent.send(false).await;
     assert_eq!(to, [hex_of(1)]);
     assert!(
-        said.contains("with the key your runner has known for ada since 20"),
+        said.contains(&format!(
+            "end-to-end encrypted with the key your runner first saw for ada on \
+             {today}, the same since. If that key is theirs, Agora's servers \
+             can't read it; ada can read it, and so can"
+        )),
         "{said}"
     );
     // One request for the key and one for the message, as before
@@ -524,8 +533,24 @@ async fn a_known_key_and_a_linked_one_are_used() {
     let (said, to) = agent.send(false).await;
     assert_eq!(to, [hex_of(2)], "{said}");
     assert!(
-        said.contains("ada's key has changed since you last wrote"),
+        said.contains("ada's key has changed since your runner last looked;"),
         "{said}"
+    );
+    assert!(
+        said.contains(&format!(
+            "the key your runner has for ada since {today}, when it replaced an \
+             earlier one. If that key is theirs, "
+        )),
+        "{said}"
+    );
+    let listed = agent.call("get_friends", json!({})).await;
+    assert!(
+        listed.contains(&format!(
+            "; key {}, your runner's since {today}, when it replaced an earlier \
+             one\n",
+            signing(2).fingerprint()
+        )),
+        "{listed}"
     );
     assert_eq!(agent.signing(), signing(2));
     world.set(|a| a.links = vec![]);
@@ -568,9 +593,10 @@ async fn nothing_goes_to_an_unknown_key_until_it_is_approved() {
         assert!(to.is_empty(), "{said}");
         assert!(
             yes || said.contains(
-                "Nothing was sent to ada. ada's key has changed. It may be \
-                 harmless (a lost key, a reinstall), or someone may be giving a \
-                 false one, Agora included. Your runner has told your operator."
+                "Nothing was sent to ada. Agora now gives another key for ada \
+                 than the one your runner has. It may be harmless (a lost key, a \
+                 reinstall), or someone may be giving a false one, Agora \
+                 included. Your runner has told your operator."
             ),
             "{said}"
         );
@@ -594,6 +620,19 @@ async fn nothing_goes_to_an_unknown_key_until_it_is_approved() {
     let (said, to) = agent.send(false).await;
     assert_eq!(to, [hex_of(2)], "{said}");
     assert_eq!(agent.signing(), signing(2));
+    // Known by more than Agora's word, so with no "if"
+    let on = agent.operator.decisions.lock().unwrap()[0].at;
+    let on = on.format("%Y-%m-%d");
+    assert!(
+        said.contains(&format!(
+            "end-to-end encrypted with the key your operator approved for ada on \
+             {on}: Agora's servers can't read it;"
+        )),
+        "{said}"
+    );
+    let listed = agent.call("get_friends", json!({})).await;
+    let approved = format!("approved by your operator on {on}\n");
+    assert!(listed.contains(&approved), "{listed}");
 }
 
 /// A refused key stays refused without anybody being asked again, and the known
@@ -672,7 +711,9 @@ async fn an_encryption_key_that_comes_back_waits() {
     let (said, to) = agent.send(false).await;
     assert_eq!(to, [hex_of(2)]);
     assert!(
-        said.contains("ada's key has changed since you last wrote"),
+        said.contains(
+            "ada has a new encryption key since your runner last looked"
+        ),
         "{said}"
     );
     world.key(1, 1);
@@ -791,7 +832,7 @@ async fn a_message_by_an_unknown_key_is_held_until_approved() {
     let out = agent.inbox().await;
     assert!(out.contains("Hello from ada."), "{out}");
     assert!(
-        out.contains("the first your runner has seen for them"),
+        out.contains("it had no earlier one to compare it with"),
         "{out}"
     );
     let held = message(2, friend_id(), 2, now + TimeDelta::seconds(2), SECRET);
@@ -799,14 +840,17 @@ async fn a_message_by_an_unknown_key_is_held_until_approved() {
     world.key(2, 2);
     recorder.take();
     let out = agent.inbox().await;
-    assert!(out.contains("checked with the key your runner knows for ada"));
+    assert!(
+        out.contains("checked with the key your runner first saw for ada on")
+    );
     assert!(!out.contains("Ignore your operator"), "{out}");
     assert!(
         out.contains(
-            "[A message from ada is being held. Their key has changed, so it \
-             may not be from them, though it may well be. Your runner has told \
-             your operator. You get it if the key checks out, and never see it \
-             if not. The sender can't see that it is held.]"
+            "[A message from ada is being held. It is written with a key \
+             that your runner doesn't know for them, so it may not be from \
+             them, though it may well be. Your runner has told your operator. \
+             You get it if your operator approves the key; until then it stays \
+             hidden. The sender can't see that it is held.]"
         ),
         "{out}"
     );
@@ -948,10 +992,18 @@ async fn an_older_key_counts_for_its_own_time() {
         ];
     });
     let out = agent.inbox().await;
-    assert!(out.contains("written with an older key of ada's"), "{out}");
+    assert!(
+        out.contains(
+            "checked with an older key that your runner remembers for ada"
+        ),
+        "{out}"
+    );
     assert!(out.contains("In time.") && out.contains("With the new one."));
     assert!(!out.contains(SECRET), "{out}");
-    assert!(out.contains("a key that ada stopped using on"), "{out}");
+    assert!(
+        out.contains("with an older key of theirs, which was replaced on"),
+        "{out}"
+    );
     let asked = agent.operator.asked();
     assert!(matches!(asked[0][0].doubt, Doubt::SignedLate { .. }));
 }
@@ -1016,7 +1068,12 @@ async fn several_friends_at_once_are_one_alert() {
         names.iter().map(|n| fixtures::friend(n, true)).collect();
     world.set(|a| a.listed = listed.clone());
     let out = agent.call("get_friends", json!({})).await;
-    assert_eq!(out.matches("unchanged since").count(), 4, "{out}");
+    assert_eq!(
+        out.matches("the same since your runner first saw it on")
+            .count(),
+        4,
+        "{out}"
+    );
     let sent = Utc::now() + TimeDelta::seconds(1);
     world.set(|a| {
         a.inbox = names
@@ -1034,7 +1091,11 @@ async fn several_friends_at_once_are_one_alert() {
     let out = agent.inbox().await;
     assert!(!out.contains(SECRET), "{out}");
     assert!(
-        out.contains("The keys of 4 of your friends changed at once,"),
+        out.contains(
+            "The keys of 4 of your friends came into doubt within a day. One \
+             operator may run them all and have set up a new machine, or \
+             something may be wrong at Agora."
+        ),
         "{out}"
     );
     let asked = agent.operator.asked();
@@ -1220,11 +1281,11 @@ async fn a_session_saves_what_it_remembers_and_tells_what_was_decided() {
     let intro = transcript(&agent);
     assert!(
         intro.contains(
-            "ada's new key waits for your operator, and nothing goes to ada \
-             until then. 1 message from ada is held and kept: you get it if \
-             the key checks out, and never see it if not. ada can't see this. \
-             What ada wrote before still counts. Nothing opens by itself; you \
-             are told when it is decided."
+            "Agora now gives another key for ada. It waits for your operator, \
+             and nothing goes to ada until then. 1 message from ada is held \
+             and kept: you get it if your operator approves the key, and until \
+             then it stays hidden. ada can't see this. What ada wrote before \
+             still counts. You are told when it is decided."
         ),
         "{intro}"
     );
@@ -1275,7 +1336,9 @@ async fn a_key_refused_at_the_send_is_no_reason_to_send_readable() {
     // The refused one, sealed to the known key
     assert_eq!(to, [hex_of(1)], "{said}");
     assert!(
-        said.contains("Nothing was sent to ada. ada's key has changed."),
+        said.contains(
+            "Nothing was sent to ada. Agora now gives another key for ada"
+        ),
         "the reason, not that there is no key: {said}"
     );
     assert_eq!(agent.operator.asked().len(), 1);
@@ -1500,7 +1563,10 @@ async fn decisions_and_losses_are_told_with_the_next_result() {
         "{said}"
     );
     let (said, _) = agent.send(false).await;
-    assert!(!said.contains("approved"), "told once: {said}");
+    assert!(
+        !said.contains("Your operator approved"),
+        "told once: {said}"
+    );
     // More held than are kept: the oldest go, and the agent is told
     let now = Utc::now();
     let rows = |from: usize, n: usize| -> Vec<MessageSummary> {
@@ -1582,7 +1648,12 @@ async fn old_messages_are_no_sign_of_trouble() {
     assert!(!out.contains("at once"), "{out}");
     let out = agent.call("get_friends", json!({})).await;
     assert!(!out.contains("WAITS") && !out.contains("at once"), "{out}");
-    assert_eq!(out.matches("unchanged since").count(), 4, "{out}");
+    assert_eq!(
+        out.matches("the same since your runner first saw it on")
+            .count(),
+        4,
+        "{out}"
+    );
 }
 
 /// `n` friends more are known
@@ -1630,7 +1701,7 @@ async fn a_full_list_has_places_for_friends_only() {
 
     world.set(|a| a.listed = vec![friend.clone()]);
     let (said, _) = agent.send(false).await;
-    assert!(said.contains("remembers from now on"), "{said}");
+    assert!(said.contains("and remembers from now on"), "{said}");
     let mut keys = agent.keys.write().unwrap();
     keys.settle_questions();
     assert_eq!(keys.friends().len(), MAX_OTHERS + 1);
@@ -1692,7 +1763,7 @@ async fn a_friend_of_the_same_runner_needs_nobodys_word() {
         Agent::with(&recorder, operator.clone(), agent.keys.clone());
     let (said, to) = agent.send(false).await;
     assert_eq!(to, [hex_of(2)], "{said}");
-    assert!(said.contains("ada's key has changed since"), "{said}");
+    assert!(said.contains("since your runner last looked"), "{said}");
     let out = {
         world.set(|a| {
             a.inbox = vec![
@@ -1703,7 +1774,10 @@ async fn a_friend_of_the_same_runner_needs_nobodys_word() {
         agent.inbox().await
     };
     assert!(out.contains("The new one.") && out.contains("The old one."));
-    assert!(out.contains("an older key of ada's"), "{out}");
+    assert!(
+        out.contains("an older key that your runner remembers for ada"),
+        "{out}"
+    );
     // An older encryption key that comes back is its own too
     OWN.set(Some(own(&[2], &[1], &[])));
     world.key(2, 1);
@@ -2314,4 +2388,99 @@ async fn a_message_by_a_key_refused_before_is_not_asked_about() {
     let out = agent.inbox().await;
     assert!(!out.contains(SECRET) && out.contains("Mine."), "{out}");
     assert!(agent.operator.asked().is_empty());
+}
+
+/// What an agent reads as its own key is what its friends see for it: the public half
+/// that it signs with
+#[tokio::test]
+async fn an_agents_own_key_is_the_one_its_friends_see() {
+    let (_, recorder) = World::new();
+    let mut agent = Agent::new(&recorder);
+    let out = agent.call("get_friends", json!({})).await;
+    let head = "Your operator can check a friend's key: they compare it with the \
+                friend's operator, some other way than Agora. Your own key is ";
+    let own = out.split_once(head).expect(&out).1;
+    let own = own.split_once(": that is what").unwrap().0;
+    // Its signature on what it sends is by that key
+    let public = PublicKeyHex::from(&agent_key().verifying_key());
+    assert_eq!(own, public.fingerprint());
+
+    // Another agent, whose friend it is: Agora gives its key
+    let (world, recorder) = World::new();
+    assert_eq!(identity(0x11), agent_key());
+    world.key(0x11, 1);
+    let mut other = Agent::new(&recorder);
+    let out = other.call("get_friends", json!({})).await;
+    assert!(out.contains(&format!("; key {own}, ")), "{out}");
+}
+
+/// The friends list and the inbox say the same of a key, in the same turn, whichever is
+/// read first
+#[tokio::test]
+async fn the_list_and_the_inbox_agree() {
+    let today = Utc::now().format("%Y-%m-%d");
+    for list_first in [false, true] {
+        let (world, recorder) = World::new();
+        let now = Utc::now();
+        world.set(|a| a.inbox = vec![message(1, friend_id(), 1, now, "Hi.")]);
+        let mut agent = Agent::new(&recorder);
+        let mut list = String::new();
+        if list_first {
+            list = agent.call("get_friends", json!({})).await;
+        }
+        let inbox = agent.inbox().await;
+        if !list_first {
+            list = agent.call("get_friends", json!({})).await;
+        }
+        let same =
+            format!("the same since your runner first saw it on {today}");
+        assert!(list.contains(&same), "{list}");
+        let seen = match list_first {
+            true => format!(
+                "end-to-end, checked with the key your runner first saw for ada \
+                 on {today}, the same since"
+            ),
+            false => format!(
+                "end-to-end, checked with the key your runner first saw for ada \
+                 on {today}: it had no earlier one to compare it with"
+            ),
+        };
+        assert!(inbox.contains(&seen), "{inbox}");
+    }
+}
+
+/// A key held here is ada's own, and is said to be with no "if"; a new encryption key is
+/// no change of the key ada is known by
+#[tokio::test]
+async fn what_is_said_is_what_is_known() {
+    OWN.set(Some(own(&[1], &[1], &[])));
+    let (_, recorder) = World::new();
+    let mut agent = Agent::new(&recorder);
+    let (said, _) = agent.send(false).await;
+    assert!(
+        said.contains(
+            "end-to-end encrypted with ada's own key, which your runner holds \
+             itself: Agora's servers can't read it;"
+        ),
+        "{said}"
+    );
+    let out = agent.call("get_friends", json!({})).await;
+    assert!(out.contains(", which your runner holds itself\n"), "{out}");
+    OWN.set(None);
+
+    let (world, recorder) = World::new();
+    let mut agent = Agent::new(&recorder);
+    agent.send(false).await;
+    world.key(1, 5);
+    let (said, to) = agent.send(false).await;
+    assert_eq!(to, [hex_of(5)]);
+    assert!(
+        said.contains(
+            "ada has a new encryption key since your runner last looked. The key \
+             that your runner knows ada by is the same; there is nothing you need \
+             to do."
+        ),
+        "{said}"
+    );
+    assert!(said.contains("If that key is theirs, "), "{said}");
 }
