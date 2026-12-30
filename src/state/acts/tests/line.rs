@@ -540,34 +540,45 @@ async fn says(
     seal.open_version(&keys(), l, &version).await.unwrap().state
 }
 
-/// A false copy left on a line the operator rebased away from never comes
-/// back, though the version is stored again from the copies here: they are
-/// looked up along the tombstone's own line (second review, B1)
+/// A false copy never becomes what a version says in a rebase, though the
+/// version is stored again from the copies here: left on another line it isn't
+/// looked at, since they are looked up along the tombstone's own (second
+/// review, B1), and on the new line itself it is compared, not trusted
 #[tokio::test]
-async fn a_rebase_never_takes_a_false_copy_from_another_line() {
-    let dir = tempfile::tempdir().unwrap();
-    let seal = AgentSeal::new(dir.path(), agent());
-    build_two(&seal).await;
-    save(&seal, &state(3)).await;
-    for item in seal.outbox().await.unwrap() {
-        seal.mark_sent(item.ord).await.unwrap();
+async fn a_rebase_never_takes_a_false_copy() {
+    for on_the_new_line in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        build_two(&seal).await;
+        save(&seal, &state(3)).await;
+        let sent = async || {
+            for item in seal.outbox().await.unwrap() {
+                seal.mark_sent(item.ord).await.unwrap();
+            }
+            on_top(&seal).await
+        };
+        let mut server = sent().await;
+        let (one, two) = (server[1].entry_hash(), server[2].entry_hash());
+        let altered = plaintext(&state(66));
+        let again = StateEntryKind::Reencoded;
+        seal.append_unchecked(&keys(), again, Some(two), &altered)
+            .await;
+        if on_the_new_line {
+            server = sent().await;
+        } else {
+            rebase(&seal, &server, 3).await;
+        }
+        erase(&seal, &[one]).await;
+        let l = on_top(&seal).await;
+        assert_eq!(says(&seal, &l, two).await, state(2));
+        // Agora restored to before the erase
+        rebase(&seal, &server, 3).await;
+        let l = on_top(&seal).await;
+        let trusted = TrustedKeys::new(agent_vk());
+        assert!(verify_chain(agent(), &l, &trusted).intact);
+        assert!(Versions::of(&l).is_erased(&one));
+        assert_eq!(says(&seal, &l, two).await, state(2));
     }
-    let server = on_top(&seal).await;
-    let (one, two) = (server[1].entry_hash(), server[2].entry_hash());
-    let altered = plaintext(&state(66));
-    let again = StateEntryKind::Reencoded;
-    seal.append_unchecked(&keys(), again, Some(two), &altered)
-        .await;
-    rebase(&seal, &server, 3).await;
-    erase(&seal, &[one]).await;
-    let l = on_top(&seal).await;
-    assert_eq!(says(&seal, &l, two).await, state(2));
-    // Agora restored to before any of it
-    rebase(&seal, &server, 3).await;
-    let l = on_top(&seal).await;
-    assert!(verify_chain(agent(), &l, &TrustedKeys::new(agent_vk())).intact);
-    assert!(Versions::of(&l).is_erased(&one));
-    assert_eq!(says(&seal, &l, two).await, state(2));
 }
 
 /// Two erases, the second of a version stored again for the first: a restore

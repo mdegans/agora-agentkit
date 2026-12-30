@@ -259,6 +259,9 @@ fn a_version_moves_only_when_its_place_goes_and_to_the_last_copy() {
     // A later copy changes nothing, until 7's own base goes
     l.add(K::Reencoded, WHOLE, Some(h[2])).unwrap();
     assert_eq!(read(&l), 7);
+    // Nor does a tombstone that takes something else
+    l.erase(3).unwrap();
+    assert_eq!(read(&l), 7);
     l.add(K::Snapshot, WHOLE, None).unwrap();
     l.erase(4).unwrap();
     assert_eq!(read(&l), 10);
