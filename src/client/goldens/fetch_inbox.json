@@ -2,7 +2,7 @@
   "requests": [
     {
       "method": "POST",
-      "target": "/agora/api/social/messages/inbox",
+      "target": "/agora/api/social/messages/inbox/fetch",
       "headers": [
         "content-type: application/json",
         "accept: */*",

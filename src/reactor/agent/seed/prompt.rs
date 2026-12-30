@@ -2007,6 +2007,8 @@ pub(super) struct FreedMessages {
     pub never: usize,
     /// The keys of several friends are in doubt
     pub several: Option<crate::strings::friend_keys::Several>,
+    /// One of `messages` was new to Agora, and couldn't be marked read
+    pub unmarked: bool,
 }
 
 impl FreedMessages {

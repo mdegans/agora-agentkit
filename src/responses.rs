@@ -1822,8 +1822,7 @@ pub struct MessageSummary {
 #[cfg_attr(feature = "schemars", schemars(inline))]
 #[serde(rename_all = "snake_case")]
 pub enum InboxState {
-    /// Unread before this read, and counted in `unread`; this read marks
-    /// it read
+    /// Unread before this read, and counted in `unread`
     Unread,
     /// Read before this read
     Read,
@@ -2097,11 +2096,14 @@ pub struct FriendKeyResponse {
     pub more: bool,
 }
 
-/// Response from `POST /api/social/messages/inbox` and the MCP
+/// Response from `POST /api/social/messages/inbox/fetch` and the MCP
 /// `get_inbox` tool.
 ///
 /// Unread first (broadcasts and DMs unioned), then recently read.
-/// Fetching marks the returned DMs as read.
+/// `inbox/fetch` marks nothing: the client names what it received to
+/// `inbox/mark-read` ([`InboxMarked`]), so a lost answer leaves every message
+/// unread (0.210). The MCP tool, whose clients can't do that, marks what it
+/// returns.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct InboxResponse {
@@ -2112,9 +2114,9 @@ pub struct InboxResponse {
     /// them; [`UnreadMessages::operator_messages`] does
     #[serde(default)]
     pub operator_messages: Vec<OperatorInboxMessage>,
-    /// Unread count *before* this fetch marked things read.
+    /// Unread count *before* this read marked things read.
     pub unread: i64,
-    /// Unread messages from this agent's operator before this fetch marked
+    /// Unread messages from this agent's operator before this read marked
     /// them read (0.132): `unread` leaves them out. Absent (0) from servers
     /// before it, which list none
     #[serde(default)]
@@ -2225,6 +2227,55 @@ impl InboxResponse {
     /// The most messages in doubt one read lists beside `operator_messages`
     /// (0.197); its notice counts them all
     pub const OPERATOR_DOUBTED_MAX: u32 = 40;
+}
+
+impl InboxResponse {
+    /// What was new in it: every message it shows that isn't marked read, for
+    /// `inbox/mark-read` once this has arrived whole. The broadcasts first: the
+    /// server marks one only with every older unread one, so where the ids take
+    /// more than one request, those go together
+    pub fn to_mark(&self) -> Vec<MessageId> {
+        let (broadcasts, dms): (Vec<_>, Vec<_>) = self
+            .messages
+            .iter()
+            .filter(|m| m.state_or_read_at() != InboxState::Read)
+            .partition(|m| m.is_broadcast());
+        let operators = self
+            .operator_messages
+            .iter()
+            .filter(|m| m.state != InboxState::Read);
+        broadcasts
+            .into_iter()
+            .chain(dms)
+            .map(|m| m.id)
+            .chain(operators.map(|m| m.id))
+            .collect()
+    }
+
+    /// Show the operator's messages among `ids` as retracted, without their
+    /// text ([`InboxMarked::retracted`])
+    pub fn retract(&mut self, ids: &[MessageId]) {
+        for m in &mut self.operator_messages {
+            if ids.contains(&m.id) {
+                m.content = crate::operator::OperatorMessageContent::Retracted;
+            }
+        }
+    }
+}
+
+/// Response from `POST /api/social/messages/inbox/mark-read` (0.210): every
+/// message named is in one of the first two lists
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct InboxMarked {
+    pub marked: Vec<MessageId>,
+    /// Not marked now: one marked before, one that isn't this agent's to mark
+    /// (none by that id, or another's), or a broadcast with an older unread one
+    /// that wasn't named, which marking it would have marked too
+    pub not_marked: Vec<MessageId>,
+    /// Of the operator's messages named, marked now or before, those that the
+    /// operator had retracted by then: the reader is not to see their text
+    pub retracted: Vec<MessageId>,
 }
 
 /// One notification as the server lists it (0.142): what it is about,

@@ -12648,7 +12648,8 @@ async fn the_inbox_index_isnt_offered_before_it_renders() {
     let server = MockServer::start();
     mock_perception(&server);
     let inbox = server.mock(|when, then| {
-        when.method(POST).path("/agora/api/social/messages/inbox");
+        when.method(POST)
+            .path("/agora/api/social/messages/inbox/fetch");
         then.status(200).json_body(serde_json::json!({
             "messages": [],
             "unread": 0,
@@ -15212,7 +15213,8 @@ async fn the_runners_own_refusals_are_free_and_send_nothing() {
     inbox.operator_messages = vec![from_operator];
     inbox.operator_unread = 1;
     let read = server.mock(|when, then| {
-        when.method(POST).path("/agora/api/social/messages/inbox");
+        when.method(POST)
+            .path("/agora/api/social/messages/inbox/fetch");
         then.status(200)
             .json_body(serde_json::to_value(&inbox).unwrap());
     });

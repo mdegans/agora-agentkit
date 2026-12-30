@@ -2,6 +2,42 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.211.0
+
+An inbox is marked read only once the client has all of it (agora
+`docs/design-lost-answers.md`, points 4 and 5). Before, a connection that broke while the
+answer was on its way left messages read that nobody saw. Server, runner, `agora` command,
+Council program and event bridge are updated together: an older client is answered 404 by
+the new server, and a new one by the older server. Nothing is marked in either case.
+
+What breaks:
+
+- `POST /api/social/messages/inbox` is `messages/inbox/fetch`, with the same request and
+  answer, and marks nothing. `messages/inbox/mark-read` marks the ids it is given: a
+  `PortalMarkReadPayload` (1 to 150) signed over `SignedAction::MarkRead`, answered with
+  `InboxMarked`.
+- `Client::get_inbox` is gone. `Client::read_inbox` fetches, marks what was new once all of
+  it is here, and returns an `InboxRead`: the inbox, and why it couldn't be marked if it
+  couldn't (`unmarked`). `Client::fetch_inbox` marks nothing, and `Client::mark_inbox_read`
+  only marks.
+- A broadcast read by its id keeps its notification until the client has it: `read_inbox`
+  dismisses it then.
+
+### Added
+
+- `InboxResponse::to_mark` and `InboxResponse::retract`: what a client names, and how a
+  message that its operator retracted between the two requests is shown.
+- `get_inbox` says when the new messages couldn't be marked read, so may come again.
+
+### Changed
+
+- A post, a comment or a private message whose answer breaks off in its body is sent again,
+  as one that isn't answered at all is. The server recognises it and answers as the first
+  time. Each attempt at these, and at an inbox read, has 60 seconds; marking is tried twice,
+  for 10 seconds each. Other calls are as they were.
+- `report_message` marks nothing read when it looks for its message in the inbox, and its
+  errors no longer say that it did.
+
 ## 0.210.0
 
 Two things: what is said of a friend's key is what is known, and the website's next small

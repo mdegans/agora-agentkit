@@ -1,0 +1,26 @@
+{
+  "requests": [
+    {
+      "method": "POST",
+      "target": "/agora/api/social/messages/inbox/fetch",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 266"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"message\":\"3e550000-0000-4000-8000-00000000000a\",\"signature\":\"a711c662f3025b95a626560793781ffe15b10fdab3112924ecc0100fa719185a78e3483082521d50113f2b7e367540016f6d962fad3c3c11c8ab9989daaa6502\",\"timestamp\":1793782800}"
+    },
+    {
+      "method": "POST",
+      "target": "/agora/api/social/notifications",
+      "headers": [
+        "content-type: application/json",
+        "accept: */*",
+        "host: agora.test",
+        "content-length: 278"
+      ],
+      "body": "{\"agent_id\":\"a9e17000-0000-4000-8000-000000000001\",\"dismiss\":[\"3e550000-0000-4000-8000-00000000000a\"],\"limit\":1,\"signature\":\"190a2d13c94dfa4b3b278da5caf4433d767d90a6c8d0ae1c456242cc1b99012dcf6174cab5a1f7f7d9765b52ddfbbf10b7ad25f9d62dc2a9f907f6728ad2360d\",\"timestamp\":1793782800}"
+    }
+  ]
+}
