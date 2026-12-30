@@ -49,42 +49,103 @@ pub const ACT_SIGNING_CONTEXT: &[u8] = b"agora/state-act/v1";
 /// [`StateAct::agora_state_act`]
 pub const ACT_VERSION: u32 = 1;
 
-/// Why an operator did it, for the agent to read: 1 to [`REASON_MAX_CHARS`]
-/// characters, some of them visible. No control characters but `\n`, no other
-/// line separators, no bidirectional controls (they make a text read as
-/// another) and no tag characters (they hide one). `Debug` shows its size only
+/// Why an operator did it, for the agent to read.
+///
+/// **Signing is strict, reading is not.** [`new`](Self::new) takes 1 to
+/// [`REASON_MAX_CHARS`] characters, some of them visible, with no control
+/// characters but `\n` and none of [`REFUSED_IN_A_REASON`]. One read from a
+/// stored act is whatever was signed: a reason once given stays readable,
+/// whatever these rules become. What shows it uses [`shown`](Self::shown).
+/// `Debug` shows its size only
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(transparent)]
 pub struct ActReason(String);
 
+/// What no reason may hold besides control characters: the line and paragraph
+/// separators, the bidirectional controls (they make a text read as another),
+/// and the tag characters (they hide one). Acts' own list: another part of
+/// this crate changing its mind changes nothing here
+pub const REFUSED_IN_A_REASON: &[std::ops::RangeInclusive<char>] = &[
+    '\u{61C}'..='\u{61C}',
+    '\u{200E}'..='\u{200F}',
+    '\u{2028}'..='\u{202E}',
+    '\u{2066}'..='\u{2069}',
+    '\u{E0000}'..='\u{E007F}',
+];
+
+/// What can't be seen, and so is no reason by itself, besides white space and
+/// [`REFUSED_IN_A_REASON`]. Allowed in one: some scripts and emoji need them
+pub const INVISIBLE_IN_A_REASON: &[std::ops::RangeInclusive<char>] = &[
+    '\u{AD}'..='\u{AD}',
+    '\u{34F}'..='\u{34F}',
+    '\u{115F}'..='\u{1160}',
+    '\u{17B4}'..='\u{17B5}',
+    '\u{180B}'..='\u{180F}',
+    '\u{200B}'..='\u{200D}',
+    '\u{2060}'..='\u{2065}',
+    '\u{206A}'..='\u{206F}',
+    '\u{2800}'..='\u{2800}',
+    '\u{3164}'..='\u{3164}',
+    '\u{FE00}'..='\u{FE0F}',
+    '\u{FEFF}'..='\u{FEFF}',
+    '\u{FFA0}'..='\u{FFA0}',
+    '\u{FFF0}'..='\u{FFF8}',
+    '\u{1BCA0}'..='\u{1BCA3}',
+    '\u{1D173}'..='\u{1D17A}',
+    '\u{E0080}'..='\u{E0FFF}',
+];
+
+fn is_in(list: &[std::ops::RangeInclusive<char>], c: char) -> bool {
+    list.iter().any(|r| r.contains(&c))
+}
+
+fn refused_in_a_reason(c: char) -> bool {
+    (c.is_control() && c != '\n') || is_in(REFUSED_IN_A_REASON, c)
+}
+
+fn can_be_seen(text: &str) -> bool {
+    text.chars().any(|c| {
+        !c.is_whitespace()
+            && !refused_in_a_reason(c)
+            && !is_in(INVISIBLE_IN_A_REASON, c)
+    })
+}
+
 impl ActReason {
+    /// To sign
     pub fn new(reason: impl Into<String>) -> Result<Self, ActError> {
         let reason = reason.into();
-        let visible = |c: char| {
-            !c.is_whitespace()
-                && !crate::display::maps_away(c)
-                && c != '\u{2800}'
-        };
-        if !reason.chars().any(visible) {
+        if !can_be_seen(&reason) {
             return Err(ActError::NoReason);
         }
         let chars = reason.chars().count();
         if chars > REASON_MAX_CHARS {
             return Err(ActError::ReasonTooLong { chars });
         }
-        let refused = |c: char| {
-            (c.is_control() && c != '\n')
-                || crate::groups::description_refuses(c)
-                || matches!(c, '\u{E0000}'..='\u{E007F}')
-        };
-        if let Some(c) = reason.chars().find(|&c| refused(c)) {
+        if let Some(c) = reason.chars().find(|&c| refused_in_a_reason(c)) {
             return Err(ActError::ReasonCharacter(c.into()));
         }
         Ok(Self(reason))
     }
 
+    /// As it was signed, whatever is in it
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// To show: `U+FFFD` for each character no reason may hold, which only a
+    /// dishonest signer writes, and words for one that can't be seen
+    pub fn shown(&self) -> String {
+        if !can_be_seen(&self.0) {
+            return "(nothing that can be seen)".into();
+        }
+        self.0
+            .chars()
+            .map(|c| match refused_in_a_reason(c) {
+                true => '\u{FFFD}',
+                false => c,
+            })
+            .collect()
     }
 
     /// `SHA-256(salt ‖ reason)`: what the operator signs in its place
@@ -99,20 +160,6 @@ impl ActReason {
 impl std::fmt::Debug for ActReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         crate::redacted::Redacted(&self.0).fmt(f)
-    }
-}
-
-impl TryFrom<String> for ActReason {
-    type Error = ActError;
-
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        Self::new(s)
-    }
-}
-
-impl From<ActReason> for String {
-    fn from(r: ActReason) -> Self {
-        r.0
     }
 }
 
@@ -282,11 +329,10 @@ impl From<serde_json::Error> for ActError {
 }
 
 impl StateAct {
-    /// Whether it is one: a known version and a well-formed [`Deed`]
+    /// Whether it may be signed, and taken by Agora: a well-formed [`Deed`].
+    /// Not asked of a stored one
     pub fn check(&self) -> Result<(), ActError> {
-        if self.agora_state_act != ACT_VERSION {
-            return Err(ActError::UnknownVersion(self.agora_state_act));
-        }
+        self.known()?;
         if let Deed::Erase { versions } = &self.deed {
             if !(1..=VERSIONS_MAX).contains(&versions.len()) {
                 return Err(ActError::VersionCount(versions.len()));
@@ -299,6 +345,13 @@ impl StateAct {
         Ok(())
     }
 
+    fn known(&self) -> Result<(), ActError> {
+        match self.agora_state_act {
+            ACT_VERSION => Ok(()),
+            other => Err(ActError::UnknownVersion(other)),
+        }
+    }
+
     /// What the operator signs ([module docs](self))
     pub fn signing_bytes(&self) -> Vec<u8> {
         let mut out = ACT_SIGNING_CONTEXT.to_vec();
@@ -309,7 +362,8 @@ impl StateAct {
         match &self.deed {
             Deed::Erase { versions } => {
                 out.push(1);
-                // At most `VERSIONS_MAX`, by `check`
+                // At most `VERSIONS_MAX` where it was signed, and one read
+                // from 64 KiB is far below `u32::MAX`
                 out.extend_from_slice(&(versions.len() as u32).to_le_bytes());
                 for v in versions {
                     out.extend_from_slice(v.as_bytes());
@@ -471,28 +525,41 @@ impl SignedStateAct {
         Ok(())
     }
 
-    /// Whether the act is well formed and signed by the key beside it, which
-    /// is returned; a passkey's for `site`. **Whose key it is, the caller
-    /// must know**
+    /// Whether the act was signed by the key beside it, which is returned; a
+    /// passkey's for `site`. **Whose key it is, the caller must know.**
+    ///
+    /// Asks nothing else, so an act that verified once always does: whether
+    /// it is one to sign or take today is [`StateAct::check`]'s. For the same
+    /// reason the passkey checks behind it may be loosened and never
+    /// tightened (`the_vectors_acts_read_and_verify`)
     pub fn verify(
         &self,
         site: &PasskeySite,
     ) -> Result<&OperatorPublicKey, ActError> {
-        self.act.check()?;
+        self.act.known()?;
         self.proof.verify(&self.act, site)?;
         Ok(self.proof.public_key())
     }
 }
 
 impl SealedStateAct {
-    /// `signed` with the reason its hash was made of, under `salt`. Not
-    /// checked for its signature ([`SignedStateAct::verify`])
+    /// To seal: `signed`, which may be ([`StateAct::check`]), with the reason
+    /// its hash was made of, under `salt`. Not checked for its signature
+    /// ([`SignedStateAct::verify`])
     pub fn new(
         signed: SignedStateAct,
         reason: ActReason,
         salt: BindingSalt,
     ) -> Result<Self, ActError> {
         signed.act.check()?;
+        Self::of(signed, reason, salt)
+    }
+
+    fn of(
+        signed: SignedStateAct,
+        reason: ActReason,
+        salt: BindingSalt,
+    ) -> Result<Self, ActError> {
         if signed.act.reason_sha256 != reason.hash(&salt) {
             return Err(ActError::AnotherReason);
         }
@@ -557,7 +624,7 @@ impl SealedStateAct {
             reason,
             salt,
         } = Parts::deserialize(&value)?;
-        let sealed = Self::new(signed, reason, salt)?;
+        let sealed = Self::of(signed, reason, salt)?;
         if *sealed.plaintext() != plaintext {
             return Err(ActError::NotCanonical);
         }

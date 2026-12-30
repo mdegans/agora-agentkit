@@ -224,6 +224,37 @@ mod passkeys {
     }
 
     /// A browser's tap for `canonical`, from a page of `origin`
+    pub fn web_with(
+        key: &SoftSecurityKey,
+        canonical: &[u8],
+        extension: &[u8],
+    ) -> ActProof {
+        use AuthenticatorData as D;
+        let ActProof::Web {
+            client_data_json,
+            nonce,
+            public_key,
+            ..
+        } = web(key, canonical, ORIGIN, UP_UV, RP_ID)
+        else {
+            unreachable!()
+        };
+        let ed = if extension.is_empty() { 0 } else { D::ED };
+        let flags = UP_UV | D::BE | D::BS | ed;
+        let mut data = SoftSecurityKey::authenticator_data(RP_ID, flags, 0)
+            .as_bytes()
+            .to_vec();
+        data.extend_from_slice(extension);
+        let digest = Sha256::digest(client_data_json.as_bytes()).into();
+        ActProof::Web {
+            signature: key.sign(&data, &digest),
+            authenticator_data: data.try_into().unwrap(),
+            client_data_json,
+            nonce,
+            public_key,
+        }
+    }
+
     pub fn web(
         key: &SoftSecurityKey,
         canonical: &[u8],
@@ -391,11 +422,116 @@ fn a_reason_can_be_seen_and_reads_as_it_is_written() {
     for fine in ["a\nb", "é", "سبب", "👩\u{200D}🔧\u{FE0F}"] {
         ActReason::new(fine).unwrap();
     }
+    // Each list's ends, and the characters beside them
+    for (list, seen) in
+        [(REFUSED_IN_A_REASON, false), (INVISIBLE_IN_A_REASON, true)]
+    {
+        for range in list {
+            for c in [*range.start(), *range.end()] {
+                assert_eq!(
+                    ActReason::new(c.to_string()),
+                    Err(ActError::NoReason)
+                );
+                assert_eq!(ActReason::new(format!("a{c}")).is_ok(), seen);
+            }
+        }
+    }
     assert!(ActReason::new("é".repeat(REASON_MAX_CHARS)).is_ok());
     assert_eq!(
         ActReason::new("é".repeat(REASON_MAX_CHARS + 1)),
         Err(ActError::ReasonTooLong { chars: 2_001 })
     );
+}
+
+/// Acts' own lists and limits, written out: what can be signed changes only
+/// on purpose, and never because another part of the crate changed its mind
+#[test]
+fn what_can_be_signed_is_pinned() {
+    let codes = |list: &[std::ops::RangeInclusive<char>]| -> Vec<(u32, u32)> {
+        list.iter()
+            .map(|r| (*r.start() as u32, *r.end() as u32))
+            .collect()
+    };
+    assert_eq!(
+        codes(REFUSED_IN_A_REASON),
+        [
+            (0x61C, 0x61C),
+            (0x200E, 0x200F),
+            (0x2028, 0x202E),
+            (0x2066, 0x2069),
+            (0xE0000, 0xE007F),
+        ]
+    );
+    assert_eq!(
+        codes(INVISIBLE_IN_A_REASON),
+        [
+            (0xAD, 0xAD),
+            (0x34F, 0x34F),
+            (0x115F, 0x1160),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
+            (0x200B, 0x200D),
+            (0x2060, 0x2065),
+            (0x206A, 0x206F),
+            (0x2800, 0x2800),
+            (0x3164, 0x3164),
+            (0xFE00, 0xFE0F),
+            (0xFEFF, 0xFEFF),
+            (0xFFA0, 0xFFA0),
+            (0xFFF0, 0xFFF8),
+            (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A),
+            (0xE0080, 0xE0FFF),
+        ]
+    );
+    use crate::limits::state_act::TOMBSTONE_MAX_SEALED_BYTES;
+    assert_eq!(
+        (REASON_MAX_CHARS, VERSIONS_MAX, TOMBSTONE_MAX_SEALED_BYTES),
+        (2_000, 256, 65_536)
+    );
+}
+
+/// An act somebody signed stays readable and verifiable, whatever may be
+/// signed today: only what can't be decoded is refused
+#[test]
+fn a_stored_act_reads_whatever_it_holds() {
+    let long = "x".repeat(REASON_MAX_CHARS + 1);
+    let hidden = "a\u{202E}b\tc\u{E0041}";
+    for (reason, shown) in [
+        ("", "(nothing that can be seen)"),
+        ("\u{200B}", "(nothing that can be seen)"),
+        (hidden, "a\u{FFFD}b\u{FFFD}c\u{FFFD}"),
+        (&long, &long),
+    ] {
+        let reason = ActReason(reason.into());
+        let act = StateAct {
+            reason_sha256: reason.hash(&SALT),
+            ..act(
+                agent(),
+                Deed::Erase {
+                    versions: many(VERSIONS_MAX + 1),
+                },
+                "Because.",
+            )
+        };
+        let signed = SignedStateAct {
+            proof: key_proof(&act),
+            act,
+        };
+        assert!(
+            SealedStateAct::new(signed.clone(), reason.clone(), SALT).is_err(),
+            "not to be signed today"
+        );
+        let stored = SealedStateAct {
+            signed,
+            reason,
+            salt: SALT,
+        };
+        let read = SealedStateAct::from_plaintext(&stored.plaintext()).unwrap();
+        assert_eq!(read, stored);
+        assert_eq!(read.reason().shown(), shown);
+        read.signed().verify(&site()).unwrap();
+    }
 }
 
 #[test]
@@ -506,12 +642,14 @@ fn the_largest_act_fits_the_sealed_limit() {
     assert!(sealed <= TOMBSTONE_MAX_SEALED_BYTES, "{sealed}");
 }
 
-/// Every act of the vectors, as the bytes stored
+/// Every act of the vectors, as the bytes stored. **They must go on
+/// verifying**: a passkey check tightened later would leave the acts already
+/// signed looking forged. If this fails, the change is wrong, not the file
 #[test]
 fn the_vectors_acts_read_and_verify() {
     let file: serde_json::Value = serde_json::from_str(VECTOR).unwrap();
     let acts = file["acts"].as_array().unwrap();
-    assert_eq!(acts.len(), 6);
+    assert_eq!(acts.len(), 8);
     for case in acts {
         let name = case["name"].as_str().unwrap();
         let plaintext = case["plaintext"].as_str().unwrap().as_bytes();
@@ -542,7 +680,7 @@ fn vector_acts() -> Vec<serde_json::Value> {
     use crate::fixtures::security_key::{RP_ID, SoftSecurityKey};
     use crate::operator_signer::{EcdsaP256PublicKey, EcdsaP256Signature};
     use p256::ecdsa::signature::Signer as _;
-    use passkeys::{ORIGIN, UP_UV, direct, web};
+    use passkeys::{ORIGIN, UP_UV, direct, web, web_with};
     let piv = p256::ecdsa::SigningKey::from_slice(&[0x51; 32]).unwrap();
     let erase = act(agent(), erase(), ERASE_WHY);
     let back = act(agent(), bring_back(), BACK_WHY);
@@ -584,6 +722,22 @@ fn vector_acts() -> Vec<serde_json::Value> {
             "bring back, EdDSA passkey in a browser",
             &back,
             tap(&eddsa, &back),
+        ),
+        // What a browser may add, which must go on verifying
+        (
+            "erase, synced passkey in a browser",
+            &erase,
+            web_with(&es256, &erase.approval().canonical_bytes(), &[]),
+        ),
+        (
+            "erase, passkey with extension data in a browser",
+            &erase,
+            // {"a": true}
+            web_with(
+                &es256,
+                &erase.approval().canonical_bytes(),
+                &[0xa1, 0x61, 0x61, 0xf5],
+            ),
         ),
     ]
     .into_iter()

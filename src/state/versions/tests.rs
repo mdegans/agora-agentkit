@@ -199,14 +199,16 @@ fn blob(seq: u8) -> Sha256Hex {
     Sha256Hex::from([seq + 1; 32])
 }
 
-/// No entry of any kind takes a tombstone's reason for its content, so none
-/// can be erased with it; nor what was erased
+/// Every seal draws a new nonce, so no honest entry names another's content.
+/// Shared, it would survive the erase of either, and a tombstone's reason
+/// could be erased with a version (reviews of 2026-12-30: H1, R2)
 #[test]
-fn a_reason_and_what_was_erased_are_nobodys_content() {
+fn no_entry_of_any_kind_names_anothers_content() {
     let mut l = Line::five();
     l.erase(2).unwrap();
     let three = Some(l.hashes[3]);
-    for taken in [blob(5), blob(2)] {
+    // A live version's, a tombstone's, an erased one's
+    for taken in [blob(4), blob(5), blob(2)] {
         for (kind, target) in [
             (K::Snapshot, None),
             (K::ArchivedPrior, None),
@@ -220,31 +222,46 @@ fn a_reason_and_what_was_erased_are_nobodys_content() {
             assert_eq!(l.put(e), Err(P::ContentReused), "{kind:?}");
         }
     }
-    // A line that has one all the same (nobody checked it) loses neither
-    // the reason nor what is known to be erased
-    let mut w = l.entry(K::Snapshot, WHOLE, None);
-    w.blob.as_mut().unwrap().sha256 = blob(5);
-    let hash = w.entry_hash();
-    assert_eq!(l.versions.add(hash, &w), Err(P::ContentReused));
-    l.hashes.push(hash);
-    l.add(K::Snapshot, WHOLE, None).unwrap();
-    l.erase(6).unwrap();
-    assert_eq!(l.versions.erased_blobs(), HashSet::from([blob(2)]));
+    // On a line that has one all the same (nobody checked it), the content
+    // is the first one's: it goes with that, and with nothing else
+    for (taken, goes) in [(blob(4), true), (blob(5), false)] {
+        let mut l = Line::five();
+        l.erase(2).unwrap();
+        let mut w = l.entry(K::Snapshot, WHOLE, None);
+        w.blob.as_mut().unwrap().sha256 = taken;
+        let hash = w.entry_hash();
+        assert_eq!(l.versions.add(hash, &w), Err(P::ContentReused));
+        l.hashes.push(hash);
+        l.add(K::Snapshot, WHOLE, None).unwrap();
+        l.erase(6).unwrap();
+        assert!(!l.versions.erased_blobs().contains(&taken));
+        l.erase(4).unwrap();
+        assert_eq!(l.versions.erased_blobs().contains(&taken), goes);
+    }
 }
 
-/// Two ordinary versions may name one content (a line from before these
-/// rules could): erasing one leaves it to the other
+/// Where a version is read from only ever changes with a tombstone, to the
+/// last copy before it that opens, and then not again by itself
 #[test]
-fn shared_content_goes_only_with_its_last_version() {
+fn a_version_moves_only_when_its_place_goes_and_to_the_last_copy() {
     let mut l = Line::five();
-    let mut same = l.entry(K::Snapshot, WHOLE, None);
-    same.blob.as_mut().unwrap().sha256 = blob(2);
-    l.put(same).unwrap();
+    let h = l.hashes.clone();
+    let read = |l: &Line| l.versions.copy_of(&h[2]).unwrap().entry.seq;
+    let delta = |base| BlobEncoding::Delta { base };
+    // Copies: against 1, whole, against 4
+    for encoding in [delta(h[1]), WHOLE, delta(h[4])] {
+        l.add(K::Reencoded, encoding, Some(h[2])).unwrap();
+        assert_eq!(read(&l), 2, "its own entry, while that opens");
+    }
+    l.add(K::Reencoded, WHOLE, Some(h[3])).unwrap();
+    l.erase(1).unwrap();
+    assert_eq!(read(&l), 7, "the last one that opens");
+    // A later copy changes nothing, until 7's own base goes
+    l.add(K::Reencoded, WHOLE, Some(h[2])).unwrap();
+    assert_eq!(read(&l), 7);
     l.add(K::Snapshot, WHOLE, None).unwrap();
-    l.erase(2).unwrap();
-    assert!(l.versions.erased_blobs().is_empty());
-    l.erase(5).unwrap();
-    assert_eq!(l.versions.erased_blobs(), HashSet::from([blob(2)]));
+    l.erase(4).unwrap();
+    assert_eq!(read(&l), 10);
 }
 
 #[test]

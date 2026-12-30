@@ -163,8 +163,8 @@ impl OperatorReason {
     /// checked: whose act it was is never said as a fact then
     fn say(&self, one_line: bool) -> String {
         let text = |r: &ActReason| match one_line {
-            true => r.as_str().split_whitespace().collect::<Vec<_>>().join(" "),
-            false => r.as_str().trim().to_string(),
+            true => r.shown().split_whitespace().collect::<Vec<_>>().join(" "),
+            false => r.shown().trim().to_string(),
         };
         match self {
             Self::Checked(r) => format!("Reason: {}", text(r)),

@@ -439,7 +439,7 @@ impl std::fmt::Display for ShownChar {
 /// What a group's description may not hold: controls (but line breaks and
 /// tabs), the line and paragraph separators, and the bidi controls, which
 /// reorder or hide the text around them
-pub(crate) fn description_refuses(c: char) -> bool {
+fn description_refuses(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
         || matches!(
             c,

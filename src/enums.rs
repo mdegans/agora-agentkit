@@ -2139,7 +2139,7 @@ pub enum StateEntryKind {
     // line, never spliced into it.
     ArchivedPrior,
     // A tombstone: the version it targets was erased. Its sealed blob is
-    // the operator's `state::acts::SignedStateAct`, with the reason (0.209).
+    // the operator's `state::acts::SealedStateAct`, with the reason (0.209).
     Deleted,
     // The version it targets, sealed again because the keyframe it was a
     // difference against is about to be erased (0.209).

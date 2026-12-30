@@ -252,12 +252,16 @@ pub enum SealError {
     #[error("the operator's act: {0}")]
     Act(#[from] ActError),
     /// The place a version would be read from after an erase doesn't hold
-    /// what it says now. Nothing honest writes one
+    /// what it says now. Nothing honest writes one. Store the version again
+    /// ([`AgentSeal::prepare_stored_again`]): the last one written counts
     #[error(
         "version {seq} was stored again as something else in entry {again}: \
-         erasing what it is a difference against would change what it says"
+         store it again before erasing what it is a difference against"
     )]
     NotTheSame { seq: u64, again: u64 },
+    /// A record here that doesn't parse might be of what must go
+    #[error("{0} doesn't parse as a record, so nothing was changed")]
+    UnreadableRecord(PathBuf),
     /// The line given doesn't end at the local head
     #[error("the line given is not the one that ends at the local head")]
     NotTheLine,
@@ -297,7 +301,7 @@ impl SealError {
     pub fn kind(&self) -> SealFailureKind {
         match self {
             Self::Io(_) => SealFailureKind::Io,
-            Self::Json(_) => SealFailureKind::Json,
+            Self::Json(_) | Self::UnreadableRecord(_) => SealFailureKind::Json,
             Self::Seal(_) => SealFailureKind::Seal,
             Self::NoHead => SealFailureKind::NoHead,
             Self::NoKeys => SealFailureKind::NoKeys,
@@ -353,6 +357,27 @@ struct Owed {
     act: SealedStateAct,
     /// Versions to store again first: which, what, and the state's time
     again: Vec<(Sha256Hex, Zeroizing<Vec<u8>>, DateTime<Utc>)>,
+}
+
+/// The line that ends with `tip`, from the genesis, among `entries`; `None`
+/// if any of it isn't there
+fn line_to(
+    entries: &[SignedStateEntry],
+    tip: &SignedStateEntry,
+) -> Option<Vec<SignedStateEntry>> {
+    let by_hash: std::collections::HashMap<Sha256Hex, &SignedStateEntry> =
+        entries.iter().map(|e| (e.entry_hash(), e)).collect();
+    let mut out = vec![tip.clone()];
+    while let Some(prev) = out.last()?.entry.prev_hash {
+        let next = *by_hash.get(&prev)?;
+        // A hash can't loop, but a made-up record might
+        if next.entry.seq >= out.last()?.entry.seq {
+            return None;
+        }
+        out.push(next.clone());
+    }
+    out.reverse();
+    Some(out)
 }
 
 /// An entry's `state_at`
@@ -470,17 +495,27 @@ enum Unnamed {
     Unparseable(PathBuf),
 }
 
-/// The blobs every entry record under `dir` names, at any depth: a file
-/// holding an [`OutboxItem`], a [`HeadFile`] (its keyframe), or a list of
-/// items (a runner's record of what it set aside). `blobs/` directories
-/// are copies, not records, and skipped; another file is a record when it
-/// is `INTENT`, `DONE`, `head.json` or `*.json`, and must then parse
-async fn lost_blobs(dir: &Path) -> Result<HashSet<Sha256Hex>, Unnamed> {
+/// What is recorded under `lost/`
+#[derive(Default)]
+struct LostRecords {
+    items: Vec<OutboxItem>,
+    /// The keyframes set-aside heads name
+    keyframes: Vec<Sha256Hex>,
+    /// Copies of blobs, by their directory
+    blob_dirs: Vec<PathBuf>,
+}
+
+/// Every entry record under `dir`, at any depth: a file holding an
+/// [`OutboxItem`], a [`HeadFile`] (its keyframe), or a list of items (a
+/// runner's record of what it set aside). `blobs/` directories are copies,
+/// not records; another file is a record when it is `INTENT`, `DONE`,
+/// `head.json` or `*.json`, and must then parse
+async fn lost_records(dir: &Path) -> Result<LostRecords, Unnamed> {
     #[derive(Deserialize)]
     struct Listed {
         items: Vec<OutboxItem>,
     }
-    let mut named = HashSet::new();
+    let mut out = LostRecords::default();
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
         let mut rd = match tokio::fs::read_dir(&dir).await {
@@ -492,8 +527,9 @@ async fn lost_blobs(dir: &Path) -> Result<HashSet<Sha256Hex>, Unnamed> {
             let kind = e.file_type().await.map_err(SealError::from)?;
             let path = e.path();
             if kind.is_dir() {
-                if e.file_name() != BLOBS {
-                    dirs.push(path);
+                match e.file_name() == BLOBS {
+                    true => out.blob_dirs.push(path),
+                    false => dirs.push(path),
                 }
                 continue;
             }
@@ -506,19 +542,40 @@ async fn lost_blobs(dir: &Path) -> Result<HashSet<Sha256Hex>, Unnamed> {
             let bytes =
                 tokio::fs::read(&path).await.map_err(SealError::from)?;
             if let Ok(item) = serde_json::from_slice::<OutboxItem>(&bytes) {
-                named.extend(item_blobs(&item));
+                out.items.push(item);
             } else if let Ok(head) = serde_json::from_slice::<HeadFile>(&bytes)
             {
-                named.extend(head.keyframe.and_then(|k| k.blob_sha256()));
+                out.keyframes
+                    .extend(head.keyframe.and_then(|k| k.blob_sha256()));
             } else if let Ok(listed) = serde_json::from_slice::<Listed>(&bytes)
             {
-                named.extend(listed.items.iter().flat_map(item_blobs));
+                out.items.extend(listed.items);
             } else {
                 return Err(Unnamed::Unparseable(path));
             }
         }
     }
-    Ok(named)
+    Ok(out)
+}
+
+impl From<Unnamed> for SealError {
+    fn from(e: Unnamed) -> Self {
+        match e {
+            Unnamed::Seal(e) => e,
+            Unnamed::Unparseable(path) => Self::UnreadableRecord(path),
+        }
+    }
+}
+
+/// What [`AgentSeal::remove_erased_blobs`] did
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// Blob files deleted, copies in `lost/` counted
+    pub blobs: usize,
+    /// Versions recorded here, on whatever line, that brought an erased one
+    /// back. **They still hold what it held**, and nothing was removed of
+    /// them: each is a version of its own, to be erased by its own tombstone
+    pub brought_back: Vec<HeadRef>,
 }
 
 /// tmp, fsync, rename, directory fsync
@@ -1239,7 +1296,10 @@ impl AgentSeal {
         &self,
         head: &HeadFile,
     ) -> Result<HashSet<Sha256Hex>, Unnamed> {
-        let mut named = lost_blobs(&self.dir.join(LOST)).await?;
+        let lost = lost_records(&self.dir.join(LOST)).await?;
+        let mut named: HashSet<Sha256Hex> =
+            lost.items.iter().flat_map(item_blobs).collect();
+        named.extend(lost.keyframes);
         for ext in ["json", "lost"] {
             for item in self.items(SENT, ext).await? {
                 named.extend(item_blobs(&item));
@@ -1275,61 +1335,92 @@ impl AgentSeal {
         Ok(held)
     }
 
-    /// Every entry recorded here, on whatever line, oldest first
-    async fn entries_here(&self) -> Result<Vec<SignedStateEntry>, SealError> {
-        let mut out: Vec<SignedStateEntry> = Vec::new();
+    /// Every entry recorded here, on whatever line and in `lost/` too, each
+    /// once, oldest first; and `lost/`'s copies of blobs, by directory. With
+    /// `uncommitted`, those of saves never finished as well
+    async fn entries_here(
+        &self,
+        uncommitted: bool,
+    ) -> Result<(Vec<SignedStateEntry>, Vec<PathBuf>), SealError> {
+        let lost = lost_records(&self.dir.join(LOST)).await?;
+        let mut items = lost.items;
         for (sub, ext) in [
             (SENT, "json"),
             (SENT, "lost"),
             (OUTBOX, "json"),
             (OUTBOX, "displaced"),
         ] {
-            out.extend(
-                self.items(sub, ext).await?.into_iter().map(|i| i.entry),
-            );
+            items.extend(self.items(sub, ext).await?);
         }
+        if uncommitted {
+            for ext in ["tmp", "abandoned"] {
+                items.extend(self.items(OUTBOX, ext).await?);
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut out: Vec<SignedStateEntry> = items
+            .into_iter()
+            .map(|i| i.entry)
+            .filter(|e| seen.insert(e.entry_hash()))
+            .collect();
         out.sort_by_key(|e| e.entry.seq);
-        Ok(out)
+        Ok((out, lost.blob_dirs))
     }
 
     /// The tombstones recorded here whose version `line` still holds: ones
     /// that waited when the line was rebased, or that Agora lost with a
     /// restored database. [`rebase_onto`](Self::rebase_onto) writes them
-    /// again; after it, any left mean that it was cut short. One per version
+    /// again; after it, any left mean that it was cut short. One per version,
+    /// the last one made
     pub async fn owed_tombstones(
         &self,
         line: &[SignedStateEntry],
     ) -> Result<Vec<SignedStateEntry>, SealError> {
         let versions = Versions::of(line);
-        let mut seen = HashSet::new();
-        Ok(self
-            .entries_here()
-            .await?
-            .into_iter()
-            .filter(|e| e.entry.kind == StateEntryKind::Deleted)
-            .filter(|e| {
-                e.entry.target.is_some_and(|t| {
-                    versions.get(&t).is_some()
-                        && !versions.is_erased(&t)
-                        && seen.insert(t)
-                })
-            })
-            .collect())
+        let mut by_target: BTreeMap<String, SignedStateEntry> = BTreeMap::new();
+        for e in self.entries_here(false).await?.0 {
+            let Some(target) = e.entry.target.filter(|t| {
+                e.entry.kind == StateEntryKind::Deleted
+                    && versions.get(t).is_some()
+                    && !versions.is_erased(t)
+            }) else {
+                continue;
+            };
+            let last = by_target
+                .entry(target.to_hex())
+                .or_insert_with(|| e.clone());
+            if e.entry.created_at >= last.entry.created_at {
+                *last = e;
+            }
+        }
+        let mut out: Vec<_> = by_target.into_values().collect();
+        out.sort_by_key(|e| e.entry.seq);
+        Ok(out)
     }
 
-    /// The [`owed_tombstones`](Self::owed_tombstones) of `line`, with what
-    /// each needs written before it. Writes nothing
+    /// The [`owed_tombstones`](Self::owed_tombstones) of `line`, in an order
+    /// they can be written in, with what each needs written before it. Every
+    /// act is checked as when it was first written. Writes nothing
     async fn owed(
         &self,
         keys: &SealKeys,
         line: &[SignedStateEntry],
         head: HeadRef,
         signed_again: &[SealedStateAct],
+        site: &PasskeySite,
     ) -> Result<Vec<Owed>, ReopenError> {
-        let tombstones = self.owed_tombstones(line).await?;
+        let mut waiting: Vec<(SignedStateEntry, Sha256Hex)> = self
+            .owed_tombstones(line)
+            .await?
+            .into_iter()
+            .filter_map(|e| e.entry.target.map(|t| (e, t)))
+            .collect();
         let mut among = line.to_vec();
-        among.extend(self.entries_here().await?);
-        let mut versions = Versions::of(line);
+        if !waiting.is_empty() {
+            among.extend(self.entries_here(false).await?.0);
+        }
+        let on_line = Versions::of(line);
+        let mut versions = on_line.clone();
         let mut at = head;
         // Each entry to come, as the rules will see it. Its content's hash
         // only has to be its own
@@ -1346,8 +1437,18 @@ impl AgentSeal {
         follow(&mut versions, StateEntryKind::Snapshot, None)
             .map_err(SealError::from)?;
         let mut out = Vec::new();
-        for tombstone in tombstones {
-            let target = tombstone.entry.target.ok_or(ActError::AnotherDeed)?;
+        while !waiting.is_empty() {
+            // One that no other waiting version depends on: that one's own
+            // tombstone goes first, and it is never stored again
+            let next = waiting
+                .iter()
+                .position(|(_, target)| {
+                    !versions.stranded_by_erasing(target).iter().any(|h| {
+                        waiting.iter().any(|(_, t)| *t == h.entry_hash)
+                    })
+                })
+                .unwrap_or(0);
+            let (tombstone, target) = waiting.remove(next);
             let again = signed_again.iter().find(|a| {
                 matches!(&a.act().deed, Deed::Erase { versions }
                     if versions.contains(&target))
@@ -1356,13 +1457,35 @@ impl AgentSeal {
                 Some(act) => act.clone(),
                 None => self.open_tombstone(keys, &tombstone.entry).await?,
             };
+            act.signed().verify(site)?;
+            // What it was written after: where each version was read from
+            // once it stood is what was compared then
+            let then = line_to(&among, &tombstone).map(|l| Versions::of(&l));
             let mut again = Vec::new();
-            for stranded in versions.stranded_by_erasing(&target) {
-                let version = stranded.entry_hash;
-                let plaintext =
-                    self.plaintext_from_here(keys, &among, &version).await?;
+            let stranded = versions
+                .stranded_by_erasing(&target)
+                .into_iter()
+                .map(|h| (h.entry_hash, None));
+            let moved = versions
+                .moved_by_erasing(&target)
+                .into_iter()
+                .map(|(version, _, to)| (version, Some(to)));
+            for (version, to) in stranded.chain(moved).collect::<Vec<_>>() {
+                let places = [
+                    on_line.copy_of(&version),
+                    then.as_ref().and_then(|v| v.copy_of(&version)),
+                ];
+                let said = self.said(keys, &among, places).await?;
+                // Already there, and the same
+                if let Some(to) = to
+                    && let Ok(there) =
+                        self.copy_plaintext(keys, &among, &to).await
+                    && there == said
+                {
+                    continue;
+                }
                 let state_at = state_at_of(entry_of(line, &version)?);
-                again.push((version, plaintext, state_at));
+                again.push((version, said, state_at));
                 follow(&mut versions, StateEntryKind::Reencoded, Some(version))
                     .map_err(SealError::from)?;
             }
@@ -1373,60 +1496,22 @@ impl AgentSeal {
         Ok(out)
     }
 
-    /// What `version` held, from the entries here: its own while that opens,
-    /// and else where it was stored again, the first one whose base wasn't
-    /// erased. That is the one [`prepare_tombstone`](Self::prepare_tombstone)
-    /// compared, so a later one never stands in for it
-    async fn plaintext_from_here(
+    /// What a version says, from the first of `places` whose content is
+    /// here. Each is where a line reads it from, so any will do
+    async fn said(
         &self,
         keys: &SealKeys,
         among: &[SignedStateEntry],
-        version: &Sha256Hex,
+        places: [Option<&SealedCopy>; 2],
     ) -> Result<Zeroizing<Vec<u8>>, OpenError> {
-        let copy_in = |e: &SignedStateEntry| {
-            let blob = e.entry.blob.as_ref();
-            SealedCopy {
-                entry: HeadRef {
-                    entry_hash: e.entry_hash(),
-                    seq: e.entry.seq,
-                },
-                blob: blob.map(|b| b.sha256),
-                base: blob.and_then(|b| b.encoding.base()),
+        let mut failed = OpenError::NotAVersion;
+        for place in places.into_iter().flatten() {
+            match self.copy_plaintext(keys, among, place).await {
+                Ok(plaintext) => return Ok(plaintext),
+                Err(e) => failed = e,
             }
-        };
-        let erased = |base: Sha256Hex| {
-            let holds = entry_of(among, &base)
-                .ok()
-                .filter(|e| e.kind == StateEntryKind::Reencoded)
-                .and_then(|e| e.target)
-                .unwrap_or(base);
-            among.iter().any(|e| {
-                e.entry.kind == StateEntryKind::Deleted
-                    && e.entry.target == Some(holds)
-            })
-        };
-        let place = among
-            .iter()
-            .find(|e| e.entry_hash() == *version)
-            .map(copy_in)
-            .ok_or(OpenError::NotAVersion)?;
-        let own = self.copy_plaintext(keys, among, &place).await;
-        // Missing or damaged isn't erased: then nothing vouches for a copy
-        if own.is_ok() || !place.base.is_some_and(erased) {
-            return own;
         }
-        let again = among
-            .iter()
-            .filter(|e| {
-                e.entry.kind == StateEntryKind::Reencoded
-                    && e.entry.target == Some(*version)
-            })
-            .map(copy_in)
-            .find(|c| !c.base.is_some_and(erased));
-        match again {
-            Some(copy) => self.copy_plaintext(keys, among, &copy).await,
-            None => own,
-        }
+        Err(failed)
     }
 
     /// Resolve a fork for the operator (sealed-accept): set every outbox
@@ -1438,15 +1523,19 @@ impl AgentSeal {
     /// ([`owed_tombstones`](Self::owed_tombstones)) is written again after
     /// the state, with the operator's act as it was signed, and before it
     /// each version that needs storing again, from the copies here. Where
-    /// that can't be done nothing is changed, and the error says why
+    /// that can't be done nothing is changed, and the error says why: a blob
+    /// that only Agora has can be put back first
+    /// ([`put_back_blob`](Self::put_back_blob)). `site` is where a passkey
+    /// must have signed
     pub async fn rebase_onto(
         &self,
         lock: &SealLock,
         keys: &SealKeys,
         line: &[SignedStateEntry],
         local: &serde_json::Value,
+        site: &PasskeySite,
     ) -> Result<HeadRef, ReopenError> {
-        self.rebase(lock, keys, line, local, &[]).await
+        self.rebase(lock, keys, line, local, &[], site).await
     }
 
     /// [`rebase_onto`](Self::rebase_onto), where the operator signed erases
@@ -1466,6 +1555,7 @@ impl AgentSeal {
         site: &PasskeySite,
     ) -> Result<HeadRef, ReopenError> {
         for act in acts {
+            act.act().check()?;
             act.signed().verify(site)?;
             if act.act().agent_id != self.agent_id {
                 return Err(ActError::AnotherAgent.into());
@@ -1474,7 +1564,7 @@ impl AgentSeal {
                 return Err(ActError::AnotherDeed.into());
             }
         }
-        self.rebase(lock, keys, line, local, acts).await
+        self.rebase(lock, keys, line, local, acts, site).await
     }
 
     async fn rebase(
@@ -1484,13 +1574,14 @@ impl AgentSeal {
         line: &[SignedStateEntry],
         local: &serde_json::Value,
         signed_again: &[SealedStateAct],
+        site: &PasskeySite,
     ) -> Result<HeadRef, ReopenError> {
         let server_head = line.last().ok_or(SealError::NoHead)?;
         let parent = HeadRef {
             entry_hash: server_head.entry_hash(),
             seq: server_head.entry.seq,
         };
-        let owed = self.owed(keys, line, parent, signed_again).await?;
+        let owed = self.owed(keys, line, parent, signed_again, site).await?;
         let outbox = self.dir.join(OUTBOX);
         for item in self.items(OUTBOX, "json").await? {
             tokio::fs::rename(
@@ -1846,10 +1937,11 @@ impl AgentSeal {
     /// lock; the content itself goes only with
     /// [`remove_erased_blobs`](Self::remove_erased_blobs).
     ///
-    /// Refused ([`SealError::NotTheSame`]) where a version that is a
-    /// difference against this one was stored again as anything but itself.
-    /// Whoever holds the agent's key can write such an entry, and this is the
-    /// last moment anybody can tell; it takes both places' blobs, locally
+    /// Refused ([`SealError::NotTheSame`]) where a version that would be read
+    /// from another place says something else there. Whoever holds the agent's
+    /// key can write such an entry, and this is the last moment anybody can
+    /// tell; it takes both places' blobs, locally. Storing the version again
+    /// first settles it: [`to_store_again`](Self::to_store_again) says which
     pub async fn prepare_tombstone(
         &self,
         lock: &SealLock,
@@ -1859,6 +1951,7 @@ impl AgentSeal {
         site: &PasskeySite,
         version: Sha256Hex,
     ) -> Result<Prepared, ReopenError> {
+        act.act().check()?;
         act.signed().verify(site)?;
         let Deed::Erase { versions: named } = &act.act().deed else {
             return Err(ActError::AnotherDeed.into());
@@ -1899,6 +1992,34 @@ impl AgentSeal {
                 About::Whole(version),
             )
             .await?)
+    }
+
+    /// The versions to store again
+    /// ([`prepare_stored_again`](Self::prepare_stored_again)) before
+    /// `version` can be erased, oldest first: those it would leave with no
+    /// place to be read from, and those whose place then says something else
+    /// or isn't here to compare. Not one that is to be erased as well: its
+    /// own tombstone comes first instead
+    pub async fn to_store_again(
+        &self,
+        keys: &SealKeys,
+        line: &[SignedStateEntry],
+        version: &Sha256Hex,
+    ) -> Result<Vec<HeadRef>, OpenError> {
+        let versions = Versions::of(line);
+        let mut out = versions.stranded_by_erasing(version);
+        for (moved, now, then) in versions.moved_by_erasing(version) {
+            let now = self.copy_plaintext(keys, line, &now).await?;
+            let same = self
+                .copy_plaintext(keys, line, &then)
+                .await
+                .is_ok_and(|then| then == now);
+            if !same && let Some(v) = versions.get(&moved) {
+                out.push(v.head);
+            }
+        }
+        out.sort_by_key(|h| h.seq);
+        Ok(out)
     }
 
     /// [`prepare_about`](Self::prepare_about) for an entry that isn't a
@@ -1943,6 +2064,7 @@ impl AgentSeal {
         act: &SealedStateAct,
         site: &PasskeySite,
     ) -> Result<(Prepared, serde_json::Value), ReopenError> {
+        act.act().check()?;
         act.signed().verify(site)?;
         let Deed::BringBack { version, after } = act.act().deed else {
             return Err(ActError::AnotherDeed.into());
@@ -1983,16 +2105,19 @@ impl AgentSeal {
     }
 
     /// Put back a blob that is only on Agora now (sent and pruned before
-    /// 0.158), so its version opens from here. `sealed` must hash to a blob
-    /// that a version of `line` names and no tombstone stands for. `line` as
-    /// in [`prepare_tombstone`](Self::prepare_tombstone)
+    /// 0.158, or saved by another runner), so its version opens from here.
+    /// `sealed` must hash to a blob that a version of `line` names and no
+    /// tombstone on it stands for. `line` is one the caller verified: the
+    /// main line, or the one about to be rebased onto. What a rebase then
+    /// erases again goes with
+    /// [`remove_erased_blobs`](Self::remove_erased_blobs)
     pub async fn put_back_blob(
         &self,
         _lock: &SealLock,
         line: &[SignedStateEntry],
         sealed: &[u8],
     ) -> Result<(), SealError> {
-        let (_, versions) = self.line_here(line).await?;
+        let versions = Versions::of(line);
         let sha = sha256(sealed);
         let held = versions
             .iter()
@@ -2051,28 +2176,52 @@ impl AgentSeal {
     }
 
     /// **For an operator's erase**, once its tombstones are committed: delete
-    /// the blobs here of every version of `line` that a tombstone stands for,
-    /// and return how many went. Run again after a crash. `line` as in
-    /// [`prepare_tombstone`](Self::prepare_tombstone)
+    /// the content here of every version of `line` that a tombstone stands
+    /// for: its own, and each time it was stored again, on whatever line,
+    /// set-aside ones and `lost/` included. Run again after a crash. `line`
+    /// as in [`prepare_tombstone`](Self::prepare_tombstone). Nothing is
+    /// removed if a record here can't be read: it might be of a copy
     pub async fn remove_erased_blobs(
         &self,
         _lock: &SealLock,
         line: &[SignedStateEntry],
-    ) -> Result<usize, SealError> {
+    ) -> Result<Removed, SealError> {
         let (_, versions) = self.line_here(line).await?;
-        let blobs = self.dir.join(BLOBS);
-        let mut removed = 0;
-        for sha in versions.erased_blobs() {
-            match tokio::fs::remove_file(blobs.join(sha.to_hex())).await {
-                Ok(()) => removed += 1,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
+        let (entries, lost) = self.entries_here(true).await?;
+        let mut out = Removed::default();
+        let mut gone = versions.erased_blobs();
+        for e in &entries {
+            let of = e.entry.target.filter(|t| versions.is_erased(t));
+            match (e.entry.kind, of) {
+                (StateEntryKind::Reencoded, Some(_)) => {
+                    gone.extend(e.entry.blob.as_ref().map(|b| b.sha256));
+                }
+                (StateEntryKind::Snapshot, Some(_))
+                    if !versions.is_erased(&e.entry_hash()) =>
+                {
+                    out.brought_back.push(HeadRef {
+                        entry_hash: e.entry_hash(),
+                        seq: e.entry.seq,
+                    });
+                }
+                _ => {}
             }
         }
-        if removed > 0 {
-            sync_dir(&blobs).await?;
+        for dir in std::iter::once(self.dir.join(BLOBS)).chain(lost) {
+            let mut here = 0;
+            for sha in &gone {
+                match tokio::fs::remove_file(dir.join(sha.to_hex())).await {
+                    Ok(()) => here += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            if here > 0 {
+                sync_dir(&dir).await?;
+            }
+            out.blobs += here;
         }
-        Ok(removed)
+        Ok(out)
     }
 
     /// Open the [`GenesisOrigin`] a genesis entry seals. Its blob must
@@ -3794,7 +3943,13 @@ mod tests {
         let local = store.local.load_raw(id).await.unwrap().value;
         let lock = seal.lock().await.unwrap();
         let new = seal
-            .rebase_onto(&lock, &keys, &server, &local)
+            .rebase_onto(
+                &lock,
+                &keys,
+                &server,
+                &local,
+                &crate::state::acts::tests::site(),
+            )
             .await
             .unwrap();
         drop(lock);

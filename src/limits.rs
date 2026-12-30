@@ -74,7 +74,8 @@ pub mod designation {
 }
 
 /// An operator's act on an agent's saved history
-/// ([`StateAct`](crate::state::acts::StateAct))
+/// ([`StateAct`](crate::state::acts::StateAct)). For signing one, and for
+/// Agora taking one. Reading a stored one asks none of these
 pub mod state_act {
     pub const REASON_MAX_CHARS: usize = 2_000;
     /// Versions one erase names, so one touch covers them all

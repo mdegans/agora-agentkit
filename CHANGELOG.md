@@ -30,10 +30,11 @@ What breaks:
   `Act`, `OpenError` has `Erased`, `NotAVersion`, `NothingToCompare` and `Act`, and
   `DrainError` has `Tombstone`.
 - `AgentSeal::prepare` refuses the kinds `deleted` and `reencoded`.
-- `AgentSeal::rebase_onto` takes the server's whole line, not only its head, and fails with
-  `ReopenError`. It writes again every tombstone that the line would lose, or changes
+- `AgentSeal::rebase_onto` takes the server's whole line, not only its head, and the site
+  a passkey signs for, and fails with `ReopenError`. It writes again every tombstone that the line would lose, or changes
   nothing.
-- An `archived_prior` entry stored as a difference is refused. None was ever written.
+- An `archived_prior` entry stored as a difference is refused, and so is any entry that
+  names another's content. None was ever written: every seal draws a new nonce.
 
 ### Added
 
@@ -44,9 +45,10 @@ What breaks:
   `vectors/state_acts/v1.json`, with a whole line of every kind.
 - `state::versions`: `Versions`, which versions a line holds, where each is read from, and
   which were erased. The one copy of the rules for a `target`, for `verify_chain` and the
-  server. A version is read from its own entry while that opens.
-- `AgentSeal::open_version`, `open_tombstone`, `check_reencoded`, `check_brought_back` and
-  `owed_tombstones`; `OpenedState`.
+  server. A version is read from its own entry while that opens, and then from the last copy
+  written before the tombstone that took it.
+- `AgentSeal::open_version`, `open_tombstone`, `check_reencoded`, `check_brought_back`,
+  `to_store_again` and `owed_tombstones`; `OpenedState`.
 - `StateHeadResponse::takes_acts`, `RefusalCode::ActsNotTaken` (428) and
   `ActNotAuthorised` (403): how a runner learns that an operator's act has to wait, and for
   what. A drain then keeps it and what follows and says so (`DrainReport::waits`,

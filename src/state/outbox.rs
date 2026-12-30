@@ -1715,7 +1715,10 @@ mod tests {
                 .unwrap();
             seal.commit(&lock, &p).await.unwrap();
             let l = line().await;
-            assert_eq!(seal.remove_erased_blobs(&lock, &l).await.unwrap(), 1);
+            assert_eq!(
+                seal.remove_erased_blobs(&lock, &l).await.unwrap().blobs,
+                1
+            );
         }
         let l = line().await;
         let blobs = accept_blobs(&server).await;
