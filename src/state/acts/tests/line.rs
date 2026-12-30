@@ -14,6 +14,8 @@ use crate::state::versions::{Lines, Versions};
 use crate::state::{GenesisClass, GenesisOrigin, HeadRef, SignedStateEntry};
 use chrono::{DateTime, Utc};
 
+mod histories;
+
 fn keys() -> SealKeys {
     SealKeys {
         signing: signing_key_from_bytes(&[0x81; 32]),
@@ -106,7 +108,14 @@ async fn build(seal: &AgentSeal) {
 
     let l = line(seal).await;
     let p = seal
-        .prepare_stored_again(&lock, &keys, &l, h(&l, 2), None)
+        .prepare_stored_again(
+            &lock,
+            &keys,
+            &l,
+            &aside(seal, &l).await,
+            h(&l, 2),
+            None,
+        )
         .await
         .unwrap();
     seal.commit(&lock, &p).await.unwrap();
@@ -116,7 +125,14 @@ async fn build(seal: &AgentSeal) {
     };
     let l = line(seal).await;
     let p = seal
-        .prepare_stored_again(&lock, &keys, &l, h(&l, 3), Some(&base))
+        .prepare_stored_again(
+            &lock,
+            &keys,
+            &l,
+            &aside(seal, &l).await,
+            h(&l, 3),
+            Some(&base),
+        )
         .await
         .unwrap();
     seal.commit(&lock, &p).await.unwrap();
@@ -172,14 +188,14 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
     let sha = l[1].entry.blob.as_ref().unwrap().sha256;
     let erased = seal.read_blob(&sha).await.unwrap();
     assert_eq!(
-        seal.remove_erased_blobs(&lock, &l, &trusted())
+        seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
             .await
             .unwrap()
             .blobs,
         1
     );
     assert_eq!(
-        seal.remove_erased_blobs(&lock, &l, &trusted())
+        seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
             .await
             .unwrap()
             .blobs,
@@ -285,7 +301,14 @@ async fn a_lost_head_is_rebuilt_from_a_line_with_acts() {
         let lock = seal.lock().await.unwrap();
         let l = line(&seal).await;
         let p = seal
-            .prepare_stored_again(&lock, &keys, &l, l[2].entry_hash(), None)
+            .prepare_stored_again(
+                &lock,
+                &keys,
+                &l,
+                &aside(&seal, &l).await,
+                l[2].entry_hash(),
+                None,
+            )
             .await
             .unwrap();
         seal.commit(&lock, &p).await.unwrap();
@@ -359,7 +382,7 @@ async fn record() {
     let lock = seal.lock().await.unwrap();
     let l = line(&seal).await;
     assert_eq!(
-        seal.remove_erased_blobs(&lock, &l, &trusted())
+        seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
             .await
             .unwrap()
             .blobs,
@@ -480,7 +503,14 @@ async fn an_altered_copy_is_never_what_a_version_says() {
     // 3 is stored again honestly; erasing 1 would still change what 2 says
     let lock = seal.lock().await.unwrap();
     let p = seal
-        .prepare_stored_again(&lock, &keys, &l, l[3].entry_hash(), None)
+        .prepare_stored_again(
+            &lock,
+            &keys,
+            &l,
+            &aside(&seal, &l).await,
+            l[3].entry_hash(),
+            None,
+        )
         .await
         .unwrap();
     seal.commit(&lock, &p).await.unwrap();
@@ -506,16 +536,26 @@ async fn an_altered_copy_is_never_what_a_version_says() {
         "{refused}"
     );
     // The way out: stored again, last, and truly. Nobody is lost for it
-    let which = seal.to_store_again(&keys, &l, &one).await.unwrap();
+    let which = seal
+        .to_store_again(&keys, &l, &aside(&seal, &l).await, &one)
+        .await
+        .unwrap();
     assert_eq!(which.iter().map(|h| h.seq).collect::<Vec<_>>(), [2]);
     let p = seal
-        .prepare_stored_again(&lock, &keys, &l, two, None)
+        .prepare_stored_again(
+            &lock,
+            &keys,
+            &l,
+            &aside(&seal, &l).await,
+            two,
+            None,
+        )
         .await
         .unwrap();
     seal.commit(&lock, &p).await.unwrap();
     let l = line(&seal).await;
     assert!(
-        seal.to_store_again(&keys, &l, &one)
+        seal.to_store_again(&keys, &l, &aside(&seal, &l).await, &one)
             .await
             .unwrap()
             .is_empty()
@@ -534,7 +574,7 @@ async fn an_altered_copy_is_never_what_a_version_says() {
         .unwrap();
     seal.commit(&lock, &p).await.unwrap();
     let l = line(&seal).await;
-    seal.remove_erased_blobs(&lock, &l, &trusted())
+    seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
         .await
         .unwrap();
     let opened = seal.open_version(&keys, &l, &two).await.unwrap();
@@ -544,21 +584,31 @@ async fn an_altered_copy_is_never_what_a_version_says() {
 /// The steps an erase takes, as the command will: what must be stored again,
 /// the tombstones, the removal
 async fn erase(seal: &AgentSeal, versions: &[Sha256Hex]) -> Removed {
+    erase_but(seal, versions, &[]).await
+}
+
+/// [`erase`], where the operator goes on without the records `accepted`
+async fn erase_but(
+    seal: &AgentSeal,
+    versions: &[Sha256Hex],
+    accepted: &[HeadRef],
+) -> Removed {
     let keys = keys();
     let act = erase_of(agent(), versions.to_vec());
     let lock = seal.lock().await.unwrap();
     let l = on_top(seal).await;
-    seal.erase_set_aside(&lock, &keys, &l, &trusted(), &act, &site())
+    seal.erase_set_aside(&lock, &keys, &l, &trusted(), accepted, &act, &site())
         .await
         .unwrap();
-    let aside = aside(seal, &l).await;
-    let main = Versions::of(&l);
-    for version in versions.iter().filter(|v| main.get(v).is_some()) {
+    let aside = aside(seal, &l).await.go_on_without(accepted);
+    for version in &Versions::of(&l).erase_order(versions) {
         let l = on_top(seal).await;
-        for h in seal.to_store_again(&keys, &l, version).await.unwrap() {
+        let again = seal.to_store_again(&keys, &l, &aside, version).await;
+        for h in again.unwrap() {
             let l = on_top(seal).await;
+            let version = h.entry_hash;
             let p = seal
-                .prepare_stored_again(&lock, &keys, &l, h.entry_hash, None)
+                .prepare_stored_again(&lock, &keys, &l, &aside, version, None)
                 .await
                 .unwrap();
             seal.commit(&lock, &p).await.unwrap();
@@ -579,7 +629,7 @@ async fn erase(seal: &AgentSeal, versions: &[Sha256Hex]) -> Removed {
         seal.commit(&lock, &p).await.unwrap();
     }
     let l = on_top(seal).await;
-    seal.remove_erased_blobs(&lock, &l, &trusted())
+    seal.remove_erased_blobs(&lock, &l, &trusted(), accepted)
         .await
         .unwrap()
 }
@@ -726,13 +776,13 @@ async fn an_erase_removes_every_copy_recorded_here() {
     let broken = seal.dir().join("lost/20261230/INTENT");
     std::fs::write(&broken, "{").unwrap();
     assert!(matches!(
-        seal.remove_erased_blobs(&lock, &l, &trusted()).await,
+        seal.remove_erased_blobs(&lock, &l, &trusted(), &[]).await,
         Err(SealError::UnreadableRecord(_))
     ));
     assert!(seal.read_blob(&sha).await.is_ok());
     std::fs::remove_file(&broken).unwrap();
     let removed = seal
-        .remove_erased_blobs(&lock, &l, &trusted())
+        .remove_erased_blobs(&lock, &l, &trusted(), &[])
         .await
         .unwrap();
     assert!(seal.read_blob(&sha).await.is_err());
@@ -801,7 +851,7 @@ async fn a_blob_only_agora_has_can_be_put_back_for_a_rebase() {
     let mut l = server.clone();
     l.extend(line(&seal).await);
     assert!(Versions::of(&l).is_erased(&one));
-    seal.remove_erased_blobs(&lock, &l, &trusted())
+    seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
         .await
         .unwrap();
     let sha = server[1].entry.blob.as_ref().unwrap().sha256;
@@ -887,10 +937,18 @@ async fn an_erase_waits_until_set_aside_versions_are_dealt_with() {
     {
         let lock = seal.lock().await.unwrap();
         let deal = async || {
-            seal.erase_set_aside(&lock, &keys, &l, &trusted(), &act, &site())
-                .await
-                .unwrap()
-                .len()
+            seal.erase_set_aside(
+                &lock,
+                &keys,
+                &l,
+                &trusted(),
+                &[],
+                &act,
+                &site(),
+            )
+            .await
+            .unwrap()
+            .len()
         };
         assert_eq!(deal().await, 2);
         assert_eq!(deal().await, 0, "again: nothing is left to do");
@@ -1015,7 +1073,7 @@ async fn a_set_aside_version_that_does_not_open_blocks_nothing_for_good() {
         let lock = seal.lock().await.unwrap();
         let act = erase_of(agent(), vec![one]);
         let stuck = seal
-            .erase_set_aside(&lock, &keys(), &l, &trusted(), &act, &site())
+            .erase_set_aside(&lock, &keys(), &l, &trusted(), &[], &act, &site())
             .await;
         assert!(
             matches!(&stuck, Err(ReopenError::Stuck { version, .. })
@@ -1050,8 +1108,16 @@ async fn set_aside_lines_wait_for_a_fork_to_be_resolved() {
     let lock = seal.lock().await.unwrap();
     let act = erase_of(agent(), vec![one]);
     assert!(matches!(
-        seal.erase_set_aside(&lock, &keys(), &l, &trusted(), &act, &site())
-            .await,
+        seal.erase_set_aside(
+            &lock,
+            &keys(),
+            &l,
+            &trusted(),
+            &[],
+            &act,
+            &site()
+        )
+        .await,
         Err(ReopenError::Seal(SealError::Fork))
     ));
 }
@@ -1083,6 +1149,7 @@ async fn a_false_record_never_deletes_a_live_version() {
             plaintext_sha256: None,
             keyframe_after: None,
             displaced: None,
+            beside: false,
         };
         let at = seal.dir().join("lost/20261230/items");
         std::fs::create_dir_all(&at).unwrap();
@@ -1097,8 +1164,8 @@ async fn a_false_record_never_deletes_a_live_version() {
     // doesn't know 3
     let broken = write("a.json", &l[4]);
     write("b.json", &l[2]);
-    let removed = erase(&seal, &[two]).await;
-    assert_eq!(removed.not_believed, [broken]);
+    let removed = erase_but(&seal, &[two], &[broken]).await;
+    assert_eq!(removed.accepted, [broken]);
     let kept = KeptBlob {
         blob: three.sha256,
         needed_by: HeadRef {
@@ -1146,7 +1213,7 @@ async fn a_removal_never_strands_a_set_aside_version() {
     let lock = seal.lock().await.unwrap();
     let remove = async || {
         let l = on_top(&seal).await;
-        seal.remove_erased_blobs(&lock, &l, &trusted())
+        seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
             .await
             .unwrap()
     };
@@ -1158,7 +1225,7 @@ async fn a_removal_never_strands_a_set_aside_version() {
     drop(removed);
     let act = erase_of(agent(), vec![one]);
     let written = seal
-        .erase_set_aside(&lock, &keys(), &l, &trusted(), &act, &site())
+        .erase_set_aside(&lock, &keys(), &l, &trusted(), &[], &act, &site())
         .await
         .unwrap();
     assert_eq!(written.len(), 2);
@@ -1200,7 +1267,14 @@ async fn an_unfinished_copy_goes_too() {
     let sha = {
         let lock = seal.lock().await.unwrap();
         let p = seal
-            .prepare_stored_again(&lock, &keys(), &l, two, None)
+            .prepare_stored_again(
+                &lock,
+                &keys(),
+                &l,
+                &aside(&seal, &l).await,
+                two,
+                None,
+            )
             .await
             .unwrap();
         p.item.entry.entry.blob.unwrap().sha256
@@ -1429,7 +1503,7 @@ async fn the_owed_erases_can_be_cut_anywhere_and_run_again() {
             );
             let lock = seal.lock().await.unwrap();
             let removed = seal
-                .remove_erased_blobs(&lock, &l, &trusted())
+                .remove_erased_blobs(&lock, &l, &trusted(), &[])
                 .await
                 .unwrap();
             assert!(removed.is_complete(), "{committed} {cut:?}: {removed:?}");
@@ -1607,7 +1681,7 @@ async fn a_rebase_writes_the_tombstones_again() {
         }
         let lock = seal.lock().await.unwrap();
         assert_eq!(
-            seal.remove_erased_blobs(&lock, &l, &trusted())
+            seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
                 .await
                 .unwrap()
                 .blobs,
@@ -1662,7 +1736,7 @@ async fn an_erase_signed_again_replaces_the_act_that_waited() {
         seal.mark_sent(item.ord).await.unwrap();
     }
     let lock = seal.lock().await.unwrap();
-    seal.remove_erased_blobs(&lock, &l, &trusted())
+    seal.remove_erased_blobs(&lock, &l, &trusted(), &[])
         .await
         .unwrap();
     let one = l[1].entry_hash();

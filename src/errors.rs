@@ -458,8 +458,8 @@ impl ApiErrorBody {
     pub fn code(&self) -> Option<RefusalCode> {
         match self {
             Self::Plain(b) => b.code,
-            Self::CheckNeeded(_) => Some(RefusalCode::CheckNeeded),
-            Self::ActKeyTooNew(_) => Some(RefusalCode::ActKeyTooNew),
+            Self::CheckNeeded(b) => Some(b.code),
+            Self::ActKeyTooNew(b) => Some(b.code),
             _ => None,
         }
     }

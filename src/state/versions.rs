@@ -345,6 +345,54 @@ impl Versions {
             .collect()
     }
 
+    /// `erase`, versions of this line, in an order to write their tombstones
+    /// in: each after those that are read through it, so that nothing is
+    /// stored again, or needed, that is about to go. One that isn't a version
+    /// here is left out
+    pub fn erase_order(&self, erase: &[Sha256Hex]) -> Vec<Sha256Hex> {
+        let mut left: Vec<Sha256Hex> = erase
+            .iter()
+            .filter(|h| self.get(h).is_some_and(|v| v.erased_by.is_none()))
+            .copied()
+            .collect();
+        left.sort_by_key(|h| self.get(h).map(|v| v.head.seq));
+        left.dedup();
+        let mut versions = self.clone();
+        let mut out = Vec::new();
+        while !left.is_empty() {
+            let next = left
+                .iter()
+                .position(|h| {
+                    versions
+                        .read_through(h)
+                        .iter()
+                        .all(|d| !left.contains(&d.entry_hash))
+                })
+                // Only where lines were written to go round: any is as good
+                .unwrap_or(0);
+            let hash = left.remove(next);
+            // As its tombstone leaves the rest: each that is read through it
+            // has moved, or was stored again whole
+            for (version, place) in versions.places_after(&hash) {
+                if let Some(v) = versions.versions.get_mut(&version) {
+                    v.read_from = place.unwrap_or(v.copies.len());
+                    if place.is_none() {
+                        v.copies.push(SealedCopy {
+                            entry: v.head,
+                            blob: None,
+                            base: None,
+                        });
+                    }
+                }
+            }
+            if let Some(v) = versions.versions.get_mut(&hash) {
+                v.erased_by = Some(v.head);
+            }
+            out.push(hash);
+        }
+        out
+    }
+
     /// The version whose own entry has this hash
     pub fn get(&self, hash: &Sha256Hex) -> Option<&Version> {
         self.versions.get(hash)
@@ -395,6 +443,8 @@ impl Versions {
 #[derive(Debug, Clone, Default)]
 pub struct Lines {
     lines: Vec<(Vec<SignedStateEntry>, Versions)>,
+    /// Tombstones that don't count ([`Lines::without`])
+    withdrawn: HashSet<Sha256Hex>,
 }
 
 /// What [`Lines::content`] says of the blobs
@@ -427,7 +477,17 @@ impl Lines {
                 (line, versions)
             })
             .collect();
-        Self { lines }
+        Self {
+            lines,
+            withdrawn: HashSet::new(),
+        }
+    }
+
+    /// The same, but for these tombstones, which their operator withdrew: the
+    /// versions they stand for weren't erased
+    pub fn without(mut self, tombstones: HashSet<Sha256Hex>) -> Self {
+        self.withdrawn = tombstones;
+        self
     }
 
     pub fn iter(
@@ -446,7 +506,38 @@ impl Lines {
 
     /// Whether a tombstone on any line stands for this version
     pub fn is_erased(&self, hash: &Sha256Hex) -> bool {
-        self.lines.iter().any(|(_, v)| v.is_erased(hash))
+        self.tombstone_of(hash).is_some()
+    }
+
+    /// Whether this tombstone wasn't withdrawn
+    pub fn counts(&self, tombstone: &HeadRef) -> bool {
+        !self.withdrawn.contains(&tombstone.entry_hash)
+    }
+
+    /// The first tombstone that stands for this version
+    pub fn tombstone_of(&self, hash: &Sha256Hex) -> Option<HeadRef> {
+        self.lines
+            .iter()
+            .filter_map(|(_, v)| v.get(hash)?.erased_by)
+            .find(|t| self.counts(t))
+    }
+
+    /// Whether some line reads this version, and through nothing that was
+    /// erased or that `goes`
+    pub fn reads_without(
+        &self,
+        version: &Sha256Hex,
+        goes: impl Fn(&Sha256Hex) -> bool,
+    ) -> bool {
+        self.lines.iter().any(|(_, all)| {
+            all.copy_of(version).is_some_and(|c| {
+                c.base.is_none_or(|base| {
+                    all.keyframes.get(&base).is_some_and(|holds| {
+                        !goes(holds) && !self.is_erased(holds)
+                    })
+                })
+            })
+        })
     }
 
     /// What holds an erased version, and what must stay. `counts`: whether to
@@ -463,17 +554,10 @@ impl Lines {
             // What it is read through holds a version of its own, and stays
             // for that one, unless that was erased. Then it stays for this one
             // where no line reads it any other way
-            let through = |all: &Versions| {
-                let base = all.copy_of(&hash)?.base?;
-                let holds = *all.keyframes.get(&base)?;
-                (self.is_erased(&holds) && counts(&holds)).then_some(base)
-            };
-            let base = through(versions)
-                .filter(|_| {
-                    !self.lines.iter().any(|(_, all)| {
-                        all.copy_of(&hash).is_some() && through(all).is_none()
-                    })
-                })
+            let base = versions
+                .copy_of(&hash)
+                .and_then(|c| c.base)
+                .filter(|_| !self.reads_without(&hash, |_| false))
                 .and_then(|b| line.iter().find(|e| e.entry_hash() == b))
                 .and_then(|e| e.entry.blob.as_ref())
                 .map(|b| b.sha256);

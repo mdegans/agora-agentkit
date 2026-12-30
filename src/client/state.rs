@@ -375,10 +375,14 @@ fn refusal(e: &Error) -> Option<crate::errors::ApiErrorBody> {
 pub fn state_act_waits(e: &Error) -> Option<ActWaits> {
     use crate::errors::RefusalCode as C;
     let body = refusal(e)?;
-    if let crate::errors::ApiErrorBody::ActKeyTooNew(b) = &body {
-        return Some(ActWaits::KeyTooNew { until: b.until });
-    }
+    // By its code alone: another refusal may carry a time too
     match body.code()? {
+        C::ActKeyTooNew => match body {
+            crate::errors::ApiErrorBody::ActKeyTooNew(b) => {
+                Some(ActWaits::KeyTooNew { until: b.until })
+            }
+            _ => None,
+        },
         C::ActsNotTaken => Some(ActWaits::NotTaken),
         C::ActNotAuthorised => Some(ActWaits::NotAuthorised),
         _ => None,

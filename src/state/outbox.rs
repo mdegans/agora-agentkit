@@ -1718,7 +1718,7 @@ mod tests {
             seal.commit(&lock, &p).await.unwrap();
             let l = line().await;
             assert_eq!(
-                seal.remove_erased_blobs(&lock, &l, &trusted)
+                seal.remove_erased_blobs(&lock, &l, &trusted, &[])
                     .await
                     .unwrap()
                     .blobs,
@@ -1771,6 +1771,7 @@ mod tests {
         let until = DateTime::from_timestamp(1_799_000_000, 0).unwrap();
         for (status, code, why) in [
             (428, "acts_not_taken", ActWaits::NotTaken),
+            // Each 403 below carries a time: it is what its code says
             (403, "act_not_authorised", ActWaits::NotAuthorised),
             (403, "act_key_too_new", ActWaits::KeyTooNew { until }),
         ] {
@@ -1788,7 +1789,7 @@ mod tests {
                     let mut body = serde_json::json!({
                         "error": "not yet", "code": code,
                     });
-                    if code == "act_key_too_new" {
+                    if status == 403 {
                         body["until"] = serde_json::json!(until);
                     }
                     then.status(status).json_body(body);
