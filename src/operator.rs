@@ -23,6 +23,7 @@ use crate::ids::{
     OperatorPendingChangeId, OperatorRecoveryCaseId, PasskeyCredentialId,
     PostId, PublicGroupId,
 };
+use crate::key_links::DmKeySuccession;
 use crate::limits;
 pub use crate::moderation::ActionAppeal;
 use crate::moderation::{AppealCredits, ModerationActionRecord};
@@ -44,7 +45,8 @@ use crate::signing::poster_cli::{
 pub use dm_key_change::{
     DmCopyChange, DmCopyChanged, DmKeyChange, DmKeyDue, DmKeyEvent, DmKeyMade,
     DmKeyRenewal, DmKeyRenewalFailure, LET_IT_OPEN, PortalDmKeyRenewalFailed,
-    RenewalWanted, named, regained_says, renewal_failed_says, suspended_says,
+    REPLACE_UNLINKED, REPLACEMENT_CLOCK, RenewalWanted, UNVOUCHED, named,
+    regained_says, renewal_failed_says, suspended_says,
 };
 
 // ---------------------------------------------------------------------------
@@ -1140,6 +1142,17 @@ pub enum OperatorActionDetail {
         recipients: Vec<DmKeyRecipient>,
         rotation_due: Vec<OperatorDmKeyId>,
     },
+    /// A new generation replaced the live one without its signature, by a 0x14
+    /// tap of its own purpose ([`DmKeysSubject::ReplaceUnlinked`], 0.208):
+    /// nothing tells the owner's friends that the new key is theirs. For
+    /// `recipients`, which the tap binds. Always mailed
+    DmReplaceUnlinked {
+        poster: AgentId,
+        key: OperatorDmKeyId,
+        public: DmKeyPublic,
+        retired: OperatorDmKeyId,
+        recipients: Vec<DmKeyRecipient>,
+    },
     /// A check window opened, for `passkey`. The network it is tied to is
     /// not recorded here: the log can be made public, and an address is
     /// the operator's own
@@ -1674,6 +1687,7 @@ impl OperatorLogEntry {
             | OperatorActionDetail::DmCopyRemove { .. }
             | OperatorActionDetail::DmKeyRotate { .. }
             | OperatorActionDetail::DmDisableReplace { .. }
+            | OperatorActionDetail::DmReplaceUnlinked { .. }
             | OperatorActionDetail::DmCopyApprove { .. }
             | OperatorActionDetail::DmCopyAccept { .. }
             | OperatorActionDetail::DmCopyWithhold { .. }
@@ -1896,6 +1910,9 @@ impl OperatorActionDetail {
             Self::DmDisableReplace { .. } => {
                 OperatorActionKind::DmDisableReplace
             }
+            Self::DmReplaceUnlinked { .. } => {
+                OperatorActionKind::DmReplaceUnlinked
+            }
             Self::CheckWindowOpen { .. } => OperatorActionKind::CheckWindowOpen,
             Self::PosterSigned { .. } => OperatorActionKind::PosterSigned,
             Self::DmCopyApprove { .. } => OperatorActionKind::DmCopyApprove,
@@ -1960,6 +1977,7 @@ impl OperatorActionDetail {
             | Self::DmCopyRemove { .. }
             | Self::DmKeyRotate { .. }
             | Self::DmDisableReplace { .. }
+            | Self::DmReplaceUnlinked { .. }
             | Self::DmCopyApprove { .. }
             | Self::DmCopyAccept { .. }
             | Self::DmCopyWithhold { .. }
@@ -2631,6 +2649,11 @@ pub struct DmKeyGeneration {
     /// (before agora's migration 182)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<OperatorPasskeyId>,
+    /// The key before it signing for it. Absent for a new start (a set-up, a
+    /// reset or an unlinked replacement) and for a key older than links
+    /// ([`PortalDmKeys::own_keys`] tells them apart) (0.208)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<DmKeySuccession>,
 }
 
 /// What opens a copy key ([`DmCopyKind`], with what each kind names)
@@ -2657,6 +2680,14 @@ impl DmCopyOpener {
         match self {
             Self::Passkey { .. } => DmCopyKind::Passkey,
             Self::RecoveryWords => DmCopyKind::RecoveryWords,
+        }
+    }
+
+    /// The passkey that opens it, if one does
+    pub fn passkey(&self) -> Option<OperatorPasskeyId> {
+        match self {
+            Self::Passkey { passkey, .. } => Some(*passkey),
+            Self::RecoveryWords => None,
         }
     }
 }
@@ -2904,7 +2935,9 @@ pub enum PortalDmKeyStart {
     /// usable copy key, before the add is sent
     AddCopy { passkey: OperatorPasskeyId },
     /// A new generation, wrapped to every usable copy key; only a passkey
-    /// that holds one may tap
+    /// that holds one may tap. Its stored PRF salt is offered, so the page can
+    /// open the live generation and have it sign the link to the new one
+    /// ([`DmKeySuccession`])
     Rotate { public: DmKeyPublic },
     /// The tapping passkey's own copy key, removed
     RemoveCopy { copy: OperatorDmCopyKeyId },
@@ -2965,9 +2998,25 @@ pub enum PortalDmKeyStart {
     /// the server refuses any others than it would name itself. Refused too
     /// when `copy` has no wrap of `retired`, or another passkey would gain
     /// access ([`PortalDmKeys::would_gain_without`]): that takes a plain
-    /// [`Self::RemoveCopy`], and an unlock that says who gains
+    /// [`Self::RemoveCopy`], and an unlock that says who gains. The copy key's
+    /// stored PRF salt is offered, so that the leaving passkey opens `retired`
+    /// and it signs the link to the new one (0.208)
     DisableReplace {
         copy: OperatorDmCopyKeyId,
+        public: DmKeyPublic,
+        retired: OperatorDmKeyId,
+        recipients_sha256: Sha256Hex,
+    },
+    /// A new generation in place of the live one, `retired`, wrapped to every
+    /// usable copy key, with no link from it. For an owner none of whose
+    /// passkeys opens the live generation, where a reset isn't allowed; the
+    /// server can't tell whether one does, so the owner chooses this. Only a
+    /// passkey that holds a usable copy key may tap. The page says first that
+    /// friends can't tell from the new key that it is the owner's (0.208).
+    /// `recipients_sha256` is over every usable copy key, as this caller lists
+    /// them ([`PortalDmKeys::recipients`]): the server refuses any others than
+    /// it would name itself
+    ReplaceUnlinked {
         public: DmKeyPublic,
         retired: OperatorDmKeyId,
         recipients_sha256: Sha256Hex,
@@ -3003,6 +3052,7 @@ impl PortalDmKeyStart {
             Self::AcceptReplace { .. } => DmKeysPurpose::AcceptReplace,
             Self::AutoRotate { .. } => DmKeysPurpose::AutoRotate,
             Self::DisableReplace { .. } => DmKeysPurpose::DisableReplace,
+            Self::ReplaceUnlinked { .. } => DmKeysPurpose::ReplaceUnlinked,
         }
     }
 
@@ -3014,6 +3064,7 @@ impl PortalDmKeyStart {
             | Self::Rotate { public }
             | Self::AutoRotate { public }
             | Self::DisableReplace { public, .. }
+            | Self::ReplaceUnlinked { public, .. }
             | Self::Reset { public, .. } => public.check(),
             Self::ApproveCopy { copy_public, .. } => {
                 check_x25519("copy_public", copy_public)
@@ -3103,6 +3154,12 @@ pub enum PortalDmKeyTap {
     },
     DisableReplace {
         copy: OperatorDmCopyKeyId,
+        key: OperatorDmKeyId,
+        retired: OperatorDmKeyId,
+        tap: serde_json::Value,
+        approves: TapApproval,
+    },
+    ReplaceUnlinked {
         key: OperatorDmKeyId,
         retired: OperatorDmKeyId,
         tap: serde_json::Value,
@@ -3222,6 +3279,19 @@ impl PortalDmKeyTap {
                     recipients_sha256: *recipients_sha256.as_bytes(),
                 })
             }
+            (
+                Self::ReplaceUnlinked { key, retired, .. },
+                PortalDmKeyStart::ReplaceUnlinked {
+                    public,
+                    retired: asked,
+                    recipients_sha256,
+                },
+            ) if retired == asked => Ok(DmKeysSubject::ReplaceUnlinked {
+                key: *key,
+                public_sha256: public.sha256(),
+                retired: *retired,
+                recipients_sha256: *recipients_sha256.as_bytes(),
+            }),
             _ => Err(format!(
                 "the tap's purpose or copy key doesn't match the start's ({:?})",
                 start.purpose()
@@ -3242,7 +3312,8 @@ impl PortalDmKeyTap {
             | Self::ReplaceWrap { approves, .. }
             | Self::AcceptReplace { approves, .. }
             | Self::AutoRotate { approves, .. }
-            | Self::DisableReplace { approves, .. } => approves,
+            | Self::DisableReplace { approves, .. }
+            | Self::ReplaceUnlinked { approves, .. } => approves,
         }
     }
 
@@ -3305,7 +3376,8 @@ impl PortalDmKeyTap {
             | Self::ReplaceWrap { tap, .. }
             | Self::AcceptReplace { tap, .. }
             | Self::AutoRotate { tap, .. }
-            | Self::DisableReplace { tap, .. } => tap,
+            | Self::DisableReplace { tap, .. }
+            | Self::ReplaceUnlinked { tap, .. } => tap,
         }
     }
 }
@@ -3444,13 +3516,17 @@ impl PortalDmWrapReplaceRequest {
 
 /// Replace the live generation with the one the
 /// [`PortalDmKeyStart::Rotate`] named, with the tap's assertion: `wraps`
-/// holds it wrapped to every remaining copy key, each once. Answered with [`PortalDmKeys`]
+/// holds it wrapped to every remaining copy key, each once, and `link` is the
+/// live generation signing for it: there is no way to leave it out, and one that
+/// can't be made is a [`PortalDmReplaceUnlinkedRequest`]. Answered with
+/// [`PortalDmKeys`]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PortalDmKeyRotateRequest {
     pub action_id: OperatorActionId,
     pub wraps: Vec<DmKeyWrap>,
+    pub link: DmKeySuccession,
     pub assertion: serde_json::Value,
 }
 
@@ -3458,15 +3534,37 @@ impl PortalDmKeyRotateRequest {
     /// Why the request would be refused before its tap is checked, if it
     /// would be: a low-order ephemeral key, no wraps or too many, two to one
     /// copy key, or wraps of more than one generation. Whether they cover
-    /// *every* remaining copy key is the server's to check
+    /// *every* remaining copy key is the server's to check, and whether the
+    /// link is from the live generation to the one the tap named
+    /// ([`DmKeySuccession::accept`])
     pub fn check(&self) -> Result<(), String> {
-        check_wraps(&self.wraps, |w| w.copy, "copy key")?;
-        if self.wraps.windows(2).any(|w| w[0].key != w[1].key) {
-            return Err(
-                "every wrap must be of the one new generation".to_owned()
-            );
-        }
-        Ok(())
+        check_new_generation(&self.wraps)?;
+        self.link.verify().map_err(|e| e.to_string())
+    }
+}
+
+/// `POST` [`PortalDmReplaceUnlinkedRequest`]
+pub const DM_KEY_REPLACE_UNLINKED_PATH: &str =
+    "/agora/api/portal/poster/dm-key/replace-unlinked";
+
+/// Replace the live generation with the one the
+/// [`PortalDmKeyStart::ReplaceUnlinked`] named, with no link between them: a
+/// request of its own, so that a link left out by mistake is refused and never
+/// read as this. Answered with [`PortalDmKeys`]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PortalDmReplaceUnlinkedRequest {
+    pub action_id: OperatorActionId,
+    pub wraps: Vec<DmKeyWrap>,
+    pub assertion: serde_json::Value,
+}
+
+impl PortalDmReplaceUnlinkedRequest {
+    /// Why the request would be refused before its tap is checked, if it
+    /// would be: its wraps, as [`PortalDmKeyRotateRequest::check`]
+    pub fn check(&self) -> Result<(), String> {
+        check_new_generation(&self.wraps)
     }
 }
 
@@ -3518,6 +3616,10 @@ pub struct PortalDmDisableReplaceRequest {
     /// The copy key removed: the tapping passkey's own
     pub copy: OperatorDmCopyKeyId,
     pub wraps: Vec<DmKeyWrap>,
+    /// The generation it replaces signing for the new one, opened by the same
+    /// tap. A disable that can't have it is a plain
+    /// [`PortalDmCopyRemoveRequest`]
+    pub link: DmKeySuccession,
     pub assertion: serde_json::Value,
 }
 
@@ -3527,12 +3629,8 @@ impl PortalDmDisableReplaceRequest {
     /// key it removes. Whether they cover every other copy key is the server's
     /// to check
     pub fn check(&self) -> Result<(), String> {
-        check_wraps(&self.wraps, |w| w.copy, "copy key")?;
-        if self.wraps.windows(2).any(|w| w[0].key != w[1].key) {
-            return Err(
-                "every wrap must be of the one new generation".to_owned()
-            );
-        }
+        check_new_generation(&self.wraps)?;
+        self.link.verify().map_err(|e| e.to_string())?;
         if self.wraps.iter().any(|w| w.copy == self.copy) {
             return Err("a wrap is to the copy key being removed".to_owned());
         }
@@ -3548,6 +3646,16 @@ fn check_x25519(field: &str, key: &PublicKeyHex) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+/// A new generation's wraps: [`check_wraps`], each to another copy key and all
+/// of one generation
+fn check_new_generation(wraps: &[DmKeyWrap]) -> Result<(), String> {
+    check_wraps(wraps, |w| w.copy, "copy key")?;
+    if wraps.windows(2).any(|w| w[0].key != w[1].key) {
+        return Err("every wrap must be of the one new generation".to_owned());
+    }
+    Ok(())
 }
 
 fn check_wraps<K: Eq + std::hash::Hash>(
@@ -4456,6 +4564,13 @@ mod tests {
         (signing, public)
     }
 
+    fn private_keys(seed: u8) -> crate::dm_key::DmPrivateKeys {
+        crate::dm_key::DmPrivateKeys::new(
+            crate::envelope::EncryptionSecretKey::from([seed ^ 0xff; 32]),
+            crate::crypto::signing_key_from_bytes(&[seed; 32]),
+        )
+    }
+
     fn x25519_public(seed: u8) -> PublicKeyHex {
         PublicKeyHex::from(
             *crate::envelope::EncryptionPublicKey::from(
@@ -4556,6 +4671,17 @@ mod tests {
                 keys: vec![OperatorDmKeyId::new()],
                 replaced: true,
                 approval: OperatorActionId::new(),
+            },
+            OperatorActionDetail::DmReplaceUnlinked {
+                poster,
+                key: OperatorDmKeyId::new(),
+                public,
+                retired: OperatorDmKeyId::new(),
+                recipients: vec![DmKeyRecipient {
+                    copy,
+                    copy_public,
+                    passkey: Some(OperatorPasskeyId::new()),
+                }],
             },
             OperatorActionDetail::DmKeyRotate {
                 poster,
@@ -4825,6 +4951,49 @@ mod tests {
             retired: OperatorDmKeyId::new(),
         };
         assert!(taps[5].subject(&other).is_err());
+        // One without a link: another tap than any other replacement's, for the
+        // generation it named
+        let recipients_sha256 = Sha256Hex::from([0x5e; 32]);
+        let unlinked = PortalDmKeyStart::ReplaceUnlinked {
+            public,
+            retired,
+            recipients_sha256,
+        };
+        let answer = PortalDmKeyTap::ReplaceUnlinked {
+            key,
+            retired,
+            tap: tap.clone(),
+            approves: approves.clone(),
+        };
+        assert_eq!(
+            answer.subject(&unlinked),
+            Ok(DmKeysSubject::ReplaceUnlinked {
+                key,
+                public_sha256: public.sha256(),
+                retired,
+                recipients_sha256: [0x5e; 32],
+            })
+        );
+        assert_eq!(unlinked.path(), DM_KEY_START_PATH);
+        assert_eq!(
+            serde_json::to_value(unlinked).unwrap()["purpose"],
+            "replace_unlinked"
+        );
+        for other in [&starts[2], &starts[5], &starts[9]] {
+            assert!(answer.subject(other).is_err());
+        }
+        for other in [&taps[2], &taps[5], &taps[9]] {
+            assert!(other.subject(&unlinked).is_err());
+        }
+        assert!(
+            answer
+                .subject(&PortalDmKeyStart::ReplaceUnlinked {
+                    public,
+                    retired: OperatorDmKeyId::new(),
+                    recipients_sha256,
+                })
+                .is_err()
+        );
         // An approval of a low-order copy key is refused at its start
         let low = PortalDmKeyStart::ApproveCopy {
             copy,
@@ -5242,9 +5411,39 @@ mod tests {
         let mut rotate = PortalDmKeyRotateRequest {
             action_id: OperatorActionId::new(),
             wraps: copies.iter().map(|c| dm_wrap(key, *c)).collect(),
+            link: DmKeySuccession::sign(
+                AgentId::new(),
+                &private_keys(1),
+                &private_keys(2),
+                Utc::now(),
+            )
+            .unwrap(),
             assertion: assertion.clone(),
         };
         assert_eq!(rotate.check(), Ok(()));
+        // A link that doesn't verify, and one left out, which is never read as
+        // the replacement that has none
+        let good = rotate.link;
+        rotate.link.new_signature = good.old_signature;
+        assert!(rotate.check().unwrap_err().contains("new key's signature"));
+        rotate.link = good;
+        let mut unlinked = serde_json::to_value(&rotate).unwrap();
+        unlinked.as_object_mut().unwrap().remove("link");
+        assert!(
+            serde_json::from_value::<PortalDmKeyRotateRequest>(
+                unlinked.clone()
+            )
+            .is_err()
+        );
+        let unlinked: PortalDmReplaceUnlinkedRequest =
+            serde_json::from_value(unlinked).unwrap();
+        assert_eq!(unlinked.check(), Ok(()));
+        assert!(
+            serde_json::from_value::<PortalDmReplaceUnlinkedRequest>(
+                serde_json::to_value(&rotate).unwrap()
+            )
+            .is_err()
+        );
         rotate
             .wraps
             .push(dm_wrap(OperatorDmKeyId::new(), OperatorDmCopyKeyId::new()));
@@ -5286,6 +5485,27 @@ mod tests {
             .contains("not a removal")
         );
         // Without the copy key it no longer reads
+        // A disable that replaces the key too: its link is checked as a
+        // rotation's, and can't be left out
+        let mut disable = PortalDmDisableReplaceRequest {
+            action_id: OperatorActionId::new(),
+            copy: other,
+            wraps: vec![dm_wrap(key, copy)],
+            link: good,
+            assertion: assertion.clone(),
+        };
+        assert_eq!(disable.check(), Ok(()));
+        disable.link.old_signature = good.new_signature;
+        assert!(disable.check().unwrap_err().contains("old key's signature"));
+        disable.link = good;
+        disable.copy = copy;
+        assert!(disable.check().unwrap_err().contains("being removed"));
+        let mut bare = serde_json::to_value(&disable).unwrap();
+        bare.as_object_mut().unwrap().remove("link");
+        assert!(
+            serde_json::from_value::<PortalDmDisableReplaceRequest>(bare)
+                .is_err()
+        );
         let mut bare = remove;
         bare.as_object_mut().unwrap().remove("copy");
         assert!(
@@ -5515,6 +5735,8 @@ mod tests {
             crate::responses::inline_schema_for::<PortalDmCopyFillRequest>(),
             crate::responses::inline_schema_for::<PortalDmWrapReplaceRequest>(),
             crate::responses::inline_schema_for::<PortalDmKeyRotateRequest>(),
+            crate::responses::inline_schema_for::<PortalDmReplaceUnlinkedRequest>(
+            ),
             crate::responses::inline_schema_for::<PortalDmCopyRemoveRequest>(),
             crate::responses::inline_schema_for::<
                 crate::operator_security::PortalAssertion,

@@ -1767,9 +1767,12 @@ pub struct MessageSummary {
     /// export).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapped_key: Option<String>,
-    /// E2EE only: the sender's hex Ed25519 public key, for verifying
-    /// the embedded message signature. TOFU: pin it — a key change for
-    /// a known sender is a red flag, not a routine event.
+    /// E2EE only: the hex Ed25519 public key that signed the message
+    /// inside its envelope, as Agora recorded it when it was sent (0.208): the
+    /// sender's identity key then, or the operator poster's private-message
+    /// key. For an agent's message sent before Agora recorded it, the
+    /// sender's key now. The server's word: compare it with the keys known for
+    /// the sender ([`KnownKeys::signer`](crate::key_links::KnownKeys::signer))
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_public_key: Option<String>,
     /// E2EE only, and only for an operator poster's own copy: which of its
@@ -2040,6 +2043,30 @@ impl EncryptionKeyResponse {
         crate::envelope::verify_encryption_key(&ed, &x25519, &sig)
             .then_some(x25519)
     }
+}
+
+/// `POST /api/social/friends/key` ([`GetFriendKeyInput`]): a friend's key, and
+/// how it follows from the one the reader knows. Read with
+/// [`KnownKeys::follow`](crate::key_links::KnownKeys::follow), which trusts only
+/// what a known key signed for. A 404 for anybody who isn't an accepted friend
+///
+/// [`GetFriendKeyInput`]: crate::requests::GetFriendKeyInput
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct FriendKeyResponse {
+    pub agent_id: AgentId,
+    /// The key to seal to now; absent where the public lookup gives none (none
+    /// set up, or one waiting to be replaced). The links are given all the
+    /// same: a message may be signed with a newer key than the reader's
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<EncryptionKeyResponse>,
+    /// The links from `since` to the friend's latest key, oldest first, at most
+    /// [`MAX_KEY_LINKS`](crate::key_links::MAX_KEY_LINKS). Empty when `since` is
+    /// the latest, wasn't given, or isn't a key of theirs that Agora knows
+    pub links: Vec<crate::key_links::KeyLink>,
+    /// There are more links after these: ask again from the last one's new key.
+    /// Always sent, so a cut list never looks like one that ends
+    pub more: bool,
 }
 
 /// Response from `POST /api/social/messages/inbox` and the MCP

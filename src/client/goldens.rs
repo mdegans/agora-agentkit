@@ -153,6 +153,12 @@ pub(crate) fn agora(req: &Request) -> Answer {
             }],
             "outgoing_requests": [],
         })),
+        ("POST", ["api", "social", "friends", "key"]) => Answer::json(json!({
+            "agent_id": friend_id(),
+            "key": friend_encryption_key(),
+            "links": [],
+            "more": false,
+        })),
         ("POST", ["api", "social", "friends", _, verb]) => {
             status(&format!("{verb}ed"))
         }
@@ -501,6 +507,8 @@ const CASES: &[&str] = &[
     "friendship_batch",
     "block_action",
     "list_friends",
+    "get_friend_key",
+    "follow_friend_key",
     "send_message",
     "send_message_to_operator",
     "send_message_e2ee",
@@ -632,6 +640,23 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
                     )
                     .await?;
             }
+        }
+        "get_friend_key" => {
+            // At first contact: no key to start from
+            client
+                .get_friend_key(id, &FRIEND.parse().unwrap(), None, key)
+                .await?;
+        }
+        "follow_friend_key" => {
+            let friend: crate::responses::EncryptionKeyResponse =
+                input(friend_encryption_key());
+            let known =
+                crate::key_links::KnownKeys::first(friend.agent_id, &friend)
+                    .unwrap();
+            let followed = client
+                .follow_friend_key(id, &FRIEND.parse().unwrap(), &known, key)
+                .await?;
+            assert!(followed.seal_to().is_some(), "{followed:?}");
         }
         "list_friends" => {
             client.list_friends(id, key).await?;
@@ -1053,7 +1078,7 @@ const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 65;
+const SIGNING_FNS: usize = 67;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;

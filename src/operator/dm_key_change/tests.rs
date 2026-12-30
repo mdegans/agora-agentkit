@@ -46,6 +46,7 @@ fn generation(made: u32, retired: Option<u32>) -> DmKeyGeneration {
         retired_at: retired.map(at),
         rotation_due_at: None,
         made_by: None,
+        link: None,
     }
 }
 

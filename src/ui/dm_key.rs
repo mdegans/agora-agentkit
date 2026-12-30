@@ -59,10 +59,8 @@
 //! open to them, nothing is sent and the page says so. A holder's wraps
 //! opened to make copies are checked the same way ([`keys::open`]), and
 //! one that fails is reported by its generation ([`DmKeyStore::unopened`]),
-//! never skipped. A rotation checks the tapping holder's own new copy when
-//! Agora offers the holders' PRF salts and the tap gives its PRF output
-//! (rotation needs none: without it, nothing is checked, and the page says
-//! so); the other copies' can't be checked. The page refuses to rotate, at
+//! never skipped. A rotation checks the tapping holder's own new copy; the
+//! other copies' can't be checked. The page refuses to rotate, at
 //! the start and again after the tap, while the listing has a copy it
 //! should never have ([`keys::rotation_refusal`]): one of a passkey not on
 //! the page, or not in effect, or whose copy is withheld, or two of one
@@ -71,6 +69,15 @@
 //! the public key and PRF salt the page used; after any write, Agora's
 //! answer must hold every wrap the page sent, byte for byte, and the new
 //! generation's public keys; otherwise the page says not to rely on it.
+//!
+//! **Each key vouches for the next** ([`crate::key_links`], agora
+//! `docs/design-friend-keys.md`): a rotation and a disable open the key in use
+//! with the tapping passkey's own copy, and it signs the link to the new one. If
+//! it can't be opened, a disable becomes the plain one, and a rotation changes
+//! nothing: the page then offers the replacement without that link
+//! ([`DmKeyAction::ReplaceUnlinked`]). Nor is a link signed with a key that the one
+//! before it didn't sign for ([`PortalDmKeys::own_keys`]): somebody may have put it
+//! there.
 //!
 //! **What is held, and for how long.** Private key material lives only in
 //! [`DmKeyStore`]'s pending change (`held`), all of it zeroized on drop
@@ -83,6 +90,8 @@
 //! - a new or filled copy key's secret (derived from its own passkey's PRF
 //!   output): from that tap until the holder's tap has made the wraps;
 //! - a PRF output: only while the copy key's secret is derived from it;
+//! - the key in use, opened to vouch for a new one (rotate, disable): only while
+//!   it signs;
 //! - a holder's opened generations (add, fill): one at a time, while the
 //!   generation is wrapped to the new copy.
 //!
@@ -109,7 +118,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use self::ceremony::Answer;
-use self::keys::{CopyState, Listed, WrapCheck};
+use self::keys::{CannotVouch, CopyState, Listed, WrapCheck};
 use super::icon::{Glyph, Icon};
 use super::inbox::Load;
 use super::session::{
@@ -129,7 +138,8 @@ use crate::operator::{
     PortalDmCopyAddRequest, PortalDmCopyFillRequest, PortalDmCopyRemoveRequest,
     PortalDmDisableReplaceRequest, PortalDmKeyCreateRequest,
     PortalDmKeyRenewalFailed, PortalDmKeyRotateRequest, PortalDmKeyStart,
-    PortalDmKeyTap, PortalDmKeys, PortalPasskey, PrfSalt,
+    PortalDmKeyTap, PortalDmKeys, PortalDmReplaceUnlinkedRequest,
+    PortalPasskey, PrfSalt,
 };
 use crate::operator_security::challenge::dm_recipients_sha256;
 
@@ -237,7 +247,7 @@ fn share(key: &VirtualDom, dom: VirtualDom) -> VirtualDom {
 
 /// `GET` the poster's DM keys
 pub const DM_KEY_PATH: &str = "/agora/api/portal/poster/dm-key";
-pub use crate::operator::DM_KEY_START_PATH;
+pub use crate::operator::{DM_KEY_START_PATH, REPLACE_UNLINKED, UNVOUCHED};
 
 /// A DM-key change, as [`Portal::dm_key_write`] sends it
 ///
@@ -250,7 +260,9 @@ pub enum DmKeyWrite {
     AddCopy(PortalDmCopyAddRequest),
     Fill(PortalDmCopyFillRequest),
     Rotate(PortalDmKeyRotateRequest),
-    /// The same, by itself at an unlock ([`super::dm_read`])
+    /// With no link from the key it replaces
+    ReplaceUnlinked(PortalDmReplaceUnlinkedRequest),
+    /// A rotation by itself at an unlock ([`super::dm_read`])
     AutoRotate(PortalDmKeyRotateRequest),
     /// One of those that didn't happen: counted and logged
     AutoFailed(PortalDmKeyRenewalFailed),
@@ -267,6 +279,9 @@ impl DmKeyWrite {
             Self::AddCopy(_) => "/agora/api/portal/poster/dm-key/copies",
             Self::Fill(_) => "/agora/api/portal/poster/dm-key/copies/fill",
             Self::Rotate(_) => "/agora/api/portal/poster/dm-key/rotate",
+            Self::ReplaceUnlinked(_) => {
+                crate::operator::DM_KEY_REPLACE_UNLINKED_PATH
+            }
             Self::AutoRotate(_) => "/agora/api/portal/poster/dm-key/auto",
             Self::AutoFailed(_) => {
                 "/agora/api/portal/poster/dm-key/auto/failed"
@@ -365,6 +380,8 @@ pub enum DmKeyAction {
     /// Give this copy key the generations it lacks
     Fill(OperatorDmCopyKeyId),
     Rotate,
+    /// Replace the key without the one in use vouching for the new one
+    ReplaceUnlinked,
     /// Remove this copy key, its own passkey's, and replace the key for the
     /// passkeys that remain, by the same tap
     Disable(OperatorDmCopyKeyId),
@@ -476,6 +493,8 @@ enum Stage {
         public: DmKeyPublic,
     },
     Rotate {
+        /// Without a link from the key in use
+        unlinked: bool,
         keys: DmPrivateKeys,
         public: DmKeyPublic,
         /// The recipients the tap step showed: the wraps go to exactly these
@@ -631,7 +650,10 @@ fn row_change(
                 },
             )
         }
-        DmKeyAction::SetUp | DmKeyAction::Rotate | DmKeyAction::Reset => {
+        DmKeyAction::SetUp
+        | DmKeyAction::Rotate
+        | DmKeyAction::ReplaceUnlinked
+        | DmKeyAction::Reset => {
             return None;
         }
     })
@@ -670,6 +692,9 @@ pub struct DmKeyStore {
     ready: CopyValue<Option<Ready>>,
     /// The disables that replace the key which came to nothing
     tried: Signal<Option<Tried>>,
+    /// The key in use that a tapping passkey couldn't open to vouch for a new
+    /// one: while it is the one in use, the replacement without it is offered
+    unopenable: Signal<Option<(OperatorDmKeyId, OperatorPasskeyId)>>,
     /// The ask for a tap on its way, this one's or a change's, also once the
     /// change is cancelled: one at a time, as Agora keeps only the last tap
     /// asked for
@@ -702,6 +727,39 @@ pub fn use_dm_key_store() -> DmKeyStore {
     })
 }
 
+/// [`DmKeyStore::recipients`]: those `shown`, whatever the listing says now. One it
+/// no longer has, or has with another public key, isn't named as if it were
+fn recipient_names(
+    passkeys: &[PortalPasskey],
+    listing: &PortalDmKeys,
+    shown: &[(OperatorDmCopyKeyId, PublicKeyHex)],
+) -> Vec<String> {
+    shown
+        .iter()
+        .map(|(id, public)| {
+            Listed(listing)
+                .copy(*id)
+                .filter(|c| c.x25519_public == *public)
+        })
+        .map(|c| match c.map(|c| &c.opener) {
+            None => "A passkey not listed here".to_owned(),
+            Some(DmCopyOpener::Passkey { passkey, .. }) => {
+                match passkeys.iter().find(|p| p.id == *passkey) {
+                    Some(p) => format!(
+                        "{}, added {}",
+                        p.nickname,
+                        super::format::date(p.created_at)
+                    ),
+                    None => "A passkey not listed here".to_owned(),
+                }
+            }
+            Some(DmCopyOpener::RecoveryWords) => {
+                "Your recovery words".to_owned()
+            }
+        })
+        .collect()
+}
+
 impl DmKeyStore {
     /// A new store, its signals owned by the current `VirtualDom`'s root
     fn new_root() -> Self {
@@ -719,6 +777,7 @@ impl DmKeyStore {
             concerns: Signal::new_in_scope(None, ScopeId::ROOT),
             ready: CopyValue::new_in_scope(None, ScopeId::ROOT),
             tried: Signal::new_in_scope(None, ScopeId::ROOT),
+            unopenable: Signal::new_in_scope(None, ScopeId::ROOT),
             asking: CopyValue::new_in_scope(None, ScopeId::ROOT),
             queued: CopyValue::new_in_scope(None, ScopeId::ROOT),
             opened: CopyValue::new_in_scope(None, ScopeId::ROOT),
@@ -847,6 +906,41 @@ pub const DISABLE_NOT_MADE: &str = "This change wasn't made.";
 /// After a disable that came to nothing, once its button is the plain one
 const PLAIN_INSTEAD: &str = " You can still disable it without a new key: its \
      button now does that.";
+/// A disable whose passkey couldn't have the key in use vouch for the next
+pub const DISABLE_CANNOT_VOUCH: &str = "It can't open your current key, so it can't \
+     replace it. Nothing was changed.";
+/// Before the replacement without the key in use, once a passkey couldn't open that
+/// key. True whether or not a friend's program remembers keys yet (agora
+/// `docs/design-friend-keys.md`, § 9)
+pub const UNLINKED_SAYS: &str = "Your old messages stay as they are. Friends may \
+     be asked to check that the new key is yours.";
+const UNLINKED_DONE: &str = " Friends may be asked to check that it's yours.";
+
+/// The way out for a passkey that couldn't open the key in use: the button that
+/// asks for one of the `others` listed as holding it, and what comes before the
+/// replacement without it
+fn other_way(others: &[&str]) -> (Option<String>, String) {
+    match others {
+        [] => (
+            None,
+            "No other passkey of yours can open it, so replace it anyway."
+                .to_owned(),
+        ),
+        [one] => (
+            Some(format!("Use “{one}”")),
+            format!(
+                "Don't have “{one}” any more? Then replace the key anyway."
+            ),
+        ),
+        _ => (
+            Some("Use another passkey".to_owned()),
+            format!(
+                "Don't have {} any more? Then replace the key anyway.",
+                crate::operator::named(others)
+            ),
+        ),
+    }
+}
 /// A press on a button whose meaning changed under it
 pub const DISABLE_IS_OTHER: &str = "What this button does has just changed, so \
      nothing was done: read what it says now, then press it again.";
@@ -973,6 +1067,9 @@ pub fn state_line(state: &CopyState) -> Option<String> {
 /// `wrote` when the request may have changed something
 fn refusal(e: &ApiError, wrote: bool) -> String {
     match e {
+        _ if e.code() == Some(crate::errors::RefusalCode::ReplacementClock) => {
+            crate::operator::REPLACEMENT_CLOCK.to_owned()
+        }
         ApiError::Status {
             status, message, ..
         } if *status < 500 => message.clone(),
@@ -1014,11 +1111,6 @@ fn in_use(generation: &DmKeyGeneration) -> String {
 /// `options`' `publicKey` part, or the options themselves
 fn public_key(options: &serde_json::Value) -> &serde_json::Value {
     options.get("publicKey").unwrap_or(options)
-}
-
-/// Whether the tap's options ask for PRF
-fn asks_prf(options: &serde_json::Value) -> bool {
-    public_key(options).pointer("/extensions/prf").is_some()
 }
 
 /// The PRF salt `options` offer `credential`: its `evalByCredential` entry,
@@ -1283,27 +1375,14 @@ impl DmKeyStore {
             && !self.holder_names(listing).is_empty()
     }
 
-    /// A rotation's recipients, one line each: a passkey's nickname and
+    /// A rotation's recipients, `shown`, one line each: a passkey's nickname and
     /// the day it was added, or the recovery words
-    fn recipients(&self, listing: &PortalDmKeys) -> Vec<String> {
-        let passkeys = self.passkeys.peek();
-        listing
-            .copies
-            .iter()
-            .map(|c| match &c.opener {
-                DmCopyOpener::Passkey { passkey, .. } => {
-                    match passkeys.iter().find(|p| p.id == *passkey) {
-                        Some(p) => format!(
-                            "{}, added {}",
-                            p.nickname,
-                            super::format::date(p.created_at)
-                        ),
-                        None => "A passkey not listed here".to_owned(),
-                    }
-                }
-                DmCopyOpener::RecoveryWords => "Your recovery words".to_owned(),
-            })
-            .collect()
+    fn recipients(
+        &self,
+        listing: &PortalDmKeys,
+        shown: &[(OperatorDmCopyKeyId, PublicKeyHex)],
+    ) -> Vec<String> {
+        recipient_names(&self.passkeys.peek(), listing, shown)
     }
 
     /// A new wait of the change in progress, ending the last one's timer
@@ -1370,6 +1449,25 @@ impl DmKeyStore {
     fn drop_ready(self) {
         let mut ready = self.ready;
         ready.set(None);
+    }
+
+    /// [`PortalDmKeys::own_keys_say`] for the page's poster. Subscribes
+    fn own_keys_say(&self, listing: &PortalDmKeys) -> Option<(String, bool)> {
+        let (_, poster) = (*self.owner.read())?;
+        listing.own_keys_say(poster)
+    }
+
+    /// Whether the replacement the key in use doesn't vouch for is offered: a
+    /// passkey just couldn't open that key, no listed copy is of it, or it isn't
+    /// vouched for itself. Subscribes
+    fn offers_unlinked(&self, listing: &PortalDmKeys) -> bool {
+        let Some(live) = Listed(listing).live().map(|g| g.id) else {
+            return false;
+        };
+        keys::may_rotate(listing)
+            && ((*self.unopenable.read()).is_some_and(|(key, _)| key == live)
+                || !listing.wraps.iter().any(|w| w.key == live)
+                || self.own_keys_say(listing).is_some_and(|(_, bad)| bad))
     }
 
     /// What copy key `copy`'s button does now ([`disables`]). Subscribes
@@ -1745,9 +1843,10 @@ impl DmKeyStore {
                     _ => None,
                 }
             }
-            DmKeyAction::SetUp | DmKeyAction::Rotate | DmKeyAction::Reset => {
-                None
-            }
+            DmKeyAction::SetUp
+            | DmKeyAction::Rotate
+            | DmKeyAction::ReplaceUnlinked
+            | DmKeyAction::Reset => None,
         }
     }
 
@@ -1788,7 +1887,7 @@ impl DmKeyStore {
                 return;
             }
         };
-        if action == DmKeyAction::Rotate
+        if matches!(action, DmKeyAction::Rotate | DmKeyAction::ReplaceUnlinked)
             && let Some(refusal) =
                 keys::rotation_refusal(&listing, &self.passkeys.peek())
         {
@@ -1813,7 +1912,10 @@ impl DmKeyStore {
             return;
         }
         let (start, stage) = match action {
-            DmKeyAction::SetUp | DmKeyAction::Rotate | DmKeyAction::Reset => {
+            DmKeyAction::SetUp
+            | DmKeyAction::Rotate
+            | DmKeyAction::ReplaceUnlinked
+            | DmKeyAction::Reset => {
                 let (keys, public) = keys::new_generation();
                 match action {
                     DmKeyAction::SetUp => (
@@ -1823,6 +1925,7 @@ impl DmKeyStore {
                     DmKeyAction::Rotate => (
                         PortalDmKeyStart::Rotate { public },
                         Stage::Rotate {
+                            unlinked: false,
                             keys,
                             public,
                             shown: Vec::new(),
@@ -1830,16 +1933,41 @@ impl DmKeyStore {
                     ),
                     _ => {
                         let Some(live) = Listed(&listing).live() else {
-                            self.say("There is no key to reset.".into(), true);
+                            self.say(
+                                "There is no key to replace.".into(),
+                                true,
+                            );
                             return;
                         };
-                        (
-                            PortalDmKeyStart::Reset {
-                                public,
-                                retired: live.id,
-                            },
-                            Stage::New { keys, public },
-                        )
+                        if action == DmKeyAction::ReplaceUnlinked {
+                            (
+                                PortalDmKeyStart::ReplaceUnlinked {
+                                    public,
+                                    retired: live.id,
+                                    recipients_sha256:
+                                        crate::govlog::Sha256Hex::from(
+                                            dm_recipients_sha256(
+                                                listing.recipients(),
+                                            ),
+                                        ),
+                                },
+                                Stage::Rotate {
+                                    unlinked: true,
+                                    keys,
+                                    public,
+                                    // As the tap binds them
+                                    shown: listing.recipients(),
+                                },
+                            )
+                        } else {
+                            (
+                                PortalDmKeyStart::Reset {
+                                    public,
+                                    retired: live.id,
+                                },
+                                Stage::New { keys, public },
+                            )
+                        }
                     }
                 }
             }
@@ -1958,8 +2086,14 @@ impl DmKeyStore {
             };
             held.tap = Some(tap);
             // A rotation's recipients, as the tap step shows them
-            if let (Stage::Rotate { shown, .. }, Load::Loaded(listing)) =
-                (&mut held.stage, &*self.listing.peek())
+            if let (
+                Stage::Rotate {
+                    shown,
+                    unlinked: false,
+                    ..
+                },
+                Load::Loaded(listing),
+            ) = (&mut held.stage, &*self.listing.peek())
             {
                 *shown = recipient_set(listing);
             }
@@ -2071,14 +2205,14 @@ impl DmKeyStore {
                 "The passkey you tap opens it.".into(),
                 Vec::new(),
             ),
-            Stage::Rotate { .. } => (
+            Stage::Rotate { shown, .. } => (
                 "Tap an enabled passkey".into(),
                 "These will open the new key, and the page can check only \
                  the one you tap:"
                     .into(),
                 listing
                     .as_ref()
-                    .map(|l| self.recipients(l))
+                    .map(|l| self.recipients(l, shown))
                     .unwrap_or_default(),
             ),
             Stage::Remove { copy } | Stage::Disable { copy, .. } => {
@@ -2282,11 +2416,13 @@ impl DmKeyStore {
             }
             (
                 Stage::Rotate {
+                    unlinked,
                     keys,
                     public,
                     shown,
                 },
-                PortalDmKeyTap::Rotate { key, .. },
+                PortalDmKeyTap::Rotate { key, .. }
+                | PortalDmKeyTap::ReplaceUnlinked { key, .. },
             ) => {
                 let key = *key;
                 // The recipients are the ones the tap step showed
@@ -2302,77 +2438,106 @@ impl DmKeyStore {
                     return self
                         .done(rotate_refusal_words(refusal).to_owned(), true);
                 }
-                // The tapping holder's own new copy is checked when Agora
-                // offers the holders' salts and the tap gave its PRF
-                // output; rotation itself needs no PRF, so without either it
-                // goes unchecked, and says so. The branch without salts goes
-                // with agora's rotate start offering each holder's stored
-                // PRF salt (`Salts::Stored`, per credential)
-                let checked = if let (true, Some(prf)) =
-                    (asks_prf(tap.tap()), answer.prf)
-                {
-                    let Some(holder) =
-                        Listed(&listing).copy_by_credential(&answer.credential)
-                    else {
-                        return self.done(
-                            super::dm_read::with_withheld(
-                                NOT_A_HOLDER_HERE,
-                                &listing,
-                            ),
-                            true,
-                        );
-                    };
-                    let (secret, holder_public) =
-                        keys::copy_key(&prf, holder.id);
-                    drop(prf);
-                    if holder_public != holder.x25519_public {
-                        let name = self.holder_name(&listing, holder.id);
-                        return self.done(holder_differs(&name), true);
-                    }
-                    Some((holder.id, secret))
-                } else {
+                let Some(holder) =
+                    Listed(&listing).copy_by_credential(&answer.credential)
+                else {
+                    return self.done(
+                        super::dm_read::with_withheld(
+                            NOT_A_HOLDER_HERE,
+                            &listing,
+                        ),
+                        true,
+                    );
+                };
+                let name = self.holder_name(&listing, holder.id);
+                // Its own copy key: opens the key in use to vouch for the new
+                // one, and its own new copy to check it
+                let Some(prf) = answer.prf else {
+                    return self.done(rotate_no_prf(&name), true);
+                };
+                let (secret, holder_public) = keys::copy_key(&prf, holder.id);
+                drop(prf);
+                if holder_public != holder.x25519_public {
+                    return self.done(holder_differs(&name), true);
+                }
+                let link = if unlinked {
                     None
+                } else {
+                    let Some(poster) = signed_in.poster().map(|p| p.id) else {
+                        return self.done(cannot_write(&handle), true);
+                    };
+                    match keys::vouch(
+                        &listing,
+                        poster,
+                        holder.id,
+                        &secret,
+                        &keys,
+                        handle.portal().now(),
+                    ) {
+                        Ok(link) => Some(link),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "the private-message key in use couldn't vouch for a new one");
+                            let mut unopenable = self.unopenable;
+                            let live = Listed(&listing).live().map(|g| g.id);
+                            unopenable.set(live.zip(holder.opener.passkey()));
+                            return self.done(cannot_vouch(&name, &e), true);
+                        }
+                    }
                 };
                 let wraps: Result<Vec<_>, WrapCheck> = listing
                     .copies
                     .iter()
-                    .map(|c| match &checked {
-                        Some((id, secret)) if *id == c.id => {
+                    .map(|c| {
+                        if c.id == holder.id {
                             keys::checked_wrap(
                                 &keys,
                                 &public,
                                 key,
                                 c.id,
                                 &c.x25519_public,
-                                secret,
+                                &secret,
+                            )
+                        } else {
+                            keys::unchecked_wrap(
+                                &keys,
+                                key,
+                                c.id,
+                                &c.x25519_public,
                             )
                         }
-                        _ => keys::unchecked_wrap(
-                            &keys,
-                            key,
-                            c.id,
-                            &c.x25519_public,
-                        ),
                     })
                     .collect();
-                drop(keys);
-                let checked_name =
-                    checked.map(|(id, _secret)| self.holder_name(&listing, id));
+                drop((keys, secret));
                 let wraps = match wraps {
                     Ok(wraps) => wraps,
                     Err(e) => return self.done(check_failed(&e), true),
+                };
+                let assertion = answer.assertion;
+                let write = match link {
+                    Some(link) => {
+                        DmKeyWrite::Rotate(PortalDmKeyRotateRequest {
+                            action_id,
+                            wraps,
+                            link,
+                            assertion,
+                        })
+                    }
+                    None => DmKeyWrite::ReplaceUnlinked(
+                        PortalDmReplaceUnlinkedRequest {
+                            action_id,
+                            wraps,
+                            assertion,
+                        },
+                    ),
                 };
                 self.write(
                     handle,
                     signed_in,
                     Some(public),
-                    DmKeyWrite::Rotate(PortalDmKeyRotateRequest {
-                        action_id,
-                        wraps,
-                        assertion: answer.assertion,
-                    }),
+                    write,
                     Done::Rotated {
-                        checked: checked_name,
+                        checked: name,
+                        unlinked,
                     },
                 );
             }
@@ -2404,6 +2569,51 @@ impl DmKeyStore {
                     drop(keys);
                     return self.disable_refused(handle, copy, DISABLE_CHANGED);
                 }
+                let name = self.holder_name(&listing, copy);
+                // The leaving passkey's last use of the key it opened: the key
+                // vouches for the one that replaces it. Without that it is the
+                // plain disable, which the button then offers
+                let link = answer
+                    .prf
+                    .ok_or_else(|| DISABLE_CANNOT_VOUCH.to_owned())
+                    .and_then(|prf| {
+                        let (secret, own) = keys::copy_key(&prf, copy);
+                        let listed = Listed(&listing)
+                            .copy(copy)
+                            .map(|c| c.x25519_public);
+                        if listed != Some(own) {
+                            return Err(DISABLE_CANNOT_VOUCH.to_owned());
+                        }
+                        let poster = signed_in
+                            .poster()
+                            .map(|p| p.id)
+                            .ok_or_else(|| cannot_write(&handle))?;
+                        let now = handle.portal().now();
+                        keys::vouch(&listing, poster, copy, &secret, &keys, now)
+                            .map_err(|e| {
+                                tracing::warn!(error = %e, "a passkey being disabled couldn't have the key in use vouch for a new one");
+                                match e {
+                                    CannotVouch::Copy(_) => {
+                                        DISABLE_CANNOT_VOUCH.to_owned()
+                                    }
+                                    _ => cannot_vouch(&name, &e),
+                                }
+                            })
+                    });
+                let link = match link {
+                    Ok(link) => link,
+                    Err(why) => {
+                        drop(keys);
+                        self.count(copy, |t| t.refused = TRIES_BEFORE_PLAIN);
+                        return self.done(
+                            format!(
+                                "{name} still opens your private messages. \
+                                 {why}{PLAIN_INSTEAD}"
+                            ),
+                            true,
+                        );
+                    }
+                };
                 // None can be checked: no remaining passkey has tapped
                 let wraps: Result<Vec<_>, WrapCheck> = recipients
                     .iter()
@@ -2416,7 +2626,6 @@ impl DmKeyStore {
                     Ok(wraps) => wraps,
                     Err(e) => return self.done(check_failed(&e), true),
                 };
-                let name = self.holder_name(&listing, copy);
                 self.write(
                     handle,
                     signed_in,
@@ -2425,6 +2634,7 @@ impl DmKeyStore {
                         action_id,
                         copy,
                         wraps,
+                        link,
                         assertion: answer.assertion,
                     }),
                     Done::Disabled { name },
@@ -2724,18 +2934,12 @@ impl DmKeyStore {
 pub(super) fn recipient_set(
     listing: &PortalDmKeys,
 ) -> Vec<(OperatorDmCopyKeyId, PublicKeyHex)> {
-    let mut set: Vec<_> = listing
-        .copies
-        .iter()
-        .map(|c| (c.id, c.x25519_public))
-        .collect();
-    set.sort_by_key(|(id, _)| *id);
-    set
+    listing.recipients()
 }
 
 /// Agora's answer to `request` holds what the page sent: every wrap byte
 /// for byte, no copy a disable removed, and the new live generation's public
-/// keys (`live`) when the change made one
+/// keys (`live`) and link when the change made one
 pub(super) fn stored_as_sent(
     request: &DmKeyWrite,
     live: Option<DmKeyPublic>,
@@ -2746,14 +2950,22 @@ pub(super) fn stored_as_sent(
         DmKeyWrite::AddCopy(r) => &r.wraps,
         DmKeyWrite::Fill(r) => &r.wraps,
         DmKeyWrite::Rotate(r) | DmKeyWrite::AutoRotate(r) => &r.wraps,
+        DmKeyWrite::ReplaceUnlinked(r) => &r.wraps,
         DmKeyWrite::Disable(r) if Listed(keys).copy(r.copy).is_some() => {
             return false;
         }
         DmKeyWrite::Disable(r) => &r.wraps,
         DmKeyWrite::Remove(_) | DmKeyWrite::AutoFailed(_) => &[],
     };
+    let link = match request {
+        DmKeyWrite::Rotate(r) | DmKeyWrite::AutoRotate(r) => Some(r.link),
+        DmKeyWrite::Disable(r) => Some(r.link),
+        _ => None,
+    };
     let live_ok = match live {
-        Some(public) => Listed(keys).live().is_some_and(|g| g.public == public),
+        Some(public) => Listed(keys)
+            .live()
+            .is_some_and(|g| g.public == public && g.link == link),
         None => true,
     };
     live_ok && wraps.iter().all(|w| keys.wraps.contains(w))
@@ -2790,8 +3002,9 @@ enum Done {
         reset: bool,
     },
     Rotated {
-        /// The tapping holder whose new copy the page checked
-        checked: Option<String>,
+        /// The tapping holder, whose new copy the page checked
+        checked: String,
+        unlinked: bool,
     },
     Removed {
         name: String,
@@ -2831,16 +3044,14 @@ impl Done {
                  opens.",
                 store.holder_name(keys, made.copy)
             ),
-            Self::Rotated {
-                checked: Some(name),
-            } => format!(
-                "The key was replaced, for the passkeys listed. {name} was \
-                 checked here and opens it; the others can't be checked."
-            ),
-            Self::Rotated { checked: None } => "The key was replaced, \
-                 for the passkeys listed. None of them could be checked \
-                 here."
-                .to_owned(),
+            Self::Rotated { checked, unlinked } => {
+                let friends = if *unlinked { UNLINKED_DONE } else { "" };
+                format!(
+                    "The key was replaced, for the passkeys listed. {checked} \
+                     was checked here and opens it; the others can't be \
+                     checked.{friends}"
+                )
+            }
             Self::Removed { name } => {
                 let mut line =
                     format!("{name} is disabled for encrypted messages.");
@@ -2896,10 +3107,48 @@ fn approver_no_prf(name: &str) -> String {
     )
 }
 
+fn rotate_no_prf(name: &str) -> String {
+    format!(
+        "“{name}” gave no PRF output here, so this page can't open the key in \
+         use with it. Nothing was changed: use another passkey, or another \
+         browser."
+    )
+}
+
+/// A replacement that the key in use couldn't sign for, tapped with `name`
+fn cannot_vouch(name: &str, why: &CannotVouch) -> String {
+    match why {
+        // The block says why, and what to do ([`UNVOUCHED`])
+        CannotVouch::Unvouched(_) => {
+            "Nothing was changed: this page won't use your current key. See \
+             “Private-message key”."
+                .to_owned()
+        }
+        CannotVouch::Copy(_) => format!(
+            "“{name}” can't open your current key, so it can't replace it. \
+             Nothing was changed."
+        ),
+        CannotVouch::NoLive | CannotVouch::Link(_) => format!(
+            "Your current key couldn't be replaced ({why}). Nothing was \
+             changed."
+        ),
+    }
+}
+
+/// Its answer opens nothing of its own, so the replacement without the old key
+/// isn't offered either: the new key would be wrapped to the listed copy key,
+/// which this passkey doesn't open, and somebody else may
 fn holder_differs(name: &str) -> String {
     format!(
         "{name}'s answer doesn't give the copy key Agora lists for it, so \
-         none of its copy could be opened. Nothing was changed."
+         none of its copy could be opened. Nothing was changed. Try it in \
+         another browser or on another device first, or with another passkey \
+         that opens your messages. If nothing opens them, the last way is a \
+         reset: add another passkey to your account and suspend this one with \
+         it, and once this one is revoked, after 72 hours, you can reset the \
+         key. A reset means that the messages sent to you until now can't be \
+         opened. From the suspension until the reset, Agora's servers can read \
+         new ones."
     )
 }
 
@@ -3370,6 +3619,7 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
     }
     // The change that holds up the buttons here, when it is a row's
     let elsewhere = (*store.concerns.read()).filter(|_| busy);
+    let own = store.own_keys_say(&listing);
     rsx! {
         if listing.keys.is_empty() {
             SetUpPrompt { store, handle }
@@ -3434,9 +3684,18 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
             }
         }
         ChangeArea { store, handle }
-        if !listing.history.is_empty() {
+        if let Some((line, true)) = &own {
+            p { class: skin.warning(), role: "status", "{line}" }
+        }
+        ReplaceUnlinked { store, handle, can_write }
+        if !listing.history.is_empty() || matches!(own, Some((_, false))) {
             details { class: "ui-fold",
                 summary { "{HISTORY}" }
+                // Where the key in use leads back to: always there to be read, and
+                // in front only when something is wrong
+                if let Some((line, false)) = &own {
+                    p { class: skin.quiet(), "{line}" }
+                }
                 ul {
                     for (i, line) in history.iter().enumerate() {
                         li { key: "{i}", class: skin.quiet(), "{line}" }
@@ -3738,6 +3997,61 @@ pub(super) fn ReplaceHere(store: DmKeyStore, handle: SessionHandle) -> Element {
             }
         }
         ChangeArea { store, handle }
+        ReplaceUnlinked { store, handle, can_write: true }
+    }
+}
+
+/// What to do when a passkey couldn't open the key in use: another that can, and
+/// only then the replacement without it. For a key somebody may have put there
+/// ([`UNVOUCHED`], shown beside it) the latter alone, as nobody should open it
+#[component]
+fn ReplaceUnlinked(
+    store: DmKeyStore,
+    handle: SessionHandle,
+    can_write: bool,
+) -> Element {
+    let skin = use_skin();
+    // A change in progress takes its place
+    if store.step() != Step::Idle {
+        return rsx! {};
+    }
+    let Load::Loaded(listing) = store.listing() else {
+        return rsx! {};
+    };
+    if !store.offers_unlinked(&listing) {
+        return rsx! {};
+    }
+    let planted = store.own_keys_say(&listing).is_some_and(|(_, bad)| bad);
+    let tried = (*store.unopenable.read()).map(|(_, passkey)| passkey);
+    let others: Vec<&str> = match planted {
+        true => Vec::new(),
+        false => listing.live_holders_but(tried),
+    };
+    let (instead, before) = other_way(&others);
+    rsx! {
+        if let Some(instead) = instead {
+            button {
+                class: skin.primary(),
+                r#type: "button",
+                disabled: !can_write,
+                onclick: move |_| store.begin(handle, DmKeyAction::Rotate),
+                "{instead}"
+            }
+        }
+        if !planted {
+            p { "{before}" }
+        }
+        p { class: skin.quiet(),
+            "{UNLINKED_SAYS} "
+            a { href: super::dm_read::FRIENDS_PATH, "{super::dm_read::FRIENDS_LINK}" }
+        }
+        button {
+            class: skin.danger(),
+            r#type: "button",
+            disabled: !can_write,
+            onclick: move |_| store.begin(handle, DmKeyAction::ReplaceUnlinked),
+            "{REPLACE_UNLINKED}"
+        }
     }
 }
 

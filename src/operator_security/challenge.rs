@@ -166,10 +166,15 @@ pub enum DmKeysPurpose {
     /// The tapping passkey's own copy key removed, and a new live generation
     /// in place of the one named, for the copy keys that remain (0.205)
     DisableReplace = 10,
+    /// A new live generation in place of the one named, with no link from it:
+    /// nobody could open it to sign for the new one, or the owner chose not to
+    /// look for who can. Nothing shows the owner's friends that it is theirs
+    /// (0.208)
+    ReplaceUnlinked = 11,
 }
 
 impl DmKeysPurpose {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Create,
         Self::AddCopy,
         Self::Rotate,
@@ -181,6 +186,7 @@ impl DmKeysPurpose {
         Self::AcceptReplace,
         Self::AutoRotate,
         Self::DisableReplace,
+        Self::ReplaceUnlinked,
     ];
 
     /// How many bytes a 0x14 tap of this purpose has: the tag, the
@@ -194,6 +200,7 @@ impl DmKeysPurpose {
             | Self::ReplaceWrap
             | Self::AcceptReplace
             | Self::AutoRotate => 82,
+            Self::ReplaceUnlinked => 114,
             Self::DisableReplace => 130,
         }
     }
@@ -271,11 +278,22 @@ pub enum DmKeysSubject {
     },
     /// `copy`, the tapping passkey's own, removed, and generation `key` made
     /// in place of `retired` for exactly the copy keys whose ids and public
-    /// keys `recipients_sha256` is over ([`dm_recipients_sha256`]). The only
-    /// purpose that binds who gets a generation. Not the wraps' bytes: they
+    /// keys `recipients_sha256` is over ([`dm_recipients_sha256`]). With
+    /// [`Self::ReplaceUnlinked`], the only purposes that bind who gets a
+    /// generation. Not the wraps' bytes: they
     /// hold `key`, which the server draws when the tap starts
     DisableReplace {
         copy: OperatorDmCopyKeyId,
+        key: OperatorDmKeyId,
+        public_sha256: [u8; 32],
+        retired: OperatorDmKeyId,
+        recipients_sha256: [u8; 32],
+    },
+    /// The new generation, replacing `retired` without its signature, for
+    /// exactly the copy keys `recipients_sha256` is over, as
+    /// [`Self::DisableReplace`]'s. Nothing but this tap vouches for it, so the
+    /// tap says who got it too
+    ReplaceUnlinked {
         key: OperatorDmKeyId,
         public_sha256: [u8; 32],
         retired: OperatorDmKeyId,
@@ -297,6 +315,7 @@ impl DmKeysSubject {
             Self::AcceptReplace { .. } => DmKeysPurpose::AcceptReplace,
             Self::AutoRotate { .. } => DmKeysPurpose::AutoRotate,
             Self::DisableReplace { .. } => DmKeysPurpose::DisableReplace,
+            Self::ReplaceUnlinked { .. } => DmKeysPurpose::ReplaceUnlinked,
         }
     }
 
@@ -349,6 +368,17 @@ impl DmKeysSubject {
                 out.extend(public_sha256);
                 out.extend(uuid_bytes(retired));
             }
+            Self::ReplaceUnlinked {
+                key,
+                public_sha256,
+                retired,
+                recipients_sha256,
+            } => {
+                out.extend(uuid_bytes(key));
+                out.extend(public_sha256);
+                out.extend(uuid_bytes(retired));
+                out.extend(recipients_sha256);
+            }
             Self::DisableReplace {
                 copy,
                 key,
@@ -386,7 +416,8 @@ pub fn dm_copy_public_sha256(x25519_public: &[u8; 32]) -> [u8; 32] {
 
 /// SHA-256 over each copy key that gets a new generation, in order of its id's
 /// 16 bytes: the id, then its X25519 public key. What a
-/// [`DmKeysSubject::DisableReplace`] tap binds of who gets it. Any order in
+/// [`DmKeysSubject::DisableReplace`] or [`DmKeysSubject::ReplaceUnlinked`] tap
+/// binds of who gets it. Any order in
 /// gives the same digest
 pub fn dm_recipients_sha256(
     recipients: impl IntoIterator<
@@ -1456,6 +1487,16 @@ mod tests {
                 10,
                 "cc3453af4b07b2133e8d1702964ce0db9ffc2a5d96aabb58b40d0707953c5e88",
             ),
+            (
+                DmKeysSubject::ReplaceUnlinked {
+                    key: id(B),
+                    public_sha256,
+                    retired: id(C),
+                    recipients_sha256,
+                },
+                11,
+                "0af5660a2d034daeb57d5e6ffe84fc5f2a8441ffe92130c699236740142be567",
+            ),
         ];
         assert_eq!(
             hex::encode(dm_copy_public_sha256(&[0x33; 32])),
@@ -1500,6 +1541,15 @@ mod tests {
                         &uuid_bytes(id::<OperatorDmKeyId>(C))
                     );
                     assert_eq!(&bytes[50..], &wrap_digest);
+                }
+                DmKeysSubject::ReplaceUnlinked { .. } => {
+                    assert_eq!(bytes.len(), 114);
+                    assert_eq!(&bytes[34..66], &public_sha256);
+                    assert_eq!(
+                        &bytes[66..82],
+                        &uuid_bytes(id::<OperatorDmKeyId>(C))
+                    );
+                    assert_eq!(&bytes[82..], &recipients_sha256);
                 }
                 DmKeysSubject::DisableReplace { .. } => {
                     assert_eq!(bytes.len(), 130);
@@ -1558,7 +1608,8 @@ mod tests {
                 "replace_wrap",
                 "accept_replace",
                 "auto_rotate",
-                "disable_replace"
+                "disable_replace",
+                "replace_unlinked"
             ]
         );
         // A reset of another generation is another challenge

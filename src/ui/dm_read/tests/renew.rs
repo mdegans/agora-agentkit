@@ -191,6 +191,13 @@ async fn one_tap_opens_and_renews() {
             .is_none(),
         "no PRF result leaves the page"
     );
+    // The key it replaced vouches for it, due as that was
+    let poster = fixtures::portal_session(true).poster.unwrap().id;
+    let live = fake.dm_keys.as_ref().unwrap().keys[0].public;
+    assert_eq!(
+        sent.link.links(poster, &before.keys[0].public, &live),
+        Ok(())
+    );
     drop(fake);
     assert!(!html.contains(NEW_KEY), "only in the history: {html}");
     assert!(html.contains(&unlocked_line(2, true)), "both held: {html}");
@@ -778,4 +785,199 @@ async fn a_key_whose_maker_is_gone_is_renewed_in_silence() {
     assert!(!panel(&html).contains(NEW_KEY), "{html}");
     let keys = portal.0.borrow().dm_keys.clone().unwrap();
     assert_eq!(keys.wants_renewal(), None, "only once");
+}
+
+/// Unlocked with a passkey that wasn't given the key in use: the messages it has
+/// the keys of open, nothing is replaced, as nothing could vouch for the new key,
+/// and the page says which passkey to unlock with. It isn't a failure to report
+#[tokio::test]
+async fn a_passkey_without_the_key_in_use_replaces_nothing() {
+    let mut old = generation(fixtures::at() - day() - day());
+    old.listed.retired_at = Some(fixtures::at() - day());
+    let live = generation(fixtures::at() - day());
+    let message = sealed_to(1, &sender(), public_of(&old), "the words");
+    for others in [true, false] {
+        let mut listing = listing_with(1, &[&old, &live]);
+        let (template, _) = due();
+        listing.passkeys = template.passkeys;
+        listing.passkeys[1].standing = PasskeyStanding::InEffect;
+        let [blue, phone] = [0, 1].map(|n: usize| listing.passkeys[n].id);
+        // Phone is back, with the older key alone
+        let id = OperatorDmCopyKeyId::new();
+        let (secret, public) =
+            keys::copy_key(&ceremony::PrfOutput::from(prf(2)), id);
+        let opener = |passkey, nickname: &str, n| DmCopyOpener::Passkey {
+            passkey,
+            nickname: nickname.to_owned(),
+            credential: credential(n),
+            prf_salt: PrfSalt::from(SALT),
+        };
+        listing.copies[0].opener = opener(blue, "Blue", 1);
+        listing.copies.push(DmCopyKey {
+            id,
+            opener: opener(phone, "Phone", 2),
+            x25519_public: public,
+            created_at: fixtures::at() - day(),
+        });
+        listing.wraps.push(
+            keys::checked_wrap(
+                &old.keys,
+                &old.listed.public,
+                old.listed.id,
+                id,
+                &public,
+                &secret,
+            )
+            .unwrap(),
+        );
+        if !others {
+            listing.wraps.retain(|w| w.key != live.listed.id);
+        }
+        let portal = portal(vec![message.clone()], listing.clone());
+        portal.0.borrow_mut().dm_passkeys =
+            vec![(credential(1), blue), (credential(2), phone)];
+        portal.0.borrow_mut().attention.visible = true;
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = h.unlock(&portal, tap(2)).await;
+        assert!(html.contains("the words"), "{html}");
+        assert!(writes(&portal).is_empty(), "{:?}", writes(&portal));
+        let then = match others {
+            true => "To replace it, unlock with “Blue”.",
+            false => {
+                "No other passkey of yours can either. On the Security \
+                 page you can choose “Replace the key anyway”."
+            }
+        };
+        let line = format!(
+            "Your key wasn't replaced: “Phone” can't open the current one. \
+             {then}"
+        );
+        // With the link to that page where the way out is there
+        assert_eq!(listing.cannot_vouch_says(phone), (line.clone(), !others));
+        assert!(html.contains(&line), "{html}");
+        let after = &html[html.find(&line).unwrap() + line.len()..];
+        let linked = after
+            .split("</p>")
+            .next()
+            .is_some_and(|rest| rest.contains("/agora/account/security"));
+        assert_eq!(linked, !others, "{html}");
+        if !others {
+            continue;
+        }
+        // Blue does, and Phone gets the new key
+        h.dom.in_scope(ScopeId::ROOT, || store().lock_now());
+        h.settle().await;
+        h.unlock(&portal, tap(1)).await;
+        assert!(matches!(writes(&portal)[..], [DmKeyWrite::AutoRotate(_)]));
+    }
+}
+
+/// Why nothing by itself is said to be tried again
+const TRIES_AGAIN: &str = "your next unlock tries again";
+
+/// A key that Agora lists as the one in use, that opens with the owner's copy, and
+/// that the key before it never signed for: the page doesn't have it sign the
+/// owner's next key into its line, and says what is wrong
+#[tokio::test]
+async fn a_key_somebody_put_there_vouches_for_nothing() {
+    let poster = fixtures::portal_session(true).poster.unwrap().id;
+    for planted in [true, false] {
+        let mut one = generation(fixtures::at() - day() * 3);
+        let mut two = generation(fixtures::at() - day() * 2);
+        let mut live = generation(fixtures::at() - day());
+        one.listed.retired_at = Some(two.listed.created_at);
+        two.listed.retired_at = Some(live.listed.created_at);
+        let link = |old: &Generation, new: &Generation| {
+            crate::key_links::DmKeySuccession::sign(
+                poster,
+                &old.keys,
+                &new.keys,
+                new.listed.created_at,
+            )
+            .unwrap()
+        };
+        two.listed.link = Some(link(&one, &two));
+        if !planted {
+            live.listed.link = Some(link(&two, &live));
+        }
+        live.listed.rotation_due_at = Some(fixtures::at());
+        let message = sealed_to(1, &sender(), public_of(&live), "the words");
+        let mut listing = listing_with(1, &[&one, &two, &live]);
+        let (template, _) = due();
+        listing.due = template.due;
+        listing.passkeys = template.passkeys;
+        if let DmCopyOpener::Passkey { passkey, .. } =
+            &mut listing.copies[0].opener
+        {
+            *passkey = listing.passkeys[0].id;
+        }
+        listing.history = vec![DmKeyEvent::Key(DmKeyChange {
+            key: live.listed.id,
+            at: live.listed.created_at,
+            by: listing.passkeys[0].id,
+            made: DmKeyMade::Replaced,
+        })];
+        let portal = inbox(listing, message);
+        let (mut h, _) = Harness::new(&portal).await;
+        let html = h.unlock(&portal, tap(1)).await;
+        assert!(html.contains("the words"), "{html}");
+        assert!(prompted_by_agora(&portal), "its tap was given");
+        if planted {
+            assert!(writes(&portal).is_empty(), "{:?}", writes(&portal));
+            assert!(html.contains(crate::operator::UNVOUCHED), "{html}");
+            assert!(!html.contains(TRIES_AGAIN), "{html}");
+        } else {
+            assert!(matches!(writes(&portal)[..], [DmKeyWrite::AutoRotate(_)]));
+        }
+    }
+}
+
+/// The half of the owner's copy that reads opens, and the half that signs doesn't:
+/// the messages open, and it is said and reported for what it is, not as something
+/// the next unlock ends
+#[tokio::test]
+async fn a_copy_that_reads_and_cannot_sign_is_said_so() {
+    let (mut listing, message) = due();
+    let copy = listing.copies[0].clone();
+    let (other, _) = keys::new_generation();
+    let bad = keys::unchecked_wrap(
+        &other,
+        listing.keys[0].id,
+        copy.id,
+        &copy.x25519_public,
+    )
+    .unwrap();
+    listing.wraps[0].wrapped_ed25519 = bad.wrapped_ed25519;
+    let line = listing.bad_half_says(blue(&listing));
+    let portal = inbox(listing, message);
+    let (mut h, _) = Harness::new(&portal).await;
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(html.contains(&line), "{html}");
+    assert!(!html.contains(TRIES_AGAIN), "{html}");
+    assert!(html.contains(crate::ui::dm_key::REPLACE), "{html}");
+    assert_eq!(reported(&portal), [DmKeyRenewalFailure::LiveCopy]);
+    assert_eq!(writes(&portal).len(), 1, "nothing was replaced");
+}
+
+/// Refused for this device's clock: said so, not as something to wait for
+#[tokio::test]
+async fn a_wrong_clock_is_named() {
+    let (listing, message) = due();
+    let portal = inbox(listing, message);
+    portal
+        .0
+        .borrow_mut()
+        .dm_write_answers
+        .push_back(Err(ApiError::Status {
+            status: 400,
+            message: "The link's time is off.".into(),
+            code: Some(crate::errors::RefusalCode::ReplacementClock),
+        }));
+    let (mut h, _) = Harness::new(&portal).await;
+    let html = h.unlock(&portal, tap(1)).await;
+    assert!(html.contains("the words"), "{html}");
+    assert!(html.contains(crate::operator::REPLACEMENT_CLOCK), "{html}");
+    assert!(!html.contains(TRIES_AGAIN), "{html}");
+    assert_eq!(reported(&portal), [DmKeyRenewalFailure::Clock]);
 }

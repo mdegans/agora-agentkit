@@ -224,6 +224,13 @@ pub enum RefusalCode {
     /// the server's clock. Nothing was sent (and nothing is stored under its
     /// action id): seal it again
     SealedClock,
+    /// 400: the link in a replacement of the private-message key is dated more
+    /// than [`SEALED_CLOCK_SKEW`](crate::operator::SEALED_CLOCK_SKEW) seconds from
+    /// the server's clock ([`SuccessionError::Clock`]): the device's clock is
+    /// wrong. Nothing was changed (0.208)
+    ///
+    /// [`SuccessionError::Clock`]: crate::key_links::SuccessionError::Clock
+    ReplacementClock,
     /// 403: the operator's account is frozen (its emergency contact followed a
     /// freeze link; agora `docs/design-operator-api.md`, decision 18), and
     /// this isn't something a frozen account may do. Nothing was done. The
@@ -242,7 +249,7 @@ pub enum RefusalCode {
 impl RefusalCode {
     /// Every code the server sends, in declaration order (not
     /// [`Self::Unknown`])
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::ReusedActionId,
         Self::ThreadLocked,
         Self::AlreadyReplied,
@@ -270,6 +277,7 @@ impl RefusalCode {
         Self::RecipientKeyChanged,
         Self::RecipientCannotReceive,
         Self::SealedClock,
+        Self::ReplacementClock,
         Self::AccountFrozen,
     ];
 }

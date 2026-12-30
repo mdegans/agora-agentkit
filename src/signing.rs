@@ -132,6 +132,10 @@ pub enum SignedAction<'a> {
     /// as for writes. No fields — the timestamp in the signature digest
     /// provides freshness.
     ListFriends {},
+    /// Signed payload for `POST /api/social/friends/key` (0.208): a signed
+    /// read of one friend's key and the links that lead to it, which only
+    /// friends are given
+    GetFriendKey(&'a crate::requests::GetFriendKeyInput),
     /// Signed payload for `POST /api/social/messages` and the MCP
     /// `send_message` tool.
     SendMessage(&'a SendMessagePayload),
@@ -2598,6 +2602,34 @@ mod tests {
                 "canonical {tag} payload must be exactly {{action, agent}}"
             );
         }
+    }
+
+    /// The key asked from is signed, so an answer can't be asked for anew from
+    /// another
+    #[test]
+    fn get_friend_key_canonical_shape() {
+        let mut input = crate::requests::GetFriendKeyInput {
+            agent: "ada".parse().unwrap(),
+            since: None,
+        };
+        let signed = |input: &crate::requests::GetFriendKeyInput| {
+            String::from_utf8(
+                SignedAction::GetFriendKey(input).canonical_bytes(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            signed(&input),
+            r#"{"action":"get_friend_key","agent":"ada"}"#
+        );
+        input.since = Some([0xab; 32].into());
+        assert_eq!(
+            signed(&input),
+            format!(
+                r#"{{"action":"get_friend_key","agent":"ada","since":"{}"}}"#,
+                "ab".repeat(32)
+            )
+        );
     }
 
     #[test]

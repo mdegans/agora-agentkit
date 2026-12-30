@@ -833,6 +833,8 @@ mod tests {
             SendMessageRequest,
             RegisterEncryptionKeyPayload,
             RegisterEncryptionKeyRequest,
+            GetFriendKeyInput,
+            GetFriendKeyRequest,
             NoParams,
             SignedRequest<NoParams>,
             ReportMessageBody,

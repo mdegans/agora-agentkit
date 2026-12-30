@@ -156,6 +156,9 @@ pub const SECURITY_PATH: &str = "/agora/account/security";
 /// The page that explains private messages, linked from [`UNLOCKING`]'s fold
 pub const HOW_PATH: &str = "/agora/private-messages";
 pub const HOW_LINK: &str = "How private messages work";
+/// Its part on what a replaced key means for friends
+pub const FRIENDS_PATH: &str = "/agora/private-messages#friends";
+pub const FRIENDS_LINK: &str = "What this means for your friends";
 pub const LOCKED_LEDE: &str = "Unlock them with your passkey: your \
      private-message key is opened in this browser and held only while this \
      page is open and your passkey check lasts. Nothing of your key or your \
@@ -318,6 +321,12 @@ pub const SEND_BINDING_BAD: &str = "Your current private-message key, as Agora \
      other), so this page won't send end-to-end encrypted messages with it. \
      Replace it on the Security page.";
 
+/// The key in use isn't one the owner's own list vouches for
+/// ([`PortalDmKeys::own_keys`]): what it signs would pass for the owner's
+pub const SEND_UNVOUCHED: &str = "Agora lists a key as yours that the one before \
+     it didn't sign for, so somebody may have put it there. This page won't send \
+     end-to-end encrypted messages with it. The Security page says what to do.";
+
 /// The signing key went between the press and the signature
 pub const SEND_KEYS_GONE: &str = "Your private-message keys were dropped from \
      this page before it could seal the message, so nothing was sent. Unlock \
@@ -342,6 +351,7 @@ type Signing = (
 
 fn signing_key_of(
     listed: &Listed<'_>,
+    poster: Option<crate::ids::AgentId>,
     copy: crate::ids::OperatorDmCopyKeyId,
     secret: &crate::envelope::EncryptionSecretKey,
     live_opened: bool,
@@ -365,6 +375,13 @@ fn signing_key_of(
     }
     if !live.public.binding_verifies() {
         return Err(SEND_BINDING_BAD.to_owned());
+    }
+    let Some(poster) = poster else {
+        return Err(SEND_KEYS_GONE.to_owned());
+    };
+    let own = listed.0.own_keys(poster);
+    if !matches!(own, crate::key_links::OwnKeys::LinkedBackTo { .. }) {
+        return Err(SEND_UNVOUCHED.to_owned());
     }
     let key = keys::open_ed25519(wrap, secret, &live.public).map_err(|e| {
         format!(
@@ -1379,24 +1396,36 @@ impl DmReadStore {
         }
         let mut unlocked_live = self.unlocked_live;
         unlocked_live.set(live);
-        // The same answer approves the new key, if one was offered with it
-        let renewing = if opened.is_empty() || live_is_bad {
-            None
-        } else {
-            ready.and_then(|ready| {
-                self.renewing(
-                    handle,
-                    ready,
-                    listing,
-                    copy.id,
-                    &secret,
-                    answer.assertion,
-                )
-            })
+        // Only the key in use can vouch for the next, so a passkey that wasn't
+        // given it replaces nothing
+        let cannot_vouch = match &copy.opener {
+            DmCopyOpener::Passkey { passkey, .. }
+                if live.is_some_and(|l| listed.wrap(l, copy.id).is_none()) =>
+            {
+                Some(*passkey)
+            }
+            _ => None,
         };
+        // The same answer approves the new key, if one was offered with it
+        let renewing =
+            if opened.is_empty() || live_is_bad || cannot_vouch.is_some() {
+                None
+            } else {
+                ready.and_then(|ready| {
+                    self.renewing(
+                        handle,
+                        ready,
+                        listing,
+                        copy.id,
+                        &secret,
+                        answer.assertion,
+                    )
+                })
+            };
         let missed = missed
             .filter(|_| {
                 !live_is_bad
+                    && cannot_vouch.is_none()
                     && !listing.frozen
                     && listing.wants_renewal().is_some()
             })
@@ -1407,12 +1436,64 @@ impl DmReadStore {
         let live_opened = listed
             .live()
             .is_some_and(|live| opened.iter().any(|(id, ..)| *id == live.id));
-        let signing = signing_key_of(&listed, copy.id, &secret, live_opened);
+        let poster = match handle.get_untracked() {
+            Session::SignedIn(session) => session.poster().map(|p| p.id),
+            _ => None,
+        };
+        let signing =
+            signing_key_of(&listed, poster, copy.id, &secret, live_opened);
         drop(secret);
         put(self.unopened, bad);
         if opened.is_empty() {
             return self.fail(NONE_OPENED.to_owned());
         }
+        if let Some(passkey) = cannot_vouch
+            && !listing.frozen
+            && listing.wants_renewal().is_some()
+        {
+            let (line, link) = listing.cannot_vouch_says(passkey);
+            self.say_renewal(RenewalSaid {
+                line,
+                failed: true,
+                link,
+            });
+        }
+        // Tapped, and the key in use couldn't sign for the new one. Neither is
+        // for the next unlock to try again, so each says what it is
+        let renewing = match renewing {
+            Some(Err((key, renew::NotRenewed::CannotVouch(why)))) => {
+                match (why, &copy.opener) {
+                    (
+                        keys::CannotVouch::Copy(_),
+                        DmCopyOpener::Passkey { passkey, .. },
+                    ) => {
+                        put(
+                            self.bad_live,
+                            Some((key, listing.bad_half_says(*passkey))),
+                        );
+                        self.report_bad_live(handle, key);
+                        None
+                    }
+                    (keys::CannotVouch::Unvouched(_), _) => {
+                        self.say_renewal(RenewalSaid {
+                            line: crate::operator::UNVOUCHED.to_owned(),
+                            failed: true,
+                            link: true,
+                        });
+                        None
+                    }
+                    _ => Some(Err((
+                        key,
+                        crate::operator::DmKeyRenewalFailure::BadCopy,
+                    ))),
+                }
+            }
+            Some(Err((key, renew::NotRenewed::Failed(why)))) => {
+                Some(Err((key, why)))
+            }
+            Some(Ok(renewing)) => Some(Ok(renewing)),
+            None => None,
+        };
         // The hand-over: each key copied by the browser before its call
         // returns, so the PKCS#8 is dropped (zeroized) at once
         let portal = handle.portal();

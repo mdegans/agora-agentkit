@@ -172,9 +172,6 @@ pub struct Fake {
     pub dm_writes: Vec<DmKeyWrite>,
     /// Which passkey each credential is, for a copy key the fake adds
     pub dm_passkeys: Vec<(PasskeyCredentialId, OperatorPasskeyId)>,
-    /// The rotate start offers the holders' salts (agora's change, not yet
-    /// made)
-    pub dm_rotate_salts: bool,
     /// A server storing a copy key under another salt than it offered
     pub dm_stored_salt: Option<[u8; 32]>,
     /// What the browser answers when handed a DM key to hold; past them,
@@ -590,8 +587,7 @@ pub const DM_NONCE: [u8; 16] = [9; 16];
 impl Fake {
     /// What an honest server answers to a start: new ids where it draws
     /// them; options whose challenge is derived from `approves`, with the
-    /// salts it offers (create, reset, add, approve and accept; rotate
-    /// only when `dm_rotate_salts`)
+    /// salts it offers (all but a plain removal and a replaced wrap)
     pub fn honest_dm_tap(&self, start: &PortalDmKeyStart) -> PortalDmKeyTap {
         use crate::ids::{OperatorDmCopyKeyId, OperatorDmKeyId};
         use crate::operator_security::challenge::{
@@ -656,6 +652,14 @@ impl Fake {
                     approves: approves(),
                 }
             }
+            PortalDmKeyStart::ReplaceUnlinked { retired, .. } => {
+                PortalDmKeyTap::ReplaceUnlinked {
+                    key,
+                    retired,
+                    tap: placeholder(),
+                    approves: approves(),
+                }
+            }
             PortalDmKeyStart::DisableReplace { copy, retired, .. } => {
                 PortalDmKeyTap::DisableReplace {
                     copy,
@@ -698,13 +702,11 @@ impl Fake {
         }
         .canonical_bytes();
         let challenge = derived_challenge(&DM_NONCE, &canonical);
-        let salted = match start {
-            PortalDmKeyStart::Rotate { .. } => self.dm_rotate_salts,
+        let salted = !matches!(
+            start,
             PortalDmKeyStart::RemoveCopy { .. }
-            | PortalDmKeyStart::DisableReplace { .. }
-            | PortalDmKeyStart::ReplaceWrap { .. } => false,
-            _ => true,
-        };
+                | PortalDmKeyStart::ReplaceWrap { .. }
+        );
         let mut options = serde_json::json!({
             "challenge": crate::base64url::encode(&challenge),
             "rpId": "localhost",
@@ -742,6 +744,7 @@ impl Fake {
             | PortalDmKeyTap::ApproveCopy { tap, approves, .. }
             | PortalDmKeyTap::RemoveCopy { tap, approves, .. }
             | PortalDmKeyTap::DisableReplace { tap, approves, .. }
+            | PortalDmKeyTap::ReplaceUnlinked { tap, approves, .. }
             | PortalDmKeyTap::AcceptCopy { tap, approves, .. }
             | PortalDmKeyTap::AcceptReplace { tap, approves, .. }
             | PortalDmKeyTap::ReplaceWrap { tap, approves, .. } => {
@@ -803,18 +806,20 @@ impl Fake {
                     | PortalDmKeyStart::Rotate { public }
                     | PortalDmKeyStart::AutoRotate { public }
                     | PortalDmKeyStart::DisableReplace { public, .. }
+                    | PortalDmKeyStart::ReplaceUnlinked { public, .. }
                     | PortalDmKeyStart::Reset { public, .. } => Some(public),
                     _ => None,
                 })
                 .expect("a start with keys")
         };
-        let live = |key, assertion: &serde_json::Value| DmKeyGeneration {
+        let live = |key, link, assertion: &serde_json::Value| DmKeyGeneration {
             id: key,
             public: last_public(),
             created_at: at,
             retired_at: None,
             rotation_due_at: None,
             made_by: Some(self.dm_passkey(assertion)),
+            link,
         };
         let retire = |keys: &mut PortalDmKeys| {
             for g in &mut keys.keys {
@@ -823,9 +828,23 @@ impl Fake {
         };
         match write {
             DmKeyWrite::Create(r) => {
+                keys.history.insert(
+                    0,
+                    crate::operator::DmKeyEvent::Key(
+                        crate::operator::DmKeyChange {
+                            key: r.wrap.key,
+                            at,
+                            by: self.dm_passkey(&r.assertion),
+                            made: match keys.keys.is_empty() {
+                                true => crate::operator::DmKeyMade::SetUp,
+                                false => crate::operator::DmKeyMade::Reset,
+                            },
+                        },
+                    ),
+                );
                 retire(&mut keys);
                 keys.copies.clear();
-                keys.keys.insert(0, live(r.wrap.key, &r.assertion));
+                keys.keys.insert(0, live(r.wrap.key, None, &r.assertion));
                 keys.copies.push(new_copy(
                     r.wrap.copy,
                     self.dm_passkey(&r.assertion),
@@ -894,7 +913,27 @@ impl Fake {
                     ),
                 );
                 retire(&mut keys);
-                keys.keys.insert(0, live(r.wraps[0].key, &r.assertion));
+                keys.keys.insert(
+                    0,
+                    live(r.wraps[0].key, Some(r.link), &r.assertion),
+                );
+                keys.wraps.extend(r.wraps.iter().cloned());
+            }
+            DmKeyWrite::ReplaceUnlinked(r) => {
+                keys.history.insert(
+                    0,
+                    crate::operator::DmKeyEvent::Key(
+                        crate::operator::DmKeyChange {
+                            key: r.wraps[0].key,
+                            at,
+                            by: self.dm_passkey(&r.assertion),
+                            made: crate::operator::DmKeyMade::Unlinked,
+                        },
+                    ),
+                );
+                retire(&mut keys);
+                keys.keys
+                    .insert(0, live(r.wraps[0].key, None, &r.assertion));
                 keys.wraps.extend(r.wraps.iter().cloned());
             }
             DmKeyWrite::Disable(r) => {
@@ -911,7 +950,10 @@ impl Fake {
                 );
                 keys.due.clear();
                 retire(&mut keys);
-                keys.keys.insert(0, live(r.wraps[0].key, &r.assertion));
+                keys.keys.insert(
+                    0,
+                    live(r.wraps[0].key, Some(r.link), &r.assertion),
+                );
                 keys.wraps.extend(r.wraps.iter().cloned());
                 keys.copies.retain(|c| c.id != r.copy);
                 keys.wraps.retain(|w| w.copy != r.copy);

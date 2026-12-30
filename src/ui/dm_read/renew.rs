@@ -26,11 +26,12 @@ use super::{
 };
 use crate::dm_key::DmPrivateKeys;
 use crate::envelope::{EncryptionPublicKey, EncryptionSecretKey};
+use crate::errors::RefusalCode;
 use crate::ids::{OperatorActionId, OperatorDmCopyKeyId, OperatorDmKeyId};
 use crate::operator::{
     DmKeyPublic, DmKeyRenewalFailure, PortalDmKeyRenewalFailed,
     PortalDmKeyRotateRequest, PortalDmKeyStart, PortalDmKeyTap, PortalDmKeys,
-    renewal_failed_says,
+    REPLACEMENT_CLOCK, renewal_failed_says,
 };
 use crate::ui::compose::put;
 use crate::ui::dm_key::{
@@ -54,6 +55,7 @@ pub const RENEW_ASKING_FOR: Duration = Duration::from_secs(1800);
 /// A replacement ready for the press
 pub(super) struct Ready {
     tap: PortalDmKeyTap,
+    poster: crate::ids::AgentId,
     key: OperatorDmKeyId,
     retired: OperatorDmKeyId,
     keys: DmPrivateKeys,
@@ -101,6 +103,13 @@ pub(super) struct Renewing {
     retired: OperatorDmKeyId,
     x25519: LocalBoxFuture<'static, Taken<dyn HeldX25519>>,
     ed25519: LocalBoxFuture<'static, Taken<dyn HeldEd25519>>,
+}
+
+/// Why nothing is sent to replace the key, though its tap was given
+pub(super) enum NotRenewed {
+    /// The key in use didn't sign for the new one
+    CannotVouch(keys::CannotVouch),
+    Failed(DmKeyRenewalFailure),
 }
 
 /// What came of the last replacement, for the panel
@@ -297,6 +306,7 @@ impl DmReadStore {
         no_tap.set(None);
         ready.set(Some(Ready {
             tap,
+            poster,
             key,
             retired,
             keys,
@@ -336,8 +346,9 @@ impl DmReadStore {
     }
 
     /// `ready`'s request, now that `holder`'s copy secret is open and
-    /// `listing` was read again: `None` if the keys or who holds them changed
-    /// since, or something is wrong with the list, which the page says
+    /// `listing` was read again: the key in use, due or not, is opened whole
+    /// and signs for the new one ([`keys::vouch`]), then wiped. `None` if the keys
+    /// or who holds them changed since, or something is wrong with the list, which the page says
     pub(super) fn renewing(
         self,
         handle: SessionHandle,
@@ -346,7 +357,7 @@ impl DmReadStore {
         holder: OperatorDmCopyKeyId,
         secret: &EncryptionSecretKey,
         assertion: serde_json::Value,
-    ) -> Option<Result<Renewing, (OperatorDmKeyId, DmKeyRenewalFailure)>> {
+    ) -> Option<Result<Renewing, (OperatorDmKeyId, NotRenewed)>> {
         let live = Listed(listing).live()?;
         if live.id != ready.retired
             || recipient_set(listing) != ready.recipients
@@ -354,6 +365,21 @@ impl DmReadStore {
         {
             return None;
         }
+        let link = keys::vouch(
+            listing,
+            ready.poster,
+            holder,
+            secret,
+            &ready.keys,
+            handle.portal().now(),
+        );
+        let link = match link {
+            Ok(link) => link,
+            Err(e) => {
+                tracing::error!(error = %e, "the private-message key in use couldn't vouch for a new one");
+                return Some(Err((ready.retired, NotRenewed::CannotVouch(e))));
+            }
+        };
         let wraps: Result<Vec<_>, _> = listing
             .copies
             .iter()
@@ -383,7 +409,7 @@ impl DmReadStore {
                 tracing::error!(error = %e, "a new private-message key's copy failed the page's check");
                 return Some(Err((
                     ready.retired,
-                    DmKeyRenewalFailure::BadCopy,
+                    NotRenewed::Failed(DmKeyRenewalFailure::BadCopy),
                 )));
             }
         };
@@ -394,6 +420,7 @@ impl DmReadStore {
             request: PortalDmKeyRotateRequest {
                 action_id: OperatorActionId::new(),
                 wraps,
+                link,
                 assertion,
             },
             public: ready.public,
@@ -467,6 +494,12 @@ impl DmReadStore {
                     handle.note_write_error(&signed_in, &e);
                     let why = match e.outcome_unknown() {
                         true => DmKeyRenewalFailure::Unknown,
+                        false
+                            if e.code()
+                                == Some(RefusalCode::ReplacementClock) =>
+                        {
+                            DmKeyRenewalFailure::Clock
+                        }
                         false => DmKeyRenewalFailure::Refused,
                     };
                     self.renewal_failed(handle, retired, why);
@@ -569,7 +602,14 @@ impl DmReadStore {
         why: DmKeyRenewalFailure,
     ) {
         let say = move |failures: u32| {
-            let (line, link) = renewal_failed_says(failures);
+            // Its cause is known, and the next unlock won't end it by itself
+            let (line, link) = match why {
+                DmKeyRenewalFailure::Clock => (
+                    format!("Your messages are open. {REPLACEMENT_CLOCK}"),
+                    false,
+                ),
+                _ => renewal_failed_says(failures),
+            };
             self.say_renewal(RenewalSaid {
                 line,
                 failed: true,
@@ -604,7 +644,7 @@ impl DmReadStore {
         });
     }
 
-    fn say_renewal(self, said: RenewalSaid) {
+    pub(super) fn say_renewal(self, said: RenewalSaid) {
         put(self.renewal, Some(said));
     }
 }

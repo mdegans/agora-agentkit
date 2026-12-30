@@ -81,6 +81,7 @@ fn generation(made: chrono::DateTime<chrono::Utc>) -> Generation {
             retired_at: None,
             rotation_due_at: None,
             made_by: None,
+            link: None,
         },
         keys,
     }
@@ -627,7 +628,8 @@ async fn a_browser_without_x25519_is_refused() {
 #[tokio::test]
 async fn a_copy_wrap_that_does_not_open_is_said_by_generation() {
     let good = generation(fixtures::at() - day());
-    let bad = generation(fixtures::at() - day() * 2);
+    let mut bad = generation(fixtures::at() - day() * 2);
+    bad.listed.retired_at = Some(good.listed.created_at);
     let mut listing = listing_with(1, &[&good, &bad]);
     // `bad`'s wrap swapped for one of another key pair: it opens, and
     // must then be refused
@@ -1646,8 +1648,7 @@ mod send {
         ui::{
             compose::{
                 MessageTo, SEAL_LOCKED, SEALED_LABEL, SIGN_TIMED_OUT,
-                STORED_NOT_SEALED, UNLOCK_TO_SEND, key_fingerprint,
-                tests::controls,
+                STORED_NOT_SEALED, UNLOCK_TO_SEND, tests::controls,
             },
             test_portal::encryption_key_of,
         },
@@ -1763,12 +1764,14 @@ mod send {
         let portal = sending(listing_with(1, &[&g]), &ada);
         let (mut h, _) = Harness::new(&portal).await;
         let html = compose(&mut h, "for **ada** only").await;
-        let fp = key_fingerprint(&crate::govlog::PublicKeyHex::from(
-            *EncryptionPublicKey::from(&ada.x25519).as_bytes(),
-        ));
+        let fp =
+            crate::govlog::PublicKeyHex::from(&ada.signing.verifying_key())
+                .fingerprint();
         assert!(html.contains(SEALED_LABEL), "{html}");
         assert!(
-            html.contains(&format!("End-to-end encrypted to ada's key {fp}")),
+            html.contains(&format!(
+                "End-to-end encrypted to ada, whose signing key is {fp}"
+            )),
             "{html}"
         );
         assert!(
@@ -1893,9 +1896,12 @@ mod send {
         );
         let (mut h, _) = Harness::new(&portal).await;
         let html = compose(&mut h, "poster to **poster**").await;
-        let fp = key_fingerprint(&theirs.listed.public.x25519_public);
+        // The key that signs, in the inbox's box and anywhere else
+        let fp = theirs.listed.public.ed25519_public.fingerprint();
         assert!(
-            html.contains(&format!("End-to-end encrypted to ada's key {fp}")),
+            html.contains(&format!(
+                "End-to-end encrypted to ada, whose signing key is {fp}"
+            )),
             "{html}"
         );
         h.unlock(&portal, tap(1)).await;
@@ -2050,9 +2056,9 @@ mod send {
             ),
             "{html}"
         );
-        let fp = key_fingerprint(&crate::govlog::PublicKeyHex::from(
-            *EncryptionPublicKey::from(&new.x25519).as_bytes(),
-        ));
+        let fp =
+            crate::govlog::PublicKeyHex::from(&new.signing.verifying_key())
+                .fingerprint();
         assert!(html.contains(&fp), "the box shows the key now: {html}");
         nothing_sent(&portal);
         assert!(portal.0.borrow().sealed_taps.is_empty());
@@ -2401,7 +2407,10 @@ mod send {
             "{html}"
         );
         let html = press(&mut h, |m| m.seal(true)).await;
-        assert!(html.contains("End-to-end encrypted to ada's key"), "{html}");
+        assert!(
+            html.contains("End-to-end encrypted to ada, whose"),
+            "{html}"
+        );
     }
 
     /// Offered and not chosen, the box says so before anything is sent;
@@ -2521,6 +2530,62 @@ mod send {
         assert!(portal.0.borrow().sealed_taps.is_empty());
     }
 
+    /// A key in use that the one before it didn't sign for, and that no entry of the
+    /// log explains, is somebody else's as far as this page knows: messages still
+    /// open, and nothing is signed with it. The same key, linked, sends
+    #[tokio::test]
+    async fn a_key_nobody_vouched_for_signs_nothing() {
+        for planted in [true, false] {
+            let ada = ada();
+            let mut first = generation(fixtures::at() - day() * 5);
+            let mut old = generation(fixtures::at() - day() * 3);
+            let mut live = generation(fixtures::at() - day());
+            first.listed.retired_at = Some(old.listed.created_at);
+            old.listed.retired_at = Some(live.listed.created_at);
+            let link = |old: &Generation, new: &Generation| {
+                crate::key_links::DmKeySuccession::sign(
+                    fixtures::portal_session(true).poster.unwrap().id,
+                    &old.keys,
+                    &new.keys,
+                    new.listed.created_at,
+                )
+                .unwrap()
+            };
+            old.listed.link = Some(link(&first, &old));
+            if !planted {
+                live.listed.link = Some(link(&old, &live));
+            }
+            let mut listing = listing_with(1, &[&live, &old, &first]);
+            let by = crate::ids::OperatorPasskeyId::new();
+            listing.history = vec![crate::operator::DmKeyEvent::Key(
+                crate::operator::DmKeyChange {
+                    key: live.listed.id,
+                    at: live.listed.created_at,
+                    by,
+                    made: crate::operator::DmKeyMade::Replaced,
+                },
+            )];
+            let row = sealed_to(1, &sender(), public_of(&live), "the words");
+            let portal = sending(listing, &ada);
+            {
+                let mut fake = portal.0.borrow_mut();
+                fake.inbox_answers.clear();
+                fake.inbox_answers.push_back(Ok(fixtures::inbox(vec![row])));
+            }
+            let (mut h, _) = Harness::new(&portal).await;
+            compose(&mut h, "hello").await;
+            let html = h.unlock(&portal, tap(1)).await;
+            assert!(html.contains("the words"), "reads: {html}");
+            assert_eq!(html.contains(SEND_UNVOUCHED), planted, "{html}");
+            assert_eq!(portal.0.borrow().signers.is_empty(), planted);
+            if planted {
+                let html = press(&mut h, |m| m.send()).await;
+                assert!(html.contains(SEND_UNVOUCHED), "{html}");
+                nothing_sent(&portal);
+            }
+        }
+    }
+
     /// The live generation listed with another X25519 key than its own
     /// (the Ed25519 kept): the copy doesn't open to it, nothing is sealed
     #[tokio::test]
@@ -2632,9 +2697,9 @@ mod send {
             html.contains("This box reads the recipient's key again"),
             "{html}"
         );
-        let fp = key_fingerprint(&crate::govlog::PublicKeyHex::from(
-            *EncryptionPublicKey::from(&new.x25519).as_bytes(),
-        ));
+        let fp =
+            crate::govlog::PublicKeyHex::from(&new.signing.verifying_key())
+                .fingerprint();
         assert!(html.contains(&fp), "the box shows the new key: {html}");
         let _ = press(&mut h, |m| m.send()).await;
         let fake = portal.0.borrow();
@@ -2714,12 +2779,7 @@ mod send {
             html.contains("as long as Agora gives this page the right keys"),
             "{html}"
         );
-        assert!(
-            html.contains(
-                "checked against the signing key Agora gives for ada"
-            ),
-            "{html}"
-        );
+        assert!(html.contains("(as Agora gives it)"), "{html}");
     }
 
     /// The tapped copy has no wrap of the live key (it holds only an older

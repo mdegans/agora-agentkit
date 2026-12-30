@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use super::{DmCopyOpener, DmKeyGeneration, PortalDmKeys};
 use crate::enums::DmKeyDueReason;
 use crate::govlog::PublicKeyHex;
-use crate::ids::{OperatorDmCopyKeyId, OperatorDmKeyId, OperatorPasskeyId};
+use crate::ids::{
+    AgentId, OperatorDmCopyKeyId, OperatorDmKeyId, OperatorPasskeyId,
+};
+use crate::key_links::{Began, OwnKeys};
 
 /// One reason a live key became due
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +71,9 @@ pub enum DmKeyMade {
     /// By the tap that disabled its maker for messages, for the passkeys that
     /// remained (0.205). Its own entry of the history says both
     Disabled,
+    /// By the owner, without the last one's signature: nothing shows friends that
+    /// it is theirs (0.208)
+    Unlinked,
 }
 
 /// One entry of the key's history: a new key
@@ -162,6 +168,9 @@ pub enum DmKeyRenewalFailure {
     /// if its maker holds no usable copy: whoever left may have made it so
     /// that only they open it (0.205)
     LiveCopy,
+    /// The server refused it for the link's time: this device's clock is wrong
+    /// (0.208)
+    Clock,
 }
 
 /// `POST …/dm-key/auto/failed`. Answered with [`PortalDmKeys`], whose
@@ -226,6 +235,22 @@ const READABLE: &str = "new messages to you aren't end-to-end encrypted: \
 pub fn suspended_says() -> String {
     format!("While your account is suspended, {READABLE}")
 }
+
+/// A replacement without the old key's signature, in the words of its button
+pub const REPLACE_UNLINKED: &str = "Replace the key anyway";
+
+/// A key listed as the owner's that the one before it didn't sign for
+/// ([`OwnKeys::Unvouched`])
+pub const UNVOUCHED: &str = "Somebody may have added a private-message key to \
+     your account: the newest one wasn't approved by the one before it, and your \
+     account's log doesn't explain it. This page won't use it. Check your \
+     passkeys and signed-in sessions on the Security page, then choose “Replace \
+     the key anyway” there, which makes a key of your own.";
+
+/// A replacement refused for its time
+pub const REPLACEMENT_CLOCK: &str = "This device's clock is more than five \
+     minutes off Agora's, and a new key is dated by it. Nothing was changed: set \
+     the clock right, then try again.";
 
 /// The first failure in a row
 const FAILED_ONCE: &str = "Your messages are open. Their key couldn't be \
@@ -312,19 +337,26 @@ impl PortalDmKeys {
             .map(|c| c.id)
     }
 
-    /// The copy keys a new key would be made for if `copy` were removed with
-    /// it, by id: what [`super::PortalDmKeyStart::DisableReplace`] is asked with
+    /// The copy keys a new key is made for, by id: every usable one. What
+    /// [`super::PortalDmKeyStart::ReplaceUnlinked`] is asked with
+    pub fn recipients(&self) -> Vec<(OperatorDmCopyKeyId, PublicKeyHex)> {
+        let mut to: Vec<_> = self
+            .copies
+            .iter()
+            .map(|c| (c.id, c.x25519_public))
+            .collect();
+        to.sort_by_key(|(id, _)| *id);
+        to
+    }
+
+    /// [`Self::recipients`] if `copy` were removed with it: what
+    /// [`super::PortalDmKeyStart::DisableReplace`] is asked with
     pub fn recipients_without(
         &self,
         copy: OperatorDmCopyKeyId,
     ) -> Vec<(OperatorDmCopyKeyId, PublicKeyHex)> {
-        let mut to: Vec<_> = self
-            .copies
-            .iter()
-            .filter(|c| c.id != copy)
-            .map(|c| (c.id, c.x25519_public))
-            .collect();
-        to.sort_by_key(|(id, _)| *id);
+        let mut to = self.recipients();
+        to.retain(|(id, _)| *id != copy);
         to
     }
 
@@ -525,9 +557,14 @@ impl PortalDmKeys {
 
     /// The history's entry for the live key
     pub fn live_change(&self) -> Option<&DmKeyChange> {
-        let live = self.live()?;
+        self.key_change(self.live()?.id)
+    }
+
+    /// The history's entry for `key`, unless it was left out
+    /// ([`Self::history_left_out`])
+    pub fn key_change(&self, key: OperatorDmKeyId) -> Option<&DmKeyChange> {
         self.history.iter().find_map(|e| match e {
-            DmKeyEvent::Key(c) if c.key == live.id => Some(c),
+            DmKeyEvent::Key(c) if c.key == key => Some(c),
             _ => None,
         })
     }
@@ -549,6 +586,10 @@ impl PortalDmKeys {
             }
             DmKeyMade::Replaced => format!(
                 "Your messages now use a new key: “{by}” replaced the old one."
+            ),
+            DmKeyMade::Unlinked => format!(
+                "Your messages now use a new key: “{by}” replaced the old one \
+                 without opening it."
             ),
             DmKeyMade::Reset => format!(
                 "Your messages now use a new key: it was reset with “{by}”."
@@ -688,6 +729,129 @@ impl PortalDmKeys {
         )
     }
 
+    /// The passkeys listed as holding the key in use, by name. The list's word:
+    /// whether a copy opens is found out with its passkey
+    pub fn live_holders(&self) -> Vec<&str> {
+        self.live_holders_but(None)
+    }
+
+    /// [`Self::live_holders`] but for `tried`, which just couldn't open it
+    pub fn live_holders_but(
+        &self,
+        tried: Option<OperatorPasskeyId>,
+    ) -> Vec<&str> {
+        let live = self.live().map(|g| g.id);
+        self.copies
+            .iter()
+            .filter(|c| {
+                self.wraps
+                    .iter()
+                    .any(|w| w.copy == c.id && Some(w.key) == live)
+            })
+            .filter_map(|c| match &c.opener {
+                DmCopyOpener::Passkey {
+                    passkey, nickname, ..
+                } if Some(*passkey) != tried => Some(nickname.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An unlock with `passkey`, whose copy has no wrap of the key in use, so it
+    /// couldn't have that key vouch for a new one: nothing was replaced, and
+    /// which passkeys can; and whether the way out is on the Security page
+    /// instead, as none is listed that can
+    pub fn cannot_vouch_says(
+        &self,
+        passkey: OperatorPasskeyId,
+    ) -> (String, bool) {
+        let mine = self.name_of(passkey);
+        let can = self.live_holders();
+        let then = match can.as_slice() {
+            [] => format!(
+                "No other passkey of yours can either. On the Security page \
+                 you can choose “{REPLACE_UNLINKED}”."
+            ),
+            [one] => format!("To replace it, unlock with “{one}”."),
+            _ => format!("To replace it, unlock with one of {}.", named(&can)),
+        };
+        (
+            format!(
+                "Your key wasn't replaced: “{mine}” can't open the current one. \
+                 {then}"
+            ),
+            can.is_empty(),
+        )
+    }
+
+    /// `passkey` opens the newest messages, and the other half of its copy, which
+    /// vouches for the next key, doesn't work
+    pub fn bad_half_says(&self, passkey: OperatorPasskeyId) -> String {
+        let mine = self.name_of(passkey);
+        let others = self.live_holders_but(Some(passkey));
+        let then = match others.is_empty() {
+            true => String::new(),
+            false => {
+                format!(" Try unlocking with {} instead.", named(&others))
+            }
+        };
+        format!(
+            "“{mine}” opens your newest messages, but part of its copy of their \
+             key doesn't work, so it can't replace the key.{then}"
+        )
+    }
+
+    /// What `poster`'s own list of keys shows ([`Self::own_keys`]), and whether it
+    /// is a warning: where the key in use leads back to, always, and never that all
+    /// is well. `None` when no key is in use
+    pub fn own_keys_say(&self, poster: AgentId) -> Option<(String, bool)> {
+        let (first, began) = match self.own_keys(poster) {
+            OwnKeys::NoneInUse => return None,
+            OwnKeys::Unvouched { .. } => {
+                return Some((UNVOUCHED.to_owned(), true));
+            }
+            OwnKeys::LinkedBackTo { first, began } => (first, began),
+        };
+        let since = self
+            .keys
+            .iter()
+            .find(|k| k.id == first)
+            .map(|k| day(k.created_at))
+            .unwrap_or_default();
+        let line = match self.live().is_some_and(|k| k.id == first) {
+            true => format!("Your key is from {since}."),
+            false => format!(
+                "Each key was approved by the one before it, back to the one \
+                 from {since}."
+            ),
+        };
+        let whence = match began {
+            Began::Recorded(change) => {
+                let by = self.who(change.by);
+                let how = match change.made {
+                    DmKeyMade::SetUp => "set up",
+                    DmKeyMade::Reset => "made by a reset",
+                    _ => "put in place of one that couldn't be opened",
+                };
+                format!(
+                    "Your account's log says that it was {how}, with {by}. If \
+                     that wasn't you, someone else may have made it."
+                )
+            }
+            Began::BeforeLinks => {
+                "Agora has no record of which key approved it, as \
+                                   for every key from before there were any."
+                    .to_owned()
+            }
+            Began::HistoryCut => {
+                "This page's list doesn't say how it was made: \
+                                  see your account's log."
+                    .to_owned()
+            }
+        };
+        Some((format!("{line} {whence}"), false))
+    }
+
     /// `passkey`'s quoted name, or what it is when the account no longer
     /// lists it
     fn who(&self, passkey: OperatorPasskeyId) -> String {
@@ -732,6 +896,9 @@ impl PortalDmKeys {
             DmKeyMade::SetUp => format!("set up with {by}"),
             DmKeyMade::Reset => format!("new key, reset with {by}"),
             DmKeyMade::Replaced => format!("new key, replaced with {by}"),
+            DmKeyMade::Unlinked => format!(
+                "new key, replaced with {by} without opening the last one"
+            ),
             DmKeyMade::Disabled => {
                 format!("{by} disabled for messages, and the key replaced")
             }

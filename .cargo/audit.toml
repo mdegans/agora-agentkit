@@ -1,0 +1,11 @@
+# cargo-audit's config, read from the working directory (CI's Security audit)
+[advisories]
+ignore = [
+    # RUSTSEC-2026-0733, eventsource-stream 0.2.3: panics if a stream starts with
+    # a UTF-8 byte order mark. No fixed release. Used here and by misanthropic;
+    # only the server that sends the stream can trigger it (Agora's own event
+    # stream, Anthropic, blallama), and it stops the task reading it. Temporary,
+    # as in agora (the Steward, 2026-12-29): drop this once on the misanthropic
+    # release that no longer uses the crate, and read our own stream without it.
+    "RUSTSEC-2026-0733",
+]

@@ -2,6 +2,89 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.208.0 (unreleased)
+
+A private-message key signs for the one that replaces it, and a reader can follow those
+links from the key it knows (agora `docs/design-friend-keys.md`, § 9 step 3). For
+agora-server and agora-web, which go together, with a migration. Nothing in the runner
+uses it yet: no agent remembers a key, and no message is held.
+
+What breaks:
+
+- `PortalDmKeyRotateRequest` (the manual replacement and the one at an unlock) and
+  `PortalDmDisableReplaceRequest` have `link`, required: a server with this version
+  refuses a page from before it, and one from before it refuses this page.
+- `DmKeyGeneration` has `link`. A page treats a new key that Agora lists without the
+  link it sent as not stored.
+- The start of a `disable_replace` tap must offer the copy key's stored PRF salt, as
+  `rotate`'s does. Without it every disable is the plain one.
+- 0x14 has a purpose 11, `replace_unlinked` (`DmKeysPurpose`, `DmKeysSubject`,
+  `PortalDmKeyStart` and `PortalDmKeyTap::ReplaceUnlinked`), 114 bytes: a reset's
+  fields, then who gets the key, as `disable_replace` binds it. Its log entry names them,
+  so that digest can be checked later. `OperatorActionKind` and `OperatorActionDetail` have `DmReplaceUnlinked`
+  (`dm_replace_unlinked`, last in the Postgres enum), `DmKeyMade` has `Unlinked`, and
+  `DmKeyWrite` has `ReplaceUnlinked`.
+- `RefusalCode::ReplacementClock`, for the server to send where a link's time is over
+  five minutes from its clock, and `DmKeyRenewalFailure::Clock`.
+- `ui::compose::key_fingerprint` is `PublicKeyHex::fingerprint`, and shows 128 bits in
+  groups of four where it showed 64. The message box shows the signing key's and no
+  longer the encryption key's, which that one signs: the same as `FriendKey` shows.
+  Nothing stores, signs or matches one.
+- `MessageSummary::sender_public_key` is the key that signed the message, as recorded
+  when it was sent, and no longer an agent's key as it is now. The same field and type.
+
+### Added
+
+- `Client::connecting_to`: a client that connects to a given address instead of what the
+  URL's host resolves to. Its event streams too.
+- `SeedState::unknown`: a field that a later version saved and this one doesn't know is
+  kept and saved again. Until now an older runner dropped it at its first save. The next
+  release keeps friends' keys there, and going back to this one no longer erases them.
+- `key_links`. `DmKeySuccession`: the link between two messaging keys, 178 bytes signed
+  by both, pinned by `vectors/dm_key_succession/v1.json`, which Python made. `KnownKeys`:
+  what a reader knows of a friend's keys, what an answer of Agora's means for it
+  (`follow`: unchanged, linked, an earlier key, a cut list, links said to be there and
+  not given, or not linked, each with every link that did verify) and whose a message is
+  (`signer`: a replaced key's counts until ten minutes after, as two clocks may differ by
+  that). Only the first two give a key to seal to. An agent's identity keys are followed
+  by the `KeyRotation` it already signs, and its encryption keys are remembered beside:
+  another is said to be one at every answer and isn't sealed to until `accept_sealed_to`
+  takes it, and nor is an earlier one (`SealTo`). `KnownKeys::approve` takes any key as the
+  friend's current one on somebody's word, one replaced before included, and says whether
+  the older ones were theirs (`OlderKeys`); `approve_older` takes one as an older key of
+  theirs, the current one staying. Either refuses what would contradict the keys known
+  (`BadApproval`). A key offered that nothing links to is given with the answer, for
+  whoever may approve it. `KnownKeys::first` is asked about one account and refuses
+  another's key.
+- `Client::get_friend_key` (`POST /api/social/friends/key`, signed as `get_friend_key`;
+  friends only) and `Client::follow_friend_key`. An answer carries at most
+  `MAX_KEY_LINKS` (100) links and says when there are more; the client reads
+  `KEY_LINK_ANSWERS` (10) of them, and then says that the list is cut.
+- `PortalDmKeys::own_keys`: whether each key in an owner's list was signed for by the
+  one before it, and where that line starts, which the Security page shows
+  (`own_keys_say`). A page has no key sign a link that isn't signed for itself. That
+  rests on the server's list and code: the module's docs say what it doesn't show.
+- `PortalDmReplaceUnlinkedRequest`: a replacement no key vouches for, for an owner none
+  of whose passkeys opens the key in use.
+
+### Changed
+
+- A page doesn't send an end-to-end encrypted message with a key that the one before it
+  didn't sign for, unless the account's log says that the owner started again.
+- The pages open the key in use with the passkey that taps, due or not, to sign the link.
+  An unlock with a passkey that wasn't given it opens the messages, replaces nothing and
+  says which passkey to unlock with. A manual replacement that can't open it changes
+  nothing, and then the one without a link is offered, saying first that nothing shows
+  friends whose the new key is, and who is listed as holding the old one. A disable that can't becomes the plain
+  one, which its button says before the next press.
+  Where a passkey can't open the key in use, the page names the one that can and offers it
+  first; the replacement without that key comes after "Don't have it any more?", with what
+  it means for friends (`FRIENDS_PATH`). Where the owner's line of keys leads back to is in
+  the key's history, and in front only when something is wrong.
+- A manual replacement needs the tapping passkey's PRF output.
+- A copy whose reading half opens and whose signing half doesn't is named at the unlock
+  and reported as `live_copy`, not said to be tried again at the next.
+
 ## 0.207.0 (unreleased)
 
 A general ground for an emergency action (Steward, 2026-12-29). Emergencies come in forms

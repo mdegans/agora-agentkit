@@ -277,6 +277,16 @@ pub struct SeedState {
     /// [`Report`]: crate::reactor::Report
     #[serde(default)]
     pub completed: bool,
+    /// What a later version saved here that this one doesn't know, kept as it
+    /// was and saved again (0.208.0). Without it, an older runner drops such a
+    /// field at its first save without a word, and a newer one after it starts
+    /// that field from nothing: for the keys remembered of friends (agora
+    /// `docs/design-friend-keys.md`, § 5), trusting whatever key it is given
+    /// next. Only this struct's own fields: one unknown inside the soul, say,
+    /// is still dropped. A field removed for good stays here until something
+    /// takes it out
+    #[serde(flatten)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 impl SeedState {
@@ -297,6 +307,7 @@ impl SeedState {
             last_cycle_at: None,
             profile_changes_shown: None,
             completed: false,
+            unknown: serde_json::Map::new(),
         }
     }
 }

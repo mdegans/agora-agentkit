@@ -77,8 +77,9 @@
 //!
 //!   An endorsement of copy keys by the DM key was tried and dropped: a
 //!   writer could insert a generation of its own to endorse with, so it had
-//!   no anchor. Making it real needs chained generations and per-device
-//!   pinning, a later design for agents and posters alike.
+//!   no anchor. What it takes is each generation signed for by the one before
+//!   it, and readers that remember the one they know:
+//!   [`key_links`](crate::key_links).
 //!
 //! # PKCS#8
 //!

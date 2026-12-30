@@ -701,6 +701,8 @@ struct KeptSeal {
     sent: String,
     to: AgentName,
     sealed: PortalSealedMessage,
+    /// The recipient's signing key, as the box showed it
+    signing: PublicKeyHex,
 }
 
 /// A message's tap the server asked for: the request it goes with (no
@@ -720,8 +722,9 @@ struct PendingTap {
     /// The tap, checked against what the page shows
     /// ([`PortalMessageTap::check`]): the message id it approves
     approved: ApprovedMessage,
-    /// A sealed message's envelope, sent as it is with the tap's answer
-    sealed: Option<PortalSealedMessage>,
+    /// A sealed message's envelope, sent as it is with the tap's answer, and
+    /// the recipient's signing key, shown before the tap
+    sealed: Option<(PortalSealedMessage, PublicKeyHex)>,
 }
 
 impl<T> Draft<T> {
@@ -2613,11 +2616,14 @@ pub enum RecipientKey {
     Failed(AgentName, String),
     /// Its binding signature doesn't verify against its signing key
     Unverified(AgentName),
-    /// Read and verified: the agent's id and its X25519 key
+    /// Read and verified: the agent's id and its X25519 key, and the signing
+    /// key that signs for that one, which is what two people compare
+    /// ([`FriendKey::fingerprint`](crate::key_links::FriendKey::fingerprint))
     Key {
         name: AgentName,
         agent: AgentId,
         x25519: PublicKeyHex,
+        signing: PublicKeyHex,
     },
 }
 
@@ -2630,14 +2636,17 @@ impl RecipientKey {
         match answer {
             Err(e) => Self::Failed(name.clone(), e.to_string()),
             Ok(None) => Self::None(name.clone()),
-            Ok(Some(key)) => match key.verified() {
-                None => Self::Unverified(name.clone()),
-                Some(x25519) => Self::Key {
-                    name: name.clone(),
-                    agent: key.agent_id,
-                    x25519: PublicKeyHex::from(*x25519.as_bytes()),
-                },
-            },
+            Ok(Some(key)) => {
+                match key.verified().zip(key.ed25519_public_key.parse().ok()) {
+                    None => Self::Unverified(name.clone()),
+                    Some((x25519, signing)) => Self::Key {
+                        name: name.clone(),
+                        agent: key.agent_id,
+                        x25519: PublicKeyHex::from(*x25519.as_bytes()),
+                        signing,
+                    },
+                }
+            }
         }
     }
 
@@ -2652,11 +2661,6 @@ impl RecipientKey {
             | Self::Key { name: n, .. } => Some(n),
         }
     }
-}
-
-/// A key's short form, for a person to compare: its first 8 bytes, hex
-pub fn key_fingerprint(key: &PublicKeyHex) -> String {
-    key.to_hex().chars().take(16).collect()
 }
 
 /// What a box with "end-to-end encrypted" ticked says, from its
@@ -2696,11 +2700,11 @@ pub fn sealed_note(
             ),
             true,
         ),
-        RecipientKey::Key { name, x25519, .. } => {
+        RecipientKey::Key { name, signing, .. } => {
             let to = format!(
-                "End-to-end encrypted to {name}'s key {} (as Agora gives \
-                 it, checked against the signing key Agora gives for {name}).",
-                key_fingerprint(x25519)
+                "End-to-end encrypted to {name}, whose signing key is {} (as \
+                 Agora gives it).",
+                signing.fingerprint()
             );
             match can {
                 CanSeal::Ready(_) => (
@@ -2804,11 +2808,14 @@ pub const SEND_NEEDS_LIST: &str = "Your private-message keys can be unlocked \
      nothing can be sealed yet.";
 
 /// What a sealed message's box says while its tap is asked for
-pub fn sealed_tap_note(to: &AgentName, sealed: &PortalSealedMessage) -> String {
+///
+/// `signing` is the recipient's signing key, which signs for the one it is
+/// sealed to
+pub fn sealed_tap_note(to: &AgentName, signing: &PublicKeyHex) -> String {
     format!(
-        "The tap sends it as it is sealed now: end-to-end encrypted to {to}'s \
-         key {}. Nothing is sent unencrypted.",
-        key_fingerprint(&sealed.recipient_key)
+        "The tap sends it as it is sealed now: end-to-end encrypted to {to}, \
+         whose signing key is {} (as Agora gives it). Nothing is sent unencrypted.",
+        signing.fingerprint()
     )
 }
 
@@ -3347,7 +3354,7 @@ impl MessageControls {
                 signed_in,
                 action,
                 to,
-                kept.sealed,
+                (kept.sealed, kept.signing),
                 sent,
             );
         }
@@ -3356,7 +3363,8 @@ impl MessageControls {
                 name,
                 agent,
                 x25519,
-            } if name == to => (agent, x25519),
+                signing,
+            } if name == to => (agent, x25519, signing),
             other => {
                 let words = match &other {
                     RecipientKey::None(n) if *n == to => {
@@ -3412,8 +3420,12 @@ impl MessageControls {
                 return fail(sealed_key_other_agent(&to));
             }
             match &now {
-                RecipientKey::Key { agent, x25519, .. }
-                    if (*agent, *x25519) == shown => {}
+                RecipientKey::Key {
+                    agent,
+                    x25519,
+                    signing,
+                    ..
+                } if (*agent, *x25519, *signing) == shown => {}
                 RecipientKey::Key { .. } => {
                     return fail(sealed_key_changed(&to));
                 }
@@ -3491,8 +3503,10 @@ impl MessageControls {
                     sent: sent.clone(),
                     to: to.clone(),
                     sealed: sealed.clone(),
+                    signing: shown.2,
                 });
             });
+            let sealed = (sealed, shown.2);
             self.ask_sealed_tap(draft, signed_in, action, to, sealed, sent);
         });
     }
@@ -3504,7 +3518,7 @@ impl MessageControls {
         signed_in: SignedIn,
         action: OperatorActionId,
         to: AgentName,
-        sealed: PortalSealedMessage,
+        sealed: (PortalSealedMessage, PublicKeyHex),
         sent: String,
     ) {
         let salts = draft.peek().salts;
@@ -3516,7 +3530,7 @@ impl MessageControls {
         let request = PortalSealedMessageRequest {
             action_id: action,
             agent: to.clone(),
-            sealed: sealed.clone(),
+            sealed: sealed.0.clone(),
             assertion: None,
         };
         let asked = Asked {
@@ -3566,7 +3580,7 @@ impl MessageControls {
                 action,
                 message: match (&sealed, recipient) {
                     (Some(sealed), _) => ExpectedMessage::Sealed {
-                        message: sealed.message_id,
+                        message: sealed.0.message_id,
                     },
                     (None, Some(recipient)) => ExpectedMessage::Bound {
                         recipient,
@@ -3650,7 +3664,7 @@ impl MessageControls {
             // server that grants a window
             Ok((_, Ok(_))) => {
                 let request = match sealed {
-                    Some(sealed) => {
+                    Some((sealed, _)) => {
                         Outgoing::Sealed(PortalSealedMessageRequest {
                             action_id: action,
                             agent: to,
@@ -3689,7 +3703,7 @@ impl MessageControls {
             match tapped.await {
                 Ok(assertion) => {
                     let request = match pending.sealed {
-                        Some(sealed) => {
+                        Some((sealed, _)) => {
                             Outgoing::Sealed(PortalSealedMessageRequest {
                                 action_id: pending.action,
                                 agent: pending.to.clone(),
@@ -3917,8 +3931,8 @@ struct Asked {
     /// A bound message's recipient's id, from the box ([`MessageControls::known`])
     recipient: Option<AgentId>,
     sent: String,
-    /// A sealed message's envelope
-    sealed: Option<PortalSealedMessage>,
+    /// A sealed message's envelope, and the recipient's signing key
+    sealed: Option<(PortalSealedMessage, PublicKeyHex)>,
 }
 
 /// A portal message's request. The body goes as given, untrimmed: a bound
@@ -4063,7 +4077,7 @@ pub fn MessageBox(
     // sends: shown before the tap
     let signs = draft.as_ref().and_then(|d| d.tap.as_ref()).and_then(|t| {
         match &t.sealed {
-            Some(sealed) => Some(sealed_tap_note(&t.to, sealed)),
+            Some((_, signing)) => Some(sealed_tap_note(&t.to, signing)),
             None => t.recipient.map(|id| bound_tap_note(&t.to, id)),
         }
     });
