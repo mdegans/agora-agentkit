@@ -147,6 +147,90 @@ async fn two_lines_that_both_lose_a_version_excuse_nothing() {
     ));
 }
 
+/// Store `again` again, the first whole and the others against it, then erase
+/// 1, on the main line
+async fn erase_one_against(seal: &AgentSeal, again: &[Sha256Hex]) {
+    let lock = seal.lock().await.unwrap();
+    let keys = keys();
+    let mut base: Option<KeyframeRef> = None;
+    for version in again {
+        let l = on_top(seal).await;
+        let lines = aside(seal, &l).await;
+        let p = seal
+            .prepare_stored_again(
+                &lock,
+                &keys,
+                &l,
+                &lines,
+                *version,
+                base.as_ref(),
+            )
+            .await
+            .unwrap();
+        seal.commit(&lock, &p).await.unwrap();
+        base.get_or_insert(KeyframeRef {
+            entry: p.item.entry.entry.clone(),
+            deltas: 0,
+        });
+    }
+    let l = on_top(seal).await;
+    let one = l[1].entry_hash();
+    let act = erase_of(agent(), vec![one]);
+    let lines = aside(seal, &l).await;
+    let p = seal
+        .prepare_tombstone(&lock, &keys, &l, &lines, &act, &site(), one)
+        .await
+        .unwrap();
+    seal.commit(&lock, &p).await.unwrap();
+}
+
+/// 3 is read through 2 on one set-aside line and through 4 on another. An act
+/// that names both leaves it on neither unless it is stored again: they don't
+/// excuse each other. Where a line's own copy is damaged, it is read from the
+/// other's
+#[tokio::test]
+async fn what_an_act_names_is_no_excuse_for_another_line() {
+    for damaged in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        build_two(&seal).await;
+        save(&seal, &state(3)).await;
+        save_whole(&seal, 4).await;
+        let old = on_top(&seal).await;
+        let h = |i: usize| old[i].entry_hash();
+        erase_one_against(&seal, &[h(2), h(3)]).await;
+        let b = on_top(&seal).await;
+        keep(&seal, &old);
+        erase_one_against(&seal, &[h(4), h(3), h(2)]).await;
+        let c = on_top(&seal).await;
+        keep(&seal, &old[..2]);
+        save_whole(&seal, 5).await;
+        let through = |l: &[SignedStateEntry]| {
+            let versions = Versions::of(l);
+            let copy = *versions.copy_of(&h(3)).unwrap();
+            let by = l
+                .iter()
+                .find(|e| Some(e.entry_hash()) == copy.base)
+                .unwrap();
+            (by.entry.target.unwrap(), copy.blob.unwrap())
+        };
+        assert_eq!((through(&b).0, through(&c).0), (h(2), h(4)));
+        if damaged {
+            let blob = seal.dir().join("blobs").join(through(&c).1.to_hex());
+            std::fs::remove_file(blob).unwrap();
+        }
+        let removed = erase(&seal, &[h(2), h(4)]).await;
+        assert!(removed.is_complete(), "{removed:?}");
+        assert_eq!(anywhere(&seal, &h(3)).await.unwrap(), state(3));
+        for i in [2, 4] {
+            assert!(matches!(
+                anywhere(&seal, &h(i)).await,
+                Err(OpenError::Erased(_))
+            ));
+        }
+    }
+}
+
 /// The current state written after a set-aside line is the main line's own
 /// state again. Erased there later, it is still on that line, and nothing is
 /// done until that goes too (E2)
@@ -260,6 +344,14 @@ async fn a_brought_back_state_is_written_after_a_line_as_a_state() {
     let opened = seal.open_version(&keys(), side, &copy).await.unwrap();
     assert_eq!(opened.state, state(1));
     assert!(opened.brought_back.is_none());
+    // Not even sealed beside it, where nobody would look
+    let sealed = seal.read_blob(&sha(&side[3])).await.unwrap();
+    let key = keys().state_key;
+    let compressed =
+        crate::state::crypto::open_entry_blob(&key, &side[3].entry, &sealed)
+            .unwrap();
+    let text = crate::state::codec::decompress(&compressed, None).unwrap();
+    assert!(!String::from_utf8_lossy(&text).contains("It was better."));
     let newest = l.last().unwrap().entry_hash();
     let same = seal.same_state(&l, &lines, &[one]).await.unwrap();
     let same: HashSet<_> = same.iter().map(|v| v.entry_hash).collect();
