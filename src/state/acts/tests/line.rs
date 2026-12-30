@@ -967,6 +967,39 @@ async fn a_set_aside_version_is_erased_on_its_line() {
     );
 }
 
+/// 1 and 2 are on both lines, 3 only on the set-aside one, both read through
+/// 1. Erasing 1 and 2 writes 2's own tombstone there first, and doesn't store
+/// it again for nothing
+#[tokio::test]
+async fn what_goes_as_well_is_not_stored_again_beside_a_line() {
+    use StateEntryKind::{Deleted, Reencoded};
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build_two(&seal).await;
+    for item in seal.outbox().await.unwrap() {
+        seal.mark_sent(item.ord).await.unwrap();
+    }
+    save(&seal, &state(3)).await;
+    let old = on_top(&seal).await;
+    let h = |i: usize| old[i].entry_hash();
+    rebase(&seal, &old[..3], 9).await;
+    let removed = erase(&seal, &[h(1), h(2)]).await;
+    assert!(removed.is_complete(), "{removed:?}");
+    let after = aside(&seal, &on_top(&seal).await).await;
+    let [side] = after.lines() else {
+        panic!("{after:?}")
+    };
+    let written: Vec<_> = side[4..]
+        .iter()
+        .map(|e| (e.entry.kind, e.entry.target.unwrap()))
+        .collect();
+    assert_eq!(
+        written,
+        [(Deleted, h(2)), (Reencoded, h(3)), (Deleted, h(1))]
+    );
+    assert_eq!(says(&seal, side, h(3)).await, state(3));
+}
+
 /// Where a set-aside version can't be opened, nothing is written; and it can
 /// be erased along with what it was read through, which needs no opening
 #[tokio::test]

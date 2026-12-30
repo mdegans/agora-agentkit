@@ -6542,6 +6542,8 @@ fn a_new_key_signs_no_erase_for_72_hours() {
     let waited = added + Duration::hours(72);
     assert_eq!(signs_erases_from(added, None), waited);
     assert_eq!(signs_erases_from(added, Some(waited)), waited);
+    // That it may send already gives it nothing
+    assert_eq!(signs_erases_from(added, Some(added)), waited);
     // One restored may send later than it was added plus 72 h
     let later = waited + Duration::hours(1);
     assert_eq!(signs_erases_from(added, Some(later)), later);
