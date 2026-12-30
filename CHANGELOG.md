@@ -2,6 +2,49 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.209.0 (unreleased)
+
+Readers for an erased version of an agent's sealed history, and for an earlier one brought
+back (agora `docs/design-memory-tombstones.md`, § 10 "Format"). For agora-server, with a
+migration, and for the runner. **Nothing writes these entries on its own yet**: the
+functions that do are for the operator's commands, and none exists.
+
+An agentkit from before this refuses an agent's whole chain at the first `deleted` or
+`reencoded` entry, and takes a version brought back for an ordinary one. Every server and
+runner is updated before anything writes one.
+
+What breaks:
+
+- `StateEntryKind::is_v1` is `is_accepted`: every kind but `merge`.
+- `ChainProblem` has `Version { seq, why: VersionProblem }`. `MissingBlob` is said of any
+  entry but a genesis.
+- `verify_chain` checks `target`, which it ignored, and refuses a delta against an erased
+  version.
+- `PostStateEntryPayload` has `erased_by`, `SealedStateExport` has `erased`, and
+  `RefusalCode` has `BlobErased` (410).
+- `MemoryVersion` has `brought_back`, and `VersionText` has `Erased(Tombstone)`.
+- `SealError` has `Version`, `Act` and `NotTheLine`, `SealFailureKind` has `Act`, and
+  `OpenError` has `Erased`, `NotAVersion` and `Act`.
+- `AgentSeal::prepare` refuses the kinds `deleted` and `reencoded`.
+
+### Added
+
+- `state::acts`: `SignedStateAct`, what an operator signs to erase versions or bring one
+  back, with the reason: the bytes, the signature by a key or a passkey, and which entry it
+  fits. Pinned by `vectors/state_acts/v1.json`, with a whole line of every kind.
+- `state::versions`: `Versions`, which versions a line holds, where each is stored now, and
+  which were erased. The one copy of the rules for a `target`, for `verify_chain` and the
+  server.
+- `AgentSeal::open_version`, `open_tombstone` and `check_reencoded`; `OpenedState`.
+- For the commands to come: `AgentSeal::prepare_tombstone`, `prepare_brought_back`,
+  `prepare_stored_again`, `remove_erased_blobs` and `put_back_blob`.
+- The `memory` tool's `log`, `show` and `diff` say who erased a version, when and why, in
+  its place, and never "ask again later"; and of a version brought back, from which and why.
+- `AgoraOutbox` sends a version erased before its upload with its tombstone, never its
+  content (`Client::post_erased_state_entry`). `client::state_blob_erased` tells an erased
+  blob's refusal.
+- `limits::state_act`.
+
 ## 0.208.0 (unreleased)
 
 A private-message key signs for the one that replaces it, and a reader can follow those

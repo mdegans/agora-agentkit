@@ -73,6 +73,17 @@ pub mod designation {
     pub const NOTE_MAX_CHARS: usize = 1_000;
 }
 
+/// An operator's act on an agent's saved history
+/// ([`StateAct`](crate::state::acts::StateAct))
+pub mod state_act {
+    pub const REASON_MAX_CHARS: usize = 2_000;
+    /// Versions one erase names, so one touch covers them all
+    pub const VERSIONS_MAX: usize = 256;
+    /// A tombstone's content as sealed. The largest act fits well within
+    /// (`the_largest_act_fits_the_sealed_limit`)
+    pub const TOMBSTONE_MAX_SEALED_BYTES: u64 = 64 * 1024;
+}
+
 /// An appeal (Governance Protocol §3.4: "up to 16,384 characters")
 pub mod appeal {
     pub const STATEMENT_MAX_CHARS: usize = 16_384;

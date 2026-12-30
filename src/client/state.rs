@@ -130,8 +130,31 @@ impl Client {
         auth: StateAuth<'_>,
         entry: &SignedStateEntry,
     ) -> Result<StateEntryCreated, Error> {
+        self.post_state_entry_payload(auth, entry, None).await
+    }
+
+    /// [`post_state_entry`](Self::post_state_entry) for an entry whose
+    /// content was erased before it was uploaded: `tombstone` stands in for
+    /// its blob
+    pub async fn post_erased_state_entry(
+        &self,
+        auth: StateAuth<'_>,
+        entry: &SignedStateEntry,
+        tombstone: &SignedStateEntry,
+    ) -> Result<StateEntryCreated, Error> {
+        self.post_state_entry_payload(auth, entry, Some(tombstone))
+            .await
+    }
+
+    async fn post_state_entry_payload(
+        &self,
+        auth: StateAuth<'_>,
+        entry: &SignedStateEntry,
+        erased_by: Option<&SignedStateEntry>,
+    ) -> Result<StateEntryCreated, Error> {
         let payload = PostStateEntryPayload {
             entry: entry.clone(),
+            erased_by: erased_by.cloned(),
         };
         let body = signed(
             auth.agent_id,
@@ -318,6 +341,18 @@ impl Client {
         let resp = self.post_json("api/identity/rotate_key", &body).await?;
         Ok(check(resp).await?.json().await?)
     }
+}
+
+/// Whether Agora says this blob was erased
+/// ([`RefusalCode::BlobErased`](crate::errors::RefusalCode::BlobErased)): on
+/// a download, gone for good, and on an upload, not taken again
+pub fn state_blob_erased(e: &Error) -> bool {
+    matches!(e, Error::Status { status, body, .. }
+    if *status == reqwest::StatusCode::GONE
+        && serde_json::from_str::<crate::errors::ApiErrorBody>(body)
+            .is_ok_and(|b| {
+                b.code() == Some(crate::errors::RefusalCode::BlobErased)
+            }))
 }
 
 /// The head a `409` from [`Client::post_state_entry`] carries

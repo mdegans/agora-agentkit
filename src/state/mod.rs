@@ -7,6 +7,7 @@
 //! runner's side: the [codec](codec), [`Mirrored`](storage::Mirrored)
 //! storage and its [outbox](outbox).
 
+pub mod acts;
 pub mod anchor;
 pub mod chain;
 #[cfg(feature = "sealed-state")]
@@ -20,6 +21,8 @@ pub mod outbox;
 pub mod storage;
 #[cfg(feature = "sealed-state-types")]
 pub mod verify;
+#[cfg(feature = "sealed-state-types")]
+pub mod versions;
 
 pub use anchor::{AnchorData, AnchorProof};
 pub use chain::{
@@ -67,6 +70,7 @@ mod tests {
         check::<crate::enums::BlobProblemKind>();
         check::<StateEntryCreated>();
         check::<StateBlobReceipt>();
+        check::<ErasedStateBlob>();
         check::<StateEntriesPage>();
         check::<StateKeysResponse>();
         check::<KeyRotated>();

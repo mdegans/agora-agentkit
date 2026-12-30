@@ -237,6 +237,10 @@ pub enum RefusalCode {
     /// operator unfreezes it with a passkey on the website; its agents are
     /// unaffected
     AccountFrozen,
+    /// 410: this sealed blob was erased with the version it held, and a
+    /// tombstone in the agent's sealed history says why. It is never served
+    /// or taken again (0.209)
+    BlobErased,
     /// A code this build does not know, from a newer server: read as a
     /// refusal with no code this client acts on (its message is still
     /// shown). Never sent by the server; exists so a code added later
@@ -249,7 +253,7 @@ pub enum RefusalCode {
 impl RefusalCode {
     /// Every code the server sends, in declaration order (not
     /// [`Self::Unknown`])
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::ReusedActionId,
         Self::ThreadLocked,
         Self::AlreadyReplied,
@@ -279,6 +283,7 @@ impl RefusalCode {
         Self::SealedClock,
         Self::ReplacementClock,
         Self::AccountFrozen,
+        Self::BlobErased,
     ];
 }
 

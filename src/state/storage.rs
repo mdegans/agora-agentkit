@@ -27,7 +27,11 @@
 //! local write, then commit (the rename and `head.json`).
 //! [`AgentSeal::recover`] finishes a commit a crash interrupted. A seal
 //! that fails never stops the local write. Nothing outside `sealed/` is
-//! ever deleted, and inside it only blobs no record names.
+//! ever deleted, and inside it only blobs no record names, and by
+//! [`AgentSeal::remove_erased_blobs`] those of versions a tombstone stands
+//! for. Nothing calls that one, or the three `prepare_*` that write an
+//! operator's act, on its own: they are for the operator's commands (agora
+//! `docs/design-memory-tombstones.md`).
 //!
 //! What Agora can see besides sizes (to a bucket) and times: whether a
 //! blob is a keyframe or a delta, which says a little about how much a
@@ -44,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use super::acts::{ActError, Deed, SignedStateAct};
 use super::chain::{
     BlobEncoding, BlobRef, GenesisOrigin, STATE_ENTRY_VERSION,
     SignedStateEntry, StateEntry,
@@ -53,6 +58,7 @@ use super::crypto::{
     BlobContext, EntryBlobError, StateKey, open_entry_blob, seal_blob,
 };
 use super::verify::HeadRef;
+use super::versions::{VersionProblem, Versions};
 use crate::crypto::SigningKey;
 use crate::enums::StateEntryKind;
 use crate::govlog::{Sha256Hex, canonical_json};
@@ -239,6 +245,15 @@ pub enum SealError {
     BadParent,
     #[error("the outbox item to commit is not the one prepared")]
     Raced,
+    /// An erase, a storing again or a bringing back the line doesn't allow
+    #[error("not allowed in this history: {0}")]
+    Version(#[from] VersionProblem),
+    /// The act isn't the one being recorded, or isn't signed
+    #[error("the operator's act: {0}")]
+    Act(#[from] ActError),
+    /// The line given doesn't end at the local head
+    #[error("the line given is not the one that ends at the local head")]
+    NotTheLine,
     /// A forked save's parent is in no record here, so its time can't be
     /// checked
     #[error("the parent entry is not in the head, keyframe or outbox")]
@@ -256,6 +271,8 @@ pub enum SealFailureKind {
     NoKeys,
     BadParent,
     Raced,
+    /// An operator's act the history doesn't allow. Never from a save
+    Act,
     /// Not a failure: the agent is refused
     Refused,
     /// The pre-0.158 `sealed/enrolled` is here and `sealed/chained` isn't:
@@ -277,9 +294,10 @@ impl SealError {
             Self::Seal(_) => SealFailureKind::Seal,
             Self::NoHead => SealFailureKind::NoHead,
             Self::NoKeys => SealFailureKind::NoKeys,
-            Self::BadParent | Self::ParentNotFound => {
+            Self::BadParent | Self::ParentNotFound | Self::NotTheLine => {
                 SealFailureKind::BadParent
             }
+            Self::Version(_) | Self::Act(_) => SealFailureKind::Act,
             Self::Raced => SealFailureKind::Raced,
             Self::Refused => SealFailureKind::Refused,
         }
@@ -317,6 +335,25 @@ impl std::fmt::Debug for Append<'_> {
             .field("state_at", &self.state_at)
             .field("parent", &self.parent)
             .finish_non_exhaustive()
+    }
+}
+
+/// What an entry is about besides its state
+#[derive(Clone, Copy)]
+enum About<'a> {
+    Nothing,
+    /// This version, and the content sealed whole
+    Whole(Sha256Hex),
+    /// This version, stored again: against the keyframe given, if any
+    Again(Sha256Hex, Option<&'a KeyframeRef>),
+}
+
+impl About<'_> {
+    fn target(self) -> Option<Sha256Hex> {
+        match self {
+            Self::Nothing => None,
+            Self::Whole(t) | Self::Again(t, _) => Some(t),
+        }
     }
 }
 
@@ -740,13 +777,34 @@ impl AgentSeal {
         Ok(())
     }
 
-    /// Step 1: seal, sign and write `outbox/<ord>.tmp`
+    /// Step 1: seal, sign and write `outbox/<ord>.tmp`. Not for a tombstone
+    /// or a version stored again, which need what they are about
+    /// ([`prepare_tombstone`](Self::prepare_tombstone),
+    /// [`prepare_stored_again`](Self::prepare_stored_again))
     pub async fn prepare(
+        &self,
+        lock: &SealLock,
+        keys: &SealKeys,
+        policy: &KeyframePolicy,
+        append: Append<'_>,
+    ) -> Result<Prepared, SealError> {
+        if matches!(
+            append.kind,
+            StateEntryKind::Deleted | StateEntryKind::Reencoded
+        ) {
+            return Err(VersionProblem::NoTarget.into());
+        }
+        self.prepare_about(lock, keys, policy, append, About::Nothing)
+            .await
+    }
+
+    async fn prepare_about(
         &self,
         _lock: &SealLock,
         keys: &SealKeys,
         policy: &KeyframePolicy,
         append: Append<'_>,
+        about: About<'_>,
     ) -> Result<Prepared, SealError> {
         if self.is_refused().await? {
             return Err(SealError::Refused);
@@ -773,10 +831,13 @@ impl AgentSeal {
             ),
         };
 
-        let current = match (&head, displaced) {
-            (Some(h), None) if append.kind == StateEntryKind::Snapshot => {
+        let current = match (&head, displaced, about) {
+            (Some(h), None, About::Nothing)
+                if append.kind == StateEntryKind::Snapshot =>
+            {
                 h.keyframe.clone()
             }
+            (_, _, About::Again(_, base)) => base.cloned(),
             _ => None,
         };
         // The keyframe's sealed bytes, read here; opening, compressing and
@@ -833,11 +894,14 @@ impl AgentSeal {
                 size_bytes: sealed.len() as u64,
                 encoding,
             }),
-            target: None,
+            target: about.target(),
             key_gen: keys.key_gen,
         };
         let entry = entry.sign(&keys.signing);
-        let keyframe_after = if append.kind != StateEntryKind::Snapshot {
+        let keyframe_after = if append.kind == StateEntryKind::Deleted {
+            // The next version stands on its own, whatever was erased
+            None
+        } else if append.kind != StateEntryKind::Snapshot {
             head.as_ref().and_then(|h| h.keyframe.clone())
         } else {
             Some(match encoding {
@@ -1330,6 +1394,325 @@ impl AgentSeal {
         Ok(envelope.get_mut("state").ok_or(OpenError::NoBlob)?.take())
     }
 
+    /// Open `version` (its own entry's hash) of `line`, a line the caller
+    /// verified, wherever it is stored now. Its blob, and its keyframe's,
+    /// must be local
+    pub async fn open_version(
+        &self,
+        keys: &SealKeys,
+        line: &[SignedStateEntry],
+        version: &Sha256Hex,
+    ) -> Result<OpenedState, OpenError> {
+        let (entry, plaintext) =
+            self.version_plaintext(keys, line, version).await?;
+        OpenedState::read(entry, &plaintext)
+    }
+
+    /// The entry of `version` itself, and its sealed plaintext
+    async fn version_plaintext<'l>(
+        &self,
+        keys: &SealKeys,
+        line: &'l [SignedStateEntry],
+        version: &Sha256Hex,
+    ) -> Result<(&'l StateEntry, Zeroizing<Vec<u8>>), OpenError> {
+        let versions = Versions::of(line);
+        let known = versions.get(version).ok_or(OpenError::NotAVersion)?;
+        if let Some(tombstone) = known.erased_by {
+            return Err(OpenError::Erased(tombstone));
+        }
+        let copy = known.copy().ok_or(OpenError::NoBlob)?;
+        let stored = entry_of(line, &copy.entry.entry_hash)?;
+        let dict = match copy.base {
+            None => None,
+            Some(base) => Some(
+                self.open_plaintext(keys, entry_of(line, &base)?, None)
+                    .await?,
+            ),
+        };
+        let plaintext = self
+            .open_plaintext(keys, stored, dict.as_deref().map(|d| &d[..]))
+            .await?;
+        Ok((entry_of(line, version)?, plaintext))
+    }
+
+    /// Open the act a tombstone holds. That it is about this entry is
+    /// checked; its signature, and whose key that is, are the caller's
+    /// ([`SignedStateAct::verify`]). Its blob must be local
+    pub async fn open_tombstone(
+        &self,
+        keys: &SealKeys,
+        tombstone: &StateEntry,
+    ) -> Result<SignedStateAct, OpenError> {
+        let plaintext = self.open_plaintext(keys, tombstone, None).await?;
+        let act = SignedStateAct::from_plaintext(&plaintext)?;
+        act.fits(tombstone)?;
+        Ok(act)
+    }
+
+    /// Whether `again`, a `reencoded` entry of `line`, holds exactly what the
+    /// version it is about held just before it. Only while both still open:
+    /// once the version's old base is erased, nobody can check
+    pub async fn check_reencoded(
+        &self,
+        keys: &SealKeys,
+        line: &[SignedStateEntry],
+        again: &Sha256Hex,
+    ) -> Result<bool, OpenError> {
+        let at = line
+            .iter()
+            .position(|e| e.entry_hash() == *again)
+            .filter(|&i| line[i].entry.kind == StateEntryKind::Reencoded)
+            .ok_or(OpenError::NotAVersion)?;
+        let version = line[at].entry.target.ok_or(OpenError::NotAVersion)?;
+        let (_, before) =
+            self.version_plaintext(keys, &line[..at], &version).await?;
+        let (_, now) =
+            self.version_plaintext(keys, &line[..=at], &version).await?;
+        Ok(before == now)
+    }
+
+    /// `line`'s versions, if it ends at the local head
+    async fn line_here(
+        &self,
+        line: &[SignedStateEntry],
+    ) -> Result<(HeadRef, Versions), SealError> {
+        let head = self.head().await?.ok_or(SealError::NoHead)?.head;
+        if line.last().map(SignedStateEntry::entry_hash)
+            != Some(head.entry_hash)
+        {
+            return Err(SealError::NotTheLine);
+        }
+        Ok((head, Versions::of(line)))
+    }
+
+    /// Whether the line allows an entry of `kind` about `target` next,
+    /// before anything is sealed
+    fn allowed(
+        &self,
+        versions: &Versions,
+        head: HeadRef,
+        kind: StateEntryKind,
+        target: Sha256Hex,
+        encoding: BlobEncoding,
+    ) -> Result<(), SealError> {
+        // Only its shape is looked at: the content isn't sealed yet
+        let probe = StateEntry {
+            agora_state_entry: STATE_ENTRY_VERSION,
+            agent_id: self.agent_id,
+            seq: head.seq + 1,
+            created_at: 0,
+            state_at: 0,
+            kind,
+            prev_hash: Some(head.entry_hash),
+            merged_from: Vec::new(),
+            blob: Some(BlobRef {
+                sha256: Sha256Hex::from([0; 32]),
+                size_bytes: 0,
+                encoding,
+            }),
+            target: Some(target),
+            key_gen: 0,
+        };
+        Ok(versions.check(&probe)?)
+    }
+
+    /// **For an operator's erase.** Step 1 of one version's tombstone: `act`
+    /// is what the operator signed, and names it. `line` is the main line to
+    /// the local head, which the caller verified. [`commit`](Self::commit)
+    /// is step 2, under the same lock; the content itself goes only with
+    /// [`remove_erased_blobs`](Self::remove_erased_blobs)
+    pub async fn prepare_tombstone(
+        &self,
+        lock: &SealLock,
+        keys: &SealKeys,
+        line: &[SignedStateEntry],
+        act: &SignedStateAct,
+        version: Sha256Hex,
+    ) -> Result<Prepared, SealError> {
+        act.verify()?;
+        let Deed::Erase { versions: named } = &act.act.deed else {
+            return Err(ActError::AnotherDeed.into());
+        };
+        if act.act.agent_id != self.agent_id {
+            return Err(ActError::AnotherAgent.into());
+        }
+        if !named.contains(&version) {
+            return Err(ActError::AnotherVersion.into());
+        }
+        let (head, versions) = self.line_here(line).await?;
+        self.allowed(
+            &versions,
+            head,
+            StateEntryKind::Deleted,
+            version,
+            BlobEncoding::Keyframe,
+        )?;
+        self.prepare_about(
+            lock,
+            keys,
+            &KeyframePolicy::default(),
+            Append {
+                kind: StateEntryKind::Deleted,
+                plaintext: &act.plaintext(),
+                plaintext_sha256: None,
+                state_at: Utc::now(),
+                parent: Some(head),
+            },
+            About::Whole(version),
+        )
+        .await
+    }
+
+    /// **For an operator's bringing back.** Step 1 of making the version
+    /// `act` names the newest again: opened here, so it is that version and
+    /// no other, and returned for the caller to write to the local store
+    /// between this and [`commit`](Self::commit), as a save does. `line` as
+    /// in [`prepare_tombstone`](Self::prepare_tombstone)
+    pub async fn prepare_brought_back(
+        &self,
+        lock: &SealLock,
+        keys: &SealKeys,
+        line: &[SignedStateEntry],
+        act: &SignedStateAct,
+    ) -> Result<(Prepared, serde_json::Value), ReopenError> {
+        act.verify()?;
+        let Deed::BringBack { version, after } = act.act.deed else {
+            return Err(ActError::AnotherDeed.into());
+        };
+        if act.act.agent_id != self.agent_id {
+            return Err(ActError::AnotherAgent.into());
+        }
+        let (head, versions) = self.line_here(line).await?;
+        if after != head.entry_hash {
+            return Err(ActError::AnotherPlace.into());
+        }
+        self.allowed(
+            &versions,
+            head,
+            StateEntryKind::Snapshot,
+            version,
+            BlobEncoding::Keyframe,
+        )?;
+        let opened = self.open_version(keys, line, &version).await?;
+        let state = as_reloaded(&opened.state).map_err(SealError::from)?;
+        let prepared = self
+            .prepare_about(
+                lock,
+                keys,
+                &KeyframePolicy::default(),
+                Append {
+                    kind: StateEntryKind::Snapshot,
+                    plaintext: &codec::plaintext_brought_back(&state, act),
+                    // As for any state: a load compares the state's own hash
+                    plaintext_sha256: Some(plaintext_hash(&state)),
+                    state_at: Utc::now(),
+                    parent: Some(head),
+                },
+                About::Whole(version),
+            )
+            .await?;
+        Ok((prepared, state))
+    }
+
+    /// Put back a blob that is only on Agora now (sent and pruned before
+    /// 0.158), so its version opens from here. `sealed` must hash to a blob
+    /// that a version of `line` names and no tombstone stands for. `line` as
+    /// in [`prepare_tombstone`](Self::prepare_tombstone)
+    pub async fn put_back_blob(
+        &self,
+        _lock: &SealLock,
+        line: &[SignedStateEntry],
+        sealed: &[u8],
+    ) -> Result<(), SealError> {
+        let (_, versions) = self.line_here(line).await?;
+        let sha = sha256(sealed);
+        let held = versions
+            .iter()
+            .filter(|v| v.erased_by.is_none())
+            .any(|v| v.blobs().any(|b| b == sha));
+        if !held {
+            return Err(VersionProblem::NotAVersion.into());
+        }
+        let path = self.dir.join(BLOBS).join(sha.to_hex());
+        if !exists(&path).await? {
+            write_atomic(&path, sealed).await?;
+        }
+        Ok(())
+    }
+
+    /// **Before an operator's erase** of the keyframe that `version` is a
+    /// difference against. Step 1 of storing it again, byte for byte:
+    /// against `base` (the last one stored again whole, say) where that is
+    /// smaller, else whole. `line` as in
+    /// [`prepare_tombstone`](Self::prepare_tombstone)
+    pub async fn prepare_stored_again(
+        &self,
+        lock: &SealLock,
+        keys: &SealKeys,
+        line: &[SignedStateEntry],
+        version: Sha256Hex,
+        base: Option<&KeyframeRef>,
+    ) -> Result<Prepared, ReopenError> {
+        let (head, versions) = self.line_here(line).await?;
+        let encoding = match base {
+            None => BlobEncoding::Keyframe,
+            Some(b) => BlobEncoding::Delta {
+                base: b.entry_hash(),
+            },
+        };
+        self.allowed(
+            &versions,
+            head,
+            StateEntryKind::Reencoded,
+            version,
+            encoding,
+        )?;
+        let (entry, plaintext) =
+            self.version_plaintext(keys, line, &version).await?;
+        let state_at = DateTime::from_timestamp_micros(entry.state_at)
+            .unwrap_or_else(Utc::now);
+        Ok(self
+            .prepare_about(
+                lock,
+                keys,
+                &KeyframePolicy::default(),
+                Append {
+                    kind: StateEntryKind::Reencoded,
+                    plaintext: &plaintext,
+                    plaintext_sha256: None,
+                    state_at,
+                    parent: Some(head),
+                },
+                About::Again(version, base),
+            )
+            .await?)
+    }
+
+    /// **For an operator's erase**, once its tombstones are committed: delete
+    /// the blobs here of every version of `line` that a tombstone stands for,
+    /// and return how many went. Run again after a crash. `line` as in
+    /// [`prepare_tombstone`](Self::prepare_tombstone)
+    pub async fn remove_erased_blobs(
+        &self,
+        _lock: &SealLock,
+        line: &[SignedStateEntry],
+    ) -> Result<usize, SealError> {
+        let (_, versions) = self.line_here(line).await?;
+        let blobs = self.dir.join(BLOBS);
+        let mut removed = 0;
+        for sha in versions.erased_blobs() {
+            match tokio::fs::remove_file(blobs.join(sha.to_hex())).await {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if removed > 0 {
+            sync_dir(&blobs).await?;
+        }
+        Ok(removed)
+    }
+
     /// Open the [`GenesisOrigin`] a genesis entry seals. Its blob must
     /// still be local
     pub async fn open_origin(
@@ -1395,19 +1778,16 @@ impl AgentSeal {
             entry_hash: last.entry_hash(),
             seq: last.entry.seq,
         };
-        let snapshot = chain
-            .iter()
-            .rev()
-            .map(|s| &s.entry)
-            .find(|e| e.kind == StateEntryKind::Snapshot)
+        let versions = Versions::of(chain);
+        // Where the newest state is stored now, and its keyframe
+        let copy = *versions
+            .newest()
+            .and_then(|v| v.copy())
             .ok_or(AdoptError::NoSnapshot)?;
-        let keyframe = match snapshot.blob.as_ref().map(|b| b.encoding) {
-            Some(BlobEncoding::Delta { base }) => chain
-                .iter()
-                .map(|s| &s.entry)
-                .find(|e| e.entry_hash() == base)
-                .ok_or(AdoptError::Chain(Vec::new()))?,
-            _ => snapshot,
+        let snapshot = entry_of(chain, &copy.entry.entry_hash)?;
+        let keyframe = match copy.base {
+            Some(base) => entry_of(chain, &base)?,
+            None => snapshot,
         };
         let mut open = async |entry: &StateEntry, dict: Option<&[u8]>| {
             if entry.key_gen != keys.key_gen {
@@ -1427,7 +1807,7 @@ impl AgentSeal {
         } else {
             open(snapshot, Some(&kf_plaintext)).await?.1
         };
-        let server_sha256 = sha256(&plaintext);
+        let server_sha256 = sealed_state_hash(&plaintext)?;
         drop(plaintext);
 
         let kf_hash = keyframe.entry_hash();
@@ -1516,6 +1896,99 @@ impl From<serde_json::Error> for AdoptError {
     }
 }
 
+/// Why a version wasn't stored again, or brought back
+#[derive(Debug, thiserror::Error)]
+pub enum ReopenError {
+    #[error(transparent)]
+    Seal(#[from] SealError),
+    #[error("opening it: {0}")]
+    Open(#[from] OpenError),
+}
+
+impl From<ActError> for ReopenError {
+    fn from(e: ActError) -> Self {
+        Self::Seal(e.into())
+    }
+}
+
+/// A version's state, opened
+#[derive(Clone, PartialEq)]
+pub struct OpenedState {
+    pub state: serde_json::Value,
+    /// For a version brought back: the operator's act, with the reason. Its
+    /// signature, and whose key that is, are the caller's
+    /// ([`SignedStateAct::verify`]). What is wrong with it never keeps the
+    /// state from opening
+    pub brought_back: Option<Result<SignedStateAct, ActProblem>>,
+}
+
+/// An act sealed with a state that isn't what the entry says
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ActProblem {
+    /// The entry names a version it brings back, and holds no act
+    #[error("there is no act with it")]
+    Missing,
+    /// As [`ActError`] says it
+    #[error("{0}")]
+    Refused(String),
+}
+
+impl std::fmt::Debug for OpenedState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenedState")
+            .field("state", &"[REDACTED]")
+            .field("brought_back", &self.brought_back)
+            .finish()
+    }
+}
+
+impl OpenedState {
+    /// `plaintext`, decompressed, as `entry` sealed it. `entry` is the
+    /// version's own, also where a `reencoded` one was opened
+    pub fn read(
+        entry: &StateEntry,
+        plaintext: &[u8],
+    ) -> Result<Self, OpenError> {
+        let mut envelope: serde_json::Value =
+            serde_json::from_slice(plaintext)?;
+        let state = envelope.get_mut("state").ok_or(OpenError::NoBlob)?.take();
+        let brought_back = entry.target.map(|_| {
+            let act = envelope
+                .get(codec::BROUGHT_BACK)
+                .ok_or(ActProblem::Missing)?;
+            SignedStateAct::from_value(act)
+                .and_then(|act| act.fits(entry).map(|()| act))
+                .map_err(|e| ActProblem::Refused(e.to_string()))
+        });
+        Ok(Self {
+            state,
+            brought_back,
+        })
+    }
+}
+
+/// The hash a load of the state in `plaintext` gives ([`plaintext_hash`]):
+/// of the bytes as they are, but for a version brought back, which seals the
+/// operator's act beside its state
+fn sealed_state_hash(plaintext: &[u8]) -> Result<Sha256Hex, serde_json::Error> {
+    let mut envelope: serde_json::Value = serde_json::from_slice(plaintext)?;
+    Ok(match envelope.get(codec::BROUGHT_BACK) {
+        None => sha256(plaintext),
+        Some(_) => plaintext_hash(&envelope["state"].take()),
+    })
+}
+
+/// `line`'s entry with this hash
+fn entry_of<'l>(
+    line: &'l [SignedStateEntry],
+    hash: &Sha256Hex,
+) -> Result<&'l StateEntry, OpenError> {
+    line.iter()
+        .find(|e| e.entry_hash() == *hash)
+        .map(|e| &e.entry)
+        .ok_or(OpenError::NotAVersion)
+}
+
 /// A sealed state that would not open
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
@@ -1529,6 +2002,13 @@ pub enum OpenError {
     Codec(#[from] codec::CodecError),
     #[error("the entry has no blob")]
     NoBlob,
+    /// It is gone for good: the tombstone says why
+    #[error("the version was erased; entry {} says why", .0.seq)]
+    Erased(HeadRef),
+    #[error("not a version on this line")]
+    NotAVersion,
+    #[error("the operator's act: {0}")]
+    Act(#[from] ActError),
     #[error("a delta needs its own keyframe")]
     WrongBase,
     #[error("sealed under key generation {0}, which isn't held")]

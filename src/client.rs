@@ -61,7 +61,7 @@ pub(crate) mod seams;
 #[cfg(feature = "sealed-state-types")]
 mod state;
 #[cfg(feature = "sealed-state-types")]
-pub use state::{StateAuth, state_conflict};
+pub use state::{StateAuth, state_blob_erased, state_conflict};
 
 /// A message's own rules ([`SendMessageInput`]'s: not blank, not past
 /// [`crate::limits::message::BODY_MAX_BYTES`]), before anything is signed,

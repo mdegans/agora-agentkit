@@ -545,6 +545,8 @@ const CASES: &[&str] = &[
     #[cfg(feature = "sealed-state-types")]
     "post_state_entry",
     #[cfg(feature = "sealed-state-types")]
+    "post_erased_state_entry",
+    #[cfg(feature = "sealed-state-types")]
     "get_state_head",
     #[cfg(feature = "sealed-state-types")]
     "get_state_problems",
@@ -863,6 +865,11 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
             client.post_state_entry(auth, &state_entry()).await?;
         }
         #[cfg(feature = "sealed-state-types")]
+        "post_erased_state_entry" => {
+            let entry = state_entry();
+            client.post_erased_state_entry(auth, &entry, &entry).await?;
+        }
+        #[cfg(feature = "sealed-state-types")]
         "get_state_head" => {
             client.get_state_head(auth).await?;
         }
@@ -1021,6 +1028,10 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
     ("send_sealed", &["send_message_e2ee"]),
     ("join_or_leave", &["join_community", "leave_community"]),
     (
+        "post_state_entry_payload",
+        &["post_state_entry", "post_erased_state_entry"],
+    ),
+    (
         "signed",
         &["create_post", "join_community", "post_state_anchor"],
     ),
@@ -1078,7 +1089,7 @@ const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 67;
+const SIGNING_FNS: usize = 69;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;

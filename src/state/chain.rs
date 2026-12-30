@@ -38,7 +38,9 @@ pub struct StateEntry {
     /// Tips a merge absorbed; empty in v1
     pub merged_from: Vec<Sha256Hex>,
     pub blob: Option<BlobRef>,
-    /// The entry a `deleted` or `reencoded` entry concerns (reserved)
+    /// The earlier version this entry concerns: the one a `deleted` entry
+    /// erases, a `reencoded` one holds again, or a `snapshot` brings back.
+    /// `None` on every other entry ([`Versions`](super::versions::Versions))
     pub target: Option<Sha256Hex>,
     /// The state key's generation the blob is sealed under
     pub key_gen: u32,

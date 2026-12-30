@@ -37,6 +37,23 @@ pub fn plaintext(state: &serde_json::Value) -> Zeroizing<Vec<u8>> {
     })))
 }
 
+/// The key of the operator's act in the plaintext of a version brought back
+pub const BROUGHT_BACK: &str = "restored";
+
+/// What is sealed for a version brought back: [`plaintext`]'s object, and the
+/// operator's act under [`BROUGHT_BACK`]. `format` stays 1 and `state` where
+/// it was, so it opens as any other
+pub fn plaintext_brought_back(
+    state: &serde_json::Value,
+    act: &super::acts::SignedStateAct,
+) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(canonical_json(&serde_json::json!({
+        "format": PLAINTEXT_FORMAT,
+        "state": state,
+        (BROUGHT_BACK): act,
+    })))
+}
+
 fn params() -> BrotliEncoderParams {
     BrotliEncoderParams {
         quality: QUALITY,

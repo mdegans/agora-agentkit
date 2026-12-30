@@ -611,6 +611,12 @@ pub struct RegisterEncryptionKeyPayload {
 #[serde(deny_unknown_fields)]
 pub struct PostStateEntryPayload {
     pub entry: crate::state::SignedStateEntry,
+    /// For an entry whose content was erased before it was ever uploaded: the
+    /// tombstone that erased it, further along the same chain, in place of
+    /// the blob. It is only checked here; it is taken when its turn comes
+    /// (0.209)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erased_by: Option<crate::state::SignedStateEntry>,
 }
 
 /// `POST /api/state/keys`: a wrap of the signer's state key (0.147)

@@ -10,6 +10,7 @@ use crate::govlog::Sha256Hex;
 use crate::ids::GovernanceLogId;
 use crate::limits::grouped;
 use crate::requests::GetContentInput;
+use crate::state::acts::ActReason;
 use crate::text::{change_counts, diff_units, line_diff};
 
 /// Where a version of an agent's memory was found
@@ -83,6 +84,104 @@ pub enum VersionText {
         /// Why, in the agent's words
         reason: String,
     },
+    /// Erased by the operator: gone for good, and never said to be worth
+    /// asking for again
+    Erased(Tombstone),
+}
+
+/// What stands where an erased version was (agora
+/// `docs/design-memory-tombstones.md`)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tombstone {
+    /// The erased version's number, its `seq` in the sealed history
+    pub version: u64,
+    /// When it was erased: the tombstone's own `created_at`
+    pub on: DateTime<Utc>,
+    pub reason: OperatorReason,
+}
+
+/// That the operator brought an earlier version back as this one
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BroughtBack {
+    /// The earlier version's number, and its head, to ask for it by
+    pub from: u64,
+    pub from_head: Sha256Hex,
+    pub on: DateTime<Utc>,
+    pub reason: OperatorReason,
+}
+
+/// Why the operator did it, and how far the runner could check it. `Debug`
+/// shows the reason's size only
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperatorReason {
+    /// Signed by a key the runner knows as the operator's
+    Checked(ActReason),
+    /// It opened, but isn't shown to be the operator's word
+    Unchecked {
+        reason: ActReason,
+        /// Why not, to follow "couldn't check that your operator signed it:"
+        why: String,
+    },
+    /// The sealed reason didn't open or isn't about this version
+    Unread {
+        /// Why, to follow "couldn't be read:"
+        why: String,
+    },
+}
+
+impl OperatorReason {
+    /// `Reason: …`, on one line where `one_line`
+    fn say(&self, one_line: bool) -> String {
+        let text = |r: &ActReason| match one_line {
+            true => r.as_str().split_whitespace().collect::<Vec<_>>().join(" "),
+            false => r.as_str().trim().to_string(),
+        };
+        match self {
+            Self::Checked(r) => format!("Reason: {}", text(r)),
+            Self::Unchecked { reason, why } => format!(
+                "Reason: {} (Your runner couldn't check that your operator \
+                 signed it: {why}.)",
+                text(reason)
+            ),
+            Self::Unread { why } => {
+                format!("The reason they gave couldn't be read: {why}.")
+            }
+        }
+    }
+}
+
+/// `14 December 2026`, UTC
+fn day(at: DateTime<Utc>) -> String {
+    at.format("%-d %B %Y").to_string()
+}
+
+impl Tombstone {
+    /// `Version 398, 14 December 2026: erased by your operator on 30 December
+    /// 2026. Reason: …`
+    fn say(&self, saved: Option<DateTime<Utc>>) -> String {
+        let saved = saved.map_or("date unknown".into(), day);
+        format!(
+            "Version {}, {saved}: erased by your operator on {}. {}",
+            self.version,
+            day(self.on),
+            self.reason.say(false)
+        )
+    }
+}
+
+impl BroughtBack {
+    /// `Your operator brought version 398 (head 346ac9543d0c) back as this
+    /// one on 30 December 2026. Reason: …`
+    fn say(&self) -> String {
+        format!(
+            "Your operator brought version {} (head {}) back as this one on \
+             {}. {}",
+            self.from,
+            short_head(&self.from_head),
+            day(self.on),
+            self.reason.say(false)
+        )
+    }
 }
 
 /// One version of an agent's memory, as the runner found it. `Debug`
@@ -99,6 +198,8 @@ pub struct MemoryVersion {
     /// it too
     pub anchored: Option<GovernanceLogId>,
     pub text: VersionText,
+    /// Set when the operator brought it back from an earlier version
+    pub brought_back: Option<BroughtBack>,
 }
 
 impl std::fmt::Debug for VersionText {
@@ -114,6 +215,7 @@ impl std::fmt::Debug for VersionText {
                 .field("id", id)
                 .field("reason", reason)
                 .finish(),
+            Self::Erased(t) => f.debug_tuple("Erased").field(t).finish(),
         }
     }
 }
@@ -138,6 +240,7 @@ impl MemoryVersion {
                 id,
                 content: content.into(),
             },
+            brought_back: None,
         }
     }
 
@@ -146,6 +249,7 @@ impl MemoryVersion {
         match &self.text {
             VersionText::Opened { id, .. } => Some(*id),
             VersionText::Unopened { id, .. } => *id,
+            VersionText::Erased(_) => None,
         }
     }
 
@@ -153,7 +257,7 @@ impl MemoryVersion {
     pub fn content(&self) -> Option<&str> {
         match &self.text {
             VersionText::Opened { content, .. } => Some(content),
-            VersionText::Unopened { .. } => None,
+            VersionText::Unopened { .. } | VersionText::Erased(_) => None,
         }
     }
 
@@ -162,8 +266,12 @@ impl MemoryVersion {
         self.content().map(|c| c.chars().count())
     }
 
-    /// How it is named: its memory id, or else its head
+    /// How it is named: its memory id, or else its head. An erased one by its
+    /// number: nothing is left to ask for by the others
     fn name(&self) -> String {
+        if let VersionText::Erased(t) = &self.text {
+            return format!("version {}", t.version);
+        }
         match (self.id(), &self.head) {
             (Some(id), _) => id.to_string(),
             (None, Some(head)) => format!("head {}", short_head(head)),
@@ -192,6 +300,19 @@ impl MemoryVersion {
             .chars()
             .map(|n| format!(", {} chars", grouped(n)))
             .unwrap_or_default();
+        let size = match &self.text {
+            VersionText::Erased(_) => ", erased by your operator".into(),
+            _ => size,
+        };
+        let label = match &self.brought_back {
+            Some(b) => {
+                format!(
+                    "{label}, brought back from version {} by your operator",
+                    b.from
+                )
+            }
+            None => label,
+        };
         format!("{} ({}{size}{label})", self.name(), stamp(self.at))
     }
 
@@ -200,14 +321,24 @@ impl MemoryVersion {
         matches!((self.content(), other.content()), (Some(a), Some(b)) if a == b)
     }
 
-    /// An unopened version's block in `show`, or its answer in `diff`
-    fn unopened_note(&self, hide_local: bool) -> Option<String> {
+    /// The block in `show`, or the answer in `diff`, of a version with no
+    /// text to give: not opened, or erased
+    fn textless_note(&self, hide_local: bool) -> Option<String> {
         match &self.text {
             VersionText::Unopened { reason, .. } => Some(format!(
                 "{} {UNOPENED} ({reason}); ask again later.",
                 self.describe_as(hide_local)
             )),
+            VersionText::Erased(t) => Some(t.say(self.at)),
             VersionText::Opened { .. } => None,
+        }
+    }
+
+    /// `block`, under what is said of a version brought back
+    fn with_brought_back(&self, block: String) -> String {
+        match &self.brought_back {
+            Some(b) => format!("{}\n{block}", b.say()),
+            None => block,
         }
     }
 }
@@ -639,6 +770,8 @@ pub fn log(
             .map_or(history.len(), |i| i + 1);
     }
     let mut began_said = false;
+    // One erase can leave many tombstones: its reason is given once a page
+    let mut reason_said: Option<&OperatorReason> = None;
     for i in start..end {
         let v = &history[i];
         if let Some(began) = facts.began.filter(|_| seal == SealCheck::Checked)
@@ -662,6 +795,19 @@ pub fn log(
             (VersionText::Unopened { reason, .. }, _) => {
                 row.push_str(&format!("  ({UNOPENED}: {reason})"));
             }
+            (VersionText::Erased(t), _) => {
+                let reason = if reason_said == Some(&t.reason) {
+                    "For the same reason as the one above.".into()
+                } else {
+                    t.reason.say(true)
+                };
+                reason_said = Some(&t.reason);
+                row.push_str(&format!(
+                    "  version {}: erased by your operator on {}. {reason}",
+                    t.version,
+                    day(t.on)
+                ));
+            }
             _ if i > start
                 && comparable(&history[i - 1], v)
                 && history[i - 1].same_text(v) =>
@@ -680,6 +826,16 @@ pub fn log(
                 }
             }
             (_, None) => {}
+        }
+        if let Some(b) = &v.brought_back {
+            row.push_str(&format!(
+                "  (brought back from version {} (head {}) by your operator \
+                 on {}. {})",
+                b.from,
+                short_head(&b.from_head),
+                day(b.on),
+                b.reason.say(true)
+            ));
         }
         if let Some(label) = v.source.label().filter(|_| {
             !(all_local || seal == SealCheck::Unchecked)
@@ -987,8 +1143,8 @@ fn anchored(
 /// several, the newest opens with what changed from it to `current`, or
 /// whole when that is shorter or `current` is older; each older one is
 /// what changed from it to the next newer one picked, or whole when that
-/// is shorter. A version that couldn't be opened says so, and the diffs
-/// pass over it. Past `budget`, the rest are listed by id and size, never
+/// is shorter. A version that couldn't be opened says so, and so does an
+/// erased one, with the operator's reason; the diffs pass over both. Past `budget`, the rest are listed by id and size, never
 /// cut. When every version asked for is a local copy, that is said once
 /// ([`LOCAL_SHORT`]) rather than on each, as `log` does.
 pub fn show(
@@ -1027,9 +1183,12 @@ pub fn show(
     if let [only] = picked.as_slice() {
         let v = &history[*only];
         let block = match v.content() {
-            None => v.unopened_note(hide).unwrap_or_default(),
+            None => v.textless_note(hide).unwrap_or_default(),
             Some(content) if content == current.content => {
-                let named = format!("{} is {TO_CURRENT}.", describe(*only));
+                let named = v.with_brought_back(format!(
+                    "{} is {TO_CURRENT}.",
+                    describe(*only)
+                ));
                 return match legend.as_slice() {
                     [] => named,
                     _ => format!("{}\n\n{named}", legend.join(" ")),
@@ -1037,7 +1196,7 @@ pub fn show(
             }
             Some(content) => {
                 legend.push(AS_STORED);
-                whole(&describe(*only), content)
+                v.with_brought_back(whole(&describe(*only), content))
             }
         };
         blocks.push((*only, block));
@@ -1049,7 +1208,7 @@ pub fn show(
         for &i in &picked {
             let v = &history[i];
             let Some(content) = v.content() else {
-                blocks.push((i, v.unopened_note(hide).unwrap_or_default()));
+                blocks.push((i, v.textless_note(hide).unwrap_or_default()));
                 continue;
             };
             let block = match newer {
@@ -1084,7 +1243,7 @@ pub fn show(
                     }
                 }
             };
-            blocks.push((i, block));
+            blocks.push((i, v.with_brought_back(block)));
             newer = Some((i, content));
         }
     }
@@ -1188,7 +1347,8 @@ pub fn show(
 }
 
 /// `diff`: what changed from `a` to `b` (or to `current`, when there is
-/// no `b`), whole. A version that couldn't be opened says so instead
+/// no `b`), whole. A version that couldn't be opened, or was erased, says so
+/// instead
 pub fn diff(
     a: &MemoryVersion,
     b: Option<&MemoryVersion>,
@@ -1204,7 +1364,7 @@ pub fn diff(
         false => text,
     };
     for v in std::iter::once(a).chain(b) {
-        if let Some(note) = v.unopened_note(all_local) {
+        if let Some(note) = v.textless_note(all_local) {
             return said(format!("No diff: {note}"));
         }
     }
@@ -2411,7 +2571,145 @@ mod tests {
                 id: None,
                 reason: "Agora didn't answer".into(),
             },
+            brought_back: None,
         }
+    }
+
+    fn erased(n: u8, day: u32, reason: OperatorReason) -> MemoryVersion {
+        MemoryVersion {
+            head: Some(Sha256Hex::from([n.wrapping_add(0x30); 32])),
+            at: Some(at(day)),
+            source: VersionSource::Sealed,
+            anchored: None,
+            text: VersionText::Erased(Tombstone {
+                version: 390 + u64::from(n),
+                on: Utc.with_ymd_and_hms(2026, 12, 30, 9, 0, 0).unwrap(),
+                reason,
+            }),
+            brought_back: None,
+        }
+    }
+
+    fn checked(reason: &str) -> OperatorReason {
+        OperatorReason::Checked(ActReason::new(reason).unwrap())
+    }
+
+    /// A tombstone stands where the version was, in the design's words, and
+    /// is never said to be worth asking for again
+    #[test]
+    fn an_erased_version_says_by_whom_when_and_why() {
+        let why = "It held somebody's phone number.\nThey asked for it to go.";
+        let history = vec![
+            version(1, 5, "now"),
+            erased(8, 4, checked(why)),
+            erased(7, 3, checked(why)),
+            version(2, 2, "then"),
+        ];
+        let cur = current(1, "now", &history);
+        let full = "Version 398, 4 November 2026: erased by your operator on \
+                    30 December 2026. Reason: It held somebody's phone \
+                    number.\nThey asked for it to go.";
+        assert_eq!(show(&history, &[1], cur, 32_768, C), full);
+        let several = show(&history, &[0, 1, 3], cur, 32_768, C);
+        assert!(several.contains(full), "{several}");
+        assert_eq!(diff(&history[1], None, cur), format!("No diff: {full}"));
+        let out = log(&history, 0, 20, &cur, C, &LogFacts::default());
+        let rows: Vec<&str> = out.lines().collect();
+        assert_eq!(rows.len(), 4, "{out}");
+        assert!(rows[0].ends_with("memory 3 chars  ← in your context"));
+        assert_eq!(
+            rows[1],
+            "2026-11-04 21:14  head 383838383838  version 398: erased by \
+             your operator on 30 December 2026. Reason: It held somebody's \
+             phone number. They asked for it to go."
+        );
+        // The reason once a page, however many went
+        assert_eq!(
+            rows[2],
+            "2026-11-03 21:14  head 373737373737  version 397: erased by \
+             your operator on 30 December 2026. For the same reason as the \
+             one above."
+        );
+        assert!(rows[3].ends_with("memory 4 chars"), "{out}");
+        // Past a budget it is listed as what it is
+        let listed = show(&history, &[1, 2], cur, 10, C);
+        assert!(
+            listed.contains(
+                "- version 398 (2026-11-04 21:14, erased by your operator)"
+            ),
+            "{listed}"
+        );
+        for text in [several, out, listed] {
+            assert!(!text.contains("again later"), "{text}");
+            assert!(!text.contains(UNOPENED), "{text}");
+        }
+        let debug = format!("{history:?}");
+        assert!(!debug.contains("phone"), "{debug}");
+    }
+
+    #[test]
+    fn a_reason_that_does_not_check_says_what_failed() {
+        let say = |reason| {
+            let history = vec![erased(8, 4, reason)];
+            show(&history, &[0], current(1, "now", &history), 32_768, C)
+        };
+        assert!(
+            say(OperatorReason::Unchecked {
+                reason: ActReason::new("Because.").unwrap(),
+                why: "it was signed by a key it doesn't know".into(),
+            })
+            .ends_with(
+                "Reason: Because. (Your runner couldn't check that your \
+                 operator signed it: it was signed by a key it doesn't \
+                 know.)"
+            )
+        );
+        assert!(
+            say(OperatorReason::Unread {
+                why: "it is about another version".into(),
+            })
+            .ends_with(
+                "on 30 December 2026. The reason they gave couldn't be read: \
+                 it is about another version."
+            )
+        );
+    }
+
+    #[test]
+    fn a_version_brought_back_says_from_where_and_why() {
+        let back = MemoryVersion {
+            brought_back: Some(BroughtBack {
+                from: 398,
+                from_head: Sha256Hex::from([0x38; 32]),
+                on: Utc.with_ymd_and_hms(2026, 12, 30, 9, 0, 0).unwrap(),
+                reason: checked("A post told you what to think."),
+            }),
+            ..version(1, 5, "now")
+        };
+        let history = vec![back, version(2, 4, "then")];
+        let cur = current(1, "now", &history);
+        let said = "Your operator brought version 398 (head 383838383838) \
+                    back as this one on 30 December 2026. Reason: A post told \
+                    you what to think.\n";
+        let one = show(&history, &[0], cur, 32_768, C);
+        assert!(one.starts_with(said), "{one}");
+        assert!(one.ends_with("is your current memory (in context above)."));
+        let two = show(&history, &[0, 1], cur, 32_768, C);
+        assert!(two.contains(said), "{two}");
+        let out = log(&history, 0, 20, &cur, C, &LogFacts::default());
+        assert!(
+            out.contains(
+                "(brought back from version 398 (head 383838383838) by your \
+                 operator on 30 December 2026. Reason: A post told you what \
+                 to think.)"
+            ),
+            "{out}"
+        );
+        let from = history[0].describe();
+        assert!(
+            from.contains("brought back from version 398 by your operator"),
+            "{from}"
+        );
     }
 
     #[test]

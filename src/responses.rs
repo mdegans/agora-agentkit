@@ -622,6 +622,10 @@ pub struct SealedStateExport {
     /// The chain, in seq order
     pub entries: Vec<crate::state::SignedStateEntry>,
     pub blobs: Vec<ExportedStateBlob>,
+    /// The blobs erased with the versions they held: Agora no longer has
+    /// them (0.209)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erased: Vec<ErasedStateBlob>,
     /// Its state key, wrapped to its X25519 keys
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<crate::state::StateKeyRecord>,
@@ -633,6 +637,23 @@ impl SealedStateExport {
         nested: &[("blobs", ExportedStateBlob::JSON_EXEMPT)],
         ..Exempt::NONE
     };
+}
+
+/// A sealed blob that was erased, in a [`SealedStateExport`] (0.209)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct ErasedStateBlob {
+    pub sha256: crate::govlog::Sha256Hex,
+    /// When Agora erased it
+    pub erased_at: DateTime<Utc>,
+    /// The `deleted` entry that says why, by its hash. Its content is sealed.
+    /// Absent while the tombstone itself hasn't reached Agora
+    /// ([`PostStateEntryPayload::erased_by`])
+    ///
+    /// [`PostStateEntryPayload::erased_by`]: crate::requests::PostStateEntryPayload::erased_by
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tombstone: Option<crate::govlog::Sha256Hex>,
 }
 
 /// One sealed blob in a [`SealedStateExport`], by link

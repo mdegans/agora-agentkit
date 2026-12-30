@@ -2138,18 +2138,27 @@ pub enum StateEntryKind {
     // A copy from before a loss, returned to the agent: kept beside the
     // line, never spliced into it.
     ArchivedPrior,
-    // Reserved: a version deleted by the agent (history tools).
+    // A tombstone: the version it targets was erased. Its sealed blob is
+    // the operator's `state::acts::SignedStateAct`, with the reason (0.209).
     Deleted,
-    // Reserved: a window re-encoded after its keyframe was deleted.
+    // The version it targets, sealed again because the keyframe it was a
+    // difference against is about to be erased (0.209).
     Reencoded,
     // Reserved: two lines joined (v1.1).
     Merge,
 }
 
 impl StateEntryKind {
-    /// Whether v1 writes and accepts this kind
-    pub fn is_v1(self) -> bool {
-        matches!(self, Self::Genesis | Self::Snapshot | Self::ArchivedPrior)
+    /// Whether a line may hold this kind. A merge isn't defined yet
+    pub fn is_accepted(self) -> bool {
+        match self {
+            Self::Genesis
+            | Self::Snapshot
+            | Self::ArchivedPrior
+            | Self::Deleted
+            | Self::Reencoded => true,
+            Self::Merge => false,
+        }
     }
 }
 
