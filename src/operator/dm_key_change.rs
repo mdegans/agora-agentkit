@@ -241,12 +241,11 @@ pub const REPLACE_UNLINKED: &str = "Replace the key anyway";
 
 /// A key listed as the owner's that the one before it didn't sign for
 /// ([`OwnKeys::Unvouched`])
-pub const UNVOUCHED: &str = "Agora lists a key as yours that the one before it \
-     didn't sign for, and your account's log doesn't say that you started again. \
-     Somebody may have put it there. This page won't let it vouch for a new \
-     key. Check your passkeys and signed-in sessions on the Security page. \
-     There you can also choose “Replace the key anyway”, which makes a key of \
-     your own.";
+pub const UNVOUCHED: &str = "Somebody may have added a private-message key to \
+     your account: the newest one wasn't approved by the one before it, and your \
+     account's log doesn't explain it. This page won't use it. Check your \
+     passkeys and signed-in sessions on the Security page, then choose “Replace \
+     the key anyway” there, which makes a key of your own.";
 
 /// A replacement refused for its time
 pub const REPLACEMENT_CLOCK: &str = "This device's clock is more than five \
@@ -589,8 +588,8 @@ impl PortalDmKeys {
                 "Your messages now use a new key: “{by}” replaced the old one."
             ),
             DmKeyMade::Unlinked => format!(
-                "Your messages now use a new key: “{by}” replaced the old one, \
-                 which didn't vouch for it, so tell your friends it was you."
+                "Your messages now use a new key: “{by}” replaced the old one \
+                 without opening it."
             ),
             DmKeyMade::Reset => format!(
                 "Your messages now use a new key: it was reset with “{by}”."
@@ -733,6 +732,14 @@ impl PortalDmKeys {
     /// The passkeys listed as holding the key in use, by name. The list's word:
     /// whether a copy opens is found out with its passkey
     pub fn live_holders(&self) -> Vec<&str> {
+        self.live_holders_but(None)
+    }
+
+    /// [`Self::live_holders`] but for `tried`, which just couldn't open it
+    pub fn live_holders_but(
+        &self,
+        tried: Option<OperatorPasskeyId>,
+    ) -> Vec<&str> {
         let live = self.live().map(|g| g.id);
         self.copies
             .iter()
@@ -742,10 +749,10 @@ impl PortalDmKeys {
                     .any(|w| w.copy == c.id && Some(w.key) == live)
             })
             .filter_map(|c| match &c.opener {
-                DmCopyOpener::Passkey { nickname, .. } => {
-                    Some(nickname.as_str())
-                }
-                DmCopyOpener::RecoveryWords => None,
+                DmCopyOpener::Passkey {
+                    passkey, nickname, ..
+                } if Some(*passkey) != tried => Some(nickname.as_str()),
+                _ => None,
             })
             .collect()
     }
@@ -762,7 +769,7 @@ impl PortalDmKeys {
         let can = self.live_holders();
         let then = match can.as_slice() {
             [] => format!(
-                "No passkey listed here has a copy of it. On the Security page \
+                "No other passkey of yours can either. On the Security page \
                  you can choose “{REPLACE_UNLINKED}”."
             ),
             [one] => format!("To replace it, unlock with “{one}”."),
@@ -770,8 +777,8 @@ impl PortalDmKeys {
         };
         (
             format!(
-                "Your key wasn't replaced: “{mine}” can't open the one in use, \
-                 which has to vouch for the next. {then}"
+                "Your key wasn't replaced: “{mine}” can't open the current one. \
+                 {then}"
             ),
             can.is_empty(),
         )
@@ -781,11 +788,7 @@ impl PortalDmKeys {
     /// vouches for the next key, doesn't work
     pub fn bad_half_says(&self, passkey: OperatorPasskeyId) -> String {
         let mine = self.name_of(passkey);
-        let others: Vec<&str> = self
-            .live_holders()
-            .into_iter()
-            .filter(|name| *name != mine)
-            .collect();
+        let others = self.live_holders_but(Some(passkey));
         let then = match others.is_empty() {
             true => String::new(),
             false => {
@@ -793,9 +796,8 @@ impl PortalDmKeys {
             }
         };
         format!(
-            "“{mine}” opens your newest messages, but part of the copy of their \
-             key it was given doesn't work, so that key can't vouch for a new \
-             one, and it wasn't replaced.{then}"
+            "“{mine}” opens your newest messages, but part of its copy of their \
+             key doesn't work, so it can't replace the key.{then}"
         )
     }
 
@@ -817,10 +819,10 @@ impl PortalDmKeys {
             .map(|k| day(k.created_at))
             .unwrap_or_default();
         let line = match self.live().is_some_and(|k| k.id == first) {
-            true => format!("Agora lists your key as from {since}."),
+            true => format!("Your key is from {since}."),
             false => format!(
-                "Your key was signed for by the one before it, and so on back \
-                 to one that Agora lists as from {since}."
+                "Each key was approved by the one before it, back to the one \
+                 from {since}."
             ),
         };
         let whence = match began {
@@ -829,7 +831,7 @@ impl PortalDmKeys {
                 let how = match change.made {
                     DmKeyMade::SetUp => "set up",
                     DmKeyMade::Reset => "made by a reset",
-                    _ => "made in place of one that didn't sign for it",
+                    _ => "put in place of one that couldn't be opened",
                 };
                 format!(
                     "Your account's log says that it was {how}, with {by}. If \
@@ -837,8 +839,8 @@ impl PortalDmKeys {
                 )
             }
             Began::BeforeLinks => {
-                "Agora lists no signature for it, or for any \
-                                   key before it."
+                "Agora has no record of which key approved it, as \
+                                   for every key from before there were any."
                     .to_owned()
             }
             Began::HistoryCut => {
@@ -895,8 +897,7 @@ impl PortalDmKeys {
             DmKeyMade::Reset => format!("new key, reset with {by}"),
             DmKeyMade::Replaced => format!("new key, replaced with {by}"),
             DmKeyMade::Unlinked => format!(
-                "new key, replaced with {by}, and the last one didn't vouch \
-                 for it"
+                "new key, replaced with {by} without opening the last one"
             ),
             DmKeyMade::Disabled => {
                 format!("{by} disabled for messages, and the key replaced")

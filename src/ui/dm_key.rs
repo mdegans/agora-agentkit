@@ -694,7 +694,7 @@ pub struct DmKeyStore {
     tried: Signal<Option<Tried>>,
     /// The key in use that a tapping passkey couldn't open to vouch for a new
     /// one: while it is the one in use, the replacement without it is offered
-    unopenable: Signal<Option<OperatorDmKeyId>>,
+    unopenable: Signal<Option<(OperatorDmKeyId, OperatorPasskeyId)>>,
     /// The ask for a tap on its way, this one's or a change's, also once the
     /// change is cancelled: one at a time, as Agora keeps only the last tap
     /// asked for
@@ -907,29 +907,39 @@ pub const DISABLE_NOT_MADE: &str = "This change wasn't made.";
 const PLAIN_INSTEAD: &str = " You can still disable it without a new key: its \
      button now does that.";
 /// A disable whose passkey couldn't have the key in use vouch for the next
-pub const DISABLE_CANNOT_VOUCH: &str = "It can't open the key in use, which has \
-     to vouch for a new one. Nothing was changed.";
-/// Before the replacement no key vouches for, where the key in use can't be opened
-// Until agents' programs remember their friends' keys (agora
-// `docs/design-friend-keys.md`, § 9 step 4) nobody is asked anything: with the
-// runner that does, this, [`UNLINKED_DONE`] and `DmKeyMade::Unlinked`'s line say
-// that friends' programs will ask them to check the new key
-pub const UNLINKED_SAYS: &str = "You can replace the key without the one in use \
-     signing for the new one. Then nothing shows your friends that the new key \
-     is yours, so tell them.";
-const UNLINKED_DONE: &str = " The old key didn't sign for it: tell your friends \
-     it was you.";
+pub const DISABLE_CANNOT_VOUCH: &str = "It can't open your current key, so it can't \
+     replace it. Nothing was changed.";
+/// Before the replacement without the key in use, once a passkey couldn't open that
+/// key. True whether or not a friend's program remembers keys yet (agora
+/// `docs/design-friend-keys.md`, § 9)
+pub const UNLINKED_SAYS: &str = "Your old messages stay as they are. Friends may \
+     be asked to check that the new key is yours.";
+const UNLINKED_DONE: &str = " Friends may be asked to check that it's yours.";
 
-/// Beside the replacement without the key in use: who is listed as holding that
-/// key, to be tried first
-pub fn try_holders_first(holders: &[&str]) -> Option<String> {
-    (!holders.is_empty()).then(|| {
-        format!(
-            "Try “{REPLACE}” first with each passkey that Agora lists as \
-             holding the key in use: {}.",
-            crate::operator::named(holders)
-        )
-    })
+/// The way out for a passkey that couldn't open the key in use: the button that
+/// asks for one of the `others` listed as holding it, and what comes before the
+/// replacement without it
+fn other_way(others: &[&str]) -> (Option<String>, String) {
+    match others {
+        [] => (
+            None,
+            "No other passkey of yours can open it, so replace it anyway."
+                .to_owned(),
+        ),
+        [one] => (
+            Some(format!("Use “{one}”")),
+            format!(
+                "Don't have “{one}” any more? Then replace the key anyway."
+            ),
+        ),
+        _ => (
+            Some("Use another passkey".to_owned()),
+            format!(
+                "Don't have {} any more? Then replace the key anyway.",
+                crate::operator::named(others)
+            ),
+        ),
+    }
 }
 /// A press on a button whose meaning changed under it
 pub const DISABLE_IS_OTHER: &str = "What this button does has just changed, so \
@@ -1455,7 +1465,7 @@ impl DmKeyStore {
             return false;
         };
         keys::may_rotate(listing)
-            && (*self.unopenable.read() == Some(live)
+            && ((*self.unopenable.read()).is_some_and(|(key, _)| key == live)
                 || !listing.wraps.iter().any(|w| w.key == live)
                 || self.own_keys_say(listing).is_some_and(|(_, bad)| bad))
     }
@@ -2468,8 +2478,8 @@ impl DmKeyStore {
                         Err(e) => {
                             tracing::warn!(error = %e, "the private-message key in use couldn't vouch for a new one");
                             let mut unopenable = self.unopenable;
-                            unopenable
-                                .set(Listed(&listing).live().map(|g| g.id));
+                            let live = Listed(&listing).live().map(|g| g.id);
+                            unopenable.set(live.zip(holder.opener.passkey()));
                             return self.done(cannot_vouch(&name, &e), true);
                         }
                     }
@@ -3108,15 +3118,18 @@ fn rotate_no_prf(name: &str) -> String {
 /// A replacement that the key in use couldn't sign for, tapped with `name`
 fn cannot_vouch(name: &str, why: &CannotVouch) -> String {
     match why {
+        // The block says why, and what to do ([`UNVOUCHED`])
         CannotVouch::Unvouched(_) => {
-            format!("Nothing was changed. {}", UNVOUCHED)
+            "Nothing was changed: this page won't use your current key. See \
+             “Private-message key”."
+                .to_owned()
         }
         CannotVouch::Copy(_) => format!(
-            "“{name}” can't open the key in use, which has to vouch for the \
-             next. Nothing was changed."
+            "“{name}” can't open your current key, so it can't replace it. \
+             Nothing was changed."
         ),
         CannotVouch::NoLive | CannotVouch::Link(_) => format!(
-            "The key in use couldn't vouch for a new one ({why}). Nothing was \
+            "Your current key couldn't be replaced ({why}). Nothing was \
              changed."
         ),
     }
@@ -3606,6 +3619,7 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
     }
     // The change that holds up the buttons here, when it is a row's
     let elsewhere = (*store.concerns.read()).filter(|_| busy);
+    let own = store.own_keys_say(&listing);
     rsx! {
         if listing.keys.is_empty() {
             SetUpPrompt { store, handle }
@@ -3657,7 +3671,6 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
                         }
                     }
                 }
-                ReplaceUnlinked { store, handle, busy: busy || !can_write }
                 if reset {
                     p { "{RESET_SAYS}" }
                     button {
@@ -3671,16 +3684,18 @@ fn KeyBlock(store: DmKeyStore, handle: SessionHandle) -> Element {
             }
         }
         ChangeArea { store, handle }
-        if let Some((line, bad)) = store.own_keys_say(&listing) {
-            p {
-                class: if bad { skin.warning() } else { skin.quiet() },
-                role: "status",
-                "{line}"
-            }
+        if let Some((line, true)) = &own {
+            p { class: skin.warning(), role: "status", "{line}" }
         }
-        if !listing.history.is_empty() {
+        ReplaceUnlinked { store, handle, can_write }
+        if !listing.history.is_empty() || matches!(own, Some((_, false))) {
             details { class: "ui-fold",
                 summary { "{HISTORY}" }
+                // Where the key in use leads back to: always there to be read, and
+                // in front only when something is wrong
+                if let Some((line, false)) = &own {
+                    p { class: skin.quiet(), "{line}" }
+                }
                 ul {
                     for (i, line) in history.iter().enumerate() {
                         li { key: "{i}", class: skin.quiet(), "{line}" }
@@ -3981,39 +3996,61 @@ pub(super) fn ReplaceHere(store: DmKeyStore, handle: SessionHandle) -> Element {
                 "{REPLACE}"
             }
         }
-        ReplaceUnlinked { store, handle, busy: !idle }
         ChangeArea { store, handle }
+        ReplaceUnlinked { store, handle, can_write: true }
     }
 }
 
-/// The replacement without the key in use vouching for the new one, where that
-/// key can't be opened: what it means for friends, then its button
+/// What to do when a passkey couldn't open the key in use: another that can, and
+/// only then the replacement without it. For a key somebody may have put there
+/// ([`UNVOUCHED`], shown beside it) the latter alone, as nobody should open it
 #[component]
 fn ReplaceUnlinked(
     store: DmKeyStore,
     handle: SessionHandle,
-    busy: bool,
+    can_write: bool,
 ) -> Element {
     let skin = use_skin();
-    let offered = match &*store.listing.read() {
-        Load::Loaded(listing) if store.offers_unlinked(listing) => {
-            Some(try_holders_first(&listing.live_holders()))
-        }
-        _ => None,
+    // A change in progress takes its place
+    if store.step() != Step::Idle {
+        return rsx! {};
+    }
+    let Load::Loaded(listing) = store.listing() else {
+        return rsx! {};
     };
+    if !store.offers_unlinked(&listing) {
+        return rsx! {};
+    }
+    let planted = store.own_keys_say(&listing).is_some_and(|(_, bad)| bad);
+    let tried = (*store.unopenable.read()).map(|(_, passkey)| passkey);
+    let others: Vec<&str> = match planted {
+        true => Vec::new(),
+        false => listing.live_holders_but(tried),
+    };
+    let (instead, before) = other_way(&others);
     rsx! {
-        if let Some(first) = offered {
-            p { "{UNLINKED_SAYS}" }
-            if let Some(first) = first {
-                p { "{first}" }
-            }
+        if let Some(instead) = instead {
             button {
-                class: skin.danger(),
+                class: skin.primary(),
                 r#type: "button",
-                disabled: busy,
-                onclick: move |_| store.begin(handle, DmKeyAction::ReplaceUnlinked),
-                "{REPLACE_UNLINKED}"
+                disabled: !can_write,
+                onclick: move |_| store.begin(handle, DmKeyAction::Rotate),
+                "{instead}"
             }
+        }
+        if !planted {
+            p { "{before}" }
+        }
+        p { class: skin.quiet(),
+            "{UNLINKED_SAYS} "
+            a { href: super::dm_read::FRIENDS_PATH, "{super::dm_read::FRIENDS_LINK}" }
+        }
+        button {
+            class: skin.danger(),
+            r#type: "button",
+            disabled: !can_write,
+            onclick: move |_| store.begin(handle, DmKeyAction::ReplaceUnlinked),
+            "{REPLACE_UNLINKED}"
         }
     }
 }

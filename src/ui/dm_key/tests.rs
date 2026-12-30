@@ -2561,6 +2561,27 @@ fn copy_of(keys: &PortalDmKeys, n: u8) -> OperatorDmCopyKeyId {
     Listed(keys).copy_of(passkey_id(n)).expect("a copy").id
 }
 
+/// The way out names the passkeys that can, and asks whether they are gone before it
+/// offers to do without them
+#[test]
+fn the_other_way_is_a_passkey_first() {
+    let (instead, before) = other_way(&["Tablet"]);
+    assert_eq!(instead.as_deref(), Some("Use “Tablet”"));
+    assert_eq!(
+        before,
+        "Don't have “Tablet” any more? Then replace the key anyway."
+    );
+    let (instead, before) = other_way(&["Tablet", "Phone"]);
+    assert_eq!(instead.as_deref(), Some("Use another passkey"));
+    assert!(
+        before.contains("“Tablet” and “Phone” any more?"),
+        "{before}"
+    );
+    let (instead, before) = other_way(&[]);
+    assert_eq!(instead, None);
+    assert!(before.starts_with("No other passkey of yours"), "{before}");
+}
+
 /// The names a press shows are of those it would send the key to: one gone from the
 /// list since, or listed with another public key, isn't named as the one it was
 #[tokio::test]
@@ -3110,21 +3131,23 @@ async fn a_key_that_cannot_vouch_is_replaced_only_when_asked() {
     h.begin(DmKeyAction::Rotate).await;
     let html = h.press(&portal, tap(2)).await;
     assert!(
-        html.contains("“iphone” can't open the key in use"),
+        html.contains("“iphone” can't open your current key, so it can't"),
         "{html}"
     );
     assert_eq!(portal.0.borrow().dm_writes.len(), writes, "nothing sent");
-    // And who may still open it (by the name the fake lists every copy with)
-    assert!(
-        html.contains("holding the key in use: “Key” and “Key”."),
-        "{html}"
-    );
-    let (says, button) = (
-        html.find(UNLINKED_SAYS).expect("what it means"),
-        html.find(REPLACE_UNLINKED).expect("its button"),
-    );
-    assert!(says < button, "{html}");
-    // The other passkey still can, and that offer goes with the key
+    // In this order: the other passkey that has it (by the name the fake lists every
+    // copy with), and only for whom that one is gone, what the rest means and its button
+    let places = [
+        "“iphone” can't open your current key",
+        "Use “Key”",
+        "Don't have “Key” any more?",
+        UNLINKED_SAYS,
+        super::super::dm_read::FRIENDS_PATH,
+        REPLACE_UNLINKED,
+    ]
+    .map(|said| html.find(said).unwrap_or_else(|| panic!("{said}: {html}")));
+    assert!(places.is_sorted(), "{places:?} {html}");
+    // That offer goes with the key
     let retired = the_keys(&portal).keys[0].id;
     h.begin(DmKeyAction::ReplaceUnlinked).await;
     assert!(matches!(
@@ -3139,11 +3162,11 @@ async fn a_key_that_cannot_vouch_is_replaced_only_when_asked() {
     ));
     let html = h.press(&portal, tap(2)).await;
     assert!(
-        html.contains("The old key didn't sign for it: tell your friends"),
+        html.contains("Friends may be asked to check that it's yours."),
         "{html}"
     );
     assert!(!html.contains(REPLACE_UNLINKED), "{html}");
-    assert!(html.contains("the last one didn't vouch for it"), "{html}");
+    assert!(html.contains("without opening the last one"), "{html}");
     let keys = the_keys(&portal);
     assert_eq!(keys.keys[0].link, None);
     let writes = portal.0.borrow().dm_writes.clone();
@@ -3254,7 +3277,7 @@ async fn a_key_somebody_put_there_is_not_signed_with() {
     let writes = portal.0.borrow().dm_writes.len();
     let html = h.press_rotate(&portal).await;
     assert!(
-        html.contains("Nothing was changed. Agora lists a key"),
+        html.contains("this page won't use your current key"),
         "{html}"
     );
     let copy = copy_of(&the_keys(&portal), 2);
@@ -3268,7 +3291,7 @@ async fn a_key_somebody_put_there_is_not_signed_with() {
     let html = h.press(&portal, tap(1)).await;
     assert!(!html.contains(UNVOUCHED), "{html}");
     assert!(
-        html.contains("made in place of one that didn't sign"),
+        html.contains("put in place of one that couldn't be opened"),
         "{html}"
     );
 }

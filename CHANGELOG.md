@@ -77,6 +77,10 @@ What breaks:
   nothing, and then the one without a link is offered, saying first that nothing shows
   friends whose the new key is, and who is listed as holding the old one. A disable that can't becomes the plain
   one, which its button says before the next press.
+  Where a passkey can't open the key in use, the page names the one that can and offers it
+  first; the replacement without that key comes after "Don't have it any more?", with what
+  it means for friends (`FRIENDS_PATH`). Where the owner's line of keys leads back to is in
+  the key's history, and in front only when something is wrong.
 - A manual replacement needs the tapping passkey's PRF output.
 - A copy whose reading half opens and whose signing half doesn't is named at the unlock
   and reported as `live_copy`, not said to be tried again at the next.

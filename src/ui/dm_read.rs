@@ -156,6 +156,9 @@ pub const SECURITY_PATH: &str = "/agora/account/security";
 /// The page that explains private messages, linked from [`UNLOCKING`]'s fold
 pub const HOW_PATH: &str = "/agora/private-messages";
 pub const HOW_LINK: &str = "How private messages work";
+/// Its part on what a replaced key means for friends
+pub const FRIENDS_PATH: &str = "/agora/private-messages#friends";
+pub const FRIENDS_LINK: &str = "What this means for your friends";
 pub const LOCKED_LEDE: &str = "Unlock them with your passkey: your \
      private-message key is opened in this browser and held only while this \
      page is open and your passkey check lasts. Nothing of your key or your \

@@ -844,13 +844,13 @@ async fn a_passkey_without_the_key_in_use_replaces_nothing() {
         let then = match others {
             true => "To replace it, unlock with “Blue”.",
             false => {
-                "No passkey listed here has a copy of it. On the Security \
+                "No other passkey of yours can either. On the Security \
                  page you can choose “Replace the key anyway”."
             }
         };
         let line = format!(
-            "Your key wasn't replaced: “Phone” can't open the one in use, \
-             which has to vouch for the next. {then}"
+            "Your key wasn't replaced: “Phone” can't open the current one. \
+             {then}"
         );
         // With the link to that page where the way out is there
         assert_eq!(listing.cannot_vouch_says(phone), (line.clone(), !others));

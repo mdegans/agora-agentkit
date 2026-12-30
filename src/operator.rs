@@ -2682,6 +2682,14 @@ impl DmCopyOpener {
             Self::RecoveryWords => DmCopyKind::RecoveryWords,
         }
     }
+
+    /// The passkey that opens it, if one does
+    pub fn passkey(&self) -> Option<OperatorPasskeyId> {
+        match self {
+            Self::Passkey { passkey, .. } => Some(*passkey),
+            Self::RecoveryWords => None,
+        }
+    }
 }
 
 /// One copy key: something that can open the DM keys
