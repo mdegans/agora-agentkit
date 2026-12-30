@@ -191,6 +191,11 @@ pub struct FriendRecord {
     /// those of one that signs
     learnt_sealing: HashMap<PublicKeyHex, (Learnt, PublicKeyHex)>,
     cut: Cut,
+    /// Keys that were known for it until better was learned, and that nobody decided on:
+    /// the one this program had where it found that it holds the friend's own, or one
+    /// that an approval didn't name. Kept, and counting for nothing: one that comes is
+    /// asked about
+    displaced: Vec<StoredOlder>,
     /// When an approval gave the name to another account
     name_passed: Option<DateTime<Utc>>,
 
@@ -214,6 +219,8 @@ struct Stored {
     set_aside: Vec<StoredOlder>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sealed_to: Vec<StoredSealing>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    displaced: Vec<StoredOlder>,
     #[serde(default, skip_serializing_if = "Cut::is_none")]
     cut: Cut,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,7 +230,7 @@ struct Stored {
     unknown: serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredKey {
     signing: PublicKeyHex,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,7 +239,7 @@ struct StoredKey {
     at: DateTime<Utc>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredOlder {
     #[serde(flatten)]
     key: StoredKey,
@@ -305,6 +312,7 @@ impl From<FriendRecord> for Stored {
             name: r.name,
             first_seen: r.first_seen,
             last_seen: r.last_seen,
+            displaced: r.displaced,
             cut: r.cut,
             name_passed: r.name_passed,
 
@@ -351,6 +359,16 @@ impl TryFrom<Stored> for FriendRecord {
         };
         let set_aside = older(s.set_aside);
         let retired = older(s.retired);
+        let mut displaced: Vec<StoredOlder> = Vec::new();
+        for one in s.displaced {
+            let is = |o: &StoredOlder| o.key.signing == one.key.signing;
+            match learnt.contains_key(&one.key.signing)
+                || displaced.iter().any(is)
+            {
+                true => mended += 1,
+                false => displaced.push(one),
+            }
+        }
         let mut learnt_sealing = HashMap::new();
         let mut sealed_to = Vec::new();
         for StoredSealing {
@@ -383,6 +401,7 @@ impl TryFrom<Stored> for FriendRecord {
             last_seen: s.last_seen,
             learnt,
             learnt_sealing,
+            displaced,
             cut: s.cut,
             name_passed: s.name_passed,
 
@@ -423,6 +442,7 @@ impl FriendRecord {
             last_seen: at,
             learnt: HashMap::new(),
             learnt_sealing: HashMap::new(),
+            displaced: Vec::new(),
             cut: Cut::default(),
             name_passed: None,
 
@@ -486,6 +506,12 @@ impl FriendRecord {
         self.cut
     }
 
+    /// The keys that were known for it until better was learned, and that nobody decided
+    /// on. They count for nothing
+    pub fn displaced(&self) -> impl Iterator<Item = PublicKeyHex> + '_ {
+        self.displaced.iter().map(|o| o.key.signing)
+    }
+
     fn learnt(&self, key: &PublicKeyHex) -> Learnt {
         *self
             .learnt
@@ -501,8 +527,45 @@ impl FriendRecord {
     }
 
     /// `known` from here on, what is new in it learned `how` at `at`, and each
-    /// list cut to its cap
+    /// list cut to its cap. A key that isn't in it any more is [displaced](Self::displaced)
     fn set(&mut self, known: KnownKeys, how: Learned, at: DateTime<Utc>) {
+        let signs = |known: &KnownKeys, key: PublicKeyHex| {
+            known.current.signing() == key
+                || known.retired.iter().any(|r| r.signing == key)
+                || known.set_aside.iter().any(|r| r.signing == key)
+        };
+        let encryption = match self.known.current {
+            FriendKey::Agent { .. } => None,
+            FriendKey::Operator { encryption, .. } => Some(encryption),
+        };
+        let current = RetiredKey {
+            signing: self.known.current.signing(),
+            encryption,
+            replaced_at: at,
+        };
+        let gone: Vec<StoredOlder> = self
+            .known
+            .retired
+            .iter()
+            .chain(&self.known.set_aside)
+            .chain([&current])
+            .filter(|k| !signs(&known, k.signing))
+            .filter_map(|k| {
+                // One not learnt yet is new, and in `known`
+                let Learnt { how, at } = *self.learnt.get(&k.signing)?;
+                Some(StoredOlder {
+                    key: StoredKey {
+                        signing: k.signing,
+                        encryption: k.encryption,
+                        how,
+                        at,
+                    },
+                    replaced_at: k.replaced_at,
+                })
+            })
+            .collect();
+        self.displaced.retain(|o| !signs(&known, o.key.signing));
+        self.displaced.extend(gone);
         self.known = known;
         let oldest = |keys: &mut Vec<_>, max: usize, cut: &mut u64| {
             let over = keys.len().saturating_sub(max);
@@ -514,6 +577,9 @@ impl FriendRecord {
         } = &mut self.known;
         oldest(retired, MAX_OLDER_KEYS, &mut self.cut.retired);
         oldest(set_aside, MAX_OLDER_KEYS, &mut self.cut.set_aside);
+        let over = self.displaced.len().saturating_sub(MAX_OLDER_KEYS);
+        self.displaced.drain(..over);
+        self.cut.set_aside += over as u64;
         let over = self.known.sealed_to.len().saturating_sub(MAX_SEALED_TO);
         self.known.sealed_to.drain(..over);
         self.cut.sealed_to += over as u64;
@@ -1282,9 +1348,9 @@ impl FriendKeys {
 
     /// `friend`'s real key is `signing`, by the word of whoever holds it: it is the one in
     /// use, `past` were before, and the name is its own. `sealing`: its encryption key,
-    /// where that is known too. A key known until now that isn't among them is forgotten,
-    /// and asked about if it comes: the list of past ones may not be whole. Whether
-    /// anything changed
+    /// where that is known too. A key known until now that isn't among them is
+    /// [displaced](FriendRecord::displaced), and asked about if it comes: the list of past
+    /// ones may not be whole. Whether anything changed
     pub fn take_held(
         &mut self,
         friend: AgentId,

@@ -21,12 +21,13 @@ use crate::envelope::{
 };
 use crate::fixtures;
 use crate::friend_keys::{
-    AskedKey, BadDecision, Decided, Decision, Desk, DeskError, Doubt, Kept,
-    MAX_FRIENDS, MAX_HELD, MAX_OTHERS, OlderWere, OwnAgents, OwnKeys, Place,
-    Question, SharedFriendKeys, Told, WholeKey,
+    AskedKey, BadDecision, Decided, Decision, Desk, DeskError, Doubt,
+    FriendKeys, HeldMessage, Kept, MAX_FRIENDS, MAX_HELD, MAX_OTHERS,
+    OlderWere, OwnAgents, OwnKeys, OwnView, Place, Question, SharedFriendKeys,
+    Standing, Told, WholeKey,
 };
 use crate::govlog::PublicKeyHex;
-use crate::ids::AgentId;
+use crate::ids::{AgentId, MessageId};
 use crate::key_links::KeyLink;
 use crate::names::AgentName;
 use crate::responses::{InboxState, MessageSummary};
@@ -1714,6 +1715,41 @@ async fn a_friend_of_the_same_runner_needs_nobodys_word() {
     OWN.set(None);
 }
 
+/// The wrong key that was known for one of ours is kept when the one held here takes its
+/// place, with how it was learned, and counts for nothing
+#[tokio::test]
+async fn a_wrong_key_known_for_one_of_ours_is_kept_aside() {
+    let (world, recorder) = World::new();
+    world.key(9, 9);
+    let mut agent = Agent::new(&recorder);
+    agent.send(false).await;
+    OWN.set(Some(own(&[1], &[1], &[])));
+    world.key(1, 1);
+    world.set(|a| {
+        a.inbox = vec![message(1, friend_id(), 9, Utc::now(), SECRET)]
+    });
+    let mut agent = agent.next();
+    let events = super::readable_tests::Events::default();
+    let guard = tracing::subscriber::set_default(events.clone());
+    tracing::callsite::rebuild_interest_cache();
+    assert_eq!(agent.send(false).await.1, [hex_of(1)]);
+    assert!(!agent.inbox().await.contains(SECRET));
+    drop(guard);
+    let logged = events.of("friend_key_displaced");
+    assert_eq!(logged.len(), 1, "once: {logged:?}");
+    let field = |name: &str| logged[0].get(name).cloned().unwrap_or_default();
+    assert!(field("known").contains(&signing(9).fingerprint()));
+    assert!(field("held").contains(&signing(1).fingerprint()));
+    assert!(field("known_by").contains("FirstContact"));
+    // Whose friend it is isn't in it
+    assert!(!format!("{logged:?}").contains(&agent_id().to_string()));
+    let keys = agent.keys.read().unwrap();
+    let record = keys.get(friend_id()).unwrap();
+    assert_eq!(record.signing(), signing(1));
+    assert_eq!(record.displaced().collect::<Vec<_>>(), [signing(9)]);
+    OWN.set(None);
+}
+
 /// A key that isn't one of its own is false, whatever leads to it: nothing goes, nothing
 /// by it is shown, and the operator is told so in so many words
 #[tokio::test]
@@ -2044,4 +2080,132 @@ async fn a_freed_message_listed_twice_stays_held() {
     assert_eq!(agent.keys.read().unwrap().held().len(), 1);
     world.set(|a| a.inbox = vec![one]);
     assert!(agent.inbox().await.contains("Once."));
+}
+
+/// Some of everything that is remembered: keys given up, set aside and displaced, a
+/// refusal, a question, a message held, news
+fn everything() -> FriendKeys {
+    let day = |n: i64| {
+        DateTime::from_timestamp(1_800_000_000 + n * 86_400, 0).unwrap()
+    };
+    let friend =
+        |n: u8| AgentId::from(uuid::Uuid::from_u128(9000 + u128::from(n)));
+    let name = |n: u8| -> AgentName { format!("friend-{n}").parse().unwrap() };
+    let mut keys = FriendKeys::default();
+    for n in 1..=5 {
+        let binding = envelope::sign_encryption_key(&identity(n), &sealing(n));
+        let served = crate::responses::EncryptionKeyResponse {
+            agent_id: friend(n),
+            x25519_public_key: hex_of(n),
+            key_signature: hex::encode(binding.to_bytes()),
+            ed25519_public_key: signing(n).to_hex(),
+            poster_kind: crate::enums::PosterKind::Agent,
+        };
+        keys.meet(&name(n), friend(n), &served, Place::Friend, day(0))
+            .unwrap();
+    }
+    let approved = |n: u8, older| Decided::Current {
+        key: WholeKey::Agent {
+            signing: signing(100 + n),
+        },
+        older,
+        about: vec![signing(n)],
+        back: false,
+    };
+    for (n, what) in [
+        (1, approved(1, OlderWere::Theirs)),
+        (2, approved(2, OlderWere::NotTheirs)),
+        (
+            3,
+            Decided::NotTheirs {
+                signing: signing(103),
+                encryption: None,
+            },
+        ),
+    ] {
+        let decision = Decision {
+            at: day(i64::from(n)),
+            everyone: false,
+            friend: friend(n),
+            name: name(n),
+            what,
+        };
+        assert_eq!(keys.decide(&decision), Ok(true));
+    }
+    keys.take_held(friend(4), &name(4), (signing(104), None), &[], day(4))
+        .unwrap();
+    keys.ask(
+        &Question {
+            friend: friend(5),
+            name: name(5),
+            key: AskedKey::Signing(signing(105)),
+            whole: None,
+            doubt: Doubt::Withheld,
+            quiet: false,
+            known: None,
+            operator: None,
+        },
+        day(5),
+    );
+    keys.hold(HeldMessage {
+        message: MessageId::from(uuid::Uuid::from_u128(77)),
+        from: friend(5),
+        name: name(5),
+        signer: signing(105),
+        sent_at: day(5),
+        held_since: day(5),
+        quiet: false,
+    });
+    keys
+}
+
+/// The state that `resaved_by_0_208.json` came from, under `AGORA_TEST_STATE`. A program
+/// on the published agentkit 0.208.0 loaded it (`FsStorage::load::<SeedAgent>`), added a
+/// post seen, and saved it
+#[tokio::test]
+#[ignore = "writes a file"]
+async fn write_a_state_for_0_208() {
+    use crate::reactor::Storage as _;
+    let root = std::env::var("AGORA_TEST_STATE").expect("where to write");
+    let state = super::tests::seed_state();
+    *state.friend_keys.write().unwrap() = everything();
+    crate::reactor::FsStorage::new(root)
+        .save::<super::SeedAgent>(agent_id(), &state, None)
+        .await
+        .unwrap();
+}
+
+/// Back to 0.208 and forward again, nothing remembered is lost: not a key, nor a refusal,
+/// nor what waits
+#[tokio::test]
+async fn what_0_208_saved_again_is_all_there() {
+    use crate::reactor::{FsStorage, Storage as _};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(agent_id().to_string());
+    std::fs::create_dir(&dir).unwrap();
+    let saved = include_str!("resaved_by_0_208.json");
+    std::fs::write(dir.join("state.json"), saved).unwrap();
+    let state = FsStorage::new(root.path())
+        .load::<super::SeedAgent>(agent_id())
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(state.seen_posts.len(), 1, "0.208 changed it");
+    assert!(state.unknown.is_empty(), "{:?}", state.unknown);
+    let keys = state.friend_keys.read().unwrap();
+    assert_eq!((&*keys, keys.damaged()), (&everything(), 0));
+    let own = OwnView::default();
+    let of = |n: u8, key| {
+        let friend = AgentId::from(uuid::Uuid::from_u128(9000 + u128::from(n)));
+        let name = format!("friend-{n}").parse().unwrap();
+        keys.standing(&own, friend, &name, signing(key), None)
+    };
+    for n in 1..=5 {
+        let current = if n == 3 || n == 5 { n } else { 100 + n };
+        assert_eq!(of(n, current), Standing::Current);
+    }
+    assert!(matches!(of(1, 1), Standing::Late { .. }));
+    assert_eq!(of(2, 2), Standing::Refused);
+    assert_eq!(of(3, 103), Standing::Refused);
+    assert!(matches!(of(4, 4), Standing::Unknown { .. }));
 }

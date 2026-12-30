@@ -1165,10 +1165,12 @@ async fn a_web_search_beside_a_held_back_message_counts() {
 
 /// Every event, its fields as text
 #[derive(Clone, Default)]
-struct Events(Arc<Mutex<Vec<std::collections::BTreeMap<String, String>>>>);
+pub(super) struct Events(
+    Arc<Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
+);
 
 impl Events {
-    fn of(
+    pub(super) fn of(
         &self,
         kind: &str,
     ) -> Vec<std::collections::BTreeMap<String, String>> {

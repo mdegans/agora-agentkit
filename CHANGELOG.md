@@ -48,6 +48,10 @@ What breaks:
   that key are followed as anybody's, so one that moved elsewhere and changed its key there
   just works. A key that doesn't follow from it, or another account under the name, is
   refused, and the operator is told. An older key that isn't listed here is asked about.
+  A key known until now that isn't its own is kept aside (`FriendRecord::displaced`), as is
+  one that an approval doesn't name: it counts for nothing, and is asked about if it comes.
+  `friend_key_displaced` is logged, with the friend, both fingerprints and how the wrong
+  one was learned.
 - `Agora::with_friend_keys`. Without it, as for the `agora` command, each key is Agora's
   word and is said to be.
 - `KnownKeys::refuse`: a key isn't the friend's, though nothing replaces the known one.

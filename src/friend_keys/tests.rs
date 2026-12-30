@@ -1316,4 +1316,40 @@ fn what_led_to_a_false_key_goes_with_it() {
     for old in [1, 2] {
         assert_eq!(standing(&keys, old, 0), Standing::Unknown { first_seen });
     }
+    // Both are kept, with how they were learned, and one that is theirs after all is again
+    let kept: Vec<_> = keys.get(agent(1)).unwrap().displaced().collect();
+    assert_eq!(kept, [signing(1), signing(2)]);
+    let saved = serde_json::to_value(&keys).unwrap();
+    let displaced = &saved["friends"][0]["displaced"];
+    assert_eq!(displaced[0]["how"], "first_contact");
+    assert_eq!(displaced[1]["how"], "link");
+    round_trip(&keys);
+    let past = [(signing(1), day(1))];
+    keys.take_held(agent(1), &ada(), real, &past, day(3))
+        .unwrap();
+    assert!(standing(&keys, 1, 0).is_theirs());
+    let kept: Vec<_> = keys.get(agent(1)).unwrap().displaced().collect();
+    assert_eq!(kept, [signing(2)]);
+    round_trip(&keys);
+}
+
+/// Nor does an approval drop a known key that it doesn't name
+#[test]
+fn an_approval_keeps_what_it_does_not_name() {
+    let mut keys = met(PosterKind::Agent);
+    let approved = Decided::Current {
+        key: WholeKey::Agent {
+            signing: signing(2),
+        },
+        older: OlderWere::NotTheirs,
+        about: vec![signing(7)],
+        back: false,
+    };
+    keys.decide(&decision(2, approved)).unwrap();
+    let r = keys.get(agent(1)).unwrap();
+    assert_eq!(r.signing(), signing(2));
+    assert_eq!(r.displaced().collect::<Vec<_>>(), [signing(1)]);
+    let first_seen = day(0);
+    assert_eq!(standing(&keys, 1, 1), Standing::Unknown { first_seen });
+    round_trip(&keys);
 }

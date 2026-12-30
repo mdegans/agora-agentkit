@@ -426,7 +426,6 @@ impl Friends<'_> {
         let Some(&signing) = own.signing.first() else {
             return;
         };
-        let now = self.now();
         let seeded = self.write(|keys| {
             let stands = keys.whose(friend, name) == Whose::Same
                 && keys.get(friend).is_some_and(|r| {
@@ -439,12 +438,12 @@ impl Friends<'_> {
                 });
             match stands {
                 true => Ok(false),
-                false => keys.take_held(
+                false => self.take_held(
+                    keys,
                     friend,
                     name,
                     (signing, None),
                     &own.past,
-                    now,
                 ),
             }
         });
@@ -456,6 +455,40 @@ impl Friends<'_> {
                 "the key held here of a friend can't be remembered"
             );
         }
+    }
+
+    /// [`FriendKeys::take_held`], where a key that was known wrongly until now, and is
+    /// displaced by the one held here, is logged
+    fn take_held(
+        &self,
+        keys: &mut FriendKeys,
+        friend: AgentId,
+        name: &AgentName,
+        held: (PublicKeyHex, Option<PublicKeyHex>),
+        past: &[(PublicKeyHex, DateTime<Utc>)],
+    ) -> Result<bool, crate::friend_keys::BadDecision> {
+        let was = keys.get(friend).map(|r| (r.signing(), r.current_learned()));
+        let changed = keys.take_held(friend, name, held, past, self.now())?;
+        let displaced = |key| {
+            keys.get(friend)
+                .is_some_and(|r| r.displaced().any(|k| k == key))
+        };
+        if let Some((key, learned)) =
+            was.filter(|(key, _)| *key != held.0 && displaced(*key))
+        {
+            // Never whose friend it is: that would be a record of who writes to whom
+            tracing::warn!(
+                event_type = "friend_key_displaced",
+                friend_id = %friend,
+                friend = %name,
+                known = %key.fingerprint(),
+                known_by = ?learned,
+                held = %held.0.fingerprint(),
+                "the key known for a friend run here isn't its own: kept, and the one held \
+                 here is used"
+            );
+        }
+        Ok(changed)
     }
 
     /// Agora gives one of the keys held here of the friend: the one before a change or
@@ -486,12 +519,11 @@ impl Friends<'_> {
             return None;
         }
         let to = SealingKey::of(name, served)?;
-        let now = self.now();
         let key = (signing, Some(sealing));
         let (changed, waited) = self
             .write(|keys| {
                 let known = before.sealed_to.last().copied();
-                keys.take_held(friend, name, key, &own.past, now).map(|_| {
+                self.take_held(keys, friend, name, key, &own.past).map(|_| {
                     let waited = keys.is_right(name);
                     let changed = before.current.signing() != signing
                         || known.is_some_and(|k| k != sealing);
