@@ -373,8 +373,11 @@ fn signing_key_of(
     if !live.public.binding_verifies() {
         return Err(SEND_BINDING_BAD.to_owned());
     }
-    let own = poster.map(|poster| listed.0.own_keys(poster));
-    if !matches!(own, Some(crate::key_links::OwnKeys::LinkedBackTo { .. })) {
+    let Some(poster) = poster else {
+        return Err(SEND_KEYS_GONE.to_owned());
+    };
+    let own = listed.0.own_keys(poster);
+    if !matches!(own, crate::key_links::OwnKeys::LinkedBackTo { .. }) {
         return Err(SEND_UNVOUCHED.to_owned());
     }
     let key = keys::open_ed25519(wrap, secret, &live.public).map_err(|e| {

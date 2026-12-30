@@ -392,8 +392,8 @@ impl RetiredKey {
     }
 }
 
-/// What a reader knows of one friend's keys: the current one, and those it
-/// saw replaced, oldest first. Not bounded here: whoever keeps one caps it and
+/// What a reader knows of one friend's keys: the current one, and the others in the
+/// order they were learned to be older. Not bounded here: whoever keeps one caps it and
 /// says so
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownKeys {
@@ -433,12 +433,16 @@ pub enum BadApproval {
     #[error("the key is of another kind of account than the friend's")]
     AnotherKind,
     /// Its fingerprint may be the known one's, as that covers the signing half
-    #[error("the key has one half of a key already known, and another half")]
+    #[error(
+        "the key's signing half is a known key's, with another encryption half"
+    )]
     HalfKnown,
     #[error("the key is not one that can be used")]
     BadKey,
     #[error("the key is the friend's current one")]
     Current,
+    #[error("nothing says when the key was replaced")]
+    NoTime,
 }
 
 /// The key messages may be sealed to, in an answer that was followed. Only
@@ -689,16 +693,19 @@ impl KnownKeys {
         key.signing()
             .to_verifying_key()
             .map_err(|_| BadApproval::BadKey)?;
-        // A known key whole, or nothing of any
+        // The fingerprint compared covers the signing half, so a known one with
+        // another encryption half would pass for the key it names. The other way
+        // round is fine: at first contact a server can offer the friend's own
+        // encryption half under a signing key of its own, and the friend's real
+        // key is approved over it
         let current = RetiredKey::new(self.current, at);
-        for known in self.earlier().chain([&current]) {
-            let same = known.signing == key.signing()
-                && known
-                    .encryption
-                    .is_none_or(|x| key.halves().any(|k| k == x));
-            if !same && key.shares_a_half(known.halves()) {
-                return Err(BadApproval::HalfKnown);
-            }
+        let approved = RetiredKey::new(key, at);
+        if self.earlier().chain([&current]).any(|known| {
+            known.signing == approved.signing
+                && known.encryption.is_some()
+                && known.encryption != approved.encryption
+        }) {
+            return Err(BadApproval::HalfKnown);
         }
         if self.current != key {
             self.retired.push(current);
@@ -718,13 +725,15 @@ impl KnownKeys {
     /// approval set aside by mistake, or along with others
     /// ([`OlderKeys::NotTheirs`]).
     ///
-    /// Messages dated until [`RETIRED_KEY_GRACE`] after `replaced_at` count: when
-    /// the reader first knew the friend's next key is the latest it can be. A
-    /// time already known for it stays
+    /// Messages dated until [`RETIRED_KEY_GRACE`] after it was replaced count. With
+    /// `replaced_at`, that is when, whatever was known: whoever has an old key can
+    /// sign a link from it dated long before, and the friend's word is better. When
+    /// the reader first knew the friend's next key is the latest it can be.
+    /// `None` keeps the time known, and is refused where there is none
     pub fn approve_older(
         &mut self,
         signing: PublicKeyHex,
-        replaced_at: DateTime<Utc>,
+        replaced_at: Option<DateTime<Utc>>,
     ) -> Result<(), BadApproval> {
         if self.current.signing() == signing {
             return Err(BadApproval::Current);
@@ -732,20 +741,17 @@ impl KnownKeys {
         signing
             .to_verifying_key()
             .map_err(|_| BadApproval::BadKey)?;
-        if self.retired.iter().any(|r| r.signing == signing) {
-            return Ok(());
-        }
-        let known = self.set_aside.iter().position(|r| r.signing == signing);
-        let key = match known {
-            Some(place) => self.set_aside.remove(place),
-            None => RetiredKey {
-                signing,
-                encryption: None,
-                replaced_at,
-            },
-        };
-        self.retired.push(key);
-        self.retired.sort_by_key(|r| r.replaced_at);
+        let known = self.earlier().find(|r| r.signing == signing).copied();
+        let replaced_at = replaced_at
+            .or(known.map(|r| r.replaced_at))
+            .ok_or(BadApproval::NoTime)?;
+        self.retired.retain(|r| r.signing != signing);
+        self.set_aside.retain(|r| r.signing != signing);
+        self.retired.push(RetiredKey {
+            signing,
+            encryption: known.and_then(|r| r.encryption),
+            replaced_at,
+        });
         Ok(())
     }
 

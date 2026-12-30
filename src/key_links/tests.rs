@@ -841,15 +841,20 @@ fn an_older_key_is_approved_without_becoming_the_current_one() {
     let mut known = followed_to(3, 4);
     let old = key(1).signing();
     assert_eq!(known.signer(&old, 0), MessageSigner::Unknown);
-    known.approve_older(old, at(200)).unwrap();
+    known.approve_older(old, Some(at(200))).unwrap();
     assert_eq!(known.current, key(4));
     let end = at(200).timestamp() + RETIRED_KEY_GRACE;
     assert!(known.signer(&old, end).is_the_friend());
     assert!(!known.signer(&old, end + 1).is_the_friend());
-    // Said twice, the first time stands
+    // The time known stays unless another is given, and is needed once
     let once = known.clone();
-    known.approve_older(old, at(900)).unwrap();
+    known.approve_older(old, None).unwrap();
     assert_eq!(known, once);
+    let stranger = key(8).signing();
+    assert_eq!(
+        known.approve_older(stranger, None),
+        Err(BadApproval::NoTime)
+    );
     // Nothing leads back to it, and offered it is an earlier one
     let own = answer(Some(4), vec![], false);
     assert_eq!(
@@ -868,7 +873,7 @@ fn an_older_key_is_approved_without_becoming_the_current_one() {
     known
         .approve(key(9), OlderKeys::NotTheirs, at(900))
         .unwrap();
-    known.approve_older(old, at(5000)).unwrap();
+    known.approve_older(old, None).unwrap();
     let was = MessageSigner::Retired {
         replaced_at: at(100),
     };
@@ -893,7 +898,7 @@ fn an_approval_that_contradicts_is_refused() {
         assert_eq!(known, before);
         why.unwrap_err()
     };
-    for (x, ed) in [(7, 2), (2, 7), (7, 1), (1, 7), (1, 2)] {
+    for (x, ed) in [(7, 2), (7, 1), (1, 2)] {
         let half: FriendKey = DmKeyHalves::from(&mixed(x, ed)).into();
         assert_eq!(refused(half), BadApproval::HalfKnown, "{x} {ed}");
     }
@@ -910,12 +915,101 @@ fn an_approval_that_contradicts_is_refused() {
         }),
         BadApproval::BadKey
     );
+    // A signing half that is no point on the curve, whole or as an older one
+    let mut nobody = [0; 32];
+    nobody[0] = 2;
+    assert!(PublicKeyHex::from(nobody).to_verifying_key().is_err());
+    assert_eq!(
+        refused(FriendKey::Operator {
+            signing: nobody.into(),
+            encryption: DmKeyHalves::from(&keys(9)).x25519
+        }),
+        BadApproval::BadKey
+    );
     let mut known = before.clone();
     assert_eq!(
-        known.approve_older(key(2).signing(), at(0)),
+        known.approve_older(nobody.into(), Some(at(0))),
+        Err(BadApproval::BadKey)
+    );
+    assert_eq!(
+        known.approve_older(key(2).signing(), Some(at(0))),
         Err(BadApproval::Current)
     );
     assert_eq!(known, before);
+}
+
+/// The server met the reader with a signing key of its own over the friend's real
+/// encryption half: what is sent opens for the friend, so nothing looks wrong. The
+/// friend's real key can still be approved over it, and works from then on
+#[test]
+fn a_false_first_key_is_put_right() {
+    let false_key: FriendKey = DmKeyHalves::from(&mixed(1, 7)).into();
+    let met = KnownKeys {
+        current: false_key,
+        ..knows(1)
+    };
+    let own = answer(Some(1), vec![], false);
+    let Followed::NotLinked { offered, .. } = met.follow(&own) else {
+        panic!("not the friend's");
+    };
+    assert_eq!(offered, Some(key(1)));
+    for older in [OlderKeys::Theirs, OlderKeys::NotTheirs] {
+        let mut known = met.clone();
+        known.approve(key(1), older, at(500)).unwrap();
+        assert_eq!(
+            known.follow(&own),
+            Followed::Unchanged(known.clone(), half(1))
+        );
+        assert!(matches!(
+            known.follow(&answer(Some(2), vec![link(1, 2)], false)),
+            Followed::Linked(..)
+        ));
+        let theirs = known.signer(&false_key.signing(), at(1).timestamp());
+        assert_eq!(theirs.is_the_friend(), older == OlderKeys::Theirs);
+    }
+}
+
+/// Whoever has an old key dated its link long before the friend stopped using it:
+/// the friend's word on when is taken
+#[test]
+fn an_older_keys_time_can_be_put_right() {
+    let early = KeyLink::Messaging(succession(1, 9, -1_000_000));
+    let Followed::Linked(mut known, _) =
+        knows(1).follow(&answer(Some(9), vec![early], false))
+    else {
+        panic!("signed by both");
+    };
+    known
+        .approve(key(3), OlderKeys::NotTheirs, at(500))
+        .unwrap();
+    let own = key(1).signing();
+    let honest = at(0).timestamp();
+    known.approve_older(own, None).unwrap();
+    assert!(!known.signer(&own, honest).is_the_friend());
+    known.approve_older(own, Some(at(400))).unwrap();
+    assert!(known.signer(&own, honest).is_the_friend());
+    // Then whole, though only its signing half was approved
+    known = knows(3);
+    known.approve_older(own, Some(at(100))).unwrap();
+    known.approve(key(1), OlderKeys::Theirs, at(600)).unwrap();
+    assert_eq!(known.current, key(1));
+}
+
+/// A link from the known signing half with another encryption half isn't from the
+/// known key
+#[test]
+fn a_link_from_half_the_known_key_leads_nowhere() {
+    let from_half =
+        DmKeySuccession::sign(poster(), &mixed(7, 1), &keys(2), at(100))
+            .unwrap();
+    let links = vec![KeyLink::Messaging(from_half)];
+    assert!(matches!(
+        knows(1).follow(&answer(Some(2), links, false)),
+        Followed::NotLinked {
+            why: NotLinked::OutOfOrder,
+            ..
+        }
+    ));
 }
 
 #[test]

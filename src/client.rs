@@ -667,10 +667,11 @@ impl Transport {
             reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
         let builder = match self {
             Self::Tcp => builder,
-            // The port is the URL's: `resolve` takes no other
-            Self::TcpAt { host, addr } => {
-                builder.resolve(host, std::net::SocketAddr::new(*addr, 0))
-            }
+            // The port is the URL's: `resolve` takes no other. A proxy from the
+            // environment would be connected to instead
+            Self::TcpAt { host, addr } => builder
+                .no_proxy()
+                .resolve(host, std::net::SocketAddr::new(*addr, 0)),
             #[cfg(unix)]
             Self::UnixSocket(path) => builder.unix_socket(path.clone()),
         };
