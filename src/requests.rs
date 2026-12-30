@@ -611,6 +611,27 @@ pub struct RegisterEncryptionKeyPayload {
 #[serde(deny_unknown_fields)]
 pub struct PostStateEntryPayload {
     pub entry: crate::state::SignedStateEntry,
+    /// With a tombstone (a `deleted` entry), always: the operator's act, as
+    /// it is sealed inside but without the reason. The agent's key alone
+    /// erases nothing (0.209)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<crate::state::acts::SignedStateAct>,
+    /// For an entry whose content was erased before it was ever uploaded, in
+    /// place of the blob (0.209)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erased_by: Option<ErasedBy>,
+}
+
+/// Why an entry comes without its content: the tombstone that erased it,
+/// further along the same chain, with the operator's act. Agora keeps the
+/// tombstone from then on, and takes it as an entry when its turn comes
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+#[serde(deny_unknown_fields)]
+pub struct ErasedBy {
+    pub tombstone: crate::state::SignedStateEntry,
+    pub act: crate::state::acts::SignedStateAct,
 }
 
 /// `POST /api/state/keys`: a wrap of the signer's state key (0.147)

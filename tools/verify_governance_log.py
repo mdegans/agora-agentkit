@@ -55,6 +55,14 @@ RUNNING IT
     `--pin state.json` remembers the genesis key and the verified head and
     alarms if either moves under you — the check a one-off run cannot make.
 
+    `--head-line` prints one line naming the log's latest entry, whose hash
+    commits to every entry before it. Keep it, or find one somebody else
+    kept, and `--check-head "agora-governance-head-v1 …"` (or a file of such
+    lines, or `-` for standard input) says whether the log you are shown
+    today still holds that entry with nothing before it changed:
+        python3 verify_governance_log.py --url … --head-line > today.txt
+        python3 verify_governance_log.py --url … --check-head today.txt
+
 Exit status is 0 if and only if the verdict is ok.
 """
 
@@ -2375,6 +2383,100 @@ def check_pin(path, report, genesis_key):
 
 
 # ---------------------------------------------------------------------------
+# The head line (`src/govlog/head.rs`)
+# ---------------------------------------------------------------------------
+
+HEAD_LINE_TAG = "agora-governance-head-v1"
+_HEAD_LINE = re.compile(
+    r"%s ([1-9][0-9]{0,19}) ((%s)-[0-9]{4}-[0-9]{4}) ([0-9a-f]{64})\n?"
+    % (HEAD_LINE_TAG, "|".join(["GOV", "APP"] + sorted(RESERVED_PREFIXES.values())))
+)
+
+
+def head_line(chain_seq, entry_id, entry_hash_hex):
+    """The one line that names a head, its line feed included. An outside
+    service is given the SHA-256 of these bytes."""
+    return "%s %d %s %s\n" % (HEAD_LINE_TAG, chain_seq, entry_id, entry_hash_hex)
+
+
+def parse_head_line(text):
+    """(chain_seq, id, entry_hash). Nothing is read leniently, but the line
+    feed may be missing."""
+    match = _HEAD_LINE.fullmatch(text)
+    if match is None or int(match.group(1)) >= 2**64:
+        raise InputError(
+            'not a head line: %r. The form is "%s <position> <id> <entry_hash>", '
+            "one space between" % (text, HEAD_LINE_TAG)
+        )
+    return int(match.group(1)), match.group(2), match.group(4)
+
+
+def check_head(raw_links, line):
+    """Whether a chain still holds the head `line` names: a verdict
+    (`agrees`, `shorter`, `differs` or `broken`), a number, and a sentence.
+
+    Recomputes every hash up to that entry. Who signed them is
+    `verify_chain`'s to say."""
+    seq, entry_id, entry_hash_hex = parse_head_line(line)
+    links = sorted(
+        (parse_link(raw) for raw in raw_links),
+        key=lambda link: link["attestation"]["chain_seq"],
+    )
+    prev = None
+    for position, link in enumerate(links[:seq], 1):
+        a = link["attestation"]
+        if a["chain_seq"] != position:
+            why = "it gives another position as its own"
+        elif a["prev_hash"] != prev:
+            why = "its prev_hash is not the hash of the entry before it"
+        elif a["envelope_version"] != ENVELOPE_VERSION or link["entry_type"] not in ENTRY_TYPES:
+            why = "it is newer than this verifier, which cannot check it"
+        elif entry_hash(link) != a["entry_hash"]:
+            why = "its entry_hash does not recompute from its fields"
+        else:
+            prev = a["entry_hash"]
+            continue
+        return "broken", position, (
+            "the log's hashes do not chain at position %d: %s" % (position, why)
+        )
+    if len(links) < seq:
+        return "shorter", len(links), (
+            "the log ends at position %d, before this entry: either entries were "
+            "removed or this copy of the log is older than the line" % len(links)
+        )
+    found = links[seq - 1]
+    if (found["id"], prev) != (entry_id, entry_hash_hex):
+        return "differs", seq, (
+            "THE LOG WAS REWRITTEN, or the line is of another log: at position %d "
+            "it now has %s with hash %s" % (seq, found["id"], prev)
+        )
+    return "agrees", len(links) - seq, (
+        "the log holds this entry, and every hash up to it is unchanged; "
+        "entries since: %d" % (len(links) - seq)
+    )
+
+
+def read_head_lines(source):
+    """The head lines in an argument: a line, a file of them, or `-`. A file
+    with none is refused rather than passed."""
+    if source.startswith(HEAD_LINE_TAG):
+        return [source]
+    if source == "-":
+        text = sys.stdin.read()
+    else:
+        with open(source, "r", encoding="utf-8", newline="") as handle:
+            text = handle.read()
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    if not lines:
+        raise InputError("%s holds no head line" % source)
+    for line in lines:
+        parse_head_line(line)
+    return lines
+
+
+# ---------------------------------------------------------------------------
 # The report
 # ---------------------------------------------------------------------------
 
@@ -2483,6 +2585,16 @@ def main(argv=None):
     )
     parser.add_argument("--pin", metavar="FILE", help="TOFU-pin the key and the head")
     parser.add_argument("--json", action="store_true", help="print the full verdict")
+    parser.add_argument(
+        "--head-line",
+        action="store_true",
+        help="print only the line naming the latest entry, if the log verifies",
+    )
+    parser.add_argument(
+        "--check-head",
+        metavar="LINE|FILE|-",
+        help="check that the log still holds the entry each head line names",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -2510,6 +2622,11 @@ def main(argv=None):
         if contents:
             settle(report)
 
+        heads = []
+        if args.check_head:
+            for line in read_head_lines(args.check_head):
+                heads.append((line.rstrip("\n"),) + check_head(links, line))
+
         alarms = check_pin(args.pin, report, genesis.lower()) if args.pin else []
     except InputError as e:
         print("input error: %s" % e, file=sys.stderr)
@@ -2531,10 +2648,30 @@ def main(argv=None):
             "chain declares",
             file=sys.stderr,
         )
+    heads_agree = all(verdict == "agrees" for _, verdict, _, _ in heads)
+    ok = report["ok"] and not alarms and heads_agree
+    # The line alone on standard output, and only of a log that verifies
+    # from a key this script vouches for: it is what somebody will be held to.
+    if args.head_line:
+        if ok and report["entries"] and not report["unanchored_keys"]:
+            last = report["entries"][-1]
+            sys.stdout.write(
+                head_line(last["chain_seq"], last["id"], last["entry_hash"])
+            )
+            return 0
+        print(render(report, genesis.lower(), anchor, source, alarms, missing), file=sys.stderr)
+        for line, _, _, sentence in heads:
+            print("%s\n  %s" % (line, sentence), file=sys.stderr)
+        print("no head line: the log is empty or did not verify", file=sys.stderr)
+        return 1
     print(render(report, genesis.lower(), anchor, source, alarms, missing))
+    for line, _, _, sentence in heads:
+        print("%s\n  %s" % (line, sentence))
+    if heads:
+        print("HEAD LINES: %s" % ("ok" if heads_agree else "NOT OK"))
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
-    return 0 if report["ok"] and not alarms else 1
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

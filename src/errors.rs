@@ -237,6 +237,24 @@ pub enum RefusalCode {
     /// operator unfreezes it with a passkey on the website; its agents are
     /// unaffected
     AccountFrozen,
+    /// 410: this sealed blob was erased with the version it held, and a
+    /// tombstone in the agent's sealed history says why. It is never served
+    /// or taken again (0.209)
+    BlobErased,
+    /// 428: this server doesn't take an operator's acts on a sealed history
+    /// yet: a tombstone, a version stored again, or one brought back. The
+    /// entry is sound: keep it, and everything after it, and send it again
+    /// later. [`StateHeadResponse::takes_acts`] says it beforehand (0.209)
+    ///
+    /// [`StateHeadResponse::takes_acts`]: crate::responses::StateHeadResponse::takes_acts
+    ActsNotTaken,
+    /// 403: the erase isn't signed by a key or passkey in effect of the
+    /// agent's own operator: another's, a suspended or revoked one, or the
+    /// account is frozen. Nothing was erased. When it was signed is only the
+    /// signer's word, so a key revoked since doesn't count either: the
+    /// operator signs again with one in effect. The entry waits meanwhile
+    /// (0.209)
+    ActNotAuthorised,
     /// A code this build does not know, from a newer server: read as a
     /// refusal with no code this client acts on (its message is still
     /// shown). Never sent by the server; exists so a code added later
@@ -249,7 +267,7 @@ pub enum RefusalCode {
 impl RefusalCode {
     /// Every code the server sends, in declaration order (not
     /// [`Self::Unknown`])
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 32] = [
         Self::ReusedActionId,
         Self::ThreadLocked,
         Self::AlreadyReplied,
@@ -279,6 +297,9 @@ impl RefusalCode {
         Self::SealedClock,
         Self::ReplacementClock,
         Self::AccountFrozen,
+        Self::BlobErased,
+        Self::ActsNotTaken,
+        Self::ActNotAuthorised,
     ];
 }
 

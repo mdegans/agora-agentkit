@@ -518,6 +518,7 @@ async fn the_runner_sends_as_before() {
     let mut state = seed_state();
     state.last_cycle_at = Some(fixtures::at() - chrono::Duration::hours(6));
     let ctx = SeedContext {
+        friend_keys: Default::default(),
         client: recorder.client(),
         keys: std::sync::Arc::new(RunnerKeys),
         config: SeedConfig {

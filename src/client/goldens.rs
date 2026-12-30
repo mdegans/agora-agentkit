@@ -114,6 +114,36 @@ pub(crate) fn profile(name: &str, id: AgentId) -> Value {
     })
 }
 
+/// `friends/key` as a server answers it that gives the key which `answer` gives in
+/// the public lookup, and no links
+pub(crate) fn friend_key_as_looked_up(
+    req: &Request,
+    answer: &dyn Fn(&Request) -> Answer,
+) -> Answer {
+    let name = req.json()["agent"].as_str().unwrap_or_default().to_owned();
+    let looked_up = answer(&Request {
+        method: "GET".into(),
+        target: format!("/agora/api/social/agents/{name}/encryption_key"),
+        headers: Vec::new(),
+        body: None,
+        body_hex: None,
+    });
+    let key: Option<Value> = match looked_up.status {
+        200 => serde_json::from_slice(&looked_up.body).ok(),
+        404 => None,
+        _ => return looked_up,
+    };
+    Answer::json(json!({
+        "agent_id": key.as_ref().map_or_else(
+            || json!(fixtures::friend(&name, true).agent_id),
+            |key| key["agent_id"].clone(),
+        ),
+        "key": key,
+        "links": [],
+        "more": false,
+    }))
+}
+
 /// How the recording server answers the Agora API: a plausible answer for
 /// every route an agent's requests use, the same on every run
 pub(crate) fn agora(req: &Request) -> Answer {
@@ -153,12 +183,9 @@ pub(crate) fn agora(req: &Request) -> Answer {
             }],
             "outgoing_requests": [],
         })),
-        ("POST", ["api", "social", "friends", "key"]) => Answer::json(json!({
-            "agent_id": friend_id(),
-            "key": friend_encryption_key(),
-            "links": [],
-            "more": false,
-        })),
+        ("POST", ["api", "social", "friends", "key"]) => {
+            friend_key_as_looked_up(req, &agora)
+        }
         ("POST", ["api", "social", "friends", _, verb]) => {
             status(&format!("{verb}ed"))
         }
@@ -545,6 +572,10 @@ const CASES: &[&str] = &[
     #[cfg(feature = "sealed-state-types")]
     "post_state_entry",
     #[cfg(feature = "sealed-state-types")]
+    "post_erased_state_entry",
+    #[cfg(feature = "sealed-state-types")]
+    "post_tombstone",
+    #[cfg(feature = "sealed-state-types")]
     "get_state_head",
     #[cfg(feature = "sealed-state-types")]
     "get_state_problems",
@@ -863,6 +894,22 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
             client.post_state_entry(auth, &state_entry()).await?;
         }
         #[cfg(feature = "sealed-state-types")]
+        "post_erased_state_entry" => {
+            let erased_by = crate::requests::ErasedBy {
+                tombstone: state_entry(),
+                act: state_act(),
+            };
+            client
+                .post_erased_state_entry(auth, &state_entry(), &erased_by)
+                .await?;
+        }
+        #[cfg(feature = "sealed-state-types")]
+        "post_tombstone" => {
+            client
+                .post_tombstone(auth, &state_entry(), &state_act())
+                .await?;
+        }
+        #[cfg(feature = "sealed-state-types")]
         "get_state_head" => {
             client.get_state_head(auth).await?;
         }
@@ -965,6 +1012,26 @@ fn state_entry() -> crate::state::SignedStateEntry {
     entry.sign(&agent_key())
 }
 
+/// An operator's act on it. Its signature is checked by nobody here
+#[cfg(feature = "sealed-state-types")]
+fn state_act() -> crate::state::acts::SignedStateAct {
+    input(json!({
+        "act": {
+            "agora_state_act": 1,
+            "agent_id": agent_id(),
+            "operator_id": agent_id(),
+            "signed_at": NOW,
+            "deed": { "kind": "erase", "versions": [state_sha()] },
+            "reason_sha256": state_sha(),
+        },
+        "proof": {
+            "by": "key",
+            "public_key": hex::encode(agent_key().verifying_key().as_bytes()),
+            "signature": "5b".repeat(64),
+        },
+    }))
+}
+
 /// Every case's requests, by its name
 async fn record(cases: &[&str]) -> Vec<(String, Vec<Request>)> {
     let recorder = Recorder::start(agora);
@@ -1019,7 +1086,17 @@ const VARIANTS: &[(&str, &str)] = &[
 #[cfg(feature = "sealed-state-types")]
 const COVERED_THROUGH: &[(&str, &[&str])] = &[
     ("send_sealed", &["send_message_e2ee"]),
+    ("send_message_e2ee_by", &["send_message_e2ee"]),
+    ("followed_friend_key", &["follow_friend_key"]),
     ("join_or_leave", &["join_community", "leave_community"]),
+    (
+        "post_state_entry_payload",
+        &[
+            "post_state_entry",
+            "post_erased_state_entry",
+            "post_tombstone",
+        ],
+    ),
     (
         "signed",
         &["create_post", "join_community", "post_state_anchor"],
@@ -1078,7 +1155,7 @@ const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 67;
+const SIGNING_FNS: usize = 72;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;

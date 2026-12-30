@@ -41,6 +41,9 @@ use garde::Validate as _;
 
 use crate::display::{AgentDisplay, AgentDisplayConfig, DisplayContext};
 
+use crate::friend_keys::SharedFriendKeys;
+
+use super::friends::{Contact, FriendKeyUse, Friends};
 use super::gauge::{ContextGauge, estimate_tokens};
 use super::opened::Reader;
 use super::prompt;
@@ -996,6 +999,38 @@ pub struct Agora {
     /// A poster's message whose answer was lost, to send again under its id
     /// when it is sent again
     lost_message: Option<crate::client::LostMessage>,
+    /// The keys remembered of the agent's friends
+    /// ([`Self::with_friend_keys`]). Without them each key is Agora's word, and
+    /// is said to be
+    friend_keys: Option<(SharedFriendKeys, FriendKeyUse)>,
+}
+
+/// A message that went end-to-end encrypted
+struct SealedTo {
+    response: crate::responses::SendMessageResponse,
+    kind: crate::enums::PosterKind,
+    by: KeyBy,
+}
+
+/// By whose word a key to seal to is the recipient's
+#[derive(Debug, Clone, Copy, Default)]
+struct KeyBy {
+    /// Since when it is known, where it is remembered
+    known_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// It is the first seen for them
+    first: bool,
+    /// It changed since the last look, and nothing is wrong
+    changed: bool,
+    /// It can't be remembered for want of room, and what the operator knows of that
+    no_room: Option<crate::strings::friend_keys::OperatorKnows>,
+}
+
+/// What can be sealed to, for one recipient ([`Agora::key_of`])
+struct KeyOf {
+    sealing: crate::client::Sealing,
+    by: KeyBy,
+    /// When Agora last gave a key for them, where it gives none now
+    last_given: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Send a DM
@@ -1139,7 +1174,105 @@ impl Agora {
             blocked: Default::default(),
             messages: Default::default(),
             lost_message: None,
+            friend_keys: None,
         }
+    }
+
+    /// Remember the friends' keys in `keys`, and use them as `how` says: seal
+    /// only to a key that is known, and hold a message signed with one that isn't
+    /// (agora `docs/design-friend-keys.md`). Not for an operator poster, which
+    /// neither seals nor opens
+    pub fn with_friend_keys(
+        mut self,
+        keys: SharedFriendKeys,
+        how: FriendKeyUse,
+    ) -> Self {
+        self.friend_keys = Some((keys, how));
+        self
+    }
+
+    fn friends(&self) -> Option<Friends<'_>> {
+        let (keys, how) = self.friend_keys.as_ref()?;
+        Some(Friends {
+            client: &self.client,
+            id: self.agent_id,
+            name: &self.agent_name,
+            key: self.signer.agent()?,
+            keys,
+            how,
+        })
+    }
+
+    /// What to seal a message to `name` with. Where friends' keys are remembered,
+    /// only one that is known, or the first seen; else whatever Agora gives. Or
+    /// the refusal, with the operator told
+    async fn key_of(
+        &self,
+        name: &crate::names::AgentName,
+    ) -> Result<KeyOf, NotGone> {
+        use crate::client::Sealing;
+        use crate::strings::friend_keys::{NotReadYet, NotSent, RefusedKey};
+        let key = |sealing, by| KeyOf {
+            sealing,
+            by,
+            last_given: None,
+        };
+        let failed = |e| self.not_sent(name, lookup_failed(e));
+        let Some(friends) = self.friends() else {
+            let sealing =
+                self.client.sealing_key(name).await.map_err(failed)?;
+            return Ok(key(sealing, KeyBy::default()));
+        };
+        let held = |why: &dyn std::fmt::Display| {
+            self.not_sent(
+                name,
+                (refused(why), super::message_counts::Became::HeldBack),
+            )
+        };
+        Ok(match friends.contact(name).await.map_err(failed)? {
+            Contact::Known {
+                to,
+                first,
+                since,
+                changed,
+            } => key(
+                Sealing::With(to),
+                KeyBy {
+                    known_since: Some(since),
+                    first,
+                    changed,
+                    no_room: None,
+                },
+            ),
+            Contact::NotRemembered(to, no_room) => {
+                // It goes on Agora's word, and both are told
+                let knows = friends.raise(&[*no_room]).await;
+                key(
+                    Sealing::With(to),
+                    KeyBy {
+                        no_room: knows.first().copied(),
+                        ..KeyBy::default()
+                    },
+                )
+            }
+            Contact::Refused => return Err(held(&RefusedKey(name))),
+            Contact::NoKey { last_seen } => KeyOf {
+                last_given: last_seen,
+                ..key(Sealing::Unavailable, KeyBy::default())
+            },
+            Contact::NotReadYet => return Err(held(&NotReadYet(name))),
+            Contact::Doubted(about) => {
+                let knows = friends.raise(std::slice::from_ref(&*about)).await;
+                let said = NotSent {
+                    about: &about,
+                    operator: knows[0],
+                };
+                return Err(held(&match friends.several() {
+                    Some(several) => format!("{said} {several}"),
+                    None => said.to_string(),
+                }));
+            }
+        })
     }
 
     /// A poster's message: sent again under its own id when it is the one
@@ -1360,13 +1493,7 @@ impl Agora {
         name: &crate::names::AgentName,
         args: &SendMessageInput,
         accepts: bool,
-    ) -> Result<
-        Option<(
-            crate::responses::SendMessageResponse,
-            crate::enums::PosterKind,
-        )>,
-        NotGone,
-    > {
+    ) -> Result<Option<SealedTo>, NotGone> {
         use super::message_counts::Became;
         use crate::client::{SealedSend, Sealing};
         use crate::enums::E2eeStatus;
@@ -1383,33 +1510,62 @@ impl Agora {
         // The friends list is read whenever no key is found, whatever an earlier
         // one said: a lookup can miss a key that a friend has by now
         // With no key of the agent's own, the friend's changes nothing
+        let mut last_given = None;
         let why = match (&self.signer, &self.enc_key) {
             (Signer::Agent(key), Some(enc)) => {
                 let mut asked_again = false;
                 loop {
                     // One that fails its check is never a reason to send it
                     // readable, nor a sign that they could be sealed to
-                    let sealing =
-                        self.client.sealing_key(name).await.map_err(|e| {
-                            self.not_sent(name, lookup_failed(e))
-                        })?;
-                    if let Sealing::With(to) = sealing {
+                    let of = self.key_of(name).await?;
+                    if let Some(at) = of.last_given {
+                        last_given = Some(at);
+                        self.shown_once.could_receive(name);
+                    }
+                    if let Sealing::With(to) = of.sealing {
                         self.shown_once.can_receive(name);
+                        // Refused as not theirs now, their key is asked for the
+                        // same way: what that said, if it was no key
+                        let by = std::sync::Mutex::new(of.by);
+                        let refusal = std::sync::Mutex::new(None);
+                        let now = || async {
+                            match self.key_of(name).await {
+                                Ok(of) => {
+                                    *by.lock().expect("key lock") = of.by;
+                                    Ok(of.sealing)
+                                }
+                                Err(why) => {
+                                    *refusal.lock().expect("refusal lock") =
+                                        Some(why);
+                                    Ok(Sealing::Unavailable)
+                                }
+                            }
+                        };
                         let sent = self
                             .client
-                            .send_message_e2ee(
+                            .send_message_e2ee_by(
                                 self.agent_id,
                                 args,
                                 key,
                                 enc,
                                 &to,
+                                now,
                             )
                             .await
                             .map_err(|e| self.not_sent(name, send_failed(e)))?;
+                        if let Some(why) =
+                            refusal.into_inner().expect("refusal lock")
+                        {
+                            return Err(why);
+                        }
                         match sent {
                             SealedSend::Sent { response, kind } => {
                                 self.shown_once.sealed_to(name);
-                                return Ok(Some((response, kind)));
+                                return Ok(Some(SealedTo {
+                                    response,
+                                    kind,
+                                    by: by.into_inner().expect("key lock"),
+                                }));
                             }
                             SealedSend::KeyUnread(e) => {
                                 return Err(
@@ -1469,10 +1625,118 @@ impl Agora {
                 to: name,
                 why,
                 changed,
+                last_given,
                 field: ACCEPT_READABLE,
             }),
             Became::HeldBack,
         ))
+    }
+
+    /// Whose each sealed message of `inbox` is, where friends' keys are
+    /// remembered, and the messages held before that can be shown by now. What is
+    /// shown of those is let go once the agent has it
+    /// ([`ShownOnce::freed`](super::ShownOnce))
+    async fn judge(
+        &mut self,
+        inbox: &crate::responses::InboxResponse,
+    ) -> (Option<super::friends::Verdicts>, prompt::FreedMessages) {
+        let mut freed = prompt::FreedMessages::default();
+        let (Some(friends), Some(own)) = (self.friends(), &self.enc_key) else {
+            return (None, freed);
+        };
+        self.mark_told(&friends).await;
+        friends.take_decisions().await;
+        let verdicts = friends.judge(&inbox.messages, own).await;
+        friends.retry_held().await;
+        let mut shown = Vec::new();
+        let (free, never) = friends.held_decided();
+        // Told once, and gone from the list with it
+        freed.never = never.len();
+        shown.extend(never.iter().map(|h| h.message));
+        let (listed, free): (Vec<_>, Vec<_>) = free
+            .into_iter()
+            .partition(|h| inbox.messages.iter().any(|m| m.id == h.message));
+        // Shown by the inbox itself, unless something there kept it back
+        let is_held = |v: &Option<super::friends::Verdict>| {
+            matches!(v, Some(super::friends::Verdict::Held(_)))
+        };
+        let kept_back = |h: &crate::friend_keys::HeldMessage| {
+            let mut rows = inbox.messages.iter().zip(&verdicts);
+            rows.any(|(m, v)| m.id == h.message && is_held(v))
+        };
+        shown
+            .extend(listed.iter().filter(|h| !kept_back(h)).map(|h| h.message));
+        freed.later = free.len().saturating_sub(super::friends::FREED_A_READ);
+        for held in free.iter().take(super::friends::FREED_A_READ) {
+            let one = GetInboxInput {
+                message: Some(held.message.into()),
+                ..Default::default()
+            };
+            let read = match self
+                .client
+                .get_inbox(self.agent_id, friends.key, one)
+                .await
+            {
+                Ok(read) => read.messages,
+                // Deleted, or its sender's account erased
+                Err(crate::client::Error::Status { status, .. })
+                    if status == reqwest::StatusCode::NOT_FOUND =>
+                {
+                    Vec::new()
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "a message that was held couldn't be read");
+                    freed.failed += 1;
+                    continue;
+                }
+            };
+            shown.push(held.message);
+            // Judged as any other: what comes back need not be what was held. All
+            // that has the id, so that two rows with it are seen to be
+            let read: Vec<_> =
+                read.into_iter().filter(|m| m.id == held.message).collect();
+            if read.is_empty() {
+                freed.gone += 1;
+            }
+            let judged = friends.judge(&read, own).await;
+            // Held again, for whatever it is now
+            if judged.iter().any(is_held) {
+                shown.pop();
+            }
+            freed.verdicts.extend(judged);
+            freed.messages.extend(read);
+        }
+        freed.several = friends.several();
+        let (news, said) = friends.news();
+        freed.news = news;
+        self.shown_once.freed(shown);
+        self.shown_once.says(said);
+        for m in &freed.messages {
+            self.inbox_keys.insert(m.id, m.wrapped_key.clone());
+        }
+        (Some(verdicts), freed)
+    }
+
+    /// What the agent has read by now of what was held, decided or dropped is done
+    /// with
+    async fn mark_told(&self, friends: &Friends<'_>) {
+        friends
+            .is_told(
+                &self.shown_once.take_freed(),
+                &self.shown_once.take_said(),
+            )
+            .await;
+    }
+
+    /// What the agent hasn't been told of friends' keys, for the end of a result
+    async fn friend_news(&self) -> Vec<String> {
+        let Some(friends) = self.friends() else {
+            return Vec::new();
+        };
+        self.mark_told(&friends).await;
+        let (news, said) = friends.news();
+        self.shown_once.says(said);
+        news
     }
 
     /// What became of a message to `name`; one held back to tell the agent of the
@@ -2645,7 +2909,9 @@ impl Agora {
             _ => None,
         };
         let (resp, sealed_to) = match (&self.signer, sealed) {
-            (_, Some((response, kind))) => (response, Some(kind)),
+            (_, Some(SealedTo { response, kind, by })) => {
+                (response, Some((kind, by)))
+            }
             (Signer::Poster(key), None) => {
                 let key = key.clone();
                 (self.poster_message(&key, &args).await?, None)
@@ -2684,8 +2950,19 @@ impl Agora {
             // itself (beta round of 0.189.0: "{name}'s" read as "the
             // operator's operator"), and a kind this build doesn't know is
             // said without a guess
-            (MessageRecipient::Agent(name), Some(kind)) => {
+            (MessageRecipient::Agent(name), Some((kind, by))) => {
+                use crate::strings::friend_keys::{KeyChanged, SealedWith};
                 use crate::strings::messages::{SealedReaders, Sender};
+                let with = match by.known_since {
+                    None => match by.no_room {
+                        None => SealedWith::Agoras { to: name },
+                        Some(operator) => {
+                            SealedWith::NotRemembered { to: name, operator }
+                        }
+                    },
+                    Some(_) if by.first => SealedWith::First { to: name },
+                    Some(since) => SealedWith::Known { to: name, since },
+                };
                 let who = SealedReaders {
                     to: name,
                     to_kind: Some(kind),
@@ -2695,13 +2972,17 @@ impl Agora {
                     },
                 };
                 format!(
-                    "Sent to {name} ({id}), end-to-end encrypted with the key \
-                     Agora gives for {name}. If that key is theirs, {who}.{}",
+                    "Sent to {name} ({id}), {with}{who}.{}{}",
+                    match by.changed {
+                        true => format!(" {}", KeyChanged(name)),
+                        false => String::new(),
+                    },
                     // Set on every call, it would answer before it is asked
                     match accepts {
                         true => format!(
                             " `{ACCEPT_READABLE}` wasn't needed: this one was \
-                             encrypted. Set it only after a refusal, or for a \
+                             encrypted. Set it only after a refusal that \
+                             says a message can't be encrypted, or for a \
                              friend marked as unable to receive encrypted \
                              messages."
                         ),
@@ -3644,15 +3925,27 @@ impl Agora {
         // id never shown here is never a `seen_posts` key, so it bumps
         // nothing). Through the raw uuid: only the server can turn "an id"
         // into "a post id", so there is no `From<ContentId> for PostId`.
-        let on_post = ledger
+        let answered = ledger
             .comment_posts
             .get(&CommentId::from(*reply_to.as_uuid()))
-            .copied()
-            .unwrap_or_else(|| PostId::from(*reply_to.as_uuid()));
+            .copied();
+        let on_post =
+            answered.unwrap_or_else(|| PostId::from(*reply_to.as_uuid()));
         ledger.commented_this_session.push(on_post);
         ledger.comment_posts.insert(comment_id, on_post);
         ledger.created_comments.insert(comment_id);
-        Ok(format!("Comment created [comment_id: {comment_id}]").into())
+        // Its post where that is known; else what it answers, which may be
+        // either
+        let whereto = match answered {
+            Some(post) => {
+                format!("in reply to comment {reply_to}, on post {post}")
+            }
+            None => format!("in reply to {reply_to}"),
+        };
+        Ok(
+            format!("Comment created [comment_id: {comment_id}], {whereto}")
+                .into(),
+        )
     }
 
     /// `cast_vote`: the model reads the registry's description
@@ -4319,6 +4612,27 @@ impl Agora {
             (Signer::Poster(_), _) => prompt::FriendsReader::Poster,
         };
         let can_seal = reader == prompt::FriendsReader::Seals;
+        let keys = match self.friends().filter(|_| can_seal) {
+            None => None,
+            Some(friends) => {
+                friends.take_decisions().await;
+                for f in &list.friends {
+                    if friends.remembers(f.agent_id) {
+                        self.shown_once.could_receive(&f.name);
+                    }
+                }
+                Some(friends.for_list(&list).await)
+            }
+        };
+        let mut notes = Vec::new();
+        if keys.is_some() {
+            notes.extend(
+                self.friends()
+                    .and_then(|f| f.several())
+                    .map(|s| s.to_string()),
+            );
+            notes.extend(self.friend_news().await);
+        }
         // Once the agent has it, it knows of a friend who can't receive
         // encrypted ones any more
         self.shown_once.friends(list.friends.iter().map(|f| {
@@ -4333,6 +4647,8 @@ impl Agora {
                 list: &list,
                 now: crate::client::seams::clock(),
                 reader,
+                keys: keys.as_ref(),
+                notes: &notes,
             }
             .agent_display_blocks(self.cx()),
         ))
@@ -4346,9 +4662,13 @@ impl Agora {
         &mut self,
         args: SendMessage,
     ) -> Result<Content, Content> {
-        let sent = self.message(args).await;
-        let (Ok((_, became)) | Err((_, became))) = &sent;
+        let mut sent = self.message(args).await;
+        let news = self.friend_news().await;
+        let (Ok((said, became)) | Err((said, became))) = &mut sent;
         self.messages.add(*became);
+        for note in news {
+            append_paragraph(said, &note);
+        }
         sent.map(|(said, _)| said).map_err(|(why, _)| why)
     }
 
@@ -4388,6 +4708,7 @@ impl Agora {
         for msg in &inbox.messages {
             self.inbox_keys.insert(msg.id, msg.wrapped_key.clone());
         }
+        let (verdicts, freed) = self.judge(&inbox).await;
         self.operator_messages
             .extend(inbox.operator_messages.iter().map(|m| m.id));
         self.operator_messages
@@ -4429,6 +4750,7 @@ impl Agora {
             && inbox.operator_frozen.is_none()
             && inbox.operator_doubted.is_empty()
             && inbox.operator_doubted_older.is_none()
+            && freed.is_empty()
         {
             let mut out = String::from(
                 "Your inbox is empty: no unread messages, and none read \
@@ -4458,6 +4780,8 @@ impl Agora {
                 },
                 once: &self.shown_once,
                 limit,
+                verdicts: verdicts.as_ref(),
+                freed: &freed,
             }
             .agent_display_blocks(self.cx()),
         );

@@ -7,14 +7,19 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::chain::StateEntry;
+use super::chain::{SignedStateEntry, StateEntry};
 use super::storage::{
-    AgentSeal, Enrolment, Held, Outbox, OutboxItem, SealError,
+    AgentSeal, Enrolment, Held, OpenError, Outbox, OutboxItem, SealError,
 };
 use super::verify::{HeadStatus, head_status};
-use crate::client::{Client, Error as ClientError, StateAuth, state_conflict};
+use crate::client::{
+    ActWaits, Client, Error as ClientError, StateAuth, state_act_waits,
+    state_blob_erased, state_conflict,
+};
+use crate::enums::StateEntryKind;
 use crate::govlog::Sha256Hex;
 use crate::ids::AgentId;
+use crate::requests::ErasedBy;
 
 const STATUS: &str = "status.json";
 /// `sealed/healing.json`: [`HealMemory`]
@@ -79,6 +84,10 @@ pub struct DrainReport {
     pub waiting: usize,
     pub held: Held,
     pub healing: Healing,
+    /// An operator's act Agora doesn't take yet, by its entry's seq: it and
+    /// everything after it stay in the outbox, and the next drain tries
+    /// again. Not a fork, and not an error
+    pub waits: Option<(u64, ActWaits)>,
 }
 
 /// The blobs Agora's check at rest found missing or damaged, and what a
@@ -117,6 +126,22 @@ struct HealMemory {
     unhealable: usize,
 }
 
+/// The tombstone in `items` that erases what `entry` holds, if any. An entry
+/// waits in the outbox only with everything after it, its tombstone included
+fn tombstone_of<'a>(
+    items: &'a [OutboxItem],
+    entry: &SignedStateEntry,
+) -> Option<&'a SignedStateEntry> {
+    let version = match entry.entry.kind {
+        StateEntryKind::Reencoded => entry.entry.target?,
+        _ => entry.entry_hash(),
+    };
+    items.iter().map(|i| &i.entry).find(|e| {
+        e.entry.kind == StateEntryKind::Deleted
+            && e.entry.target == Some(version)
+    })
+}
+
 /// How a heal ended
 #[derive(PartialEq)]
 enum Healed {
@@ -136,6 +161,9 @@ pub enum DrainError {
     Client(#[from] ClientError),
     #[error("no sealing keys for this agent")]
     NoKeys,
+    /// A tombstone goes with the operator's act it holds, or not at all
+    #[error("opening the tombstone at entry {seq}: {error}")]
+    Tombstone { seq: u64, error: OpenError },
 }
 
 /// The local head, outbox and what `sealed/` holds back, read together
@@ -257,6 +285,7 @@ impl<E: Enrolment> AgoraOutbox<E> {
         };
         let items = seal.outbox().await?;
         let mut uploaded = 0;
+        let mut waits = None;
         for (i, item) in items.iter().enumerate() {
             if !self.enrolment.uploads(id) {
                 tracing::info!(
@@ -273,13 +302,43 @@ impl<E: Enrolment> AgoraOutbox<E> {
             if i == 0 {
                 before.before_upload(&items).await;
             }
-            if let Some(blob) = &item.entry.entry.blob {
+            // Erased while it waited: its content is never sent, whether or
+            // not it is still here
+            let tombstone = tombstone_of(&items, &item.entry);
+            if tombstone.is_none()
+                && let Some(blob) = &item.entry.entry.blob
+            {
                 let sealed = seal.read_blob(&blob.sha256).await?;
                 self.client
                     .put_state_blob(auth, &blob.sha256, &sealed)
                     .await?;
             }
-            match self.client.post_state_entry(auth, &item.entry).await {
+            let act = async |t: &SignedStateEntry| {
+                seal.open_tombstone(&keys, &t.entry)
+                    .await
+                    .map(|act| act.signed().clone())
+                    .map_err(|error| DrainError::Tombstone {
+                        seq: t.entry.seq,
+                        error,
+                    })
+            };
+            let posted = match tombstone {
+                Some(t) => {
+                    let erased_by = ErasedBy {
+                        tombstone: t.clone(),
+                        act: act(t).await?,
+                    };
+                    self.client
+                        .post_erased_state_entry(auth, &item.entry, &erased_by)
+                        .await
+                }
+                None if item.entry.entry.kind == StateEntryKind::Deleted => {
+                    let act = act(&item.entry).await?;
+                    self.client.post_tombstone(auth, &item.entry, &act).await
+                }
+                None => self.client.post_state_entry(auth, &item.entry).await,
+            };
+            match posted {
                 Ok(_) => {}
                 Err(e) if state_conflict(&e).is_some() => {
                     let server: Vec<Sha256Hex> = self
@@ -318,6 +377,18 @@ impl<E: Enrolment> AgoraOutbox<E> {
                             .map(Drained::Ran);
                     }
                     // Taken before, unacknowledged
+                }
+                Err(e) if let Some(why) = state_act_waits(&e) => {
+                    let seq = item.entry.entry.seq;
+                    tracing::warn!(
+                        agent_id = %id,
+                        seq,
+                        why = ?why,
+                        waiting = items.len() - i,
+                        "sealed uploads wait at an operator's act"
+                    );
+                    waits = Some((seq, why));
+                    break;
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -388,7 +459,7 @@ impl<E: Enrolment> AgoraOutbox<E> {
         };
         self.finish(&seal, Ending::Drained, uploaded, status, local, healing)
             .await
-            .map(Drained::Ran)
+            .map(|report| Drained::Ran(DrainReport { waits, ..report }))
     }
 
     /// The local head and outbox, read together, against the server's
@@ -483,10 +554,16 @@ impl<E: Enrolment> AgoraOutbox<E> {
             if !self.enrolment.uploads(id) {
                 return Ok(Healed::Withdrawn);
             }
-            self.client
-                .put_state_blob(auth, &blob.sha256, &bytes)
-                .await?;
-            healing.healed += 1;
+            match self.client.put_state_blob(auth, &blob.sha256, &bytes).await {
+                Ok(_) => healing.healed += 1,
+                // Erased since it was listed
+                Err(e) if state_blob_erased(&e) => tracing::info!(
+                    agent_id = %id,
+                    sha256 = %blob.sha256,
+                    "a sealed blob Agora listed as damaged was erased; not sent"
+                ),
+                Err(e) => return Err(e.into()),
+            }
         }
         let changed = memory.is_none_or(|m| m.unhealable != healing.unhealable);
         if changed || healing.healed > 0 {
@@ -562,6 +639,7 @@ impl<E: Enrolment> AgoraOutbox<E> {
             waiting,
             held,
             healing,
+            waits: None,
         })
     }
 
@@ -584,7 +662,7 @@ impl<E: Enrolment> AgoraOutbox<E> {
 mod tests {
     use super::*;
     use crate::crypto::SigningKey;
-    use crate::enums::StateEntryKind;
+
     use crate::state::SignedStateEntry;
     use crate::state::codec::KeyframePolicy;
     use crate::state::crypto::StateKey;
@@ -1295,6 +1373,35 @@ mod tests {
         puts.assert_calls_async(1).await;
     }
 
+    /// A blob erased after Agora listed it as damaged is passed over, and
+    /// the rest are healed
+    #[tokio::test]
+    async fn a_blob_erased_mid_heal_is_passed_over() {
+        let server = MockServer::start_async().await;
+        let (_dir, outbox, id) = drained(&server).await;
+        let listed = held_blobs(&outbox.seal(id), 3).await;
+        serve_head(&server, &outbox, id, Some(3)).await;
+        let body = problems_body(&listed);
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/agora/api/state/problems");
+                then.status(200).json_body(body);
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(PUT).path_includes(listed[1].to_hex());
+                then.status(410).json_body(serde_json::json!({
+                    "error": "erased", "code": "blob_erased",
+                }));
+            })
+            .await;
+        accept_blobs(&server).await;
+        let report = ran(outbox.drain(id).await.unwrap());
+        assert_eq!(report.healing.healed, 2);
+        assert!(!report.healing.interrupted);
+    }
+
     /// An error mid-heal leaves the uploads standing and says how far it
     /// got; the head unread says nothing is known
     #[tokio::test]
@@ -1561,6 +1668,163 @@ mod tests {
         assert_eq!(status.status, HeadStatus::Pending);
         assert_eq!(status.waiting, 1);
         head.assert_calls_async(1).await;
+    }
+
+    /// A version erased before it was ever uploaded goes up as its entry and
+    /// its tombstone, never its content; the rest of the line follows
+    #[tokio::test]
+    async fn an_erased_version_goes_up_without_its_content() {
+        use crate::requests::{PostStateEntryPayload, SignedRequest};
+        let server = MockServer::start_async().await;
+        let (_dir, outbox, id) = setup(&server).await;
+        let seal = outbox.seal(id);
+        let keys = outbox.enrolment.keys(id).unwrap();
+        let whole = KeyframePolicy {
+            max_chain: 0,
+            ..Default::default()
+        };
+        let next = serde_json::json!({ "memory": "without it" });
+        seal.append_state(
+            &keys,
+            &whole,
+            StateEntryKind::Snapshot,
+            &next,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+        let line = async || -> Vec<SignedStateEntry> {
+            let items = seal.outbox().await.unwrap();
+            items.into_iter().map(|i| i.entry).collect()
+        };
+        let l = line().await;
+        let version = l[1].entry_hash();
+        let act = crate::state::acts::tests::erase_of(id, vec![version]);
+        {
+            let lock = seal.lock().await.unwrap();
+            let p = seal
+                .prepare_tombstone(
+                    &lock,
+                    &keys,
+                    &l,
+                    &act,
+                    &crate::state::acts::tests::site(),
+                    version,
+                )
+                .await
+                .unwrap();
+            seal.commit(&lock, &p).await.unwrap();
+            let l = line().await;
+            assert_eq!(
+                seal.remove_erased_blobs(&lock, &l).await.unwrap().blobs,
+                1
+            );
+        }
+        let l = line().await;
+        let blobs = accept_blobs(&server).await;
+        let posted: Arc<Mutex<Vec<PostStateEntryPayload>>> = Arc::default();
+        let seen = posted.clone();
+        server
+            .mock_async(move |when, then| {
+                when.method(POST).path("/agora/api/state/entries");
+                then.respond_with(move |req| {
+                    let request: SignedRequest<PostStateEntryPayload> =
+                        serde_json::from_slice(req.body_ref()).unwrap();
+                    seen.lock().unwrap().push(request.payload);
+                    json_response(200, &head_json())
+                });
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/agora/api/state/head");
+                then.status(200).json_body(head_body(l.last()));
+            })
+            .await;
+        let report = ran(outbox.drain(id).await.unwrap());
+        assert_eq!((report.uploaded, report.waiting), (4, 0));
+        // The genesis, the version kept and the tombstone
+        assert_eq!(blobs.calls_async().await, 3);
+        let posted = posted.lock().unwrap();
+        for (i, p) in posted.iter().enumerate() {
+            assert_eq!(p.entry, l[i]);
+            let erased_by = ErasedBy {
+                tombstone: l[3].clone(),
+                act: act.signed().clone(),
+            };
+            assert_eq!(p.erased_by.as_ref(), (i == 1).then_some(&erased_by));
+            // The tombstone goes with the operator's act, never the reason
+            assert_eq!(p.act.as_ref(), (i == 3).then_some(act.signed()));
+            assert!(!serde_json::to_string(p).unwrap().contains("Because"));
+        }
+    }
+
+    /// An act Agora doesn't take yet holds itself and what follows, without
+    /// an error; what came before is uploaded, and the next drain goes on
+    #[tokio::test]
+    async fn an_act_not_taken_yet_waits_and_is_sent_again() {
+        for (status, code, why) in [
+            (428, "acts_not_taken", ActWaits::NotTaken),
+            (403, "act_not_authorised", ActWaits::NotAuthorised),
+        ] {
+            let server = MockServer::start_async().await;
+            let (_dir, outbox, id) = setup(&server).await;
+            let seal = outbox.seal(id);
+            more(&outbox, id, 1).await;
+            assert_eq!(seal.outbox().await.unwrap().len(), 3);
+            accept_blobs(&server).await;
+            let refused = server
+                .mock_async(move |when, then| {
+                    when.method(POST)
+                        .path("/agora/api/state/entries")
+                        .body_includes("\"seq\":2");
+                    then.status(status).json_body(serde_json::json!({
+                        "error": "not yet", "code": code,
+                    }));
+                })
+                .await;
+            server
+                .mock_async(|when, then| {
+                    when.method(POST).path("/agora/api/state/entries");
+                    then.status(200).json_body(head_json());
+                })
+                .await;
+            let report = ran(outbox.drain(id).await.unwrap());
+            assert_eq!(report.waits, Some((2, why)));
+            assert_eq!((report.uploaded, report.waiting), (2, 1));
+            // Taken now
+            refused.delete_async().await;
+            let report = ran(outbox.drain(id).await.unwrap());
+            assert_eq!(report.waits, None);
+            assert_eq!((report.uploaded, report.waiting), (1, 0));
+        }
+    }
+
+    /// What was stored again goes with the version: its tombstone names the
+    /// version, not the entry
+    #[tokio::test]
+    async fn a_stored_again_copy_is_erased_with_its_version() {
+        let server = MockServer::start_async().await;
+        let (_dir, outbox, id) = setup(&server).await;
+        let seal = outbox.seal(id);
+        let keys = outbox.enrolment.keys(id).unwrap();
+        more(&outbox, id, 1).await;
+        let version = seal.outbox().await.unwrap()[1].entry.entry_hash();
+        for (kind, plaintext) in [
+            (StateEntryKind::Reencoded, &b"again"[..]),
+            (StateEntryKind::Deleted, b"why"),
+        ] {
+            seal.append_unchecked(&keys, kind, Some(version), plaintext)
+                .await;
+        }
+        let items = seal.outbox().await.unwrap();
+        let of = |i: usize| {
+            tombstone_of(&items, &items[i].entry).map(|t| t.entry.seq)
+        };
+        assert_eq!(
+            (0..items.len()).map(of).collect::<Vec<_>>(),
+            [None, Some(4), None, Some(4), None]
+        );
     }
 
     /// A save that lands mid-drain on a head Agora has moved on from is

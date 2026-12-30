@@ -249,6 +249,87 @@ struct ClientData {
     cross_origin: bool,
 }
 
+/// A passkey tap in a browser, with the canonical bytes the caller holds it
+/// to: the one copy of its checks, for a stored [`PortalAssertion`] and an
+/// act on an agent's history ([`ActProof::Web`](crate::state::acts::ActProof))
+#[cfg(feature = "p256")]
+pub(crate) struct WebTap<'a> {
+    pub nonce: &'a TapNonce,
+    pub canonical: &'a [u8],
+    pub authenticator_data: &'a AuthenticatorData,
+    pub client_data_json: &'a ClientDataJson,
+    pub signature: &'a PasskeySignature,
+}
+
+#[cfg(feature = "p256")]
+impl WebTap<'_> {
+    /// Whether `key` signed these bytes with its holder present and
+    /// verified, on a page of one of `origins`, for `rp_id`. Its origin
+    pub fn verify(
+        &self,
+        key: &PasskeyPublicKey,
+        rp_id: &str,
+        origins: &[&str],
+    ) -> Result<String, PortalAssertionError> {
+        use super::challenge::{derived_challenge, sha256};
+        use PortalAssertionError as E;
+
+        let client: ClientData =
+            serde_json::from_slice(self.client_data_json.as_bytes())
+                .map_err(|e| E::ClientData(e.to_string()))?;
+        if client.kind != "webauthn.get" {
+            return Err(E::ClientDataType { got: client.kind });
+        }
+        if client.cross_origin {
+            return Err(E::CrossOrigin);
+        }
+        if !origins.contains(&client.origin.as_str()) {
+            return Err(E::Origin { got: client.origin });
+        }
+        let challenge =
+            derived_challenge(self.nonce.as_bytes(), self.canonical);
+        if client.challenge != crate::base64url::encode(&challenge) {
+            return Err(E::Challenge);
+        }
+
+        let data = self.authenticator_data;
+        let flags = data.flags();
+        if flags & AuthenticatorData::AT != 0 {
+            return Err(E::AttestedCredentialData);
+        }
+        let extensions = &data.as_bytes()[AuthenticatorData::HEADER_LEN..];
+        let well_formed = if flags & AuthenticatorData::ED == 0 {
+            extensions.is_empty()
+        } else {
+            use crate::operator_signer::cbor::{cbor_head, cbor_item_len};
+            cbor_head(extensions).is_some_and(|(major, _, _)| major == 5)
+                && cbor_item_len(extensions, 0) == Some(extensions.len())
+        };
+        if !well_formed {
+            return Err(E::ExtensionData);
+        }
+        if data.backed_up() && !data.backup_eligible() {
+            return Err(E::BackedUpNotEligible);
+        }
+        if data.rp_id_hash() != sha256(rp_id.as_bytes()) {
+            return Err(E::RpIdHash);
+        }
+        if !data.user_present() {
+            return Err(E::UserNotPresent);
+        }
+        if !data.user_verified() {
+            return Err(E::UserNotVerified);
+        }
+        key.verify_signature(
+            data,
+            &sha256(self.client_data_json.as_bytes()),
+            self.signature,
+        )
+        .map_err(E::Signature)?;
+        Ok(client.origin)
+    }
+}
+
 #[cfg(feature = "p256")]
 impl PortalAssertion {
     /// Check a 0x17 assertion offline against the pinned `key`: what it
@@ -270,7 +351,7 @@ impl PortalAssertion {
         key: &PasskeyPublicKey,
         expected: &ExpectedPortalMessage<'_>,
     ) -> Result<VerifiedPortalMessage, PortalAssertionError> {
-        use super::challenge::{Commitment, derived_challenge, sha256};
+        use super::challenge::Commitment;
         use PortalAssertionError as E;
 
         let message = BoundPortalMessage::parse(self.canonical.as_bytes())
@@ -297,66 +378,23 @@ impl PortalAssertion {
             return Err(E::StoredKeyNotPinned);
         }
 
-        let client: ClientData =
-            serde_json::from_slice(self.client_data_json.as_bytes())
-                .map_err(|e| E::ClientData(e.to_string()))?;
-        if client.kind != "webauthn.get" {
-            return Err(E::ClientDataType { got: client.kind });
+        let origin = WebTap {
+            nonce: &self.nonce,
+            canonical: self.canonical.as_bytes(),
+            authenticator_data: &self.authenticator_data,
+            client_data_json: &self.client_data_json,
+            signature: &self.signature,
         }
-        if client.cross_origin {
-            return Err(E::CrossOrigin);
-        }
-        if !expected.origins.contains(&client.origin.as_str()) {
-            return Err(E::Origin { got: client.origin });
-        }
-        let challenge =
-            derived_challenge(self.nonce.as_bytes(), self.canonical.as_bytes());
-        if client.challenge != crate::base64url::encode(&challenge) {
-            return Err(E::Challenge);
-        }
-
+        .verify(key, expected.rp_id, expected.origins)?;
         let data = &self.authenticator_data;
-        let flags = data.flags();
-        if flags & AuthenticatorData::AT != 0 {
-            return Err(E::AttestedCredentialData);
-        }
-        let extensions = &data.as_bytes()[AuthenticatorData::HEADER_LEN..];
-        let well_formed = if flags & AuthenticatorData::ED == 0 {
-            extensions.is_empty()
-        } else {
-            use crate::operator_signer::cbor::{cbor_head, cbor_item_len};
-            cbor_head(extensions).is_some_and(|(major, _, _)| major == 5)
-                && cbor_item_len(extensions, 0) == Some(extensions.len())
-        };
-        if !well_formed {
-            return Err(E::ExtensionData);
-        }
-        if data.backed_up() && !data.backup_eligible() {
-            return Err(E::BackedUpNotEligible);
-        }
-        if data.rp_id_hash() != sha256(expected.rp_id.as_bytes()) {
-            return Err(E::RpIdHash);
-        }
-        if !data.user_present() {
-            return Err(E::UserNotPresent);
-        }
-        if !data.user_verified() {
-            return Err(E::UserNotVerified);
-        }
         if self.user_verified != data.user_verified()
             || self.backup_eligible != data.backup_eligible()
         {
             return Err(E::StoredFlags);
         }
-        key.verify_signature(
-            data,
-            &sha256(self.client_data_json.as_bytes()),
-            &self.signature,
-        )
-        .map_err(E::Signature)?;
         Ok(VerifiedPortalMessage {
             message,
-            origin: client.origin,
+            origin,
             sign_count: data.sign_count(),
             backup_eligible: data.backup_eligible(),
             backed_up: data.backed_up(),

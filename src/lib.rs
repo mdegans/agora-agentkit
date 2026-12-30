@@ -53,6 +53,7 @@ pub mod events;
 pub mod field_path;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures;
+pub mod friend_keys;
 pub mod git;
 pub mod govlog;
 pub mod groups;

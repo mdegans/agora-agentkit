@@ -23,4 +23,5 @@
 //! the same text. The module is ungated and uses only `core` formatting,
 //! so it builds for the server, the runner and WASM alike.
 
+pub mod friend_keys;
 pub mod messages;

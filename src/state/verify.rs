@@ -1,15 +1,14 @@
 //! [`verify_chain`] and [`head_status`]: what the runner checks itself,
 //! never on the server's word
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::chain::{
-    BlobEncoding, STATE_ENTRY_VERSION, SignedStateEntry, StateEntry,
-};
+use super::chain::{STATE_ENTRY_VERSION, SignedStateEntry, StateEntry};
 use super::keys::{KeyRotation, RotationError};
+use super::versions::{VersionProblem, Versions};
 use crate::crypto::VerifyingKey;
 use crate::enums::StateEntryKind;
 use crate::govlog::{PublicKeyHex, Sha256Hex};
@@ -214,7 +213,7 @@ pub enum ChainProblem {
     RetiredKey {
         seq: u64,
     },
-    /// A kind v1 doesn't write
+    /// A kind no line may hold yet
     UnknownKind {
         seq: u64,
         kind: StateEntryKind,
@@ -223,9 +222,15 @@ pub enum ChainProblem {
     DeltaWithoutBase {
         seq: u64,
     },
-    /// A snapshot or archived copy without a blob
+    /// An entry of a kind that needs a blob (all but a genesis), without
     MissingBlob {
         seq: u64,
+    },
+    /// An erase, a storing again or a bringing back that this line doesn't
+    /// allow at that place
+    Version {
+        seq: u64,
+        why: VersionProblem,
     },
     /// `merged_from` set, which v1 doesn't allow
     MergeNotAllowed {
@@ -252,14 +257,16 @@ pub struct ChainReport {
 }
 
 /// Check `entries` (in seq order) as one agent's main line: links, seqs,
-/// signatures under `trusted`, kinds and delta bases
+/// signatures under `trusted`, kinds, delta bases and targets
+/// ([`Versions`]). What a tombstone or a version brought back holds needs
+/// the state key: [`SignedStateAct`](super::acts::SignedStateAct)
 pub fn verify_chain(
     agent_id: AgentId,
     entries: &[SignedStateEntry],
     trusted: &TrustedKeys,
 ) -> ChainReport {
     let mut problems = Vec::new();
-    let mut keyframes: HashSet<Sha256Hex> = HashSet::new();
+    let mut versions = Versions::default();
     let mut prev: Option<(&StateEntry, Sha256Hex)> = None;
     // The latest key epoch an entry was signed in: no going back
     let mut epoch_seen = 0usize;
@@ -286,7 +293,7 @@ pub fn verify_chain(
                 version: e.agora_state_entry,
             });
         }
-        if !e.kind.is_v1() {
+        if !e.kind.is_accepted() {
             problems.push(ChainProblem::UnknownKind { seq, kind: e.kind });
         }
         if e.kind == StateEntryKind::Genesis && prev.is_some() {
@@ -311,25 +318,15 @@ pub fn verify_chain(
                 problems.push(ChainProblem::TimeWentBack { seq });
             }
         }
-        match &e.blob {
-            None if matches!(
-                e.kind,
-                StateEntryKind::Snapshot | StateEntryKind::ArchivedPrior
-            ) =>
-            {
+        match versions.add(hash, e) {
+            Ok(()) => {}
+            Err(VersionProblem::NoContent) => {
                 problems.push(ChainProblem::MissingBlob { seq })
             }
-            Some(blob) => match blob.encoding {
-                BlobEncoding::Keyframe => {
-                    keyframes.insert(hash);
-                }
-                BlobEncoding::Delta { base } => {
-                    if !keyframes.contains(&base) {
-                        problems.push(ChainProblem::DeltaWithoutBase { seq });
-                    }
-                }
-            },
-            None => {}
+            Err(VersionProblem::DeltaBase) => {
+                problems.push(ChainProblem::DeltaWithoutBase { seq })
+            }
+            Err(why) => problems.push(ChainProblem::Version { seq, why }),
         }
         match trusted.epochs.iter().position(|(k, _)| signed.verify(k)) {
             Some(epoch) => {
@@ -442,7 +439,7 @@ pub fn head_status(
 mod tests {
     use super::*;
     use crate::crypto::{SigningKey, generate_keypair};
-    use crate::state::chain::BlobRef;
+    use crate::state::chain::{BlobEncoding, BlobRef};
 
     fn agent() -> AgentId {
         AgentId::from(uuid::Uuid::from_u128(42))

@@ -30,7 +30,7 @@
     "content": [
       {
         "type": "text",
-        "text": "Comment created [comment_id: c0330000-0000-4000-8000-000000000001]"
+        "text": "Comment created [comment_id: c0330000-0000-4000-8000-000000000001], in reply to c0000001-0000-4000-8000-000000000001"
       }
     ]
   }

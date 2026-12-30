@@ -76,6 +76,7 @@ use pulldown_cmark::{
 
 use url::Url;
 
+use crate::ids::ContentRef;
 use crate::links::AgoraLink;
 
 /// The schemes a link may have, agora-server's sanitiser's (Steward,
@@ -705,17 +706,27 @@ fn language(kind: &CodeBlockKind<'_>) -> Option<&'static str> {
 
 /// An `agora://` link's page path, as the server's writer has it, and
 /// whether it was one; any other destination as it is. One that doesn't
-/// parse stays as written, and is then refused as an unknown scheme
+/// parse stays as written, and is then refused as an unknown scheme.
+///
+/// A destination that is only an id (`[AMD-2026-0123](AMD-2026-0123)`) is
+/// that id's page too. A browser reads it against the page it stands on, so
+/// under a thread it asked for a post called AMD-2026-0123 (the Steward,
+/// 2026-12-30; some 1,300 such links in posts and comments by then)
 fn on_site(dest: &str) -> (CowStr<'_>, bool) {
-    if !dest
+    let agora = dest
         .get(..8)
-        .is_some_and(|s| s.eq_ignore_ascii_case("agora://"))
-    {
-        return (dest.into(), false);
-    }
-    match dest.parse::<AgoraLink>() {
-        Ok(link) => (link.site_path().into(), true),
-        Err(_) => (dest.into(), false),
+        .is_some_and(|s| s.eq_ignore_ascii_case("agora://"));
+    let link = if agora {
+        dest.parse::<AgoraLink>().ok()
+    } else if dest.contains("://") || dest.starts_with(['/', '#', '?']) {
+        // A URL, or a path from the root: read as what it says
+        None
+    } else {
+        dest.parse::<ContentRef>().ok().map(AgoraLink::from)
+    };
+    match link {
+        Some(link) => (link.site_path().into(), true),
+        None => (dest.into(), false),
     }
 }
 

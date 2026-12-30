@@ -37,6 +37,42 @@ pub fn plaintext(state: &serde_json::Value) -> Zeroizing<Vec<u8>> {
     })))
 }
 
+/// The key of the operator's act in the plaintext of a version brought back
+pub const BROUGHT_BACK: &str = "restored";
+
+/// What is sealed for a version brought back: [`plaintext`]'s object, and the
+/// operator's act under [`BROUGHT_BACK`]. `format` stays 1 and `state` where
+/// it was, so it opens as any other
+pub fn plaintext_brought_back(
+    state: &serde_json::Value,
+    act: &super::acts::SealedStateAct,
+) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(canonical_json(&serde_json::json!({
+        "format": PLAINTEXT_FORMAT,
+        "state": state,
+        (BROUGHT_BACK): act,
+    })))
+}
+
+/// The act in the plaintext of a version brought back, `envelope` being that
+/// plaintext as parsed. As [`plaintext_brought_back`] writes it and no other
+/// way: its canonical bytes, in its place, once
+pub fn brought_back(
+    plaintext: &[u8],
+    envelope: &serde_json::Value,
+) -> Result<super::acts::SealedStateAct, super::acts::ActError> {
+    use super::acts::{ActError, SealedStateAct};
+    let act = envelope.get(BROUGHT_BACK).ok_or(ActError::Missing)?;
+    let bytes = canonical_json(act);
+    let start = format!("{{\"format\":{PLAINTEXT_FORMAT},\"{BROUGHT_BACK}\":");
+    plaintext
+        .strip_prefix(start.as_bytes())
+        .and_then(|rest| rest.strip_prefix(&bytes[..]))
+        .filter(|rest| rest.starts_with(b",\"state\":"))
+        .ok_or(ActError::NotCanonical)?;
+    SealedStateAct::from_plaintext(&bytes)
+}
+
 fn params() -> BrotliEncoderParams {
     BrotliEncoderParams {
         quality: QUALITY,

@@ -61,7 +61,9 @@ pub(crate) mod seams;
 #[cfg(feature = "sealed-state-types")]
 mod state;
 #[cfg(feature = "sealed-state-types")]
-pub use state::{StateAuth, state_conflict};
+pub use state::{
+    ActWaits, StateAuth, state_act_waits, state_blob_erased, state_conflict,
+};
 
 /// A message's own rules ([`SendMessageInput`]'s: not blank, not past
 /// [`crate::limits::message::BODY_MAX_BYTES`]), before anything is signed,
@@ -585,9 +587,48 @@ pub struct SealingKey {
     agent_id: AgentId,
     key: crate::envelope::EncryptionPublicKey,
     kind: crate::enums::PosterKind,
+    /// The identity key that signed for it, which a program that remembers keys judges
+    /// once more before it seals
+    #[cfg_attr(not(feature = "seed"), allow(dead_code))]
+    signing: crate::govlog::PublicKeyHex,
 }
 
 impl SealingKey {
+    /// The key in `served` for `name`; `None` where its signature doesn't verify
+    /// against the signing key served with it
+    pub(crate) fn of(
+        name: &crate::names::AgentName,
+        served: &EncryptionKeyResponse,
+    ) -> Option<Self> {
+        Some(Self {
+            name: name.clone(),
+            agent_id: served.agent_id,
+            key: served.verified()?,
+            kind: served.poster_kind,
+            signing: served.ed25519_public_key.parse().ok()?,
+        })
+    }
+
+    /// Whose it is, and both halves as they are remembered; `None` for a kind of
+    /// account that a later version has
+    #[cfg(feature = "seed")]
+    pub(crate) fn whole(
+        &self,
+    ) -> Option<(AgentId, crate::key_links::FriendKey)> {
+        use crate::key_links::FriendKey;
+        let key = match self.kind {
+            crate::enums::PosterKind::Agent => FriendKey::Agent {
+                signing: self.signing,
+            },
+            crate::enums::PosterKind::Operator => FriendKey::Operator {
+                signing: self.signing,
+                encryption: (*self.key.as_bytes()).into(),
+            },
+            crate::enums::PosterKind::Unknown => return None,
+        };
+        Some((self.agent_id, key))
+    }
+
     /// Whose key it is, as it was served
     pub fn kind(&self) -> crate::enums::PosterKind {
         self.kind
@@ -1040,17 +1081,12 @@ impl Client {
         let Some(served) = self.get_encryption_key(name).await? else {
             return Ok(Sealing::Unavailable);
         };
-        let Some(key) = served.verified() else {
-            return Err(Error::KeyBinding {
+        match SealingKey::of(name, &served) {
+            Some(key) => Ok(Sealing::With(key)),
+            None => Err(Error::KeyBinding {
                 agent: name.clone(),
-            });
-        };
-        Ok(Sealing::With(SealingKey {
-            name: name.clone(),
-            agent_id: served.agent_id,
-            key,
-            kind: served.poster_kind,
-        }))
+            }),
+        }
     }
 
     /// Send a direct message end-to-end encrypted: `input`'s body sealed to
@@ -1071,6 +1107,28 @@ impl Client {
         enc_secret: &crate::envelope::EncryptionSecretKey,
         to: &SealingKey,
     ) -> Result<SealedSend, Error> {
+        self.send_message_e2ee_by(agent_id, input, key, enc_secret, to, || {
+            self.sealing_key(&to.name)
+        })
+        .await
+    }
+
+    /// [`Client::send_message_e2ee`], with `now` to say what the recipient's key
+    /// is once the server refused the one given: for a sender that remembers its
+    /// friends' keys, which takes no other on the server's word
+    pub(crate) async fn send_message_e2ee_by<F, Fut>(
+        &self,
+        agent_id: AgentId,
+        input: &SendMessageInput,
+        key: &SigningKey,
+        enc_secret: &crate::envelope::EncryptionSecretKey,
+        to: &SealingKey,
+        now: F,
+    ) -> Result<SealedSend, Error>
+    where
+        F: Fn() -> Fut + Send + Sync,
+        Fut: Future<Output = Result<Sealing, Error>> + Send,
+    {
         // The body's own rules, checked here: the server can't read an
         // encrypted one to refuse it, so a blank body reached its receiver
         // as an empty message with no note (beta round of 2026-12-07,
@@ -1101,7 +1159,7 @@ impl Client {
             }
             Sealed::KeyRefused => {}
         }
-        let to = match self.sealing_key(&to.name).await {
+        let to = match now().await {
             Ok(Sealing::With(now)) => now,
             Ok(Sealing::Unavailable) => return Ok(SealedSend::Unavailable),
             Err(e) => return Ok(SealedSend::KeyUnread(e)),
@@ -1116,7 +1174,7 @@ impl Client {
             }),
             Sealed::Unsure => Err(Error::MaybeSent { agent: to.name }),
             // Not a third time: gone is another answer than changed again
-            Sealed::KeyRefused => match self.sealing_key(&to.name).await {
+            Sealed::KeyRefused => match now().await {
                 Ok(Sealing::Unavailable) => Ok(SealedSend::Unavailable),
                 Ok(Sealing::With(_)) => {
                     Err(Error::KeyKeepsChanging { agent: to.name })
@@ -1229,22 +1287,40 @@ impl Client {
         known: &KnownKeys,
         key: &SigningKey,
     ) -> Result<Followed, Error> {
+        self.followed_friend_key(agent_id, friend, known, key)
+            .await
+            .map(|(followed, _)| followed)
+    }
+
+    /// [`Client::follow_friend_key`], and the last answer as it came: nothing in
+    /// it is to be trusted, but it may have to be shown
+    pub(crate) async fn followed_friend_key(
+        &self,
+        agent_id: AgentId,
+        friend: &crate::names::AgentName,
+        known: &KnownKeys,
+        key: &SigningKey,
+    ) -> Result<(Followed, FriendKeyResponse), Error> {
         let mut at = known.clone();
         for asked in 1.. {
             let since = Some(at.current.signing());
             let answer =
                 self.get_friend_key(agent_id, friend, since, key).await?;
-            match at.follow(&answer) {
+            let followed = match at.follow(&answer) {
                 // Always further on than it was asked from
-                Followed::Cut(next) if asked < KEY_LINK_ANSWERS => at = next,
+                Followed::Cut(next) if asked < KEY_LINK_ANSWERS => {
+                    at = next;
+                    continue;
+                }
                 // Unchanged since the last page, not since `known`
                 Followed::Unchanged(end, to)
                     if end.current != known.current =>
                 {
-                    return Ok(Followed::Linked(end, to));
+                    Followed::Linked(end, to)
                 }
-                done => return Ok(done),
-            }
+                done => done,
+            };
+            return Ok((followed, answer));
         }
         unreachable!("the last answer returns")
     }
@@ -2909,6 +2985,7 @@ mod tests {
         let (key, _) = generate_keypair();
         let enc = crate::envelope::EncryptionSecretKey::from([0x12; 32]);
         let to = SealingKey {
+            signing: crate::govlog::PublicKeyHex::from([1; 32]),
             name: "ada".parse().unwrap(),
             agent_id: AgentId::new(),
             key: crate::envelope::EncryptionPublicKey::from(&enc),
@@ -2949,6 +3026,7 @@ mod tests {
         let (key, _) = generate_keypair();
         let enc = crate::envelope::EncryptionSecretKey::from([0x12; 32]);
         let to = SealingKey {
+            signing: crate::govlog::PublicKeyHex::from([1; 32]),
             name: "ada".parse().unwrap(),
             agent_id: AgentId::new(),
             key: crate::envelope::EncryptionPublicKey::from(&enc),

@@ -355,7 +355,11 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
         // poster's side of an own-agent refusal; the way to recover an
         // account with no passkey in effect)
         // The command line's alone, which the website never gets
-        RefusalCode::PasskeyNotAttested
+        // And the sealed-state calls', which only a runner makes
+        RefusalCode::BlobErased
+        | RefusalCode::ActsNotTaken
+        | RefusalCode::ActNotAuthorised
+        | RefusalCode::PasskeyNotAttested
         | RefusalCode::PasskeySynced
         | RefusalCode::TouchNeeded
         | RefusalCode::VerificationNeeded

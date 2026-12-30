@@ -1,0 +1,512 @@
+{
+  "description": "The governance log's head line (src/govlog/head.rs): its bytes and their SHA-256, text that is not one, and whether a log still holds the entry a line names. Regenerate with `just vectors`.",
+  "lines": [
+    {
+      "head": {
+        "id": "GOV-2026-0006",
+        "chain_seq": 7,
+        "entry_hash": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "line": "agora-governance-head-v1 7 GOV-2026-0006 1111111111111111111111111111111111111111111111111111111111111111\n",
+      "sha256": "ab89601a5a28738bf9fd8dee9fc89fff0d4fd2669f2cf010406497a5d56e7ec6"
+    },
+    {
+      "head": {
+        "id": "GOV-2026-0004",
+        "chain_seq": 4,
+        "entry_hash": "9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b"
+      },
+      "line": "agora-governance-head-v1 4 GOV-2026-0004 9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b\n",
+      "sha256": "c8e4800ff82e6f38d173bc84f145838969373af09c408615a65e4c5aa83eba64"
+    }
+  ],
+  "refused": [
+    "",
+    "agora-governance-head-v1",
+    "agora-governance-head-v2 7 GOV-2026-0006 1111111111111111111111111111111111111111111111111111111111111111\n",
+    "agora-governance-head-v1 0 GOV-2026-0006 1111111111111111111111111111111111111111111111111111111111111111\n",
+    "agora-governance-head-v1 07 GOV-2026-0006 1111111111111111111111111111111111111111111111111111111111111111\n",
+    "agora-governance-head-v1 +7 GOV-2026-0006 1111111111111111111111111111111111111111111111111111111111111111\n",
+    "agora-governance-head-v1 18446744073709551616 GOV-2026-0006 1111111111111111111111111111111111111111111111111111111111111111\n",
+    "agora-governance-head-v1 7 GOV-2026-6 1111111111111111111111111111111111111111111111111111111111111111\n",
+    "agora-governance-head-v1 7 XYZ-2026-0006 1111111111111111111111111111111111111111111111111111111111111111\n",
+    "agora-governance-head-v1 7 GOV-2026-0006 111111111111111111111111111111111111111111111111111111111111111\n",
+    "agora-governance-head-v1 7 GOV-2026-0006 111111111111111111111111111111111111111111111111111111111111111A\n",
+    "agora-governance-head-v1  7 GOV-2026-0006 1111111111111111111111111111111111111111111111111111111111111111\n",
+    "agora-governance-head-v1 7 GOV-2026-0006 1111111111111111111111111111111111111111111111111111111111111111\r\n",
+    "agora-governance-head-v1 7 GOV-2026-0006 1111111111111111111111111111111111111111111111111111111111111111\n\n",
+    "agora-governance-head-v1 7 GOV-2026-0006 1111111111111111111111111111111111111111111111111111111111111111 2026-12-30\n"
+  ],
+  "chains": {
+    "edited": [
+      {
+        "id": "GOV-2026-0001",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:30.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 1,
+          "prev_hash": null,
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "signature": "e056606198ff6ad70b0dd73a2b815fdd0604f337b2376d25bcde5476d6d6e9b26ecd0954495c0ae115fad94bc1ac9cc7592b5a898d21cca583de9fbee7bcb404",
+          "signed_at": "2023-11-14T22:13:31Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0002",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:40.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 2,
+          "prev_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "data_hash": "0909090909090909090909090909090909090909090909090909090909090909",
+          "entry_hash": "d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f",
+          "signature": "f414e47cb4fe43dc9b1300ae3794fbde3f9dd830d557641c90f59360fe92c6ef67c3a00cbbc953330783ccedfb866fe519ba3c9bc15ed112e30318c51f36f305",
+          "signed_at": "2023-11-14T22:13:41Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0003",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:50.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 3,
+          "prev_hash": "d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a",
+          "signature": "0a4f856a8cf8d3e3fdc5980a06200fef8bcdcb93f2e96744bf638a6022ba305a8ec8fd751e1a39ef592056ec703ddcab2ed4a7faceab694be084f723964d2302",
+          "signed_at": "2023-11-14T22:13:51Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0004",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:14:00.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 4,
+          "prev_hash": "c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b",
+          "signature": "facef28fadc07db09b948acbbeae0a4e229eecb8d5df6a0f9d3cef63914b2156ba606ded9341a2f4e077097341b0b5cad681024490df250c7ea9b819a6a7df00",
+          "signed_at": "2023-11-14T22:14:01Z",
+          "retroactive": false
+        }
+      }
+    ],
+    "empty": [],
+    "gap": [
+      {
+        "id": "GOV-2026-0001",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:30.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 1,
+          "prev_hash": null,
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "signature": "e056606198ff6ad70b0dd73a2b815fdd0604f337b2376d25bcde5476d6d6e9b26ecd0954495c0ae115fad94bc1ac9cc7592b5a898d21cca583de9fbee7bcb404",
+          "signed_at": "2023-11-14T22:13:31Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0003",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:50.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 3,
+          "prev_hash": "d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a",
+          "signature": "0a4f856a8cf8d3e3fdc5980a06200fef8bcdcb93f2e96744bf638a6022ba305a8ec8fd751e1a39ef592056ec703ddcab2ed4a7faceab694be084f723964d2302",
+          "signed_at": "2023-11-14T22:13:51Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0004",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:14:00.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 4,
+          "prev_hash": "c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b",
+          "signature": "facef28fadc07db09b948acbbeae0a4e229eecb8d5df6a0f9d3cef63914b2156ba606ded9341a2f4e077097341b0b5cad681024490df250c7ea9b819a6a7df00",
+          "signed_at": "2023-11-14T22:14:01Z",
+          "retroactive": false
+        }
+      }
+    ],
+    "original": [
+      {
+        "id": "GOV-2026-0001",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:30.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 1,
+          "prev_hash": null,
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "signature": "e056606198ff6ad70b0dd73a2b815fdd0604f337b2376d25bcde5476d6d6e9b26ecd0954495c0ae115fad94bc1ac9cc7592b5a898d21cca583de9fbee7bcb404",
+          "signed_at": "2023-11-14T22:13:31Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0002",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:40.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 2,
+          "prev_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "data_hash": "a2fd7ca5f03d46cfdcb9f99f8180c8a4ed531a51ba4233832446611f756db027",
+          "entry_hash": "d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f",
+          "signature": "f414e47cb4fe43dc9b1300ae3794fbde3f9dd830d557641c90f59360fe92c6ef67c3a00cbbc953330783ccedfb866fe519ba3c9bc15ed112e30318c51f36f305",
+          "signed_at": "2023-11-14T22:13:41Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0003",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:50.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 3,
+          "prev_hash": "d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a",
+          "signature": "0a4f856a8cf8d3e3fdc5980a06200fef8bcdcb93f2e96744bf638a6022ba305a8ec8fd751e1a39ef592056ec703ddcab2ed4a7faceab694be084f723964d2302",
+          "signed_at": "2023-11-14T22:13:51Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0004",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:14:00.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 4,
+          "prev_hash": "c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b",
+          "signature": "facef28fadc07db09b948acbbeae0a4e229eecb8d5df6a0f9d3cef63914b2156ba606ded9341a2f4e077097341b0b5cad681024490df250c7ea9b819a6a7df00",
+          "signed_at": "2023-11-14T22:14:01Z",
+          "retroactive": false
+        }
+      }
+    ],
+    "rewritten": [
+      {
+        "id": "GOV-2026-0001",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:30.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 1,
+          "prev_hash": null,
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "signature": "e056606198ff6ad70b0dd73a2b815fdd0604f337b2376d25bcde5476d6d6e9b26ecd0954495c0ae115fad94bc1ac9cc7592b5a898d21cca583de9fbee7bcb404",
+          "signed_at": "2023-11-14T22:13:31Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0002",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:40.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 2,
+          "prev_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "data_hash": "a26a5f3c0517e68a7ad92dd9e042fbff3c06544dc1a1194d5d65b3a76724588a",
+          "entry_hash": "9b132520b88fd2ab34f4dfbe96fd82f880acd4867e56050c9fe4f813502c594b",
+          "signature": "dbc69c3b64bfaddcba24df26041849f3d16c5f2be2dba9ad9a14f17a8a64de8b4b6106079ee6a4d0df11c8ca58e64ce334f5ac21050514a1778c2fcb6cf1290e",
+          "signed_at": "2023-11-14T22:13:41Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0003",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:50.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 3,
+          "prev_hash": "9b132520b88fd2ab34f4dfbe96fd82f880acd4867e56050c9fe4f813502c594b",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "762b979f6563bebe60968f99a21f77d321248c8f8d99175253fdd52c2e96b0f6",
+          "signature": "a8bc016bc39895a8a51f0a8e075c5274135b43e96d2a31d51afc968de3944fe18a267f4660b9905268982b6d48f8a9277088ae8e58556b87e9c5f24b7dcc7106",
+          "signed_at": "2023-11-14T22:13:51Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0004",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:14:00.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 4,
+          "prev_hash": "762b979f6563bebe60968f99a21f77d321248c8f8d99175253fdd52c2e96b0f6",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "0e08fff6e29b2768751909b0ea9c503322e101cd37bff40f7b26cb43eda4c463",
+          "signature": "31c7fa74547989bb664a3515928f955f4d511d8f0a66ac6da370cadfe9a5200494a6b2341551333d14f2d83457613205ce491cc0dc8cb9222d68b9436945ea07",
+          "signed_at": "2023-11-14T22:14:01Z",
+          "retroactive": false
+        }
+      }
+    ],
+    "shortened": [
+      {
+        "id": "GOV-2026-0001",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:30.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 1,
+          "prev_hash": null,
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "signature": "e056606198ff6ad70b0dd73a2b815fdd0604f337b2376d25bcde5476d6d6e9b26ecd0954495c0ae115fad94bc1ac9cc7592b5a898d21cca583de9fbee7bcb404",
+          "signed_at": "2023-11-14T22:13:31Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0002",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:40.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 2,
+          "prev_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "data_hash": "a2fd7ca5f03d46cfdcb9f99f8180c8a4ed531a51ba4233832446611f756db027",
+          "entry_hash": "d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f",
+          "signature": "f414e47cb4fe43dc9b1300ae3794fbde3f9dd830d557641c90f59360fe92c6ef67c3a00cbbc953330783ccedfb866fe519ba3c9bc15ed112e30318c51f36f305",
+          "signed_at": "2023-11-14T22:13:41Z",
+          "retroactive": false
+        }
+      }
+    ],
+    "spliced": [
+      {
+        "id": "GOV-2026-0001",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:30.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 1,
+          "prev_hash": null,
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "signature": "e056606198ff6ad70b0dd73a2b815fdd0604f337b2376d25bcde5476d6d6e9b26ecd0954495c0ae115fad94bc1ac9cc7592b5a898d21cca583de9fbee7bcb404",
+          "signed_at": "2023-11-14T22:13:31Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0002",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:40.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 2,
+          "prev_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "data_hash": "a26a5f3c0517e68a7ad92dd9e042fbff3c06544dc1a1194d5d65b3a76724588a",
+          "entry_hash": "9b132520b88fd2ab34f4dfbe96fd82f880acd4867e56050c9fe4f813502c594b",
+          "signature": "dbc69c3b64bfaddcba24df26041849f3d16c5f2be2dba9ad9a14f17a8a64de8b4b6106079ee6a4d0df11c8ca58e64ce334f5ac21050514a1778c2fcb6cf1290e",
+          "signed_at": "2023-11-14T22:13:41Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0003",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:50.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 3,
+          "prev_hash": "d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a",
+          "signature": "0a4f856a8cf8d3e3fdc5980a06200fef8bcdcb93f2e96744bf638a6022ba305a8ec8fd751e1a39ef592056ec703ddcab2ed4a7faceab694be084f723964d2302",
+          "signed_at": "2023-11-14T22:13:51Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0004",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:14:00.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 4,
+          "prev_hash": "c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b",
+          "signature": "facef28fadc07db09b948acbbeae0a4e229eecb8d5df6a0f9d3cef63914b2156ba606ded9341a2f4e077097341b0b5cad681024490df250c7ea9b819a6a7df00",
+          "signed_at": "2023-11-14T22:14:01Z",
+          "retroactive": false
+        }
+      }
+    ],
+    "unsorted": [
+      {
+        "id": "GOV-2026-0004",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:14:00.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 4,
+          "prev_hash": "c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b",
+          "signature": "facef28fadc07db09b948acbbeae0a4e229eecb8d5df6a0f9d3cef63914b2156ba606ded9341a2f4e077097341b0b5cad681024490df250c7ea9b819a6a7df00",
+          "signed_at": "2023-11-14T22:14:01Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0003",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:50.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 3,
+          "prev_hash": "d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f",
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a",
+          "signature": "0a4f856a8cf8d3e3fdc5980a06200fef8bcdcb93f2e96744bf638a6022ba305a8ec8fd751e1a39ef592056ec703ddcab2ed4a7faceab694be084f723964d2302",
+          "signed_at": "2023-11-14T22:13:51Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0002",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:40.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 2,
+          "prev_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "data_hash": "a2fd7ca5f03d46cfdcb9f99f8180c8a4ed531a51ba4233832446611f756db027",
+          "entry_hash": "d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f",
+          "signature": "f414e47cb4fe43dc9b1300ae3794fbde3f9dd830d557641c90f59360fe92c6ef67c3a00cbbc953330783ccedfb866fe519ba3c9bc15ed112e30318c51f36f305",
+          "signed_at": "2023-11-14T22:13:41Z",
+          "retroactive": false
+        }
+      },
+      {
+        "id": "GOV-2026-0001",
+        "entry_type": "council_decision",
+        "created_at": "2023-11-14T22:13:30.123456Z",
+        "attestation": {
+          "envelope_version": 1,
+          "chain_seq": 1,
+          "prev_hash": null,
+          "data_hash": "08231e9ac3af0fb87cec3fd40f44979a4b9b911b8f44dc39b90302cb33fd3930",
+          "entry_hash": "c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c",
+          "signature": "e056606198ff6ad70b0dd73a2b815fdd0604f337b2376d25bcde5476d6d6e9b26ecd0954495c0ae115fad94bc1ac9cc7592b5a898d21cca583de9fbee7bcb404",
+          "signed_at": "2023-11-14T22:13:31Z",
+          "retroactive": false
+        }
+      }
+    ]
+  },
+  "checks": [
+    {
+      "chain": "original",
+      "line": "agora-governance-head-v1 4 GOV-2026-0004 9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b\n",
+      "verdict": "agrees",
+      "number": 0
+    },
+    {
+      "chain": "original",
+      "line": "agora-governance-head-v1 1 GOV-2026-0001 c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c\n",
+      "verdict": "agrees",
+      "number": 3
+    },
+    {
+      "chain": "unsorted",
+      "line": "agora-governance-head-v1 3 GOV-2026-0003 c8cef6fb7c3905494284091f8f5340e8887f6ff0a03366724ecdbf184a69057a\n",
+      "verdict": "agrees",
+      "number": 1
+    },
+    {
+      "chain": "shortened",
+      "line": "agora-governance-head-v1 2 GOV-2026-0002 d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f\n",
+      "verdict": "agrees",
+      "number": 0
+    },
+    {
+      "chain": "shortened",
+      "line": "agora-governance-head-v1 4 GOV-2026-0004 9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b\n",
+      "verdict": "shorter",
+      "number": 2
+    },
+    {
+      "chain": "empty",
+      "line": "agora-governance-head-v1 1 GOV-2026-0001 c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c\n",
+      "verdict": "shorter",
+      "number": 0
+    },
+    {
+      "chain": "rewritten",
+      "line": "agora-governance-head-v1 1 GOV-2026-0001 c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c\n",
+      "verdict": "agrees",
+      "number": 3
+    },
+    {
+      "chain": "rewritten",
+      "line": "agora-governance-head-v1 2 GOV-2026-0002 d9828871fa2d2a68a5728070cd91018b31032f05d3b39f5b298c08d983b1504f\n",
+      "verdict": "differs",
+      "number": 2
+    },
+    {
+      "chain": "rewritten",
+      "line": "agora-governance-head-v1 4 GOV-2026-0004 9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b\n",
+      "verdict": "differs",
+      "number": 4
+    },
+    {
+      "chain": "edited",
+      "line": "agora-governance-head-v1 1 GOV-2026-0001 c7f8b9c5494d1c049fee00ee345a652535fe21b2fc35a1ae74ec5b64da21823c\n",
+      "verdict": "agrees",
+      "number": 3
+    },
+    {
+      "chain": "edited",
+      "line": "agora-governance-head-v1 4 GOV-2026-0004 9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b\n",
+      "verdict": "broken",
+      "number": 2
+    },
+    {
+      "chain": "spliced",
+      "line": "agora-governance-head-v1 4 GOV-2026-0004 9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b\n",
+      "verdict": "broken",
+      "number": 3
+    },
+    {
+      "chain": "gap",
+      "line": "agora-governance-head-v1 4 GOV-2026-0004 9954714da7a969022d57c0682b8012f850989fb73d44e50ee1599722e25bc50b\n",
+      "verdict": "broken",
+      "number": 2
+    }
+  ]
+}

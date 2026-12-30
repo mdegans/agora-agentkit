@@ -20,6 +20,8 @@ mod window;
 
 pub use message_tap::*;
 pub use model::*;
+#[cfg(feature = "p256")]
+pub(crate) use portal::WebTap;
 pub use portal::*;
 pub use transition::*;
 pub use window::*;

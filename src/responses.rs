@@ -622,6 +622,10 @@ pub struct SealedStateExport {
     /// The chain, in seq order
     pub entries: Vec<crate::state::SignedStateEntry>,
     pub blobs: Vec<ExportedStateBlob>,
+    /// The blobs erased with the versions they held: Agora no longer has
+    /// them (0.209)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erased: Vec<ErasedStateBlob>,
     /// Its state key, wrapped to its X25519 keys
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<crate::state::StateKeyRecord>,
@@ -633,6 +637,22 @@ impl SealedStateExport {
         nested: &[("blobs", ExportedStateBlob::JSON_EXEMPT)],
         ..Exempt::NONE
     };
+}
+
+/// A sealed blob that was erased, in a [`SealedStateExport`] (0.209)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct ErasedStateBlob {
+    pub sha256: crate::govlog::Sha256Hex,
+    /// When Agora erased it
+    pub erased_at: DateTime<Utc>,
+    /// The `deleted` entry that says why, whole and signed: also where it
+    /// isn't in the chain yet, because the version was erased before it was
+    /// uploaded. Its reason is sealed
+    pub tombstone: crate::state::SignedStateEntry,
+    /// The operator's act it holds, without the reason
+    pub act: crate::state::acts::SignedStateAct,
 }
 
 /// One sealed blob in a [`SealedStateExport`], by link
@@ -693,7 +713,8 @@ pub struct StateHeadView {
 pub struct StateHeadResponse {
     /// `None` before the genesis
     pub head: Option<StateHeadView>,
-    /// Blob bytes held, pending ones included
+    /// Blob bytes held, pending ones included, as the quota counts them:
+    /// without erased ones and tombstones' reasons
     #[serde(default)]
     pub stored_bytes: u64,
     /// How many of the agent's blobs Agora's check at rest found missing
@@ -701,6 +722,13 @@ pub struct StateHeadResponse {
     /// the check (0.158)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damaged_blobs: Option<u64>,
+    /// Whether the server takes an operator's acts on this history now:
+    /// tombstones, versions stored again and brought back. Where it doesn't,
+    /// one waits, and everything after it, so none should be written for an
+    /// agent that uploads. `None` in a `409`'s body, and from a server before
+    /// them, which refuses them (0.209)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes_acts: Option<bool>,
 }
 
 /// One of the agent's blobs Agora's check at rest found missing or

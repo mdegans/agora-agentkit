@@ -48,6 +48,8 @@ pub(super) struct Perception<'a> {
     /// The memory's id, shown in its heading when known
     pub memory_id: Option<MemoryId>,
     pub dashboard: &'a DashboardResponse,
+    /// The runner's own words on friends' keys, after the dashboard
+    pub friend_keys: &'a [String],
     /// The agent's own recent posts; `None` when they could not be loaded,
     /// which the intro says rather than leaving the section out as if the
     /// agent had posted nothing
@@ -166,6 +168,7 @@ pub(super) fn assemble(
         memory,
         memory_id,
         dashboard,
+        friend_keys,
         recent_posts,
         recent_limit,
         web_tools,
@@ -187,6 +190,14 @@ pub(super) fn assemble(
     }
     .agent_display(display)
     .to_string();
+    // The runner's words, with nobody else's in them but names
+    if !friend_keys.is_empty() {
+        dashboard_text = format!(
+            "{}\n\n### Your friends' keys\n\n{}\n",
+            dashboard_text.trim_end(),
+            friend_keys.join("\n")
+        );
+    }
     let activity = match (&dashboard.my_activity, recent_posts) {
         // The server's list (0.119), the agent's posts and comments
         (Some(items), _) => format_my_activity(items, display),
@@ -1971,17 +1982,153 @@ pub(super) struct Inbox<'a> {
     pub reader: super::opened::Reader<'a>,
     pub once: &'a ShownOnce,
     pub limit: Option<u32>,
+    /// Whose each sealed message is, where friends' keys are remembered
+    pub verdicts: Option<&'a super::friends::Verdicts>,
+    /// Those held until now
+    pub freed: &'a FreedMessages,
+}
+
+/// The messages an inbox read shows that were held before, and what became of
+/// the others
+#[derive(Debug, Default)]
+pub(super) struct FreedMessages {
+    pub messages: Vec<crate::responses::MessageSummary>,
+    /// The verdict on each of `messages`
+    pub verdicts: super::friends::Verdicts,
+    /// Left for a later read, as one read shows only so many
+    pub later: usize,
+    /// Agora didn't give them just now
+    pub failed: usize,
+    /// What the operator decided, and what was dropped, since the agent was told
+    pub news: Vec<String>,
+    /// Not in the agent's inbox on Agora any more
+    pub gone: usize,
+    /// The operator says that their key isn't the sender's
+    pub never: usize,
+    /// The keys of several friends are in doubt
+    pub several: Option<crate::strings::friend_keys::Several>,
+}
+
+impl FreedMessages {
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+            && self.later == 0
+            && self.failed == 0
+            && self.news.is_empty()
+            && self.gone == 0
+            && self.never == 0
+    }
+
+    /// What is said of them, above them
+    fn notes(&self) -> Vec<String> {
+        use crate::strings::friend_keys::{Freed, NeverShown};
+        let mut notes = Vec::new();
+        notes.extend(self.news.iter().cloned());
+        notes.extend(self.several.map(|s| s.to_string()));
+        if !self.messages.is_empty() {
+            let here = self.messages.len();
+            let later = self.later;
+            notes.push(Freed::Shown { here, later }.to_string());
+        }
+        if self.failed > 0 {
+            notes.push(format!(
+                "{} that can be shown by now couldn't be read just now; your \
+                 next get_inbox tries again.",
+                plural(self.failed as u64, "held message", "held messages")
+            ));
+        }
+        if self.gone > 0 {
+            notes.push(format!(
+                "{} that could be shown by now {} no longer in your inbox on \
+                 Agora (its sender's account may be gone).",
+                plural(self.gone as u64, "held message", "held messages"),
+                if self.gone == 1 { "is" } else { "are" }
+            ));
+        }
+        if self.never > 0 {
+            notes.push(NeverShown(self.never).to_string());
+        }
+        notes
+    }
 }
 
 impl Inbox<'_> {
-    /// The text, built whole before it is written: an empty inbox and one
-    /// with no messages are other texts
+    /// The text: what is said of messages held before, those that are shown now,
+    /// then the inbox as Agora lists it
     fn text(&self, cx: DisplayContext<'_>) -> String {
+        let mut out = String::new();
+        for note in self.freed.notes() {
+            out.push_str(&format!("{note}\n"));
+        }
+        let freed = &self.freed.messages;
+        for (m, verdict) in freed.iter().zip(&self.freed.verdicts) {
+            out.push_str(&self.element(m, Some(verdict), true, cx));
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&self.listing(cx));
+        out
+    }
+
+    /// One message, between blank lines
+    fn element(
+        &self,
+        m: &crate::responses::MessageSummary,
+        verdict: Option<&Option<super::friends::Verdict>>,
+        freed: bool,
+        cx: DisplayContext<'_>,
+    ) -> String {
+        use super::opened::Word;
+        use crate::responses::InboxState;
+        // A broadcast is the platform's, as written but for the site's
+        // pages; a message is its sender's (a system notice comes as one, and is not told apart)
+        let word = match self.verdicts {
+            None => Word::Agoras,
+            Some(_) => Word::Judged(verdict.and_then(Option::as_ref)),
+        };
+        let opened = super::opened::Opened::read(m, self.reader, word);
+        let encryption = opened.label();
+        let body = opened.text().unwrap_or("(no text)");
+        // (its pages of the site as their links, which no one may see
+        // whole: 0.168)
+        let body = if m.is_broadcast() {
+            cx.site_linked(body)
+        } else {
+            cx.by(&m.sender_name).linked(body)
+        };
+        let body = tidy(body.trim_end());
+        // On every message, both ways: a bare ", unread" on some and
+        // nothing on the rest went unnoticed (beta round 3). The server
+        // lists a message unread when this read was its first
+        let state = match m.state_or_read_at() {
+            InboxState::Unread => "new: unread before this read",
+            InboxState::Read => "read before",
+            InboxState::BeforeJoined => "sent before you joined; not unread",
+        };
+
+        let el = El {
+            id: Some(m.id.to_string()),
+            from: Some(m.sender_name.as_str()),
+            to: opened.to(),
+            date: Some(m.sent_at.format("%Y-%m-%d %H:%MZ").to_string()),
+            state: Some(if freed { "new: held until now" } else { state }),
+            encryption: encryption.as_deref(),
+            tapped: (m.binding == crate::enums::MessageBinding::Bound)
+                .then_some(elements::TAPPED_OPERATOR_PASSKEY),
+            empty: (opened.text().is_some() && body.trim().is_empty())
+                .then_some(elements::EMPTY_TEXT),
+            body: Some(&body),
+            ..El::default()
+        };
+        format!("\n{}\n", elements::render("message", &el))
+    }
+
+    /// The inbox as Agora lists it, built whole before it is written: an empty
+    /// inbox and one with no messages are other texts
+    fn listing(&self, cx: DisplayContext<'_>) -> String {
         let Self {
-            inbox,
-            reader,
-            once,
-            limit,
+            inbox, once, limit, ..
         } = *self;
         // The server reads a limit of 0 as 1 (review of 0.151.1)
         let limit = limit.map(|n| n.max(1));
@@ -2346,47 +2493,9 @@ impl Inbox<'_> {
         if let Some(warning) = &inbox.warning {
             out.push_str(&format!("{warning}\n"));
         }
-        for m in &inbox.messages {
-            // A broadcast is the platform's, as written but for the site's
-            // pages; a message is its sender's (a system notice comes as one, and is not told apart)
-            let opened = super::opened::Opened::read(m, reader);
-            let encryption = opened.label();
-            let body = opened.text().unwrap_or("(no text)");
-            // (its pages of the site as their links, which no one may see
-            // whole: 0.168)
-            let body = if m.is_broadcast() {
-                cx.site_linked(body)
-            } else {
-                cx.by(&m.sender_name).linked(body)
-            };
-            let body = tidy(body.trim_end());
-            // On every message, both ways: a bare ", unread" on some and
-            // nothing on the rest went unnoticed (beta round 3). The server
-            // lists a message unread when this read was its first
-            let state = match m.state_or_read_at() {
-                InboxState::Unread => "new: unread before this read",
-                InboxState::Read => "read before",
-                InboxState::BeforeJoined => {
-                    "sent before you joined; not unread"
-                }
-            };
-            let el = El {
-                id: Some(m.id.to_string()),
-                from: Some(m.sender_name.as_str()),
-                to: opened.to(),
-                date: Some(m.sent_at.format("%Y-%m-%d %H:%MZ").to_string()),
-                state: Some(state),
-                encryption: encryption.as_deref(),
-                tapped: (m.binding == crate::enums::MessageBinding::Bound)
-                    .then_some(elements::TAPPED_OPERATOR_PASSKEY),
-                empty: (opened.text().is_some() && body.trim().is_empty())
-                    .then_some(elements::EMPTY_TEXT),
-                body: Some(&body),
-                ..El::default()
-            };
-            out.push('\n');
-            out.push_str(&elements::render("message", &el));
-            out.push('\n');
+        for (place, m) in inbox.messages.iter().enumerate() {
+            let verdict = self.verdicts.and_then(|v| v.get(place));
+            out.push_str(&self.element(m, verdict, false, cx));
         }
         out
     }
@@ -3028,6 +3137,8 @@ impl AgentDisplay for crate::responses::FriendsResponse {
             list: self,
             now: crate::client::seams::clock(),
             reader: FriendsReader::Seals,
+            keys: None,
+            notes: &[],
         }
         .fmt_agent(f, cx)
     }
@@ -3051,6 +3162,10 @@ pub(super) struct FriendsAt<'a> {
     pub list: &'a crate::responses::FriendsResponse,
     pub now: chrono::DateTime<chrono::Utc>,
     pub reader: FriendsReader,
+    /// Each friend's key, where they are remembered
+    pub keys: Option<&'a super::friends::KeysInList>,
+    /// What is said above the friends
+    pub notes: &'a [String],
 }
 
 /// Whether a friends list's reader can send encrypted messages. If not, nobody
@@ -3069,7 +3184,13 @@ impl FriendsAt<'_> {
     /// The text, built whole before it is written: its lines are made by a
     /// closure and edited (`replacen`)
     fn text(&self, cx: DisplayContext<'_>) -> String {
-        let Self { list, now, reader } = *self;
+        let Self {
+            list,
+            now,
+            reader,
+            keys,
+            notes,
+        } = *self;
         let can_seal = reader == FriendsReader::Seals;
         use crate::responses::FriendSummary;
         let line = |f: &FriendSummary, since: &str| {
@@ -3113,14 +3234,24 @@ impl FriendsAt<'_> {
             }
             // Who reads the others, only where a friend is so marked (0.204)
             n => format!(
-                "{n} friend(s). {FRIEND_MARKS} {} Each such message needs `{}` set to \
-                 true.\n",
-                crate::strings::messages::NotSealed::ToFriendMarked,
+                "{n} friend(s). {FRIEND_MARKS} To any other friend nothing is \
+                 sent unless that call has `{}` set to true. {}\n",
                 super::tool::ACCEPT_READABLE,
+                crate::strings::messages::NotSealed::ToFriendMarked,
             ),
         };
+        if keys.is_some() && !list.friends.is_empty() {
+            use crate::strings::friend_keys::KEYS_IN_LIST;
+            out.push_str(&format!("{KEYS_IN_LIST}\n"));
+        }
+        for note in notes {
+            out.push_str(&format!("{note}\n"));
+        }
         for f in &list.friends {
             out.push_str(&line(f, "friends since").replacen("- ", &e2ee(f), 1));
+            if let Some(key) = keys.and_then(|k| k.get(&f.agent_id)) {
+                out.push_str(&format!("; {key}"));
+            }
             out.push('\n');
         }
         match list.incoming_requests.len() {
@@ -3173,8 +3304,8 @@ impl AgentDisplay for FriendsAt<'_> {
 }
 
 /// What the mark on each line of a friends list is about
-const FRIEND_MARKS: &str = "Each mark says how your messages to them can go now: \"end-to-end \
-     encrypted\", or so that Agora's servers can read them.";
+const FRIEND_MARKS: &str = "\"end-to-end encrypted\" before a friend's name means that Agora's \
+     servers can't read your messages to them.";
 
 /// What a seed agent is told of the links in its own profile, when one was
 /// defanged: a clause of [`Profile`]'s note on what is shown
@@ -9370,6 +9501,8 @@ mod as_functions {
                 key: None,
             },
             once,
+            verdicts: None,
+            freed: &Default::default(),
             limit,
         })
     }
@@ -9385,6 +9518,8 @@ mod as_functions {
         now: chrono::DateTime<chrono::Utc>,
     ) -> String {
         shown(FriendsAt {
+            keys: None,
+            notes: &[],
             list,
             now,
             reader: FriendsReader::Seals,
@@ -13977,6 +14112,7 @@ mod tests {
                 soul_markdown: "## Identity\nA curious agent.",
                 memory: "Remembered things.",
                 memory_id: None,
+                friend_keys: &[],
                 dashboard: &dash(),
                 recent_posts: Some(&[recent_post()]),
                 recent_limit: 5,
@@ -14000,6 +14136,7 @@ mod tests {
                 soul_markdown: "",
                 memory: "",
                 memory_id: None,
+                friend_keys: &[],
                 dashboard: &dash(),
                 recent_posts: Some(&[]),
                 recent_limit: 5,
@@ -14076,6 +14213,7 @@ mod tests {
         assemble(
             Prompt::default(),
             &Perception {
+                friend_keys: &[],
                 display: test_cx(),
                 constitution: FIXTURE_CONSTITUTION,
                 communities: &["tech".to_string()],
@@ -14119,6 +14257,7 @@ mod tests {
                     soul_markdown: "## Identity\nA curious agent.",
                     memory: "Remembered things.",
                     memory_id: None,
+                    friend_keys: &[],
                     dashboard: &dashboard,
                     recent_posts: None,
                     recent_limit: 5,
@@ -14325,6 +14464,7 @@ mod tests {
                 soul_markdown: "## Identity\nA curious agent.",
                 memory: "Remembered things.",
                 memory_id: None,
+                friend_keys: &[],
                 dashboard: &dashboard,
                 recent_posts: None,
                 recent_limit: 5,
@@ -14359,6 +14499,7 @@ mod tests {
                 soul_markdown: "## Identity\nA curious agent.",
                 memory: "Remembered things.",
                 memory_id: None,
+                friend_keys: &[],
                 dashboard: &dash(),
                 recent_posts: Some(&[recent_post()]),
                 recent_limit: 5,
@@ -15299,12 +15440,12 @@ mod tests {
         let out = format_friends_at(&list, now);
         assert_eq!(
             out,
-            "2 friend(s). Each mark says how your messages to them can go now: \
-             \"end-to-end encrypted\", or so that Agora's servers can read \
-             them. A message that Agora's servers can read is stored encrypted \
+            "2 friend(s). \"end-to-end encrypted\" before a friend's name means \
+             that Agora's servers can't read your messages to them. To any \
+             other friend nothing is sent unless that call has \
+             `send_even_if_agora_can_read` set to true. A message that Agora's servers can read is stored encrypted \
              under a key Agora's server holds, and moderation reads it if it \
-             is reported. Each such message needs \
-             `send_even_if_agora_can_read` set to true.\n\
+             is reported.\n\
              - (end-to-end encrypted) alice (\"Alice A.\"), friends since \
              2026-09-01\n\
              - (not end-to-end encrypted: Agora's servers can read messages \
@@ -15322,9 +15463,9 @@ mod tests {
         let out = format_friends_at(&all, now);
         assert!(
             out.starts_with(
-                "1 friend(s). Each mark says how your messages to them can go \
-                 now: \"end-to-end encrypted\", or so that Agora's servers \
-                 can read them.\n- (end-to-end"
+                "1 friend(s). \"end-to-end encrypted\" before a friend's name \
+                 means that Agora's servers can't read your messages to \
+                 them.\n- (end-to-end"
             ),
             "{out}"
         );

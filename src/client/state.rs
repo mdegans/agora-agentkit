@@ -7,8 +7,8 @@ use crate::crypto::SigningKey;
 use crate::govlog::Sha256Hex;
 use crate::ids::{AgentId, GovernanceLogId};
 use crate::requests::{
-    PostStateAnchorPayload, PostStateEntryPayload, PostStateKeyPayload,
-    RotateKeyPayload, StateEntriesQuery, StateProofsQuery,
+    ErasedBy, PostStateAnchorPayload, PostStateEntryPayload,
+    PostStateKeyPayload, RotateKeyPayload, StateEntriesQuery, StateProofsQuery,
 };
 use crate::responses::{
     KeyRotated, StateAnchorResponse, StateBlobReceipt, StateEntriesPage,
@@ -16,6 +16,7 @@ use crate::responses::{
     StateProblemsResponse,
 };
 use crate::signing::{SignedAction, signed_get};
+use crate::state::acts::SignedStateAct;
 use crate::state::{
     AnchorProof, KeyRotation, SignedStateEntry, StateKeyRecord,
 };
@@ -130,8 +131,45 @@ impl Client {
         auth: StateAuth<'_>,
         entry: &SignedStateEntry,
     ) -> Result<StateEntryCreated, Error> {
+        self.post_state_entry_payload(auth, entry, None, None).await
+    }
+
+    /// [`post_state_entry`](Self::post_state_entry) for a tombstone, with the
+    /// operator's `act` that it holds
+    pub async fn post_tombstone(
+        &self,
+        auth: StateAuth<'_>,
+        tombstone: &SignedStateEntry,
+        act: &SignedStateAct,
+    ) -> Result<StateEntryCreated, Error> {
+        self.post_state_entry_payload(auth, tombstone, Some(act), None)
+            .await
+    }
+
+    /// [`post_state_entry`](Self::post_state_entry) for an entry whose
+    /// content was erased before it was uploaded: `erased_by` stands in for
+    /// its blob
+    pub async fn post_erased_state_entry(
+        &self,
+        auth: StateAuth<'_>,
+        entry: &SignedStateEntry,
+        erased_by: &ErasedBy,
+    ) -> Result<StateEntryCreated, Error> {
+        self.post_state_entry_payload(auth, entry, None, Some(erased_by))
+            .await
+    }
+
+    async fn post_state_entry_payload(
+        &self,
+        auth: StateAuth<'_>,
+        entry: &SignedStateEntry,
+        act: Option<&SignedStateAct>,
+        erased_by: Option<&ErasedBy>,
+    ) -> Result<StateEntryCreated, Error> {
         let payload = PostStateEntryPayload {
             entry: entry.clone(),
+            act: act.cloned(),
+            erased_by: erased_by.cloned(),
         };
         let body = signed(
             auth.agent_id,
@@ -318,6 +356,46 @@ impl Client {
         let resp = self.post_json("api/identity/rotate_key", &body).await?;
         Ok(check(resp).await?.json().await?)
     }
+}
+
+/// The code a refusal carries, if it is one of Agora's coded ones
+fn refusal_code(e: &Error) -> Option<crate::errors::RefusalCode> {
+    match e {
+        Error::Status { body, .. } => {
+            serde_json::from_str::<crate::errors::ApiErrorBody>(body)
+                .ok()?
+                .code()
+        }
+        _ => None,
+    }
+}
+
+/// Why Agora doesn't take a sound entry yet, if that is what it said: the
+/// entry is kept, and sent again later
+pub fn state_act_waits(e: &Error) -> Option<ActWaits> {
+    use crate::errors::RefusalCode as C;
+    match refusal_code(e)? {
+        C::ActsNotTaken => Some(ActWaits::NotTaken),
+        C::ActNotAuthorised => Some(ActWaits::NotAuthorised),
+        _ => None,
+    }
+}
+
+/// What an operator's act waits for ([`state_act_waits`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActWaits {
+    /// For Agora to take acts at all. Nothing to do here
+    NotTaken,
+    /// For the operator to sign the erase again with a key in effect
+    /// (`AgentSeal::rebase_with_acts`)
+    NotAuthorised,
+}
+
+/// Whether Agora says this blob was erased
+/// ([`RefusalCode::BlobErased`](crate::errors::RefusalCode::BlobErased)): on
+/// a download, gone for good, and on an upload, not taken again
+pub fn state_blob_erased(e: &Error) -> bool {
+    refusal_code(e) == Some(crate::errors::RefusalCode::BlobErased)
 }
 
 /// The head a `409` from [`Client::post_state_entry`] carries

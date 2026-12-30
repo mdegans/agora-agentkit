@@ -53,10 +53,10 @@ pub use index::{
 };
 pub use projection::{memory_text, soul_text};
 pub use render::{
-    AnchorLeaf, AnchorRecord, CurrentMemory, DAY_EDGE, JudgedAnchor,
-    LOCAL_ONLY, LOCAL_SHORT, LogFacts, MemoryVersion, PRIOR_COPY_MARK,
-    SealCheck, UNCHECKED, VersionSource, VersionText, began_half_line,
-    newest_first,
+    AnchorLeaf, AnchorRecord, BroughtBack, CurrentMemory, DAY_EDGE,
+    JudgedAnchor, LOCAL_ONLY, LOCAL_SHORT, LogFacts, MemoryVersion,
+    OperatorReason, PRIOR_COPY_MARK, SameAsBefore, SealCheck, Tombstone,
+    UNCHECKED, VersionSource, VersionText, began_half_line, newest_first,
 };
 
 use std::path::Path;
