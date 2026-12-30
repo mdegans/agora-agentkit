@@ -19,6 +19,20 @@ const READ_BY: &str = "Not end-to-end encrypted: it is stored encrypted under \
                        a key Agora's server holds, so Agora's servers can \
                        read it, and moderation reads it if it is reported.";
 
+/// A server that gives a friend's key as `answer` gives it in the public lookup
+fn start(
+    answer: impl Fn(&Request) -> Answer + Send + Sync + 'static,
+) -> Recorder {
+    Recorder::start(move |req: &Request| {
+        match req.path().ends_with("/friends/key") {
+            true => {
+                crate::client::goldens::friend_key_as_looked_up(req, &answer)
+            }
+            false => answer(req),
+        }
+    })
+}
+
 /// A server whose answers on `bea` can change: what the key lookup says, and
 /// what the friends list does
 #[derive(Clone)]
@@ -35,7 +49,7 @@ impl World {
             listed: Arc::new(Mutex::new(E2eeStatus::NoKey)),
         };
         let at = world.clone();
-        let recorder = Recorder::start(move |req: &Request| {
+        let recorder = start(move |req: &Request| {
             let path = req.path();
             if path.ends_with(&format!("/agents/{KEYLESS}/encryption_key")) {
                 return match *at.key.lock().unwrap() {
@@ -246,7 +260,7 @@ async fn only_a_waiting_key_is_worth_waiting_for() {
         assert_eq!(lists(&recorder), 1, "read once, by the runner");
     }
     // No list either: nothing is guessed
-    let recorder = Recorder::start(|req: &Request| {
+    let recorder = start(|req: &Request| {
         let path = req.path();
         match path.ends_with("/friends/list") || path.ends_with("_key") {
             true => Answer::status(404, "no"),
@@ -278,7 +292,7 @@ async fn the_council_is_never_asked_about() {
             true,
         ),
     ] {
-        let recorder = Recorder::start(move |req: &Request| {
+        let recorder = start(move |req: &Request| {
             let path = req.path();
             if path.ends_with("/identity/agents/council") {
                 return Answer::json(json!({
@@ -353,8 +367,9 @@ async fn a_yes_written_before_a_change_does_not_answer_it() {
         );
         // A yes that wasn't asked for is said not to have been needed
         let unneeded = " `send_even_if_agora_can_read` wasn't needed: this one \
-                        was encrypted. Set it only after a refusal, or for a \
-                        friend marked as unable to receive encrypted messages.";
+                        was encrypted. Set it only after a refusal that says \
+                        a message can't be encrypted, or for a friend marked \
+                        as unable to receive encrypted messages.";
         assert_eq!(text.ends_with(unneeded), accepts == Some(true), "{text}");
     }
     world.key(false);
@@ -405,8 +420,8 @@ async fn a_list_that_marks_a_friend_is_no_yes() {
         assert!(list.contains(mark), "{list}");
         assert!(
             list.contains(
-                " Each such message needs `send_even_if_agora_can_read` \
-                 set to true.\n"
+                " To any other friend nothing is sent unless that call has \
+                 `send_even_if_agora_can_read` set to true. "
             ),
             "{list}"
         );
@@ -572,7 +587,7 @@ async fn an_agent_with_no_key_is_asked_too() {
 /// A key whose signature doesn't verify sends nothing, accepted or not
 #[tokio::test]
 async fn a_bad_key_cannot_be_accepted() {
-    let recorder = Recorder::start(|req: &Request| {
+    let recorder = start(|req: &Request| {
         if req.path().ends_with("/encryption_key") {
             let mut key = crate::client::goldens::friend_encryption_key();
             key["key_signature"] = json!("00".repeat(64));
@@ -622,7 +637,7 @@ async fn a_readable_send_says_it_once() {
             .to_string();
     for keyed in [true, false] {
         let warning = because.clone();
-        let recorder = Recorder::start(move |req: &Request| {
+        let recorder = start(move |req: &Request| {
             if req.path().ends_with("/social/messages") {
                 return Answer::json(json!({
                     "id": req.json()["message_id"], "encryption": "server",
@@ -655,7 +670,7 @@ fn replacing(
     let kept = stored.clone();
     let now = keys.last().cloned().flatten();
     let left = Mutex::new(keys.into_iter());
-    let recorder = Recorder::start(move |req: &Request| {
+    let recorder = start(move |req: &Request| {
         let path = req.path();
         if path.ends_with("/encryption_key") {
             return match left.lock().unwrap().next().flatten() {
@@ -796,7 +811,7 @@ async fn a_key_gone_during_a_send_is_asked_about() {
 #[tokio::test]
 async fn only_a_changed_key_is_sent_again() {
     for status in [400, 409, 504] {
-        let recorder = Recorder::start(move |req: &Request| {
+        let recorder = start(move |req: &Request| {
             match req.path().ends_with("/social/messages") {
                 true => Answer::status(status, "no"),
                 false => agora(req),
@@ -821,7 +836,7 @@ async fn only_a_changed_key_is_sent_again() {
 /// it wasn't opened, and none of the text
 #[tokio::test]
 async fn a_forged_encrypted_row_is_not_shown_as_one() {
-    let recorder = Recorder::start(|req: &Request| {
+    let recorder = start(|req: &Request| {
         if !req.path().ends_with("/messages/inbox") {
             return agora(req);
         }
@@ -856,14 +871,15 @@ async fn a_forged_encrypted_row_is_not_shown_as_one() {
 /// readable message encrypted isn't repeated
 #[tokio::test]
 async fn a_sent_message_is_described_by_what_was_sent() {
-    let recorder = Recorder::start(|req: &Request| {
-        match req.path().ends_with("/social/messages") {
-            true => Answer::json(json!({
-                "id": req.json()["message_id"], "encryption": "e2ee",
-            })),
-            false => agora(req),
-        }
-    });
+    let recorder =
+        start(
+            |req: &Request| match req.path().ends_with("/social/messages") {
+                true => Answer::json(json!({
+                    "id": req.json()["message_id"], "encryption": "e2ee",
+                })),
+                false => agora(req),
+            },
+        );
     let mut agent = Agent::new(&recorder, true);
     let (text, _, readable) = agent.send(KEYLESS, Some(true)).await;
     assert_eq!(readable, 1);
@@ -881,7 +897,7 @@ async fn a_lost_answer_before_a_changed_key_is_not_sent_again() {
         (429, RecipientKeyChanged),
     ] {
         let tries = Arc::new(Mutex::new(0));
-        let recorder = Recorder::start(move |req: &Request| {
+        let recorder = start(move |req: &Request| {
             if !req.path().ends_with("/social/messages") {
                 return agora(req);
             }
@@ -959,7 +975,7 @@ async fn a_message_to_another_agent_is_not_shown() {
     row.wrapped_key = Some(hex::encode(sealed.wrapped_key_recipient));
     row.sender_public_key =
         Some(hex::encode(sender.verifying_key().to_bytes()));
-    let recorder = Recorder::start(move |req: &Request| {
+    let recorder = start(move |req: &Request| {
         match req.path().ends_with("/messages/inbox") {
             true => Answer::json(fixtures::inbox(vec![row.clone()])),
             false => agora(req),
@@ -1263,7 +1279,7 @@ async fn a_session_counts_its_messages() {
 
     // A server's refusal, and an answer that never came
     for (status, refused) in [(403, 1), (500, 0)] {
-        let recorder = Recorder::start(move |req: &Request| {
+        let recorder = start(move |req: &Request| {
             match req.path().ends_with("/social/messages") {
                 true => Answer::status(status, "no"),
                 false => agora(req),
@@ -1281,7 +1297,7 @@ async fn a_session_counts_its_messages() {
 /// be tried again, and a write may have been done
 #[tokio::test]
 async fn an_answer_cut_off_can_be_tried_again() {
-    let recorder = Recorder::start(|req: &Request| {
+    let recorder = start(|req: &Request| {
         match req.path().ends_with("/agents/ada/encryption_key") {
             true => agora(req),
             false => Answer::cut_off(json!({"friends": []})),
@@ -1346,7 +1362,7 @@ async fn an_old_list_never_makes_a_message_readable() {
 async fn an_unread_second_list_takes_nothing_back() {
     for (second, readable) in [(None, 0), (Some(E2eeStatus::NoKey), 1)] {
         let lists = Mutex::new(0);
-        let recorder = Recorder::start(move |req: &Request| {
+        let recorder = start(move |req: &Request| {
             let path = req.path();
             if path.ends_with("/encryption_key") {
                 return Answer::status(404, "no encryption key");
@@ -1399,8 +1415,8 @@ async fn a_key_that_fails_costs_no_round_beside_other_calls() {
         agora(req)
     };
     let recorders = [
-        (Recorder::start(changed), "changed twice"),
-        (Recorder::start(forged), "doesn't verify"),
+        (start(changed), "changed twice"),
+        (start(forged), "doesn't verify"),
     ];
     for (recorder, words) in &recorders {
         let mut agent = seed_agent(recorder, 1);
@@ -1458,7 +1474,7 @@ fn an_unknown_status_reads_as_no_key() {
 /// the call
 #[tokio::test]
 async fn an_answer_it_cannot_read_is_said_plainly() {
-    let recorder = Recorder::start(|req: &Request| {
+    let recorder = start(|req: &Request| {
         // A send's friend is looked up as ever
         match req.path().ends_with("/agents/ada/encryption_key") {
             true => agora(req),
@@ -1516,8 +1532,9 @@ async fn a_stranger_is_not_asked_about() {
                 format!(
                     "Error: Nothing was sent to stranger: they aren't your \
                      friend, and Agora only delivers messages to friends. \
-                     `manage_friendship` sends them a friend request. \
-                     {REFUSED}"
+                     `manage_friendship` sends them a friend request. (If you \
+                     blocked them in an earlier session, `manage_block` undoes \
+                     that first.) {REFUSED}"
                 )
             );
         }
@@ -1544,7 +1561,7 @@ async fn a_stranger_is_not_asked_about() {
         let text = agent.asked("council", Some(false)).await;
         assert!(!text.contains("aren't your friend"), "{text}");
     }
-    let unread = Recorder::start(|req: &Request| {
+    let unread = start(|req: &Request| {
         if req.path().ends_with("/friends/list") {
             return Answer::json(json!("another version's"));
         }
@@ -1571,7 +1588,7 @@ async fn a_stranger_is_not_asked_about() {
 /// A refusal of the server's reads as its words, without the status line
 #[tokio::test]
 async fn a_refusal_does_not_begin_with_its_status() {
-    let recorder = Recorder::start(|_: &Request| Answer {
+    let recorder = start(|_: &Request| Answer {
         status: 403,
         ..Answer::json(json!({"error": "you can only message friends"}))
     });
@@ -1654,7 +1671,7 @@ async fn an_encryptable_message_never_goes_readable() {
     // The key there at the second look: `missing` of the first ones fail
     let world = |missing: usize| {
         let left = Mutex::new(missing);
-        Recorder::start(move |req: &Request| {
+        start(move |req: &Request| {
             let path = req.path();
             if path.ends_with("/encryption_key") {
                 let mut left = left.lock().unwrap();
@@ -1797,19 +1814,19 @@ async fn a_search_that_paused_its_turn_is_not_free_when_it_resumes() {
 #[tokio::test]
 async fn a_message_that_never_left_is_counted_as_not_sent() {
     let at = |path: &'static str, status: Option<u16>| {
-        Recorder::start(move |req: &Request| {
-            match (req.path().ends_with(path), status) {
+        start(
+            move |req: &Request| match (req.path().ends_with(path), status) {
                 (false, _) => agora(req),
                 (true, Some(status)) => Answer::status(status, "down"),
                 (true, None) => Answer::cut_off(json!({})),
-            }
-        })
+            },
+        )
     };
     let maybe = "What you asked for may have been done all the same, so check \
                  before you do it again.";
     // The key refused, so nothing stored, and the next look fails
     let looks = Mutex::new(0);
-    let recorder = Recorder::start(move |req: &Request| {
+    let recorder = start(move |req: &Request| {
         if req.path().ends_with("/social/messages") {
             return Answer {
                 status: 409,
@@ -1863,7 +1880,7 @@ async fn a_refusal_after_a_lost_answer_settles_nothing() {
     for then in [429, 403] {
         for (to, accepts) in [(FRIEND, false), (KEYLESS, true)] {
             let tries = Mutex::new(0);
-            let recorder = Recorder::start(move |req: &Request| {
+            let recorder = start(move |req: &Request| {
                 if !req.path().ends_with("/social/messages") {
                     return agora(req);
                 }
@@ -1926,7 +1943,7 @@ async fn a_failed_report_says_that_the_inbox_was_read() {
         ),
     ] {
         let row = row.clone();
-        let recorder = Recorder::start(move |req: &Request| {
+        let recorder = start(move |req: &Request| {
             let path = req.path();
             let listed = path.ends_with("/messages/inbox");
             match (listed, inbox, answer) {
@@ -1969,7 +1986,7 @@ async fn a_failed_report_says_that_the_inbox_was_read() {
 /// A 5xx that no write could have come before isn't said to have done anything
 #[tokio::test]
 async fn a_failed_read_may_not_have_done_anything() {
-    let recorder = Recorder::start(|req: &Request| {
+    let recorder = start(|req: &Request| {
         let path = req.path();
         let down = path.ends_with("/trash/list")
             || path.ends_with("/social/config")
@@ -2005,7 +2022,7 @@ async fn a_failed_read_may_not_have_done_anything() {
 #[tokio::test]
 async fn a_read_keeps_its_limits_words_after_a_lost_answer() {
     let tries = Mutex::new(0);
-    let recorder = Recorder::start(move |_: &Request| {
+    let recorder = start(move |_: &Request| {
         let mut tries = tries.lock().unwrap();
         *tries += 1;
         match *tries {

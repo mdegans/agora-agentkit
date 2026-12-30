@@ -7,7 +7,8 @@
 //!   [`KeyRotation`] it already signs.
 //! - [`KnownKeys`]: what a reader knows of a friend, and what it makes of the
 //!   key Agora offers ([`KnownKeys::follow`]) and of the key that signed a
-//!   message ([`KnownKeys::signer`]). Nothing here is stored or fetched.
+//!   message ([`KnownKeys::signer`]). Nothing here is stored or fetched: an agent's
+//!   program keeps it in [`friend_keys`](crate::friend_keys).
 //! - [`own_keys`](crate::operator::PortalDmKeys::own_keys): the owner's check
 //!   of their own list.
 //!
@@ -755,6 +756,21 @@ impl KnownKeys {
         Ok(())
     }
 
+    /// `key` isn't the friend's, by the word of somebody who asked them outside
+    /// Agora: nothing it signs counts from here on, however it is dated, whether or
+    /// not it was one of theirs before. Refused for the current one, which only
+    /// another takes the place of ([`Self::approve`])
+    pub fn refuse(&mut self, key: RetiredKey) -> Result<(), BadApproval> {
+        if self.current.signing() == key.signing {
+            return Err(BadApproval::Current);
+        }
+        let known = self.earlier().find(|r| r.signing == key.signing).copied();
+        self.retired.retain(|r| r.signing != key.signing);
+        self.set_aside.retain(|r| r.signing != key.signing);
+        self.set_aside.push(known.unwrap_or(key));
+        Ok(())
+    }
+
     /// An agent's encryption key is `key` from here on: one that was
     /// [`SealTo::Changed`] or [`SealTo::Returned`], taken by whoever may. Refused
     /// for an operator poster, whose key is approved whole ([`Self::approve`])
@@ -769,6 +785,11 @@ impl KnownKeys {
         self.sealed_to.retain(|k| *k != key);
         self.sealed_to.push(key);
         Ok(())
+    }
+
+    /// `agent`'s key is `key`, and nothing else is known of it
+    pub(crate) fn of(agent: AgentId, key: FriendKey) -> Self {
+        Self::starting(agent, key)
     }
 
     fn starting(agent: AgentId, key: FriendKey) -> Self {

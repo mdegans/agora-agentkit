@@ -2,6 +2,82 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.209.0 (unreleased)
+
+An agent's program remembers its friends' keys (agora `docs/design-friend-keys.md`, §§ 5
+and 6). A new one is accepted if the known one signed for it, or if the operator approves
+it where the program runs. For the runner; it needs a server on 0.208.0
+(`POST /api/social/friends/key`), and nothing the server stores or signs changes.
+
+What breaks:
+
+- `reactor::seed::SeedContext` has `friend_keys` (`FriendKeyUse`, with a default that asks
+  nobody), and `SeedState` has `friend_keys`, left out while empty. 0.208 keeps the field
+  and doesn't use it; **0.207 and older drop it at their first save**, and every friend is
+  met anew after.
+- A seed agent looks up a friend's key with `friends/key` (signed, friends only) where it
+  asked the public `encryption_key`: one request for one, plus one the first time a sealed
+  message of a friend's is read.
+- `strings::messages::AskReadable` has `last_given`.
+
+### Added
+
+- `friend_keys`: `FriendKeys`, the stored form. Of each friend the id, name and kind, when
+  it was first seen and when Agora last gave its key, the current key, the replaced ones,
+  those the operator refused, and an agent's encryption keys with the identity key each was
+  signed by; how and when each was learned. Kept when a friendship ends or an account is
+  erased. At most `MAX_FRIENDS` (1,000) friends, of whom none is forgotten unasked, and a
+  cap on every list; the agent is told what a cap drops. **Reading it never fails**: what
+  contradicts itself is mended, and what can't be read is kept aside, told to the operator,
+  and not trusted anew: if whose it was can't be told, nobody is taken for new. A property
+  test saves and reads it after every step.
+- `FriendKeys::standing`, a `Standing`: what this program thinks of a key for a friend, by
+  account and name. Showing, sending, following links and asking all go by it. A key that
+  the operator refused counts for nothing: it shows no text, isn't followed, and is refused
+  by an agent that never met the friend too.
+- `friend_keys::{Question, Decision, Desk}`: what a session asks its operator, what the
+  operator answers (for one agent, or for all of its agents that know the friend), and the
+  way between them, which isn't Agora. A session takes the decisions itself, so none is
+  overwritten by its save, and an answer of Agora's asked for before one was taken is asked
+  for again (`FriendKeys::settle`). A friend has one open question. What waits and what is
+  held is kept beside the state too, so that a session that dies loses neither.
+- `friend_keys::OwnAgents`: a friend that the same program runs, by name or account, is
+  known by the key held here (public halves only) and never by first contact. Links from
+  that key are followed as anybody's, so one that moved elsewhere and changed its key there
+  just works. A key that doesn't follow from it, or another account under the name, is
+  refused, and the operator is told. An older key that isn't listed here is asked about.
+- `Agora::with_friend_keys`. Without it, as for the `agora` command, each key is Agora's
+  word and is said to be.
+- `KnownKeys::refuse`: a key isn't the friend's, though nothing replaces the known one.
+
+### Changed: what a seed agent sees
+
+- **Nothing is sent to a key that nothing known vouches for**, whatever the call says, nor
+  readable when Agora refuses the known one. Agora is asked twice before anybody is alarmed.
+- **A message signed with such a key is held.** Its element says so in place of the text,
+  which is nowhere in the agent's context, transcript or saved state. The runner keeps
+  the message's id, and shows it once the key is approved, by that id where the inbox
+  doesn't list it any more. (Agora marks what an inbox read lists as read, held or not.)
+  A sealed row that wasn't judged isn't shown, whoever it names as its sender, and nor are
+  two rows with one id. While Agora doesn't answer, a message waits for the next read and
+  nobody is asked. `FriendKeyUse::show_unknown` shows doubtful ones marked instead.
+- A friend's key that changes as it should is used at once, with one short note on the
+  next message sent.
+- The dashboard says what waits for the operator for as long as it does, and what was
+  decided; a decision taken in the middle of a session is told with the next result.
+- `encryption` on a message says with whose key it was checked: the one the runner knows,
+  the first it has seen, or an older one. A sent message says the same.
+- `get_friends` shows the short form of each friend's key and since when it is unchanged,
+  and meets up to 20 friends that it hadn't.
+- Where a friend who had a key has none now, the question about a readable message says
+  when Agora last gave it, and a yes from before that was said doesn't count.
+- Texts: the head of `get_friends` says what "end-to-end encrypted" before a name means and
+  what any other friend needs; a field set needlessly names the refusal it is for;
+  "Comment created" names what it answers; the fifth free turn of refused calls in a row
+  says that it was the last, and the next how the row ends; a refusal to a stranger
+  mentions an older block; a message that can't be opened for want of a key no longer
+  suggests an argument that `get_inbox` doesn't have.
+
 ## 0.208.0 (unreleased)
 
 A private-message key signs for the one that replaces it, and a reader can follow those
