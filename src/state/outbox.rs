@@ -1699,6 +1699,7 @@ mod tests {
         };
         let l = line().await;
         let version = l[1].entry_hash();
+        let trusted = TrustedKeys::new(keys.signing.verifying_key());
         let act = crate::state::acts::tests::erase_of(id, vec![version]);
         {
             let lock = seal.lock().await.unwrap();
@@ -1707,6 +1708,7 @@ mod tests {
                     &lock,
                     &keys,
                     &l,
+                    &seal.set_aside(&l, &trusted).await.unwrap(),
                     &act,
                     &crate::state::acts::tests::site(),
                     version,
@@ -1716,7 +1718,10 @@ mod tests {
             seal.commit(&lock, &p).await.unwrap();
             let l = line().await;
             assert_eq!(
-                seal.remove_erased_blobs(&lock, &l).await.unwrap().blobs,
+                seal.remove_erased_blobs(&lock, &l, &trusted)
+                    .await
+                    .unwrap()
+                    .blobs,
                 1
             );
         }
@@ -1763,9 +1768,11 @@ mod tests {
     /// an error; what came before is uploaded, and the next drain goes on
     #[tokio::test]
     async fn an_act_not_taken_yet_waits_and_is_sent_again() {
+        let until = DateTime::from_timestamp(1_799_000_000, 0).unwrap();
         for (status, code, why) in [
             (428, "acts_not_taken", ActWaits::NotTaken),
             (403, "act_not_authorised", ActWaits::NotAuthorised),
+            (403, "act_key_too_new", ActWaits::KeyTooNew { until }),
         ] {
             let server = MockServer::start_async().await;
             let (_dir, outbox, id) = setup(&server).await;
@@ -1778,9 +1785,13 @@ mod tests {
                     when.method(POST)
                         .path("/agora/api/state/entries")
                         .body_includes("\"seq\":2");
-                    then.status(status).json_body(serde_json::json!({
+                    let mut body = serde_json::json!({
                         "error": "not yet", "code": code,
-                    }));
+                    });
+                    if code == "act_key_too_new" {
+                        body["until"] = serde_json::json!(until);
+                    }
+                    then.status(status).json_body(body);
                 })
                 .await;
             server

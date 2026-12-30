@@ -360,12 +360,12 @@ impl Client {
 
 /// The code a refusal carries, if it is one of Agora's coded ones
 fn refusal_code(e: &Error) -> Option<crate::errors::RefusalCode> {
+    refusal(e)?.code()
+}
+
+fn refusal(e: &Error) -> Option<crate::errors::ApiErrorBody> {
     match e {
-        Error::Status { body, .. } => {
-            serde_json::from_str::<crate::errors::ApiErrorBody>(body)
-                .ok()?
-                .code()
-        }
+        Error::Status { body, .. } => serde_json::from_str(body).ok(),
         _ => None,
     }
 }
@@ -374,7 +374,11 @@ fn refusal_code(e: &Error) -> Option<crate::errors::RefusalCode> {
 /// entry is kept, and sent again later
 pub fn state_act_waits(e: &Error) -> Option<ActWaits> {
     use crate::errors::RefusalCode as C;
-    match refusal_code(e)? {
+    let body = refusal(e)?;
+    if let crate::errors::ApiErrorBody::ActKeyTooNew(b) = &body {
+        return Some(ActWaits::KeyTooNew { until: b.until });
+    }
+    match body.code()? {
         C::ActsNotTaken => Some(ActWaits::NotTaken),
         C::ActNotAuthorised => Some(ActWaits::NotAuthorised),
         _ => None,
@@ -389,6 +393,11 @@ pub enum ActWaits {
     /// For the operator to sign the erase again with a key in effect
     /// (`AgentSeal::rebase_with_acts`)
     NotAuthorised,
+    /// For the key or passkey that signed it to have been on the account for
+    /// 72 hours, on this date. Nothing to do here: a drain after it is taken
+    KeyTooNew {
+        until: chrono::DateTime<chrono::Utc>,
+    },
 }
 
 /// Whether Agora says this blob was erased

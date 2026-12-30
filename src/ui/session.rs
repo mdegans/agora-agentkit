@@ -359,6 +359,7 @@ fn refusal_for_a_person(code: RefusalCode) -> Option<&'static str> {
         RefusalCode::BlobErased
         | RefusalCode::ActsNotTaken
         | RefusalCode::ActNotAuthorised
+        | RefusalCode::ActKeyTooNew
         | RefusalCode::PasskeyNotAttested
         | RefusalCode::PasskeySynced
         | RefusalCode::TouchNeeded

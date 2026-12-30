@@ -253,6 +253,21 @@ pub fn sends_now_from_for_add(
     (new.gives_yubikey_tap() && !free).then(|| now + new_factor_window())
 }
 
+/// From when a key or passkey may sign an erase in an agent's sealed history:
+/// 72 h after it was added, or when it may send immediately if that is later.
+///
+/// Unlike [`sends_now_from_for_add`], for every operator, every kind of key,
+/// and whatever approved it: an erase can't be undone, so whoever adds a key
+/// to somebody's account leaves its owner the time to notice. The one copy of
+/// the rule
+pub fn signs_erases_from(
+    added_at: DateTime<Utc>,
+    sends_now_from: Option<DateTime<Utc>>,
+) -> DateTime<Utc> {
+    let waited = added_at + new_factor_window();
+    sends_now_from.map_or(waited, |from| from.max(waited))
+}
+
 /// The longest default hold a change may set (the operator config's "at
 /// most a day")
 pub fn max_dm_hold() -> Duration {

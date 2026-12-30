@@ -2,6 +2,45 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## Unreleased
+
+What an operator's erase needs before it may be switched on (agora
+`docs/design-memory-tombstones.md`). The format and the reading rules are 0.209's,
+unchanged. For agora-server, with a migration, and for the runner. Still nothing writes
+these entries on its own.
+
+What breaks:
+
+- `AgentSeal::prepare_tombstone` takes the set-aside lines (`SetAside`), and refuses with
+  `SealError::SetAside` while a version on one is read through the version to be erased.
+- `AgentSeal::remove_erased_blobs` takes the keys a line is verified under. It believes a
+  record off the main line only if its line verifies, and never deletes a blob that a
+  version not erased holds, or can only be read through: `Removed` has `kept` and
+  `not_believed`, and `is_complete`.
+- `ReopenError` has `Stuck`, which names the version that has to be stored again and
+  doesn't open here; a rebase said `Open` for it. `SealError` has `SetAside` and `Fork`.
+- `RefusalCode` has `ActKeyTooNew` (403), whose body is `errors::ActKeyTooNew` with the
+  time it ends, `ApiErrorBody` a variant for it, and `ActWaits` has `KeyTooNew { until }`.
+
+### Added
+
+- `AgentSeal::set_aside`: the verified lines recorded here besides the main one, and what
+  wasn't believed. `set_aside_depending`: the versions only on those that an erase would
+  strand or move. `erase_set_aside`: stores each again after its own line, or erases it
+  there, as the operator's act says. A reader opens a set-aside version from the longest
+  such line, which shows both.
+- `AgentSeal::erasure_proof` and `state::acts::ErasureProof`: what shows a server which of
+  the files it has no record of held an erased version.
+- `state::versions::Lines`, the one copy of what an erase may take, for the runner's disk
+  and the server's; `Versions::read_through`.
+- `operator_security::signs_erases_from`: a key or passkey signs no erase for its first 72
+  hours, whatever approved it and however many agents its operator has.
+
+### Fixed
+
+- A rebase onto a line that holds a copy of one erased version, but not its tombstone,
+  no longer needs that version's content: its own tombstone goes first.
+
 ## 0.211.0
 
 An inbox is marked read only once the client has all of it (agora

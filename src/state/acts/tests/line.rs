@@ -6,12 +6,12 @@ use crate::crypto::VerifyingKey;
 use crate::state::codec::KeyframePolicy;
 use crate::state::crypto::StateKey;
 use crate::state::storage::{
-    AgentSeal, KeyframeRef, OpenError, OutboxItem, ReopenError, SealError,
-    SealKeys,
+    AgentSeal, KeptBlob, KeyframeRef, OpenError, OutboxItem, Removed,
+    ReopenError, SealError, SealKeys, SetAside,
 };
 use crate::state::verify::{TrustedKeys, verify_chain};
 use crate::state::versions::Versions;
-use crate::state::{GenesisClass, GenesisOrigin, SignedStateEntry};
+use crate::state::{GenesisClass, GenesisOrigin, HeadRef, SignedStateEntry};
 use chrono::{DateTime, Utc};
 
 fn keys() -> SealKeys {
@@ -57,6 +57,14 @@ async fn build_two(seal: &AgentSeal) {
     for n in 1..=2 {
         save(seal, &state(n)).await;
     }
+}
+
+fn trusted() -> TrustedKeys {
+    TrustedKeys::new(agent_vk())
+}
+
+async fn aside(seal: &AgentSeal, l: &[SignedStateEntry]) -> SetAside {
+    seal.set_aside(l, &trusted()).await.unwrap()
 }
 
 async fn save(seal: &AgentSeal, state: &serde_json::Value) {
@@ -125,7 +133,15 @@ async fn build(seal: &AgentSeal) {
         "It held somebody's phone number.",
     );
     let p = seal
-        .prepare_tombstone(&lock, &keys, &l, &erase, &site(), h(&l, 1))
+        .prepare_tombstone(
+            &lock,
+            &keys,
+            &l,
+            &aside(seal, &l).await,
+            &erase,
+            &site(),
+            h(&l, 1),
+        )
         .await
         .unwrap();
     seal.commit(&lock, &p).await.unwrap();
@@ -142,8 +158,7 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
     let lock = seal.lock().await.unwrap();
     let l = line(&seal).await;
     let h = |i: usize| l[i].entry_hash();
-    let trusted = TrustedKeys::new(agent_vk());
-    let report = verify_chain(agent(), &l, &trusted);
+    let report = verify_chain(agent(), &l, &trusted());
     assert!(report.intact, "{:?}", report.problems);
     assert_eq!(
         l.iter().map(|e| e.entry.seq).collect::<Vec<_>>(),
@@ -156,8 +171,20 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
     // The tombstone is in place; the content goes, once
     let sha = l[1].entry.blob.as_ref().unwrap().sha256;
     let erased = seal.read_blob(&sha).await.unwrap();
-    assert_eq!(seal.remove_erased_blobs(&lock, &l).await.unwrap().blobs, 1);
-    assert_eq!(seal.remove_erased_blobs(&lock, &l).await.unwrap().blobs, 0);
+    assert_eq!(
+        seal.remove_erased_blobs(&lock, &l, &trusted())
+            .await
+            .unwrap()
+            .blobs,
+        1
+    );
+    assert_eq!(
+        seal.remove_erased_blobs(&lock, &l, &trusted())
+            .await
+            .unwrap()
+            .blobs,
+        0
+    );
     assert!(seal.read_blob(&sha).await.is_err());
     // And doesn't come back
     assert!(seal.put_back_blob(&lock, &l, &erased).await.is_err());
@@ -181,7 +208,7 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
         l[8].entry.blob.as_ref().unwrap().encoding,
         BlobEncoding::Keyframe
     );
-    assert!(verify_chain(agent(), &l, &trusted).intact);
+    assert!(verify_chain(agent(), &l, &trusted()).intact);
 
     // Refused: an act for another version or place, an old line, and what
     // the rules don't allow
@@ -201,6 +228,7 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
                 &lock,
                 &keys,
                 line,
+                &aside(&seal, line).await,
                 &act,
                 &site(),
                 l[i].entry_hash(),
@@ -265,7 +293,15 @@ async fn a_lost_head_is_rebuilt_from_a_line_with_acts() {
         let one = l[1].entry_hash();
         let act = erase_of(agent(), vec![one]);
         let p = seal
-            .prepare_tombstone(&lock, &keys, &l, &act, &site(), one)
+            .prepare_tombstone(
+                &lock,
+                &keys,
+                &l,
+                &aside(&seal, &l).await,
+                &act,
+                &site(),
+                one,
+            )
             .await
             .unwrap();
         seal.commit(&lock, &p).await.unwrap();
@@ -322,7 +358,13 @@ async fn record() {
     build(&seal).await;
     let lock = seal.lock().await.unwrap();
     let l = line(&seal).await;
-    assert_eq!(seal.remove_erased_blobs(&lock, &l).await.unwrap().blobs, 1);
+    assert_eq!(
+        seal.remove_erased_blobs(&lock, &l, &trusted())
+            .await
+            .unwrap()
+            .blobs,
+        1
+    );
     let mut blobs = serde_json::Map::new();
     for e in &l {
         let sha = e.entry.blob.as_ref().unwrap().sha256;
@@ -445,7 +487,15 @@ async fn an_altered_copy_is_never_what_a_version_says() {
     let l = line(&seal).await;
     let erase = erase_of(agent(), vec![one, two]);
     let refused = seal
-        .prepare_tombstone(&lock, &keys, &l, &erase, &site(), one)
+        .prepare_tombstone(
+            &lock,
+            &keys,
+            &l,
+            &aside(&seal, &l).await,
+            &erase,
+            &site(),
+            one,
+        )
         .await
         .unwrap_err();
     assert!(
@@ -471,23 +521,39 @@ async fn an_altered_copy_is_never_what_a_version_says() {
             .is_empty()
     );
     let p = seal
-        .prepare_tombstone(&lock, &keys, &l, &erase, &site(), one)
+        .prepare_tombstone(
+            &lock,
+            &keys,
+            &l,
+            &aside(&seal, &l).await,
+            &erase,
+            &site(),
+            one,
+        )
         .await
         .unwrap();
     seal.commit(&lock, &p).await.unwrap();
     let l = line(&seal).await;
-    seal.remove_erased_blobs(&lock, &l).await.unwrap();
+    seal.remove_erased_blobs(&lock, &l, &trusted())
+        .await
+        .unwrap();
     let opened = seal.open_version(&keys, &l, &two).await.unwrap();
     assert_eq!(opened.state, state(2));
 }
 
 /// The steps an erase takes, as the command will: what must be stored again,
 /// the tombstones, the removal
-async fn erase(seal: &AgentSeal, versions: &[Sha256Hex]) {
+async fn erase(seal: &AgentSeal, versions: &[Sha256Hex]) -> Removed {
     let keys = keys();
     let act = erase_of(agent(), versions.to_vec());
     let lock = seal.lock().await.unwrap();
-    for version in versions {
+    let l = on_top(seal).await;
+    seal.erase_set_aside(&lock, &keys, &l, &trusted(), &act, &site())
+        .await
+        .unwrap();
+    let aside = aside(seal, &l).await;
+    let main = Versions::of(&l);
+    for version in versions.iter().filter(|v| main.get(v).is_some()) {
         let l = on_top(seal).await;
         for h in seal.to_store_again(&keys, &l, version).await.unwrap() {
             let l = on_top(seal).await;
@@ -499,13 +565,23 @@ async fn erase(seal: &AgentSeal, versions: &[Sha256Hex]) {
         }
         let l = on_top(seal).await;
         let p = seal
-            .prepare_tombstone(&lock, &keys, &l, &act, &site(), *version)
+            .prepare_tombstone(
+                &lock,
+                &keys,
+                &l,
+                &aside,
+                &act,
+                &site(),
+                *version,
+            )
             .await
             .unwrap();
         seal.commit(&lock, &p).await.unwrap();
     }
     let l = on_top(seal).await;
-    seal.remove_erased_blobs(&lock, &l).await.unwrap();
+    seal.remove_erased_blobs(&lock, &l, &trusted())
+        .await
+        .unwrap()
 }
 
 /// The whole main line to the local head, sent or not
@@ -574,8 +650,7 @@ async fn a_rebase_never_takes_a_false_copy() {
         // Agora restored to before the erase
         rebase(&seal, &server, 3).await;
         let l = on_top(&seal).await;
-        let trusted = TrustedKeys::new(agent_vk());
-        assert!(verify_chain(agent(), &l, &trusted).intact);
+        assert!(verify_chain(agent(), &l, &trusted()).intact);
         assert!(Versions::of(&l).is_erased(&one));
         assert_eq!(says(&seal, &l, two).await, state(2));
     }
@@ -633,7 +708,15 @@ async fn an_erase_removes_every_copy_recorded_here() {
     let lock = seal.lock().await.unwrap();
     let act = erase_of(agent(), vec![two]);
     let p = seal
-        .prepare_tombstone(&lock, &keys, &l, &act, &site(), two)
+        .prepare_tombstone(
+            &lock,
+            &keys,
+            &l,
+            &aside(&seal, &l).await,
+            &act,
+            &site(),
+            two,
+        )
         .await
         .unwrap();
     seal.commit(&lock, &p).await.unwrap();
@@ -643,12 +726,15 @@ async fn an_erase_removes_every_copy_recorded_here() {
     let broken = seal.dir().join("lost/20261230/INTENT");
     std::fs::write(&broken, "{").unwrap();
     assert!(matches!(
-        seal.remove_erased_blobs(&lock, &l).await,
+        seal.remove_erased_blobs(&lock, &l, &trusted()).await,
         Err(SealError::UnreadableRecord(_))
     ));
     assert!(seal.read_blob(&sha).await.is_ok());
     std::fs::remove_file(&broken).unwrap();
-    let removed = seal.remove_erased_blobs(&lock, &l).await.unwrap();
+    let removed = seal
+        .remove_erased_blobs(&lock, &l, &trusted())
+        .await
+        .unwrap();
     assert!(seal.read_blob(&sha).await.is_err());
     assert!(!lost.join(sha.to_hex()).exists());
     let back: Vec<_> =
@@ -698,7 +784,11 @@ async fn a_blob_only_agora_has_can_be_put_back_for_a_rebase() {
     let stuck = seal
         .rebase_onto(&lock, &keys, &server, &state(30), &site())
         .await;
-    assert!(matches!(stuck, Err(ReopenError::Open(_))), "{stuck:?}");
+    assert!(
+        matches!(&stuck, Err(ReopenError::Stuck { version, .. })
+            if version.seq == 3),
+        "{stuck:?}"
+    );
     assert_eq!(seal.head().await.unwrap(), head);
     for i in [1, 3] {
         let sha = server[i].entry.blob.as_ref().unwrap().sha256;
@@ -711,7 +801,9 @@ async fn a_blob_only_agora_has_can_be_put_back_for_a_rebase() {
     let mut l = server.clone();
     l.extend(line(&seal).await);
     assert!(Versions::of(&l).is_erased(&one));
-    seal.remove_erased_blobs(&lock, &l).await.unwrap();
+    seal.remove_erased_blobs(&lock, &l, &trusted())
+        .await
+        .unwrap();
     let sha = server[1].entry.blob.as_ref().unwrap().sha256;
     assert!(seal.read_blob(&sha).await.is_err(), "erased again");
     assert_eq!(says(&seal, &l, server[3].entry_hash()).await, state(3));
@@ -740,6 +832,384 @@ async fn a_rebase_checks_the_acts_it_writes_again() {
         .unwrap_err();
     assert!(refused.to_string().contains("signature"), "{refused}");
     assert_eq!(seal.head().await.unwrap(), head);
+}
+
+/// 0, 1 whole and 2 against 1, 2 set aside by a rebase onto 0 and 1
+async fn two_set_aside(seal: &AgentSeal) -> (Sha256Hex, Sha256Hex) {
+    build_two(seal).await;
+    for item in seal.outbox().await.unwrap() {
+        if item.ord < 2 {
+            seal.mark_sent(item.ord).await.unwrap();
+        }
+    }
+    let l = on_top(seal).await;
+    assert!(l[2].entry.blob.as_ref().unwrap().encoding.base().is_some());
+    rebase(seal, &l[..2], 9).await;
+    (l[1].entry_hash(), l[2].entry_hash())
+}
+
+fn kinds(l: &[SignedStateEntry]) -> Vec<StateEntryKind> {
+    l.iter().map(|e| e.entry.kind).collect()
+}
+
+/// A set-aside version read through one to be erased: named, and the erase
+/// refused, until it is stored again beside its line. It still opens then,
+/// from its own line, whose rules hold (third review, C2)
+#[tokio::test]
+async fn an_erase_waits_until_set_aside_versions_are_dealt_with() {
+    use StateEntryKind::{Deleted, Genesis, Reencoded, Snapshot};
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let (one, two) = two_set_aside(&seal).await;
+    let keys = keys();
+    let act = erase_of(agent(), vec![one]);
+    let l = on_top(&seal).await;
+    let lock = seal.lock().await.unwrap();
+    let before = aside(&seal, &l).await;
+    let depending = seal.set_aside_depending(&l, &before, &one);
+    assert_eq!(depending.len(), 1);
+    assert_eq!(depending[0].entry_hash, two);
+    let refused = seal
+        .prepare_tombstone(&lock, &keys, &l, &before, &act, &site(), one)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, ReopenError::Seal(SealError::SetAside(h)) if *h == depending)
+    );
+    assert_eq!(
+        refused.to_string(),
+        "version 2 on a set-aside line would lose what it is read from: deal \
+         with the set-aside lines first"
+    );
+    drop(lock);
+
+    let head = seal.head().await.unwrap();
+    {
+        let lock = seal.lock().await.unwrap();
+        let deal = async || {
+            seal.erase_set_aside(&lock, &keys, &l, &trusted(), &act, &site())
+                .await
+                .unwrap()
+                .len()
+        };
+        assert_eq!(deal().await, 2);
+        assert_eq!(deal().await, 0, "again: nothing is left to do");
+    }
+    assert_eq!(
+        seal.head().await.unwrap(),
+        head,
+        "the main line is untouched"
+    );
+    assert_eq!(on_top(&seal).await, l);
+
+    let removed = erase(&seal, &[one]).await;
+    assert!(removed.is_complete(), "{removed:?}");
+    assert_eq!(removed.blobs, 1);
+    let l = on_top(&seal).await;
+    let after = aside(&seal, &l).await;
+    let [side] = after.lines() else {
+        panic!("{after:?}")
+    };
+    assert_eq!(
+        kinds(side),
+        [Genesis, Snapshot, Snapshot, Reencoded, Deleted]
+    );
+    assert!(verify_chain(agent(), side, &trusted()).intact);
+    assert_eq!(says(&seal, side, two).await, state(2));
+    assert!(matches!(
+        seal.open_version(&keys, side, &one).await,
+        Err(OpenError::Erased(_))
+    ));
+    // Nothing of it is sent, and the sweep keeps it
+    assert!(
+        seal.outbox()
+            .await
+            .unwrap()
+            .iter()
+            .all(|i| { !side[2..].contains(&i.entry) })
+    );
+    seal.remove_unnamed_blobs().await.unwrap();
+    assert_eq!(says(&seal, side, two).await, state(2));
+}
+
+/// A version only on a set-aside line, its newest: erased there, behind the
+/// agent's current state, and its tombstone says why
+#[tokio::test]
+async fn a_set_aside_version_is_erased_on_its_line() {
+    use StateEntryKind::{Deleted, Genesis, Snapshot};
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let (_, two) = two_set_aside(&seal).await;
+    let main = on_top(&seal).await;
+    let sha = |l: &[SignedStateEntry], i: usize| {
+        l[i].entry.blob.as_ref().unwrap().sha256
+    };
+    let was = aside(&seal, &main).await.lines()[0].clone();
+    let removed = erase(&seal, &[two]).await;
+    assert!(removed.is_complete(), "{removed:?}");
+    assert!(seal.read_blob(&sha(&was, 2)).await.is_err());
+    assert_eq!(on_top(&seal).await, main, "nothing on the main line");
+    let after = aside(&seal, &main).await;
+    let [side] = after.lines() else {
+        panic!("{after:?}")
+    };
+    assert_eq!(
+        kinds(side),
+        [Genesis, Snapshot, Snapshot, Snapshot, Deleted]
+    );
+    assert!(verify_chain(agent(), side, &trusted()).intact);
+    assert_eq!(says(&seal, side, side[3].entry_hash()).await, state(9));
+    let act = seal.open_tombstone(&keys(), &side[4].entry).await.unwrap();
+    act.signed().verify(&site()).unwrap();
+    assert_eq!(
+        Versions::of(side).get(&two).unwrap().erased_by.unwrap().seq,
+        4
+    );
+}
+
+/// Where a set-aside version can't be opened, nothing is written; and it can
+/// be erased along with what it was read through, which needs no opening
+#[tokio::test]
+async fn a_set_aside_version_that_does_not_open_blocks_nothing_for_good() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let (one, two) = two_set_aside(&seal).await;
+    let l = on_top(&seal).await;
+    let side = aside(&seal, &l).await.lines()[0].clone();
+    let sha = side[2].entry.blob.as_ref().unwrap().sha256;
+    std::fs::remove_file(seal.dir().join("blobs").join(sha.to_hex())).unwrap();
+    {
+        let lock = seal.lock().await.unwrap();
+        let act = erase_of(agent(), vec![one]);
+        let stuck = seal
+            .erase_set_aside(&lock, &keys(), &l, &trusted(), &act, &site())
+            .await;
+        assert!(
+            matches!(&stuck, Err(ReopenError::Stuck { version, .. })
+                if version.entry_hash == two),
+            "{stuck:?}"
+        );
+        assert_eq!(aside(&seal, &l).await.lines()[0], side);
+    }
+    let removed = erase(&seal, &[one, two]).await;
+    assert!(removed.is_complete(), "{removed:?}");
+    let after = aside(&seal, &on_top(&seal).await).await;
+    let versions = Versions::of(&after.lines()[0]);
+    // 1's tombstone is on the main line, and nothing here needs it as well
+    assert!(!versions.is_erased(&one) && versions.is_erased(&two));
+    assert!(Versions::of(&on_top(&seal).await).is_erased(&one));
+}
+
+/// The fork's own line waits for the operator: neither is set aside yet
+#[tokio::test]
+async fn set_aside_lines_wait_for_a_fork_to_be_resolved() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let (one, _) = two_set_aside(&seal).await;
+    let mut head = seal.head().await.unwrap().unwrap();
+    head.displaced.push(head.head);
+    std::fs::write(
+        seal.dir().join("head.json"),
+        serde_json::to_vec(&head).unwrap(),
+    )
+    .unwrap();
+    let l = on_top(&seal).await;
+    let lock = seal.lock().await.unwrap();
+    let act = erase_of(agent(), vec![one]);
+    assert!(matches!(
+        seal.erase_set_aside(&lock, &keys(), &l, &trusted(), &act, &site())
+            .await,
+        Err(ReopenError::Seal(SealError::Fork))
+    ));
+}
+
+/// A record off the main line that calls a live version's content a copy of
+/// an erased one takes nothing with it: broken, it isn't believed, and
+/// sound by the rules of its own line, the content is kept for the version
+/// that holds it. Each is reported (third review, C1)
+#[tokio::test]
+async fn a_false_record_never_deletes_a_live_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build_two(&seal).await;
+    save(&seal, &state(3)).await;
+    save(&seal, &state(4)).await;
+    let l = on_top(&seal).await;
+    let two = l[2].entry_hash();
+    let three = l[3].entry.blob.clone().unwrap();
+    let write = |name: &str, parent: &SignedStateEntry| {
+        let mut e = parent.entry.clone();
+        e.seq += 1;
+        e.kind = StateEntryKind::Reencoded;
+        e.prev_hash = Some(parent.entry_hash());
+        e.target = Some(two);
+        e.blob = Some(three.clone());
+        let item = OutboxItem {
+            ord: 90,
+            entry: e.sign(&keys().signing),
+            plaintext_sha256: None,
+            keyframe_after: None,
+            displaced: None,
+        };
+        let at = seal.dir().join("lost/20261230/items");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(name), serde_json::to_vec(&item).unwrap())
+            .unwrap();
+        HeadRef {
+            entry_hash: item.entry.entry_hash(),
+            seq: item.entry.entry.seq,
+        }
+    };
+    // After 4, whose line holds 3's content already; and after 2, whose line
+    // doesn't know 3
+    let broken = write("a.json", &l[4]);
+    write("b.json", &l[2]);
+    let removed = erase(&seal, &[two]).await;
+    assert_eq!(removed.not_believed, [broken]);
+    let kept = KeptBlob {
+        blob: three.sha256,
+        needed_by: HeadRef {
+            entry_hash: l[3].entry_hash(),
+            seq: 3,
+        },
+    };
+    assert_eq!(removed.kept, [kept]);
+    assert!(!removed.is_complete());
+    assert_eq!(removed.blobs, 1, "2's own went");
+    let l = on_top(&seal).await;
+    assert_eq!(says(&seal, &l, l[3].entry_hash()).await, state(3));
+}
+
+/// A set-aside version that turns up only after the main line's tombstone (a
+/// record put back from a backup, say): what it is read through stays and is
+/// reported, until it is dealt with
+#[tokio::test]
+async fn a_removal_never_strands_a_set_aside_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let (one, two) = two_set_aside(&seal).await;
+    let name = std::fs::read_dir(seal.dir().join("outbox"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "displaced"))
+        .unwrap();
+    let away = dir.path().join("away");
+    std::fs::rename(&name, &away).unwrap();
+    {
+        let lock = seal.lock().await.unwrap();
+        let l = on_top(&seal).await;
+        let act = erase_of(agent(), vec![one]);
+        let none = aside(&seal, &l).await;
+        assert!(none.lines().is_empty());
+        let p = seal
+            .prepare_tombstone(&lock, &keys(), &l, &none, &act, &site(), one)
+            .await
+            .unwrap();
+        seal.commit(&lock, &p).await.unwrap();
+    }
+    std::fs::rename(&away, &name).unwrap();
+    let l = on_top(&seal).await;
+    let sha = l[1].entry.blob.as_ref().unwrap().sha256;
+    let lock = seal.lock().await.unwrap();
+    let remove = async || {
+        let l = on_top(&seal).await;
+        seal.remove_erased_blobs(&lock, &l, &trusted())
+            .await
+            .unwrap()
+    };
+    let removed = remove().await;
+    assert_eq!((removed.blobs, removed.kept.len()), (0, 1));
+    assert_eq!(removed.kept[0].blob, sha);
+    assert_eq!(removed.kept[0].needed_by.entry_hash, two);
+    // Another erase, of nothing on that line, deals with it all the same
+    drop(removed);
+    let act = erase_of(agent(), vec![one]);
+    let written = seal
+        .erase_set_aside(&lock, &keys(), &l, &trusted(), &act, &site())
+        .await
+        .unwrap();
+    assert_eq!(written.len(), 2);
+    let removed = remove().await;
+    assert!(removed.is_complete() && removed.blobs == 1, "{removed:?}");
+    let side = aside(&seal, &l).await.lines()[0].clone();
+    assert_eq!(says(&seal, &side, two).await, state(2));
+}
+
+/// A copy in a save that was never finished goes with the version
+#[tokio::test]
+async fn an_unfinished_copy_goes_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build_two(&seal).await;
+    save(&seal, &state(3)).await;
+    let l = on_top(&seal).await;
+    let two = l[2].entry_hash();
+    let sha = {
+        let lock = seal.lock().await.unwrap();
+        let p = seal
+            .prepare_stored_again(&lock, &keys(), &l, two, None)
+            .await
+            .unwrap();
+        p.item.entry.entry.blob.unwrap().sha256
+    };
+    assert!(seal.read_blob(&sha).await.is_ok());
+    let removed = erase(&seal, &[two]).await;
+    assert!(removed.is_complete(), "{removed:?}");
+    assert_eq!(removed.blobs, 2);
+    assert!(seal.read_blob(&sha).await.is_err());
+}
+
+/// Agora restored to where it holds the copy of 2 and no tombstone: 2 has a
+/// place to move to, and its content is gone everywhere else. Its own
+/// tombstone goes first (third review, C3)
+#[tokio::test]
+async fn a_rebase_never_needs_what_it_is_about_to_erase() {
+    for held in 3..=9 {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        build_two(&seal).await;
+        save(&seal, &state(3)).await;
+        erase(&seal, &[on_top(&seal).await[1].entry_hash()]).await;
+        erase(&seal, &[on_top(&seal).await[2].entry_hash()]).await;
+        for item in seal.outbox().await.unwrap() {
+            seal.mark_sent(item.ord).await.unwrap();
+        }
+        let l = on_top(&seal).await;
+        if held > l.len() {
+            break;
+        }
+        rebase(&seal, &l[..held], 3).await;
+        let new = on_top(&seal).await;
+        assert!(verify_chain(agent(), &new, &trusted()).intact);
+        let versions = Versions::of(&new);
+        for i in [1, 2] {
+            assert!(versions.is_erased(&l[i].entry_hash()), "{held}: {i}");
+        }
+        if held > 3 {
+            assert_eq!(says(&seal, &new, l[3].entry_hash()).await, state(3));
+        }
+    }
+}
+
+/// The proof holds every line and act, and no reason
+#[tokio::test]
+async fn the_proof_of_an_erase_holds_the_lines_and_acts() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let (one, two) = two_set_aside(&seal).await;
+    erase(&seal, &[one, two]).await;
+    let l = on_top(&seal).await;
+    let aside = aside(&seal, &l).await;
+    let proof = seal.erasure_proof(&keys(), &l, &aside).await.unwrap();
+    assert_eq!(proof.lines.len(), 2);
+    assert_eq!(proof.lines[0], l);
+    assert_eq!(proof.acts.len(), 1, "one act erased both");
+    let text = serde_json::to_string(&proof).unwrap();
+    let act = erase_of(agent(), vec![one, two]);
+    assert!(!text.contains(act.reason().shown().as_str()));
+    let back: crate::state::acts::ErasureProof =
+        serde_json::from_str(&text).unwrap();
+    assert_eq!(back, proof);
 }
 
 /// What a dishonest writer can put beside a state, or in a tombstone, says
@@ -843,7 +1313,13 @@ async fn a_rebase_writes_the_tombstones_again() {
             }
         }
         let lock = seal.lock().await.unwrap();
-        assert_eq!(seal.remove_erased_blobs(&lock, &l).await.unwrap().blobs, 1);
+        assert_eq!(
+            seal.remove_erased_blobs(&lock, &l, &trusted())
+                .await
+                .unwrap()
+                .blobs,
+            1
+        );
         // Agora has 0 to 3: 1 isn't erased there, and 2 and 3 depend on it
         let server = &l[..4];
         assert_eq!(seal.owed_tombstones(server).await.unwrap(), l[7..]);
@@ -893,7 +1369,9 @@ async fn an_erase_signed_again_replaces_the_act_that_waited() {
         seal.mark_sent(item.ord).await.unwrap();
     }
     let lock = seal.lock().await.unwrap();
-    seal.remove_erased_blobs(&lock, &l).await.unwrap();
+    seal.remove_erased_blobs(&lock, &l, &trusted())
+        .await
+        .unwrap();
     let one = l[1].entry_hash();
     let deed = Deed::Erase {
         versions: vec![one],
