@@ -585,7 +585,9 @@ pub struct SealingKey {
     agent_id: AgentId,
     key: crate::envelope::EncryptionPublicKey,
     kind: crate::enums::PosterKind,
-    /// The identity key that signed for it
+    /// The identity key that signed for it, which a program that remembers keys judges
+    /// once more before it seals
+    #[cfg_attr(not(feature = "seed"), allow(dead_code))]
     signing: crate::govlog::PublicKeyHex,
 }
 
