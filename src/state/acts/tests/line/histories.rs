@@ -231,6 +231,44 @@ async fn what_an_act_names_is_no_excuse_for_another_line() {
     }
 }
 
+/// The same where the main line has both versions the act names, so that
+/// nothing but the version they hold up asks for a tombstone beside a line
+#[tokio::test]
+async fn what_an_act_names_is_no_excuse_where_the_main_line_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build_two(&seal).await;
+    save_whole(&seal, 3).await;
+    let shared = on_top(&seal).await;
+    // Against 1 once more
+    let mut head = seal.head().await.unwrap().unwrap();
+    head.keyframe = Some(KeyframeRef {
+        entry: shared[1].entry.clone(),
+        deltas: 1,
+    });
+    std::fs::write(
+        seal.dir().join("head.json"),
+        serde_json::to_vec(&head).unwrap(),
+    )
+    .unwrap();
+    save(&seal, &state(4)).await;
+    let old = on_top(&seal).await;
+    let h = |i: usize| old[i].entry_hash();
+    let base = old[4].entry.blob.as_ref().unwrap().encoding.base();
+    assert_eq!(base, Some(h(1)));
+    erase_one_against(&seal, &[h(2), h(4)]).await;
+    keep(&seal, &old);
+    erase_one_against(&seal, &[h(3), h(4), h(2)]).await;
+    keep(&seal, &shared);
+    save_whole(&seal, 5).await;
+    let l = on_top(&seal).await;
+    let lines = aside(&seal, &l).await;
+    assert_eq!(lines.lines().len(), 2);
+    let removed = erase(&seal, &[h(2), h(3)]).await;
+    assert!(removed.kept.is_empty(), "{removed:?}");
+    assert_eq!(anywhere(&seal, &h(4)).await.unwrap(), state(4));
+}
+
 /// The current state written after a set-aside line is the main line's own
 /// state again. Erased there later, it is still on that line, and nothing is
 /// done until that goes too (E2)
