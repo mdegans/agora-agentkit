@@ -345,54 +345,6 @@ impl Versions {
             .collect()
     }
 
-    /// `erase`, versions of this line, in an order to write their tombstones
-    /// in: each after those that are read through it, so that nothing is
-    /// stored again, or needed, that is about to go. One that isn't a version
-    /// here is left out
-    pub fn erase_order(&self, erase: &[Sha256Hex]) -> Vec<Sha256Hex> {
-        let mut left: Vec<Sha256Hex> = erase
-            .iter()
-            .filter(|h| self.get(h).is_some_and(|v| v.erased_by.is_none()))
-            .copied()
-            .collect();
-        left.sort_by_key(|h| self.get(h).map(|v| v.head.seq));
-        left.dedup();
-        let mut versions = self.clone();
-        let mut out = Vec::new();
-        while !left.is_empty() {
-            let next = left
-                .iter()
-                .position(|h| {
-                    versions
-                        .read_through(h)
-                        .iter()
-                        .all(|d| !left.contains(&d.entry_hash))
-                })
-                // Only where lines were written to go round: any is as good
-                .unwrap_or(0);
-            let hash = left.remove(next);
-            // As its tombstone leaves the rest: each that is read through it
-            // has moved, or was stored again whole
-            for (version, place) in versions.places_after(&hash) {
-                if let Some(v) = versions.versions.get_mut(&version) {
-                    v.read_from = place.unwrap_or(v.copies.len());
-                    if place.is_none() {
-                        v.copies.push(SealedCopy {
-                            entry: v.head,
-                            blob: None,
-                            base: None,
-                        });
-                    }
-                }
-            }
-            if let Some(v) = versions.versions.get_mut(&hash) {
-                v.erased_by = Some(v.head);
-            }
-            out.push(hash);
-        }
-        out
-    }
-
     /// The version that the keyframe entry `base` holds
     pub fn held_by(&self, base: &Sha256Hex) -> Option<Sha256Hex> {
         self.keyframes.get(base).copied()

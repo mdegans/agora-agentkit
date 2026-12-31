@@ -295,9 +295,7 @@ impl Client {
     /// `POST /api/state/erase_check`: whether Agora would take the operator's
     /// `act` now, by the check it makes when the tombstone arrives. Changes
     /// nothing. A refusal is the one a tombstone would get
-    /// ([`state_act_waits`]). [`EraseLeave::ask`] is what an erase wants
-    ///
-    /// [`EraseLeave::ask`]: crate::state::leave::EraseLeave::ask
+    /// ([`state_act_waits`])
     pub async fn ask_erase(
         &self,
         auth: StateAuth<'_>,
@@ -417,8 +415,9 @@ pub fn state_act_waits(e: &Error) -> Option<ActWaits> {
 pub enum ActWaits {
     /// For Agora to take acts at all. Nothing to do here
     NotTaken,
-    /// For the operator to sign the erase again with a key in effect
-    /// (`AgentSeal::rebase_with_acts`)
+    /// For the operator to sign the erase again with a key in effect. Of a
+    /// tombstone in the outbox, which only an agent kept here at first has:
+    /// for its history to go on from Agora's line (`AgentSeal::rebase_onto`)
     NotAuthorised,
     /// For the key or passkey that signed it to have been on the account for
     /// 72 hours, on this date. Nothing to do here: a drain after it is taken

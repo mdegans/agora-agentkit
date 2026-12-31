@@ -16,8 +16,6 @@ pub mod codec;
 pub mod crypto;
 pub mod keys;
 #[cfg(feature = "sealed-state")]
-pub mod leave;
-#[cfg(feature = "sealed-state")]
 pub mod outbox;
 #[cfg(feature = "sealed-state")]
 pub mod storage;

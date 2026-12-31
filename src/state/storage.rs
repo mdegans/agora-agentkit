@@ -20,6 +20,8 @@
 //!   never came, `<ord>-<hash>.displaced` one set aside by
 //!   [`AgentSeal::rebase_onto`] (kept, with its blob)
 //! - `sent/<ord>.json`: uploaded entries
+//! - `erasing.json`: an operator's erase, prepared and not finished
+//!   ([`AgentSeal::finish_erase`]). While it is there nothing is sealed
 //! - `seal_failed.json`: a local write that went ahead unsealed
 //!   ([`SealFailed`])
 //!
@@ -29,9 +31,8 @@
 //! that fails never stops the local write. Nothing outside `sealed/` is
 //! ever deleted, and inside it only blobs no record names, and by
 //! [`AgentSeal::remove_erased_blobs`] those of versions a tombstone stands
-//! for. Nothing calls that one, or the three `prepare_*` that write an
-//! operator's act, on its own: they are for the operator's commands (agora
-//! `docs/design-memory-tombstones.md`).
+//! for. Nothing erases or brings back on its own: that is for the operator's
+//! commands (agora `docs/design-memory-tombstones.md`).
 //!
 //! What Agora can see besides sizes (to a bucket) and times: whether a
 //! blob is a keyframe or a delta, which says a little about how much a
@@ -66,8 +67,12 @@ use crate::ids::AgentId;
 use crate::reactor::{AgentNotFound, FsStorage, Loaded, Storage};
 
 mod aside;
-use super::leave::EraseLeave;
-pub use aside::{EraseCheck, KeptBlob, Removed, SetAside, Uploads};
+mod erase;
+use crate::client::ActWaits;
+pub use aside::{EraseCheck, KeptBlob, Removed, SetAside};
+pub use erase::{
+    AgoraErases, Erase, EraseApi, EraseError, EraseReady, Erased, Said,
+};
 
 /// The sealed directory, in an agent's
 pub const SEALED_DIR: &str = "sealed";
@@ -231,7 +236,7 @@ pub struct OutboxItem {
     /// The head it forked from, when its parent was not the head
     pub displaced: Option<HeadRef>,
     /// Written after a set-aside line by an erase
-    /// ([`AgentSeal::erase_set_aside`]). Which line is set aside was decided
+    /// ([`AgentSeal::finish_erase`]). Which line is set aside was decided
     /// by then: neither this nor what it follows is a fork that waits, and
     /// `ord` is a number of the main line's, never this item's name
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -242,6 +247,14 @@ pub struct OutboxItem {
     /// again once it isn't. Local only
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub erased_state: Option<Sha256Hex>,
+}
+
+impl OutboxItem {
+    /// The version it is a tombstone of
+    fn tombstone_of(&self) -> Option<Sha256Hex> {
+        let e = &self.entry.entry;
+        e.target.filter(|_| e.kind == StateEntryKind::Deleted)
+    }
 }
 
 /// Something sealed failed
@@ -272,23 +285,6 @@ pub enum SealError {
     /// The act isn't the one being recorded, or isn't signed
     #[error("the operator's act: {0}")]
     Act(#[from] ActError),
-    /// The place a version would be read from after an erase doesn't hold
-    /// what it says now. Nothing honest writes one. Store the version again
-    /// ([`AgentSeal::prepare_stored_again`]): the last one written counts
-    #[error(
-        "version {seq} was stored again as something else in entry {again}: \
-         store it again before erasing what it is a difference against"
-    )]
-    NotTheSame { seq: u64, again: u64 },
-    /// Set-aside versions are read through the one to be erased
-    /// ([`AgentSeal::set_aside_depending`])
-    #[error(
-        "{} on a set-aside line would lose what {} read from: deal with the \
-         set-aside lines first",
-        versions_named(.0),
-        if .0.len() == 1 { "it is" } else { "they are" }
-    )]
-    SetAside(Vec<HeadRef>),
     /// Records off the main line that don't verify, which an erase could
     /// leave with nothing to be read from
     /// ([`SetAside::go_on_without`])
@@ -299,20 +295,6 @@ pub enum SealError {
         .0.first().map_or(0, |h| h.seq)
     )]
     NotBelieved(Vec<HeadRef>),
-    /// Asked of nobody, or about another act ([`EraseLeave`])
-    #[error(
-        "this isn't the act Agora was asked about: ask before anything of an \
-         erase is written"
-    )]
-    NotAsked,
-    /// [`EraseLeave::kept_here`] for an agent whose history Agora holds, up
-    /// to this entry at least
-    #[error(
-        "Agora holds this agent's history up to entry {}: ask it whether it \
-         would take the erase",
-        .0.seq
-    )]
-    AskAgora(HeadRef),
     /// The agent's state now is the same as a version to be erased
     #[error(
         "the agent's current state is the same as version {}'s: it has to \
@@ -320,6 +302,14 @@ pub enum SealError {
         .0.seq
     )]
     StillCurrent(HeadRef),
+    /// An erase is prepared and not finished ([`AgentSeal::finish_erase`]):
+    /// Agora may have gone on with it, so nothing follows here until that is
+    /// known
+    #[error(
+        "an erase isn't finished: finish it first, so that Agora's history and \
+         this one go on together"
+    )]
+    Erasing,
     /// Two lines wait for the operator to choose between them
     #[error("a fork waits for the operator: resolve it first")]
     Fork,
@@ -338,24 +328,6 @@ pub enum SealError {
     ParentNotFound,
 }
 
-/// "version 4", "versions 4 and 6"; past ten, how many more
-fn versions_named(heads: &[HeadRef]) -> String {
-    const SHOWN: usize = 10;
-    let mut names: Vec<String> = heads
-        .iter()
-        .take(SHOWN)
-        .map(|h| h.seq.to_string())
-        .collect();
-    if heads.len() > SHOWN {
-        names.push(format!("{} more", heads.len() - SHOWN));
-    }
-    let last = names.pop().unwrap_or_default();
-    match names.is_empty() {
-        true => format!("version {last}"),
-        false => format!("versions {} and {last}", names.join(", ")),
-    }
-}
-
 /// Why a local write went ahead unsealed, without content
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -367,7 +339,8 @@ pub enum SealFailureKind {
     NoKeys,
     BadParent,
     Raced,
-    /// An operator's act the history doesn't allow. Never from a save
+    /// An operator's act the history doesn't allow; of a save, that an erase
+    /// isn't finished ([`SealError::Erasing`])
     Act,
     /// Not a failure: the agent is refused
     Refused,
@@ -395,11 +368,8 @@ impl SealError {
             }
             Self::Version(_)
             | Self::Act(_)
-            | Self::NotTheSame { .. }
-            | Self::SetAside(_)
+            | Self::Erasing
             | Self::NotBelieved(_)
-            | Self::NotAsked
-            | Self::AskAgora(_)
             | Self::StillCurrent(_)
             | Self::Fork => SealFailureKind::Act,
             Self::Raced => SealFailureKind::Raced,
@@ -451,6 +421,16 @@ struct Waiting {
     then: Vec<Versions>,
 }
 
+/// What [`AgentSeal::rebase_onto`] did
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "what is owed has to be sent to Agora"]
+pub struct Rebased {
+    pub head: HeadRef,
+    /// Tombstones recorded here that the new line lacks. Until they are on it,
+    /// a version that hung on an erased one opens from its set-aside line only
+    pub owed: Vec<HeadRef>,
+}
+
 /// A tombstone to write, with what goes before it
 struct Owed {
     target: Sha256Hex,
@@ -459,6 +439,21 @@ struct Owed {
     act: SealedStateAct,
     /// Versions to store again first: which, what, and the state's time
     again: Vec<(Sha256Hex, Zeroizing<Vec<u8>>, DateTime<Utc>)>,
+}
+
+impl Owed {
+    /// What to write, in order: about what, the content, and its time
+    fn entries(
+        self,
+    ) -> impl Iterator<Item = (About, Zeroizing<Vec<u8>>, DateTime<Utc>)> {
+        let act = Zeroizing::new(self.act.plaintext().to_vec());
+        let tombstone =
+            (About::Erased(self.target, self.state), act, Utc::now());
+        let again = self.again.into_iter();
+        again
+            .map(|(version, said, at)| (About::Again(version), said, at))
+            .chain(std::iter::once(tombstone))
+    }
 }
 
 /// The line that ends with `tip`, from the genesis, among `entries`; `None`
@@ -490,21 +485,21 @@ fn state_at_of(entry: &StateEntry) -> DateTime<Utc> {
 
 /// What an entry is about besides its state
 #[derive(Clone, Copy)]
-enum About<'a> {
+enum About {
     Nothing,
     /// This version, and the content sealed whole
     Whole(Sha256Hex),
-    /// This version, stored again: against the keyframe given, if any
-    Again(Sha256Hex, Option<&'a KeyframeRef>),
+    /// This version, stored again
+    Again(Sha256Hex),
     /// This version's tombstone, and the hash of the state it erases
     Erased(Sha256Hex, Option<Sha256Hex>),
 }
 
-impl About<'_> {
+impl About {
     fn target(self) -> Option<Sha256Hex> {
         match self {
             Self::Nothing => None,
-            Self::Whole(t) | Self::Again(t, _) | Self::Erased(t, _) => Some(t),
+            Self::Whole(t) | Self::Again(t) | Self::Erased(t, _) => Some(t),
         }
     }
 
@@ -769,6 +764,22 @@ fn ord_name(ord: u64, ext: &str) -> String {
     format!("{ord:020}.{ext}")
 }
 
+/// `head.json` once `item` was committed after `old`
+fn head_after(old: Option<&HeadFile>, item: &OutboxItem) -> HeadFile {
+    let mut displaced = old.map(|h| h.displaced.clone()).unwrap_or_default();
+    displaced.extend(item.displaced);
+    HeadFile {
+        head: aside::head_of(&item.entry),
+        plaintext_sha256: item
+            .plaintext_sha256
+            .or(old.and_then(|h| h.plaintext_sha256)),
+        keyframe: item.keyframe_after.clone(),
+        next_ord: item.ord + 1,
+        displaced,
+        created_at: item.entry.entry.created_at,
+    }
+}
+
 /// `<ord>-<entry hash>.<ext>`: an item set aside, never overwritten
 fn set_aside(item: &OutboxItem, ext: &str) -> String {
     format!("{:020}-{}.{ext}", item.ord, item.entry.entry_hash())
@@ -1003,17 +1014,22 @@ impl AgentSeal {
     /// Move `item`, which Agora took, from the outbox to `sent/`. Only that
     /// very entry: while the request was on its way, a rebase may have set it
     /// aside, or an adopted head begun the numbers anew. Then
-    /// ([`SealError::Raced`]) nothing is moved
+    /// ([`SealError::Raced`]) nothing is moved. One in `sent/` already is fine
     pub async fn mark_sent(&self, item: &OutboxItem) -> Result<(), SealError> {
         let _lock = self.lock().await?;
         let from = self.dir.join(OUTBOX).join(ord_name(item.ord, "json"));
         let there: Option<OutboxItem> = read_record(from.clone()).await?;
-        if there.is_none_or(|i| i.entry != item.entry) {
-            return Err(SealError::Raced);
-        }
         let sent = self.dir.join(SENT);
+        let to = sent.join(ord_name(item.ord, "json"));
+        if there.is_none_or(|i| i.entry != item.entry) {
+            let sent: Option<OutboxItem> = read_record(to).await?;
+            return match sent.is_some_and(|i| i.entry == item.entry) {
+                true => Ok(()),
+                false => Err(SealError::Raced),
+            };
+        }
         tokio::fs::create_dir_all(&sent).await?;
-        tokio::fs::rename(from, sent.join(ord_name(item.ord, "json"))).await?;
+        tokio::fs::rename(from, to).await?;
         sync_dir(&sent).await?;
         sync_dir(&self.dir.join(OUTBOX)).await?;
         Ok(())
@@ -1021,8 +1037,8 @@ impl AgentSeal {
 
     /// Step 1: seal, sign and write `outbox/<ord>.tmp`. Not for a tombstone
     /// or a version stored again, which need what they are about
-    /// ([`prepare_tombstone`](Self::prepare_tombstone),
-    /// [`prepare_stored_again`](Self::prepare_stored_again))
+    /// ([`prepare_erase`](Self::prepare_erase)). Refused while an erase isn't
+    /// finished ([`SealError::Erasing`])
     pub async fn prepare(
         &self,
         lock: &SealLock,
@@ -1046,14 +1062,53 @@ impl AgentSeal {
         keys: &SealKeys,
         policy: &KeyframePolicy,
         append: Append<'_>,
-        about: About<'_>,
+        about: About,
     ) -> Result<Prepared, SealError> {
         if self.is_refused().await? {
             return Err(SealError::Refused);
         }
+        if self.is_erasing().await? {
+            return Err(SealError::Erasing);
+        }
         let head = self.head().await?;
-        let ord = head.as_ref().map_or(0, |h| h.next_ord);
-        let displaced = match (&head, &append.parent) {
+        let item = self
+            .seal_item(keys, policy, append, about, head.as_ref())
+            .await?;
+        self.clear_unfinished(head.as_ref()).await?;
+        let tmp = self.dir.join(OUTBOX).join(ord_name(item.ord, "tmp"));
+        write_atomic(&tmp, &serde_json::to_vec_pretty(&item)?).await?;
+        Ok(Prepared { item })
+    }
+
+    /// A save whose local write never came, under the number that is next:
+    /// kept, by its entry
+    async fn clear_unfinished(
+        &self,
+        head: Option<&HeadFile>,
+    ) -> Result<(), SealError> {
+        let outbox = self.dir.join(OUTBOX);
+        let ord = head.map_or(0, |h| h.next_ord);
+        let tmp = outbox.join(ord_name(ord, "tmp"));
+        if let Some(old) = read_record::<OutboxItem>(tmp.clone()).await? {
+            step().await?;
+            tokio::fs::rename(&tmp, outbox.join(set_aside(&old, "abandoned")))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Seal what follows `head`, which needn't be written yet: its blob is
+    /// written, and no record
+    async fn seal_item(
+        &self,
+        keys: &SealKeys,
+        policy: &KeyframePolicy,
+        append: Append<'_>,
+        about: About,
+        head: Option<&HeadFile>,
+    ) -> Result<OutboxItem, SealError> {
+        let ord = head.map_or(0, |h| h.next_ord);
+        let displaced = match (head, &append.parent) {
             (None, None) if append.kind == StateEntryKind::Genesis => None,
             (Some(h), Some(p)) if append.kind != StateEntryKind::Genesis => {
                 (h.head != *p).then_some(h.head)
@@ -1063,23 +1118,22 @@ impl AgentSeal {
 
         // Never before the parent, whatever the clock did since
         // (`time_went_back`, the rule `verify_chain` holds a child to)
-        let parent_created_at = match (&head, append.parent) {
+        let parent_created_at = match (head, append.parent) {
             (_, None) => None,
             (Some(h), Some(p)) if h.head == p => Some(h.created_at),
             (_, Some(p)) => Some(
-                self.created_at_of(head.as_ref(), p)
+                self.created_at_of(head, p)
                     .await?
                     .ok_or(SealError::ParentNotFound)?,
             ),
         };
 
-        let current = match (&head, displaced, about) {
+        let current = match (head, displaced, about) {
             (Some(h), None, About::Nothing)
                 if append.kind == StateEntryKind::Snapshot =>
             {
                 h.keyframe.clone()
             }
-            (_, _, About::Again(_, base)) => base.cloned(),
             _ => None,
         };
         // The keyframe's sealed bytes, read here; opening, compressing and
@@ -1112,7 +1166,7 @@ impl AgentSeal {
             // The next version stands on its own, whatever was erased
             None
         } else if append.kind != StateEntryKind::Snapshot {
-            head.as_ref().and_then(|h| h.keyframe.clone())
+            head.and_then(|h| h.keyframe.clone())
         } else {
             Some(match encoding {
                 BlobEncoding::Keyframe => KeyframeRef {
@@ -1128,7 +1182,7 @@ impl AgentSeal {
                 }
             })
         };
-        let item = OutboxItem {
+        Ok(OutboxItem {
             ord,
             entry,
             plaintext_sha256: append.plaintext_sha256,
@@ -1136,18 +1190,7 @@ impl AgentSeal {
             displaced,
             beside: false,
             erased_state: about.erased_state(),
-        };
-
-        let outbox = self.dir.join(OUTBOX);
-        let tmp = outbox.join(ord_name(ord, "tmp"));
-        if let Some(old) = read_record::<OutboxItem>(tmp.clone()).await? {
-            // A save whose local write never came: kept, by its entry
-            step().await?;
-            tokio::fs::rename(&tmp, outbox.join(set_aside(&old, "abandoned")))
-                .await?;
-        }
-        write_atomic(&tmp, &serde_json::to_vec_pretty(&item)?).await?;
-        Ok(Prepared { item })
+        })
     }
 
     /// Seal `append` after its parent and sign the entry; its blob is written.
@@ -1290,26 +1333,7 @@ impl AgentSeal {
                 }
             }
         }
-        let old = self.head().await?;
-        let head = HeadRef {
-            entry_hash: hash,
-            seq: item.entry.entry.seq,
-        };
-        let mut displaced = old
-            .as_ref()
-            .map(|h| h.displaced.clone())
-            .unwrap_or_default();
-        displaced.extend(item.displaced);
-        let file = HeadFile {
-            head,
-            plaintext_sha256: item
-                .plaintext_sha256
-                .or(old.as_ref().and_then(|h| h.plaintext_sha256)),
-            keyframe: item.keyframe_after.clone(),
-            next_ord: item.ord + 1,
-            displaced,
-            created_at: item.entry.entry.created_at,
-        };
+        let file = head_after(self.head().await?.as_ref(), item);
         write_atomic(&self.dir.join(HEAD), &serde_json::to_vec_pretty(&file)?)
             .await?;
         if item.plaintext_sha256.is_some() {
@@ -1320,7 +1344,7 @@ impl AgentSeal {
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(head)
+        Ok(file.head)
     }
 
     /// At start: compare the local state's hash (of the value as loaded)
@@ -1549,6 +1573,7 @@ impl AgentSeal {
             }
         }
         named.extend(head.keyframe.as_ref().and_then(|k| k.blob_sha256()));
+        named.extend(self.erasing_blobs().await?);
         Ok(named)
     }
 
@@ -1597,9 +1622,8 @@ impl AgentSeal {
     /// first
     async fn entries_here(
         &self,
-        uncommitted: bool,
     ) -> Result<(Vec<SignedStateEntry>, Vec<PathBuf>), SealError> {
-        let (items, blob_dirs) = self.items_here(uncommitted).await?;
+        let (items, blob_dirs) = self.items_here(false).await?;
         let mut seen = HashSet::new();
         let mut out: Vec<SignedStateEntry> = items
             .into_iter()
@@ -1621,7 +1645,7 @@ impl AgentSeal {
     ) -> Result<Vec<SignedStateEntry>, SealError> {
         let versions = Versions::of(line);
         let mut by_target: BTreeMap<String, SignedStateEntry> = BTreeMap::new();
-        for e in self.entries_here(false).await?.0 {
+        for e in self.entries_here().await?.0 {
             let Some(target) = e.entry.target.filter(|t| {
                 e.entry.kind == StateEntryKind::Deleted
                     && versions.get(t).is_some()
@@ -1641,37 +1665,26 @@ impl AgentSeal {
         Ok(out)
     }
 
-    /// The [`owed_tombstones`](Self::owed_tombstones) of `line`, in an order
-    /// they can be written in after `head` (and after a state sealed first,
-    /// with `state_first`), with what each needs written before it. Every act
-    /// is checked as when it was first written. Writes nothing
+    /// The [`owed_tombstones`](Self::owed_tombstones) of `line`, each with its
+    /// act, whose signature is checked again, and where to read from; and the
+    /// entries all that is looked up in
     async fn owed(
         &self,
         keys: &SealKeys,
         line: &[SignedStateEntry],
-        head: HeadRef,
-        state_first: bool,
-        signed_again: &[(SealedStateAct, EraseLeave)],
         site: &PasskeySite,
-    ) -> Result<Vec<Owed>, ReopenError> {
+    ) -> Result<(Vec<SignedStateEntry>, Vec<Waiting>), ReopenError> {
         let owed = self.owed_tombstones(line).await?;
         let mut among = line.to_vec();
         if !owed.is_empty() {
-            among.extend(self.entries_here(false).await?.0);
+            among.extend(self.entries_here().await?.0);
         }
         let mut waiting = Vec::new();
         for tombstone in owed {
             let Some(target) = tombstone.entry.target else {
                 continue;
             };
-            let again = signed_again.iter().map(|(a, _)| a).find(|a| {
-                matches!(&a.act().deed, Deed::Erase { versions }
-                    if versions.contains(&target))
-            });
-            let act = match again {
-                Some(act) => act.clone(),
-                None => self.open_tombstone(keys, &tombstone.entry).await?,
-            };
+            let act = self.open_tombstone(keys, &tombstone.entry).await?;
             act.signed().verify(site)?;
             waiting.push(Waiting {
                 target,
@@ -1690,9 +1703,7 @@ impl AgentSeal {
                     .collect(),
             });
         }
-        let on_line = Versions::of(line);
-        self.plan(keys, &among, &on_line, head, state_first, waiting, None)
-            .await
+        Ok((among, waiting))
     }
 
     /// In which order `waiting` can be written after `head`, and what must be
@@ -1834,94 +1845,47 @@ impl AgentSeal {
     /// (a value as loaded) as a keyframe child of `line`'s last entry. `line`
     /// is the server's, which the caller verified. Clear a refusal first.
     ///
-    /// **No tombstone is dropped**: one whose version `line` still holds
-    /// ([`owed_tombstones`](Self::owed_tombstones)) is written again after
-    /// the state, with the operator's act as it was signed, and before it
-    /// each version that needs storing again, from the copies here. Where
-    /// that can't be done nothing is changed, and the error says why: a blob
-    /// that only Agora has can be put back first
-    /// ([`put_back_blob`](Self::put_back_blob)). `site` is where a passkey
-    /// must have signed
+    /// **What `line` lacks of the erases recorded here is returned**
+    /// ([`owed_tombstones`](Self::owed_tombstones)): send the new state, then
+    /// [`Erase::Owed`]. Until then those versions read as erased here, and
+    /// Agora has them
     pub async fn rebase_onto(
         &self,
         lock: &SealLock,
         keys: &SealKeys,
         line: &[SignedStateEntry],
         local: &serde_json::Value,
-        site: &PasskeySite,
-    ) -> Result<HeadRef, ReopenError> {
-        self.rebase(lock, keys, line, local, &[], site).await
-    }
-
-    /// [`rebase_onto`](Self::rebase_onto), where the operator signed erases
-    /// again: `acts` stand in for the recorded act of every tombstone whose
-    /// version they name. For a tombstone Agora refuses because its key was
-    /// revoked since ([`ActWaits::NotAuthorised`]): `line` is Agora's, and
-    /// the waiting tombstones are written again after it, under the new act.
-    ///
-    /// **`acts` are the newly signed ones only, each with Agora's answer to
-    /// it** ([`EraseLeave::ask`]); without that nothing is written
-    /// ([`SealError::NotAsked`], or [`SealError::AskAgora`] where nobody was
-    /// asked, for `line` is Agora's). Every other act, one Agora took before or
-    /// one that only waits, is recorded here and written again as it was. It
-    /// needs no answer and isn't passed.
-    ///
-    /// **Until it returns, run it again with the same acts**, whatever cut it
-    /// short: it begins anew from Agora's line and what is recorded here, so
-    /// how far it got doesn't matter, but only the caller still has the acts
-    ///
-    /// [`ActWaits::NotAuthorised`]: crate::client::ActWaits::NotAuthorised
-    pub async fn rebase_with_acts(
-        &self,
-        lock: &SealLock,
-        keys: &SealKeys,
-        line: &[SignedStateEntry],
-        local: &serde_json::Value,
-        acts: &[(SealedStateAct, EraseLeave)],
-        site: &PasskeySite,
-    ) -> Result<HeadRef, ReopenError> {
-        let head = line.last().map(aside::head_of).ok_or(SealError::NoHead)?;
-        for (act, leave) in acts {
-            leave.ensure_for(act, Some(head))?;
-            self.erase_named(act, site)?;
+    ) -> Result<Rebased, SealError> {
+        if self.is_erasing().await? {
+            return Err(SealError::Erasing);
         }
-        self.rebase(lock, keys, line, local, acts, site).await
-    }
-
-    async fn rebase(
-        &self,
-        lock: &SealLock,
-        keys: &SealKeys,
-        line: &[SignedStateEntry],
-        local: &serde_json::Value,
-        signed_again: &[(SealedStateAct, EraseLeave)],
-        site: &PasskeySite,
-    ) -> Result<HeadRef, ReopenError> {
-        let server_head = line.last().ok_or(SealError::NoHead)?;
-        let parent = HeadRef {
-            entry_hash: server_head.entry_hash(),
-            seq: server_head.entry.seq,
-        };
-        let owed = self
-            .owed(keys, line, parent, true, signed_again, site)
+        let parent = line.last().ok_or(SealError::NoHead)?;
+        let outbox = self.dir.join(OUTBOX);
+        // From the last back: cut short, what is left still follows on from
+        // Agora's line
+        let mut items = self.items(OUTBOX, "json").await?;
+        items.sort_by_key(|i| std::cmp::Reverse(i.ord));
+        for item in items {
+            step().await?;
+            tokio::fs::rename(
+                outbox.join(ord_name(item.ord, "json")),
+                outbox.join(set_aside(&item, "displaced")),
+            )
             .await?;
-        self.clear_outbox(line).await?;
-        let old = self.head().await?;
-        let next_ord = old.as_ref().map_or(0, |h| h.next_ord);
+        }
+        if exists(&outbox).await? {
+            sync_dir(&outbox).await?;
+        }
         let based = HeadFile {
-            head: parent,
+            head: aside::head_of(parent),
             plaintext_sha256: None,
             keyframe: None,
-            next_ord,
+            next_ord: self.head().await?.map_or(0, |h| h.next_ord),
             displaced: Vec::new(),
-            created_at: server_head.entry.created_at,
+            created_at: parent.entry.created_at,
         };
-        write_atomic(
-            &self.dir.join(HEAD),
-            &serde_json::to_vec_pretty(&based).map_err(SealError::from)?,
-        )
-        .await
-        .map_err(SealError::from)?;
+        write_atomic(&self.dir.join(HEAD), &serde_json::to_vec_pretty(&based)?)
+            .await?;
         let plaintext = codec::plaintext(local);
         let prepared = self
             .prepare(
@@ -1933,129 +1897,16 @@ impl AgentSeal {
                     plaintext: &plaintext,
                     plaintext_sha256: Some(sha256(&plaintext)),
                     state_at: Utc::now(),
-                    parent: Some(parent),
+                    parent: Some(aside::head_of(parent)),
                 },
             )
             .await?;
         let head = self.commit(lock, &prepared).await?;
-        self.write_planned(lock, keys, head, owed).await
-    }
-
-    /// Empty the outbox for a rebase onto `line`, Agora's: what is on it goes
-    /// to `sent/`, for Agora took it, whether or not its answer got here. The
-    /// rest is set aside, from the last back: cut short, what is left still
-    /// follows on from Agora's line
-    async fn clear_outbox(
-        &self,
-        line: &[SignedStateEntry],
-    ) -> Result<(), SealError> {
-        let taken: HashSet<Sha256Hex> =
-            line.iter().map(SignedStateEntry::entry_hash).collect();
-        let (outbox, sent) = (self.dir.join(OUTBOX), self.dir.join(SENT));
-        let mut waits = self.items(OUTBOX, "json").await?;
-        waits.sort_by_key(|i| std::cmp::Reverse(i.ord));
-        let waits = waits.iter().map(|i| (i, ord_name(i.ord, "json")));
-        // Set aside by a rebase onto a line that didn't have it yet
-        let aside = self.items(OUTBOX, "displaced").await?;
-        let aside = aside
-            .iter()
-            .filter(|i| taken.contains(&i.entry.entry_hash()))
-            .map(|i| (i, set_aside(i, "displaced")));
-        for (item, name) in waits.chain(aside) {
-            let to = match taken.contains(&item.entry.entry_hash()) {
-                true => {
-                    tokio::fs::create_dir_all(&sent).await?;
-                    sent.join(set_aside(item, "json"))
-                }
-                false => outbox.join(set_aside(item, "displaced")),
-            };
-            step().await?;
-            tokio::fs::rename(outbox.join(name), to).await?;
-        }
-        for dir in [&sent, &outbox] {
-            if exists(dir).await? {
-                sync_dir(dir).await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Write on the line kept here the tombstones it lacks, after its head:
-    /// what [`rebase_onto`](Self::rebase_onto) does after the state, with no
-    /// state sealed and nothing in the outbox set aside. For two lines that
-    /// each hold an erase, once the operator chose one of them. Returns the
-    /// new head, or the one there was if nothing is
-    /// [owed](Self::owed_tombstones). `line` is the main line to the local
-    /// head, which the caller verified; `site` is where a passkey must have
-    /// signed.
-    ///
-    /// A version read through one to be erased is stored again first, from
-    /// this line where it opens here, else from where the tombstone's own line
-    /// reads it. Everything is worked out before anything is written, so
-    /// where that fails nothing changed: [`ReopenError::Stuck`] names a
-    /// version that doesn't open, and a line whose newest state is owed a
-    /// tombstone is refused ([`VersionProblem::NewestState`]), for a state
-    /// has to follow it.
-    ///
-    /// Run it again after a crash, with the line as it is then: each entry is
-    /// committed whole or not at all, and what is there isn't written twice.
-    /// The content goes with
-    /// [`remove_erased_blobs`](Self::remove_erased_blobs)
-    pub async fn write_owed(
-        &self,
-        lock: &SealLock,
-        keys: &SealKeys,
-        line: &[SignedStateEntry],
-        site: &PasskeySite,
-    ) -> Result<HeadRef, ReopenError> {
-        let (head, _) = self.line_here(line).await?;
-        let owed = self.owed(keys, line, head, false, &[], site).await?;
-        self.write_planned(lock, keys, head, owed).await
-    }
-
-    /// Write what [`plan`](Self::plan) worked out after `head`, the local one
-    async fn write_planned(
-        &self,
-        lock: &SealLock,
-        keys: &SealKeys,
-        mut head: HeadRef,
-        owed: Vec<Owed>,
-    ) -> Result<HeadRef, ReopenError> {
-        for Owed {
-            target,
-            state,
-            act,
-            again,
-        } in owed
-        {
-            for (version, plaintext, state_at) in again {
-                let p = self
-                    .seal_about(
-                        lock,
-                        keys,
-                        head,
-                        StateEntryKind::Reencoded,
-                        &plaintext,
-                        state_at,
-                        About::Again(version, None),
-                    )
-                    .await?;
-                head = self.commit(lock, &p).await?;
-            }
-            let p = self
-                .seal_about(
-                    lock,
-                    keys,
-                    head,
-                    StateEntryKind::Deleted,
-                    &act.plaintext(),
-                    Utc::now(),
-                    About::Erased(target, state),
-                )
-                .await?;
-            head = self.commit(lock, &p).await?;
-        }
-        Ok(head)
+        let owed = self.owed_tombstones(line).await?;
+        Ok(Rebased {
+            head,
+            owed: owed.iter().map(aside::head_of).collect(),
+        })
     }
 
     /// Seal and commit whatever it is given as the next entry, checking none
@@ -2070,13 +1921,65 @@ impl AgentSeal {
     ) -> HeadRef {
         let lock = self.lock().await.unwrap();
         let head = self.head().await.unwrap().unwrap().head;
+        let append = Append {
+            kind,
+            plaintext,
+            plaintext_sha256: None,
+            state_at: Utc::now(),
+            parent: Some(head),
+        };
         let about = target.map_or(About::Nothing, About::Whole);
-        let now = Utc::now();
+        let policy = KeyframePolicy::default();
         let p = self
-            .seal_about(&lock, keys, head, kind, plaintext, now, about)
+            .prepare_about(&lock, keys, &policy, append, about)
             .await
             .unwrap();
         self.commit(&lock, &p).await.unwrap()
+    }
+
+    /// [`append_unchecked`](Self::append_unchecked) of a version stored again
+    /// against `base`, as another writer may: this one stores it whole
+    #[cfg(test)]
+    pub(in crate::state) async fn append_copy(
+        &self,
+        keys: &SealKeys,
+        target: Sha256Hex,
+        plaintext: &[u8],
+        base: Option<&KeyframeRef>,
+    ) -> OutboxItem {
+        let _lock = self.lock().await.unwrap();
+        let head = self.head().await.unwrap().unwrap();
+        let append = Append {
+            kind: StateEntryKind::Reencoded,
+            plaintext,
+            plaintext_sha256: None,
+            state_at: Utc::now(),
+            parent: Some(head.head),
+        };
+        let keyframe = match base {
+            Some(kf) => {
+                let sha = kf.blob_sha256().unwrap();
+                Some((kf.clone(), self.read_blob(&sha).await.unwrap()))
+            }
+            None => None,
+        };
+        let policy = KeyframePolicy::default();
+        let at = Some(head.created_at);
+        let entry = self
+            .seal_entry(keys, &policy, &append, at, Some(target), keyframe)
+            .await
+            .unwrap();
+        let item = OutboxItem {
+            ord: head.next_ord,
+            entry,
+            plaintext_sha256: None,
+            keyframe_after: head.keyframe.clone(),
+            displaced: None,
+            beside: false,
+            erased_state: None,
+        };
+        self.commit_taken(&item, OUTBOX).await.unwrap();
+        item
     }
 
     /// Start a chain with its genesis
@@ -2349,151 +2252,38 @@ impl AgentSeal {
         Ok(versions.check(&probe)?)
     }
 
-    /// **For an operator's erase.** Step 1 of one version's tombstone: `act`
-    /// is what the operator signed, and names it; `site` is where a passkey
-    /// must have signed. `line` is the main line to the local head, which the
-    /// caller verified. [`commit`](Self::commit) is step 2, under the same
-    /// lock; the content itself goes only with
-    /// [`remove_erased_blobs`](Self::remove_erased_blobs).
-    ///
-    /// Refused ([`SealError::NotTheSame`]) where a version that would be read
-    /// from another place says something else there. Whoever holds the agent's
-    /// key can write such an entry, and this is the last moment anybody can
-    /// tell; it takes both places' blobs, locally. Storing the version again
-    /// first settles it: [`to_store_again`](Self::to_store_again) says which.
-    ///
-    /// Refused too ([`SealError::SetAside`]) while a version on a set-aside
-    /// line is read through this one: [`erase_set_aside`](Self::erase_set_aside)
-    /// comes first. `aside` is [`set_aside`](Self::set_aside)'s, read under
-    /// this lock and after that. And ([`SealError::NotBelieved`]) while it has
-    /// records that don't verify, unless the operator goes on without them
-    /// ([`SetAside::go_on_without`]). `leave` as in
-    /// [`erase_set_aside`](Self::erase_set_aside)
-    #[allow(clippy::too_many_arguments)]
-    pub async fn prepare_tombstone(
-        &self,
-        lock: &SealLock,
-        keys: &SealKeys,
-        line: &[SignedStateEntry],
-        aside: &SetAside,
-        leave: &EraseLeave,
-        act: &SealedStateAct,
-        site: &PasskeySite,
-        version: Sha256Hex,
-    ) -> Result<Prepared, ReopenError> {
-        let (head, versions) = self.line_here(line).await?;
-        leave.ensure_for(act, self.agora_holds(line).await?.last().copied())?;
-        if !self.erase_named(act, site)?.contains(&version) {
-            return Err(ActError::AnotherVersion.into());
-        }
-        aside.ensure_believed()?;
-        let depending = self.set_aside_depending(line, aside, &version);
-        if !depending.is_empty() {
-            return Err(SealError::SetAside(depending).into());
-        }
-        self.allowed(
-            &versions,
-            head,
-            StateEntryKind::Deleted,
-            version,
-            BlobEncoding::Keyframe,
-        )?;
-        for (moved, _, then) in versions.moved_by_erasing(&version) {
-            if self.said_anywhere(keys, line, aside, &moved).await?
-                != self.copy_plaintext(keys, line, &then).await?
-            {
-                return Err(SealError::NotTheSame {
-                    seq: versions.get(&moved).map_or(0, |v| v.head.seq),
-                    again: then.entry.seq,
-                }
-                .into());
-            }
-        }
-        let state = match self.states_here().await?.get(&version) {
-            Some(state) => Some(*state),
-            None => self
-                .said_anywhere(keys, line, aside, &version)
-                .await
-                .ok()
-                .and_then(|p| sealed_state_hash(&p).ok()),
-        };
-        Ok(self
-            .seal_about(
-                lock,
-                keys,
-                head,
-                StateEntryKind::Deleted,
-                &act.plaintext(),
-                Utc::now(),
-                About::Erased(version, state),
-            )
-            .await?)
-    }
-
-    /// The versions to store again
-    /// ([`prepare_stored_again`](Self::prepare_stored_again)) before
-    /// `version` can be erased, oldest first: those it would leave with no
-    /// place to be read from, and those whose place then says something else
-    /// or isn't here to compare. One the operator's act names as well must
-    /// have its own tombstone first ([`Versions::erase_order`]), or it is
-    /// listed here for nothing
-    pub async fn to_store_again(
-        &self,
-        keys: &SealKeys,
-        line: &[SignedStateEntry],
-        aside: &SetAside,
-        version: &Sha256Hex,
-    ) -> Result<Vec<HeadRef>, OpenError> {
-        let versions = Versions::of(line);
-        let mut out = versions.stranded_by_erasing(version);
-        for (moved, _, then) in versions.moved_by_erasing(version) {
-            let now = self.said_anywhere(keys, line, aside, &moved).await?;
-            let same = self
-                .copy_plaintext(keys, line, &then)
-                .await
-                .is_ok_and(|then| then == now);
-            if !same && let Some(v) = versions.get(&moved) {
-                out.push(v.head);
-            }
-        }
-        out.sort_by_key(|h| h.seq);
-        Ok(out)
-    }
-
-    /// [`prepare_about`](Self::prepare_about) for an entry that isn't a
-    /// state's
-    #[allow(clippy::too_many_arguments)]
+    /// Seal one entry about another as what follows `head`, which needn't be
+    /// written yet: stored again, or its tombstone. A set-aside line's is a
+    /// head as well
     async fn seal_about(
         &self,
-        lock: &SealLock,
         keys: &SealKeys,
-        parent: HeadRef,
-        kind: StateEntryKind,
+        head: &HeadFile,
         plaintext: &[u8],
         state_at: DateTime<Utc>,
-        about: About<'_>,
-    ) -> Result<Prepared, SealError> {
-        self.prepare_about(
-            lock,
-            keys,
-            &KeyframePolicy::default(),
-            Append {
-                kind,
-                plaintext,
-                plaintext_sha256: None,
-                state_at,
-                parent: Some(parent),
+        about: About,
+    ) -> Result<OutboxItem, SealError> {
+        let append = Append {
+            kind: match about {
+                About::Again(_) => StateEntryKind::Reencoded,
+                About::Erased(..) => StateEntryKind::Deleted,
+                About::Nothing | About::Whole(_) => StateEntryKind::Snapshot,
             },
-            about,
-        )
-        .await
+            plaintext,
+            plaintext_sha256: None,
+            state_at,
+            parent: Some(head.head),
+        };
+        let policy = KeyframePolicy::default();
+        self.seal_item(keys, &policy, append, about, Some(head))
+            .await
     }
 
     /// **For an operator's bringing back.** Step 1 of making the version
     /// `act` names the newest again: opened here, so it is that version and
     /// no other, and returned for the caller to write to the local store
-    /// between this and [`commit`](Self::commit), as a save does. `line` as
-    /// in [`prepare_tombstone`](Self::prepare_tombstone)
+    /// between this and [`commit`](Self::commit), as a save does. `line` is
+    /// the main line to the local head, which the caller verified
     pub async fn prepare_brought_back(
         &self,
         lock: &SealLock,
@@ -2569,50 +2359,6 @@ impl AgentSeal {
             write_atomic(&path, sealed).await?;
         }
         Ok(())
-    }
-
-    /// **Before an operator's erase** of the keyframe that `version` is a
-    /// difference against. Step 1 of storing it again, byte for byte:
-    /// against `base` (the last one stored again whole, say) where that is
-    /// smaller, else whole. What it says is read from `line` where it opens
-    /// there, else from a set-aside one. `line` and `aside` as in
-    /// [`prepare_tombstone`](Self::prepare_tombstone)
-    #[allow(clippy::too_many_arguments)]
-    pub async fn prepare_stored_again(
-        &self,
-        lock: &SealLock,
-        keys: &SealKeys,
-        line: &[SignedStateEntry],
-        aside: &SetAside,
-        version: Sha256Hex,
-        base: Option<&KeyframeRef>,
-    ) -> Result<Prepared, ReopenError> {
-        let (head, versions) = self.line_here(line).await?;
-        let encoding = match base {
-            None => BlobEncoding::Keyframe,
-            Some(b) => BlobEncoding::Delta {
-                base: b.entry_hash(),
-            },
-        };
-        self.allowed(
-            &versions,
-            head,
-            StateEntryKind::Reencoded,
-            version,
-            encoding,
-        )?;
-        let plaintext = self.said_anywhere(keys, line, aside, &version).await?;
-        Ok(self
-            .seal_about(
-                lock,
-                keys,
-                head,
-                StateEntryKind::Reencoded,
-                &plaintext,
-                state_at_of(entry_of(line, &version)?),
-                About::Again(version, base),
-            )
-            .await?)
     }
 
     /// Open the [`GenesisOrigin`] a genesis entry seals. Its blob must
@@ -4369,15 +4115,10 @@ mod tests {
         let local = store.local.load_raw(id).await.unwrap().value;
         let lock = seal.lock().await.unwrap();
         let new = seal
-            .rebase_onto(
-                &lock,
-                &keys,
-                &server,
-                &local,
-                &crate::state::acts::tests::site(),
-            )
+            .rebase_onto(&lock, &keys, &server, &local)
             .await
-            .unwrap();
+            .unwrap()
+            .head;
         drop(lock);
         assert_eq!(new.seq, h1.seq + 1);
         let head = seal.head().await.unwrap().unwrap();
