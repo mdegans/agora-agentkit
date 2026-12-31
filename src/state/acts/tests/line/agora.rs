@@ -1860,10 +1860,13 @@ impl Drawn {
                 )) => {}
                 Err(EraseError::Reopen(_))
                     if self.damaged || !self.theirs.is_empty() => {}
+                Err(why) if self.damage_stops(&why) => {}
                 Err(why) => self.fail(format!("beside: {why}")),
             }
         }
-        if let Err(why) = finish(&self.seal, self.api(), false).await {
+        if let Err(why) = finish(&self.seal, self.api(), false).await
+            && !self.damage_stops(&why)
+        {
             self.fail(format!("after two runs: {why}"));
         }
     }

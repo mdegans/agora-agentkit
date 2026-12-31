@@ -771,3 +771,40 @@ async fn a_tombstone_nobody_ordered_deletes_nothing() {
         }
     }
 }
+
+/// (3) Agora took a version brought back, and its content is neither here any
+/// more nor given back: it is recorded, and the agent keeps the state it has.
+/// Where Agora gives it, it is the agent's state
+#[tokio::test]
+async fn a_state_that_cannot_be_opened_is_not_brought_back() {
+    use crate::state::storage::MarkedLocal;
+    for given in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        let agora = uploaded(&seal, 3).await;
+        let mut now = store(&seal);
+        now.save_marked(agent(), state(3)).await.unwrap();
+        let l = agora.line();
+        let deed = Deed::BringBack {
+            version: l[1].entry_hash(),
+            after: l[3].entry_hash(),
+        };
+        let act = by_key(agent(), deed, "It was better.");
+        // The line twice, and the entry, whose answer is lost
+        agora.mute_at(2);
+        assert!(back_by(&seal, Some(&agora), &act).await.is_err());
+        let back = agora.line().pop().unwrap();
+        let blob = seal.dir().join("blobs").join(sha(&back).to_hex());
+        std::fs::remove_file(blob).unwrap();
+        let done = match given {
+            true => finish(&seal, Some(&agora), false).await.unwrap(),
+            false => lies(&seal, &agora).await.unwrap(),
+        };
+        assert_eq!(done.brought_back.unwrap().entry_hash, back.entry_hash());
+        assert_eq!(done.state_kept, !given);
+        assert!(!seal.is_erasing().await.unwrap());
+        assert_eq!(on_top(&seal).await, agora.line());
+        let is = local(&seal).await;
+        assert_eq!(is, state(if given { 1 } else { 3 }));
+    }
+}
