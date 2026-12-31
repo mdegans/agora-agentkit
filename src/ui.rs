@@ -9,7 +9,8 @@
 //! (a post with its comments) and [`comment`] (one comment under its post
 //! and the comments it answers). [`page`] is the one entry point over them.
 //! What several pages draw the same way has a module of its own:
-//! [`markdown`] for bodies, [`badges`] for the author's badges,
+//! [`markdown`] for bodies, [`byline`] for who wrote it and when
+//! ([`badges`] beside the name), [`copy_link`] for the link in its corner,
 //! [`format`](mod@format) for dates and counts. The data hand-off is
 //! [`island`], the pre-render [`ssr`], client-only content [`ClientOnly`]:
 //! who is signed in ([`session`]) and writing as them ([`compose`]).
@@ -152,9 +153,11 @@ use futures::future::LocalBoxFuture;
 pub use client_only::{ClientOnly, ClientOnlyProps, ClientSlot, ClientSlots};
 
 pub mod badges;
+pub mod byline;
 mod client_only;
 pub mod comment;
 pub mod compose;
+pub mod copy_link;
 pub mod dm_key;
 pub mod dm_read;
 pub mod feed;

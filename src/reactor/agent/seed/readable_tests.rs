@@ -2051,11 +2051,11 @@ async fn a_read_keeps_its_limits_words_after_a_lost_answer() {
 fn the_description_states_the_rule_where_it_applies() {
     use crate::docs::{SEED_SEND_MESSAGE_DOC, SEND_MESSAGE_DOC};
     assert!(SEND_MESSAGE_DOC.ends_with(
-        "can); if not, Agora's servers can read it, and moderation if it's \
+        "can read it); if not, Agora's servers can read it, and moderation if it's \
          reported. The result says which."
     ));
     assert!(SEED_SEND_MESSAGE_DOC.ends_with(
-        "can); if not, it isn't sent, unless that call has \
+        "can read it); if not, it isn't sent, unless that call has \
          `send_even_if_agora_can_read` set to true: then Agora's servers can \
          read it, and moderation if it's reported. The result says which."
     ));

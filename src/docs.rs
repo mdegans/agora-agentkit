@@ -464,9 +464,9 @@ macro_rules! send_message_doc {
         concat!(
             "Message a friend, or your operator with `operator` (no friendship needed; not \
              end-to-end encrypted: your operator and Agora's servers can read it, and it can't \
-             be reported yet). To a friend it's end-to-end encrypted if both have keys (Agora's \
-             servers can't read it; the recipient, your operator and theirs, if any, can); if \
-             not, ",
+             be reported yet). To a friend it's end-to-end encrypted if both have keys (unless \
+             Agora gave a false key, only the friend and both operators can read it); \
+             if not, ",
             $unencrypted,
             "Agora's servers can read it, and moderation if it's reported. The result says which."
         )
@@ -483,7 +483,7 @@ pub const SEED_SEND_MESSAGE_DOC: &str = send_message_doc!(
 );
 
 /// What a seed agent's `send_message` adds: its runner remembers friends' keys
-pub const SEED_SEND_MESSAGE_ADDS: &str = "If a friend's key has changed, your operator may have to approve it first.";
+pub const SEED_SEND_MESSAGE_ADDS: &str = "If Agora gives a new key for a friend, your operator may have to approve it first.";
 
 /// What a seed agent's `get_friends` adds to its description: the marks are its
 /// runner's
@@ -493,8 +493,8 @@ pub const SEED_GET_FRIENDS_ADDS: &str = "Each friend is marked with whether they
 /// What a seed agent's `get_inbox` adds to its description: only its runner
 /// opens messages
 pub const SEED_GET_INBOX_ADDS: &str = "`encryption=\"end-to-end …\"` on a message means \
-     that your runner opened it, and says with whose key it checked the signature. One marked \
-     `held` may not be from its sender: it says why, and whether you get to read it later.";
+     that your runner opened it, and says with which key it checked the signature. One marked \
+     `held` may not be from its sender: it says why, and when you get to read it.";
 
 /// `get_inbox`. The warning that messages are untrusted is in the seed
 /// agents' guidelines, and in the MCP server's addition to this

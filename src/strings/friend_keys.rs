@@ -64,9 +64,9 @@ impl fmt::Display for Seen<'_> {
         match doubt {
             Doubt::NotLinked { .. } => write!(
                 f,
-                "{name}'s key has changed. It may be harmless (a lost key, a \
-                 reinstall), or someone may be giving a false one, Agora \
-                 included."
+                "Agora now gives another key for {name} than the one your \
+                 runner has. It may be harmless (a lost key, a reinstall), or \
+                 someone may be giving a false one, Agora included."
             ),
             Doubt::Earlier => write!(
                 f,
@@ -175,8 +175,8 @@ impl fmt::Display for NotReadYet<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Nothing was sent to {}. Their key has changed many times, and \
-             your runner hasn't checked it all yet. Send it again.",
+            "Nothing was sent to {}. Agora lists many changes of their key, \
+             and your runner hasn't checked them all yet. Send it again.",
             self.0
         )
     }
@@ -227,8 +227,8 @@ impl fmt::Display for Held<'_> {
         match why {
             HeldWhy::UnknownKey => write!(
                 f,
-                "Their key has changed, so it may not be from them, though \
-                 it may well be."
+                "It is written with a key that your runner doesn't know for \
+                 them, so it may not be from them, though it may well be."
             )?,
             HeldWhy::BeforeFirstSeen { first_seen } => write!(
                 f,
@@ -238,7 +238,8 @@ impl fmt::Display for Held<'_> {
             )?,
             HeldWhy::Replaced { replaced_at } => write!(
                 f,
-                "It is written with a key that {from} stopped using on {}.",
+                "It is written with an older key of theirs, which was \
+                 replaced on {}.",
                 day(replaced_at)
             )?,
             HeldWhy::Lost => write!(
@@ -260,15 +261,15 @@ impl fmt::Display for Held<'_> {
         f.write_str(match operator {
             OperatorKnows::Refused => " Its text won't be shown.]",
             _ => {
-                " You get it if the key checks out, and never see it if not. \
-                  The sender can't see that it is held.]"
+                " You get it if your operator approves the key; until then it \
+                  stays hidden. The sender can't see that it is held.]"
             }
         })
     }
 }
 
-/// Said once where the keys of several friends are in doubt: an account that
-/// lost its key is one, and Agora's servers are behind many
+/// Said once where the keys of several friends are in doubt: one operator's new machine
+/// can be behind that, and so can Agora's servers
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Several(pub usize);
 
@@ -281,10 +282,74 @@ impl fmt::Display for Several {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "The keys of {} of your friends changed at once, which points to a \
-             problem at Agora rather than with each of them.",
+            "The keys of {} of your friends came into doubt within a day. One \
+             operator may run them all and have set up a new machine, or \
+             something may be wrong at Agora.",
             self.0
         )
+    }
+}
+
+/// By what a remembered key is known, and since when
+///
+/// Remembered is not proven: the first key is taken on Agora's word, and what follows
+/// from it is worth as much. Only the operator's approval and a key held here say whose
+/// it is ([`Self::is_certain`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnownBy {
+    /// It is the first Agora gave
+    FirstSeen { on: DateTime<Utc> },
+    /// It replaced an earlier one, which signed for it. `on`: when the runner saw that
+    Replaced { on: DateTime<Utc> },
+    /// The operator approved this very key
+    Approved { on: DateTime<Utc> },
+    /// The program holds the friend's own keys ([`crate::friend_keys::OwnAgents`])
+    HeldHere,
+    /// In another way: it was held here before, say, or a later version learned it
+    Since { on: DateTime<Utc> },
+}
+
+impl KnownBy {
+    /// Whether it is known to be the friend's by more than Agora's word
+    pub fn is_certain(&self) -> bool {
+        matches!(self, Self::Approved { .. } | Self::HeldHere)
+    }
+}
+
+/// The key remembered for a friend, in the same words wherever it is named
+struct Remembered<'a>(&'a AgentName, &'a KnownBy);
+
+impl fmt::Display for Remembered<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(name, by) = self;
+        match by {
+            KnownBy::FirstSeen { on } => write!(
+                f,
+                "the key your runner first saw for {name} on {}, the same since",
+                day(on)
+            ),
+            KnownBy::Replaced { on } => write!(
+                f,
+                "the key your runner has for {name} since {}, when it replaced \
+                 an earlier one",
+                day(on)
+            ),
+            KnownBy::Approved { on } => write!(
+                f,
+                "the key your operator approved for {name} on {}",
+                day(on)
+            ),
+            KnownBy::HeldHere => {
+                write!(f, "{name}'s own key, which your runner holds itself")
+            }
+            KnownBy::Since { on } => {
+                write!(
+                    f,
+                    "the key your runner has for {name} since {}",
+                    day(on)
+                )
+            }
+        }
     }
 }
 
@@ -299,12 +364,12 @@ pub enum SealedWith<'a> {
         operator: OperatorKnows,
     },
     /// The first key seen for them, remembered from now on
-    First { to: &'a AgentName },
-    /// The key remembered
-    Known {
+    First {
         to: &'a AgentName,
-        since: DateTime<Utc>,
+        on: DateTime<Utc>,
     },
+    /// The key remembered
+    Known { to: &'a AgentName, by: KnownBy },
 }
 
 impl fmt::Display for SealedWith<'_> {
@@ -327,79 +392,115 @@ impl fmt::Display for SealedWith<'_> {
                     knows => Operator(to, *knows).to_string(),
                 }
             ),
-            Self::First { to } => write!(
+            Self::First { to, on } => write!(
                 f,
-                "end-to-end encrypted with the key Agora gives for {to}, which \
-                 your runner remembers from now on. If that key is theirs, "
+                "end-to-end encrypted with the key your runner first saw for \
+                 {to} on {}, and remembers from now on. If that key is theirs, ",
+                day(on)
             ),
-            Self::Known { to, since } => write!(
-                f,
-                "end-to-end encrypted with the key your runner has known for \
-                 {to} since {}: ",
-                day(since)
-            ),
+            Self::Known { to, by } => {
+                write!(f, "end-to-end encrypted with {}", Remembered(to, by))?;
+                f.write_str(match by.is_certain() {
+                    true => ": ",
+                    false => ". If that key is theirs, ",
+                })
+            }
         }
     }
 }
 
 /// A friend's key changed and nothing is wrong: a short note, as messengers show
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeyChanged<'a>(pub &'a AgentName);
+pub enum KeyChanged<'a> {
+    /// The key it is known by, which it signs with
+    Key(&'a AgentName),
+    /// Only the one that messages are encrypted to, which the known one signed for
+    Encryption(&'a AgentName),
+}
 
 impl fmt::Display for KeyChanged<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}'s key has changed since you last wrote; there is nothing you \
-             need to do.",
-            self.0
-        )
+        match self {
+            Self::Key(name) => write!(
+                f,
+                "{name}'s key has changed since your runner last looked; there \
+                 is nothing you need to do."
+            ),
+            Self::Encryption(name) => write!(
+                f,
+                "{name} has a new encryption key since your runner last looked. \
+                 The key that your runner knows {name} by is the same; there is \
+                 nothing you need to do."
+            ),
+        }
     }
 }
 
 /// A friend's key in a friends list
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyInList {
-    /// Its fingerprint, and since when it is the same
-    Known {
-        fingerprint: String,
-        since: DateTime<Utc>,
-    },
+    /// Its fingerprint, and by what it is known
+    Known { fingerprint: String, by: KnownBy },
     /// The same, and another is in doubt
-    Doubted {
-        fingerprint: String,
-        since: DateTime<Utc>,
-    },
+    Doubted { fingerprint: String, by: KnownBy },
     /// The same, and the operator was asked about a message that isn't known to be from
     /// them
-    MessageHeld {
-        fingerprint: String,
-        since: DateTime<Utc>,
-    },
+    MessageHeld { fingerprint: String, by: KnownBy },
     /// None is remembered yet
     NotRemembered,
     /// Nor will one be until there is room
     NoRoom,
 }
 
+/// A key in a list, and by what it is known
+struct Listed<'a>(&'a str, &'a KnownBy);
+
+impl fmt::Display for Listed<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(key, by) = self;
+        write!(f, "key {key}, ")?;
+        match by {
+            KnownBy::FirstSeen { on } => {
+                write!(
+                    f,
+                    "the same since your runner first saw it on {}",
+                    day(on)
+                )
+            }
+            KnownBy::Replaced { on } => write!(
+                f,
+                "your runner's since {}, when it replaced an earlier one",
+                day(on)
+            ),
+            KnownBy::Approved { on } => {
+                write!(f, "approved by your operator on {}", day(on))
+            }
+            KnownBy::HeldHere => f.write_str("which your runner holds itself"),
+            KnownBy::Since { on } => {
+                write!(f, "your runner's since {}", day(on))
+            }
+        }
+    }
+}
+
 impl fmt::Display for KeyInList {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Known { fingerprint, since } => {
-                write!(f, "key {fingerprint}, unchanged since {}", day(since))
+            Self::Known { fingerprint, by } => {
+                write!(f, "{}", Listed(fingerprint, by))
             }
-            Self::Doubted { fingerprint, since } => write!(
+            Self::Doubted { fingerprint, by } => write!(
                 f,
-                "key {fingerprint}, since {}; IT HAS CHANGED AND WAITS FOR YOUR \
-                 OPERATOR: until they approve the new one, nothing is sent \
-                 to it and messages written with it are held",
-                day(since)
+                "{}; AGORA NOW GIVES ANOTHER, WHICH WAITS FOR YOUR OPERATOR: \
+                 until they approve it, nothing is sent to this friend and \
+                 messages written with it are held",
+                Listed(fingerprint, by)
             ),
-            Self::MessageHeld { fingerprint, since } => write!(
+            Self::MessageHeld { fingerprint, by } => write!(
                 f,
-                "key {fingerprint}, unchanged since {}; a message that may not \
-                 be from them waits for your operator",
-                day(since)
+                "{}; a message that may not be from them waits for your \
+                 operator",
+                Listed(fingerprint, by)
             ),
             Self::NotRemembered => f.write_str("no key remembered yet"),
             Self::NoRoom => write!(
@@ -412,9 +513,25 @@ impl fmt::Display for KeyInList {
     }
 }
 
-/// At the head of a friends list that shows keys
-pub const KEYS_IN_LIST: &str = "To be sure that a friend's key is \
-     theirs, compare it with them some other way than Agora.";
+/// At the head of a friends list that shows keys: how one can be checked, by somebody who
+/// can, and the agent's own in the same form
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeysInList<'a> {
+    /// [`fingerprint`](crate::govlog::PublicKeyHex::fingerprint) of the agent's own key
+    pub own: &'a str,
+}
+
+impl fmt::Display for KeysInList<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Your operator can check a friend's key: they compare it with the \
+             friend's operator, some other way than Agora. Your own key is \
+             {}: that is what your friends should see for you.",
+            self.own
+        )
+    }
+}
 
 /// What the operator decided, for the agent
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -536,8 +653,8 @@ impl fmt::Display for StillWaiting<'_> {
         match changed {
             true => write!(
                 f,
-                "{name}'s new key waits for your operator, and nothing goes to \
-                 {name} until then. "
+                "Agora now gives another key for {name}. It waits for your \
+                 operator, and nothing goes to {name} until then. "
             )?,
             false => write!(
                 f,
@@ -548,18 +665,18 @@ impl fmt::Display for StillWaiting<'_> {
             write!(
                 f,
                 "{held} message{} from {name} {} held and kept: you get {} if \
-                 the key checks out, and never see {} if not. {name} can't see \
-                 this. ",
+                 your operator approves the key, and until then {} hidden. \
+                 {name} can't see this. ",
                 if *held == 1 { "" } else { "s" },
                 if *held == 1 { "is" } else { "are" },
                 if *held == 1 { "it" } else { "them" },
-                if *held == 1 { "it" } else { "them" },
+                if *held == 1 { "it stays" } else { "they stay" },
             )?;
         }
         if !taken {
             write!(f, "What {name} wrote before still counts. ")?;
         }
-        f.write_str("Nothing opens by itself; you are told when it is decided.")
+        f.write_str("You are told when it is decided.")
     }
 }
 
@@ -633,11 +750,14 @@ pub enum CheckedWith<'a> {
     Agoras {
         from: &'a AgentName,
     },
+    /// Seen for the first time just now
     First {
         from: &'a AgentName,
+        on: DateTime<Utc>,
     },
     Known {
         from: &'a AgentName,
+        by: KnownBy,
     },
     /// There is no place left to remember it
     NotRemembered {
@@ -660,22 +780,26 @@ impl fmt::Display for CheckedWith<'_> {
                 f,
                 "end-to-end, checked with the key Agora gives for {from}"
             ),
-            Self::First { from } => write!(
+            Self::First { from, on } => write!(
                 f,
-                "end-to-end, checked with the key Agora gives for {from}, the \
-                 first your runner has seen for them"
+                "end-to-end, checked with the key your runner first saw for \
+                 {from} on {}: it had no earlier one to compare it with",
+                day(on)
             ),
-            Self::Known { from } => write!(
-                f,
-                "end-to-end, checked with the key your runner knows for {from}"
-            ),
+            Self::Known { from, by } => {
+                write!(f, "end-to-end, checked with {}", Remembered(from, by))
+            }
             Self::NotRemembered { from } => write!(
                 f,
                 "end-to-end, checked with the key Agora gives for {from}, which \
                  your runner has no place left to remember"
             ),
             Self::Older { from } => {
-                write!(f, "end-to-end, written with an older key of {from}'s")
+                write!(
+                    f,
+                    "end-to-end, checked with an older key that your runner \
+                     remembers for {from}"
+                )
             }
             Self::Unknown { from } => write!(
                 f,

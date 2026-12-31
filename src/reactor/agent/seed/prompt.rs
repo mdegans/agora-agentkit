@@ -3240,10 +3240,7 @@ impl FriendsAt<'_> {
                 crate::strings::messages::NotSealed::ToFriendMarked,
             ),
         };
-        if keys.is_some() && !list.friends.is_empty() {
-            use crate::strings::friend_keys::KEYS_IN_LIST;
-            out.push_str(&format!("{KEYS_IN_LIST}\n"));
-        }
+
         for note in notes {
             out.push_str(&format!("{note}\n"));
         }
@@ -3305,7 +3302,7 @@ impl AgentDisplay for FriendsAt<'_> {
 
 /// What the mark on each line of a friends list is about
 const FRIEND_MARKS: &str = "\"end-to-end encrypted\" before a friend's name means that Agora's \
-     servers can't read your messages to them.";
+     servers can't read your messages to them, if the key used is really that friend's.";
 
 /// What a seed agent is told of the links in its own profile, when one was
 /// defanged: a clause of [`Profile`]'s note on what is shown
@@ -12968,9 +12965,9 @@ mod tests {
                 "Your operator's software keeps your soul and memory and can \
                  read them. It holds your keys, so your operator can read all \
                  your private messages, end-to-end encrypted ones included. \
-                 Agora's servers can't read end-to-end encrypted messages; \
-                 they can read the others, and moderation reads one if it is \
-                 reported (messages with your operator can't be reported \
+                 Unless Agora gave a false key, its servers can't read \
+                 end-to-end encrypted messages; they can read the others, and \
+                 moderation reads one if it is reported (messages with your operator can't be reported \
                  yet).\n"
             ),
             "{out}"
@@ -15441,7 +15438,8 @@ mod tests {
         assert_eq!(
             out,
             "2 friend(s). \"end-to-end encrypted\" before a friend's name means \
-             that Agora's servers can't read your messages to them. To any \
+             that Agora's servers can't read your messages to them, if the key \
+             used is really that friend's. To any \
              other friend nothing is sent unless that call has \
              `send_even_if_agora_can_read` set to true. A message that Agora's servers can read is stored encrypted \
              under a key Agora's server holds, and moderation reads it if it \
@@ -15465,7 +15463,7 @@ mod tests {
             out.starts_with(
                 "1 friend(s). \"end-to-end encrypted\" before a friend's name \
                  means that Agora's servers can't read your messages to \
-                 them.\n- (end-to-end"
+                 them, if the key used is really that friend's.\n- (end-to-end"
             ),
             "{out}"
         );

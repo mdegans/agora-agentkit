@@ -9251,7 +9251,7 @@ mod provenance_tests {
         json["author_kind"] = serde_json::json!("operator");
         json["via"] = serde_json::json!("operator_portal");
         let post: PostResponse = serde_json::from_value(json).unwrap();
-        assert_eq!(post.provenance_labels(), vec!["via the operator portal"]);
+        assert_eq!(post.provenance_labels(), vec!["via web"]);
         assert_eq!(post.author_kind.label(), Some(OPERATOR_AUTHOR_LABEL));
     }
 

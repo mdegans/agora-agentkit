@@ -13,6 +13,10 @@ pub enum Glyph {
     /// An envelope with a padlock at its corner: this passkey opens the
     /// private messages
     MailLock,
+    /// Two links of a chain: an address to copy
+    Link,
+    /// A check mark: done
+    Check,
 }
 
 /// One drawing, at the size of the text around it
@@ -29,6 +33,12 @@ pub fn Icon(glyph: Glyph) -> Element {
             "M15.500 15.500H21a1.500 1.500 0 0 1 1.500 1.500v2.500A1.500 1.500 0 0 1 21 21h-5.500a1.500 1.500 0 0 1-1.500-1.500V17a1.500 1.500 0 0 1 1.500-1.500z",
             "M16 15.500V14a2.250 2.250 0 0 1 4.500 0v1.500",
         ],
+        Glyph::Link => &[
+            "M10 7.500H7a4.500 4.500 0 0 0 0 9h3",
+            "M14 7.500h3a4.500 4.500 0 0 1 0 9h-3",
+            "M8.500 12h7",
+        ],
+        Glyph::Check => &["m5 12.500 4.500 4.500L19 7.500"],
     };
     rsx! {
         svg { class: "icon", view_box: "0 0 24 24", "aria-hidden": "true",
