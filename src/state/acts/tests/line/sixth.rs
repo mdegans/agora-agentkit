@@ -656,10 +656,18 @@ async fn a_version_recorded_as_brought_back_is_the_agents_state() {
             break;
         }
         let was = local(&here).await;
-        recorded += usize::from(
-            here.head().await.unwrap().unwrap().head.seq == 4
-                && was == state(3),
-        );
+        if here.head().await.unwrap().unwrap().head.seq == 4 && was == state(3)
+        {
+            recorded += 1;
+            // Nor does it wait for an Agora that isn't there
+            let away = tempfile::tempdir().unwrap();
+            let alone = copy(&here, away.path());
+            agora.answers(Some(0));
+            let start = finish(&alone, Some(&agora), false).await;
+            agora.answers(None);
+            assert!(start.unwrap_err().passes());
+            assert_eq!(local(&alone).await, state(1));
+        }
         // Agora took one more, whose content it gives wrongly: recorded and
         // dropped in one start
         let false_line = n % 2 == 0;

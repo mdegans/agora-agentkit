@@ -47,6 +47,13 @@ async fn opens_on(
     opened.map(|o| o.state)
 }
 
+fn head_of(e: &SignedStateEntry) -> HeadRef {
+    HeadRef {
+        entry_hash: e.entry_hash(),
+        seq: e.entry.seq,
+    }
+}
+
 /// The act on record for an erased version, as its reader is told
 async fn on_record(
     seal: &AgentSeal,
@@ -1751,6 +1758,7 @@ impl Drawn {
                 let go_on = self.draw(2) == 0 && !self.older;
                 match finish(&self.seal, self.api(), go_on).await {
                     Ok(done) => Some(done),
+                    Err(e) if self.damage_stops(&e) => None,
                     Err(e) => self.fail(format!("not finished: {e}")),
                 }
             }
@@ -1768,6 +1776,12 @@ impl Drawn {
             self.fail("a refused act left something");
         } else {
             self.now = was;
+            if lost && head != l.last().map(head_of).unwrap() {
+                // Cut between its record and its state, and the file lost: a
+                // load says that the state isn't the head's, and it is saved
+                self.trace.push("on record, and not its state".into());
+                self.save_next().await;
+            }
             if lost && self.agora.line().len() > self.line().await.len() {
                 // Agora took it, and nothing here knows: the operator's
                 self.trace.push("Agora has it".into());
@@ -1942,9 +1956,12 @@ impl Drawn {
         if go_on && self.draw(3) == 0 {
             self.revoke();
         }
-        let done = finish(&self.seal, self.api(), go_on).await;
-        let done =
-            done.unwrap_or_else(|e| self.fail(format!("not finished: {e}")));
+        let done = match finish(&self.seal, self.api(), go_on).await {
+            Ok(done) => done,
+            // Without its file nobody said what to go on without
+            Err(e) if !go_on && self.damage_stops(&e) => return None,
+            Err(e) => self.fail(format!("not finished: {e}")),
+        };
         go_on.then_some(done)
     }
 
