@@ -21,12 +21,16 @@ What breaks:
   `Said` and `EraseError`. An erase that isn't finished is `sealed/erasing.json`, and while
   it is there nothing is sealed (`SealError::Erasing`). A start runs
   `finish_erase` with `go_on` false if one was begun, if Agora is ahead of this machine, or
-  if `check_erase` finds erased content still here. No error of it stops an agent for good:
+  if `check_erase` finds erased content still here or something `to_fetch`. No error of it stops an agent for good:
   one that doesn't pass by itself (`EraseError::passes`) drops what was begun and is
   returned once.
-- `AgentSeal::prepare_brought_back` takes an `EraseReady`, returns nothing and records
-  nothing: `finish_erase` sends it with the act, records it, and writes the state to the
-  agent's own store (`local`). `Erased` has `brought_back` and `state_kept`.
+- `AgentSeal::prepare_brought_back` takes an `EraseReady` and the agent's own store,
+  returns nothing and records nothing: `finish_erase` sends it with the act, records it, and
+  writes the state to that store (`local`). `Erased` has `brought_back` and `state_kept`.
+  A state that is in no history is never replaced: `EraseError::NotSaved` beforehand.
+- `MarkedLocal` has `state_now`: the agent's state, or none.
+- `EraseCheck` has `to_fetch`: what the line is read from now, or a tombstone's reason, that
+  isn't on this machine.
 - `finish_erase`, `remove_erased_blobs` and `check_erase` take an `Operator`: where a
   passkey must have signed, and every key the agent's operators ever had, if the caller
   knows them. Nothing is deleted, or taken over from Agora, on a tombstone without an act

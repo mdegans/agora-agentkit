@@ -20,6 +20,8 @@ struct Held {
     taken: HashMap<Sha256Hex, Vec<u8>>,
     /// The key goes right after it said yes to the act
     fickle: bool,
+    /// It refuses every call with this status
+    refuses: Option<reqwest::StatusCode>,
     /// Calls it still answers
     answers: Option<usize>,
     /// It takes one entry more, and its answer never arrives
@@ -42,6 +44,13 @@ impl Held {
             }
             n => n.map(|n| n - 1),
         };
+        if let Some(status) = self.refuses {
+            return Err(ClientError::Status {
+                status,
+                body: "{\"error\":\"no\"}".into(),
+                retry_after: None,
+            });
+        }
         match &mut self.answers {
             Some(0) => return Err(gone()),
             Some(n) => *n -= 1,
@@ -162,6 +171,12 @@ impl Agora {
     /// From now on the key of an act is revoked once it was asked about
     pub fn fickle(&self) {
         self.0.lock().unwrap().fickle = true;
+    }
+
+    /// It refuses whatever it is asked, or no longer does
+    pub fn refuses(&self, status: Option<u16>) {
+        self.0.lock().unwrap().refuses =
+            status.map(|s| reqwest::StatusCode::from_u16(s).unwrap());
     }
 
     /// It answers `n` calls more, or all

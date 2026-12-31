@@ -697,10 +697,15 @@ async fn bringing_back_never_loses_a_state() {
     let refused = back_by(&seal, Some(&agora), &act).await;
     assert!(matches!(refused, Err(EraseError::NotSaved)));
     std::fs::remove_file(seal.dir().join("seal_failed.json")).unwrap();
+    // Nor where nothing says so
+    let refused = back_by(&seal, Some(&agora), &act).await;
+    assert!(matches!(refused, Err(EraseError::NotSaved)));
+    local_store.save_marked(agent(), state(3)).await.unwrap();
 
     // The line twice, and the entry, whose answer is lost
     agora.mute_at(2);
     assert!(back_by(&seal, Some(&agora), &act).await.is_err());
+    local_store.save_marked(agent(), state(4)).await.unwrap();
     seal.record_seal_failed(unsealed, kind).await.unwrap();
     let done = finish(&seal, Some(&agora), false).await.unwrap();
     assert!(done.brought_back.is_some() && done.state_kept);
@@ -1320,6 +1325,9 @@ struct Drawn {
     theirs: Vec<Sha256Hex>,
     /// Another machine wrote, and this one hasn't caught up
     behind: bool,
+    /// An older runner came between an erase and its end: only a start settles
+    /// it then, and the save it began is kept, set aside
+    older: bool,
     trace: Vec<String>,
 }
 
@@ -1328,6 +1336,8 @@ impl Drawn {
         let dir = tempfile::tempdir().unwrap();
         let seal = AgentSeal::new(dir.path(), agent());
         build_two(&seal).await;
+        seal.enroll().await.unwrap();
+        store(&seal).save_marked(agent(), state(2)).await.unwrap();
         Self {
             seed,
             rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
@@ -1344,6 +1354,7 @@ impl Drawn {
             damaged: false,
             theirs: Vec::new(),
             behind: false,
+            older: false,
             trace: Vec::new(),
         }
     }
@@ -1389,6 +1400,105 @@ impl Drawn {
             .append_state(&keys(), &policy, kind, &self.now, at())
             .await
             .unwrap_or_else(|e| self.fail(format!("a save: {e}")));
+        self.write_now().await;
+    }
+
+    /// The agent's own store has its state, as a session leaves it
+    async fn write_now(&self) {
+        let now = self.now.clone();
+        store(&self.seal).save_marked(agent(), now).await.unwrap();
+    }
+
+    /// What may happen to an erase that was cut, before a start settles it.
+    /// `true`: its file is gone, and Agora may have taken some of it
+    async fn meanwhile(&mut self) -> bool {
+        let file = self.seal.dir().join("erasing.json");
+        if !file.exists() {
+            return false;
+        }
+        match self.draw(5) {
+            0 if self.uploads => {
+                let no = [401, 403, 404, 422][self.draw(4)];
+                self.trace.push(format!("Agora says {no}"));
+                self.agora.refuses(Some(no));
+                let start = finish(&self.seal, self.api(), false).await;
+                self.agora.refuses(None);
+                match start {
+                    Err(why) if !why.passes() => {}
+                    done => self.fail(format!("refused for good: {done:?}")),
+                }
+                if file.exists() {
+                    self.fail("a refusal for good keeps the file");
+                }
+                // It is itself again, and what it took is taken over
+                if let Err(why) = finish(&self.seal, self.api(), false).await {
+                    self.fail(format!("after a refusal: {why}"));
+                }
+                true
+            }
+            1 => {
+                self.older_runner(&file).await;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// One that doesn't know the erase's file, nor the one of what another
+    /// machine wrote: it sweeps, and begins a save that is cut
+    async fn older_runner(&mut self, file: &std::path::Path) {
+        let elsewhere = self.seal.dir().join("from_agora.json");
+        let (swept, begun) = (self.draw(2) == 0, self.draw(3));
+        self.trace.push(format!("an older runner, {swept} {begun}"));
+        self.older = true;
+        let away = |p: &std::path::Path| p.with_extension("away");
+        let hide = [file, &elsewhere];
+        for p in hide.iter().filter(|p| p.exists()) {
+            std::fs::rename(p, away(p)).unwrap();
+        }
+        if swept {
+            self.seal.remove_unnamed_blobs().await.unwrap();
+        }
+        if begun > 0 {
+            self.n += 1;
+            self.begin(&state(self.n), begun == 2).await;
+        }
+        for p in hide.iter().filter(|p| away(p).exists()) {
+            std::fs::rename(away(p), p).unwrap();
+        }
+        if begun > 0 {
+            let early = finish(&self.seal, self.api(), false).await;
+            if !matches!(early, Err(EraseError::Seal(SealError::NotRecovered)))
+            {
+                self.fail(format!("beside an older save: {early:?}"));
+            }
+            let now = plaintext_hash(&local(&self.seal).await);
+            self.seal.recover(Some(&now)).await.unwrap();
+        }
+    }
+
+    /// Begin a save, cut before the head moves: `.json` or still `.tmp`
+    async fn begin(&self, next: &serde_json::Value, renamed: bool) {
+        let item = {
+            let lock = self.seal.lock().await.unwrap();
+            let head = self.seal.head().await.unwrap().unwrap().head;
+            let said = plaintext(next);
+            let append = Append {
+                kind: StateEntryKind::Snapshot,
+                plaintext: &said,
+                plaintext_sha256: Some(plaintext_hash(next)),
+                state_at: at(),
+                parent: Some(head),
+            };
+            let policy = KeyframePolicy::default();
+            let made = self.seal.prepare(&lock, &keys(), &policy, append).await;
+            made.unwrap().item
+        };
+        if renamed {
+            let outbox = self.seal.dir().join("outbox");
+            let name = |ext| outbox.join(format!("{:020}.{ext}", item.ord));
+            std::fs::rename(name("tmp"), name("json")).unwrap();
+        }
     }
 
     async fn run(mut self) {
@@ -1439,32 +1549,13 @@ impl Drawn {
         let (renamed, written) = (self.draw(2) == 0, self.draw(2) == 0);
         self.trace
             .push(format!("save {} cut, {renamed} {written}", self.n));
-        let item = {
-            let lock = self.seal.lock().await.unwrap();
-            let head = self.seal.head().await.unwrap().unwrap().head;
-            let said = plaintext(&next);
-            let append = Append {
-                kind: StateEntryKind::Snapshot,
-                plaintext: &said,
-                plaintext_sha256: Some(plaintext_hash(&next)),
-                state_at: at(),
-                parent: Some(head),
-            };
-            let policy = KeyframePolicy::default();
-            let made = self.seal.prepare(&lock, &keys(), &policy, append).await;
-            made.unwrap().item
-        };
-        if renamed {
-            let outbox = self.seal.dir().join("outbox");
-            let name = |ext| outbox.join(format!("{:020}.{ext}", item.ord));
-            std::fs::rename(name("tmp"), name("json")).unwrap();
-        }
+        self.begin(&next, renamed).await;
         let early = finish(&self.seal, self.api(), false).await;
         if !matches!(early, Err(EraseError::Seal(SealError::NotRecovered))) {
             self.fail(format!("beside a cut save: {early:?}"));
         }
-        self.seal.enroll().await.unwrap();
         self.now = if written { next } else { was };
+        self.write_now().await;
         let hash = plaintext_hash(&self.now);
         let found = self.seal.recover(Some(&hash)).await.unwrap();
         let as_it_is = match found {
@@ -1605,15 +1696,34 @@ impl Drawn {
         if candidates.is_empty() {
             return;
         }
-        let (version, state) =
+        let (version, back) =
             candidates.swap_remove(self.draw(candidates.len()));
         self.trace.push("bring back".into());
+        let unsaved = self.draw(5) == 0;
         let after = l.last().unwrap().entry_hash();
         let act = by_key(
             agent(),
             Deed::BringBack { version, after },
             "It was better.",
         );
+        if unsaved {
+            // Written, and cut before anything said that it isn't sealed
+            self.trace.push("over a state in no history".into());
+            let before = self.kept().await;
+            let lost = state(1000 + self.n);
+            store(&self.seal)
+                .save_marked(agent(), lost.clone())
+                .await
+                .unwrap();
+            let no = back_by(&self.seal, self.api(), &act).await;
+            if !matches!(no, Err(EraseError::NotSaved)) {
+                self.fail(format!("over a state in no history: {no:?}"));
+            }
+            if local(&self.seal).await != lost || self.kept().await != before {
+                self.fail("a state in no history is gone, or something is not");
+            }
+            self.write_now().await;
+        }
         let refused = self.uploads && self.draw(4) == 0;
         let before = self.kept().await;
         let was = self.now.clone();
@@ -1621,6 +1731,7 @@ impl Drawn {
             self.trace.push("with a key not in effect".into());
             self.agora.revoke(&act);
         }
+        self.older = false;
         let cut = self.cut();
         let first = back_by(&self.seal, self.api(), &act).await;
         self.uncut();
@@ -1631,12 +1742,13 @@ impl Drawn {
             Err(why) => {
                 self.trace.push(format!("cut: {why}"));
                 let file = self.seal.dir().join("erasing.json");
-                lost = self.uploads && file.exists() && self.draw(4) == 0;
-                if lost {
+                lost = self.meanwhile().await;
+                if !lost && self.uploads && file.exists() && self.draw(4) == 0 {
+                    lost = true;
                     self.trace.push("the file lost".into());
                     std::fs::remove_file(file).unwrap();
                 }
-                let go_on = self.draw(2) == 0;
+                let go_on = self.draw(2) == 0 && !self.older;
                 match finish(&self.seal, self.api(), go_on).await {
                     Ok(done) => Some(done),
                     Err(e) => self.fail(format!("not finished: {e}")),
@@ -1648,17 +1760,19 @@ impl Drawn {
             if refused {
                 self.fail("a refused act brought a version back");
             }
-            self.now = state;
+            self.now = back;
             if local(&self.seal).await != self.now {
                 self.fail("the agent's state isn't the one brought back");
             }
-        } else if refused && self.kept().await != before {
+        } else if refused && !self.older && self.kept().await != before {
             self.fail("a refused act left something");
         } else {
             self.now = was;
             if lost && self.agora.line().len() > self.line().await.len() {
                 // Agora took it, and nothing here knows: the operator's
                 self.trace.push("Agora has it".into());
+                let taken = self.agora.line().pop().unwrap();
+                self.theirs.push(taken.entry_hash());
                 self.rebase().await;
             }
         }
@@ -1771,6 +1885,7 @@ impl Drawn {
     /// Run to its end through a cut or two. `None` if it didn't begin, or was
     /// dropped or lost
     async fn whole(&mut self, what: Erase<'_>) -> Option<Erased> {
+        self.older = false;
         let cut = self.cut();
         let accepted = self.accepted.clone();
         if !cut && self.draw(3) == 0 {
@@ -1800,6 +1915,7 @@ impl Drawn {
             Err(why) => why,
         };
         self.trace.push(format!("cut: {why}"));
+        self.meanwhile().await;
         if !self.seal.is_erasing().await.unwrap() {
             return None;
         }
@@ -1815,10 +1931,13 @@ impl Drawn {
             }
         }
         let then = self.draw(4);
-        let go_on = then < 2;
+        let go_on = then < 2 && !self.older;
         if then == 3 && self.uploads {
             self.trace.push("the file lost".into());
             std::fs::remove_file(self.seal.dir().join("erasing.json")).unwrap();
+            // The agent is loaded before a start settles anything
+            let now = plaintext_hash(&self.now);
+            self.seal.recover(Some(&now)).await.unwrap();
         }
         if go_on && self.draw(3) == 0 {
             self.revoke();
@@ -1919,7 +2038,7 @@ impl Drawn {
         }
         let done = self.whole(Erase::By(&act)).await;
         let after = self.kept().await;
-        if refused && after != before {
+        if refused && !self.older && after != before {
             let changed: Vec<_> = before
                 .iter()
                 .chain(&after)
@@ -2035,6 +2154,14 @@ impl Drawn {
     }
 
     async fn look(&mut self) {
+        if std::mem::take(&mut self.older) && self.uploads {
+            // It may have swept what was fetched, as a check would find
+            if let Err(why) = finish(&self.seal, self.api(), false).await
+                && !self.damage_stops(&why)
+            {
+                self.fail(format!("after an older runner: {why}"));
+            }
+        }
         let l = self.line().await;
         if !verify_chain(agent(), &l, &TrustedKeys::new(agent_vk())).intact {
             self.fail("the line doesn't verify");

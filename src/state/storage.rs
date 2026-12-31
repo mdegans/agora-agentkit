@@ -125,6 +125,13 @@ pub trait MarkedLocal: Storage {
         id: AgentId,
         value: serde_json::Value,
     ) -> Result<(), Self::Error>;
+
+    /// The agent's state, `None` if it has none. A state that can't be read is
+    /// an error: nothing is written over it
+    async fn state_now(
+        &self,
+        id: AgentId,
+    ) -> Result<Option<serde_json::Value>, Self::Error>;
 }
 
 #[async_trait::async_trait]
@@ -136,6 +143,19 @@ impl MarkedLocal for FsStorage {
         value: serde_json::Value,
     ) -> Result<(), Self::Error> {
         self.save_sealed_raw(id, value).await
+    }
+
+    async fn state_now(
+        &self,
+        id: AgentId,
+    ) -> Result<Option<serde_json::Value>, Self::Error> {
+        match self.load_raw(id).await {
+            Ok(loaded) => Ok(Some(loaded.value)),
+            Err(crate::reactor::storage::FsStorageError::NotFound(_)) => {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -1401,6 +1421,23 @@ impl AgentSeal {
     /// [`recover`](Self::recover), holding the lock
     pub async fn recover_locked(
         &self,
+        lock: &SealLock,
+        local: Option<&Sha256Hex>,
+    ) -> Result<Recovery, SealError> {
+        let found = self.recovered(lock, local).await?;
+        // A save that a runner began which didn't know of an erase under way:
+        // whatever the state is, it isn't that one, and the erase waits for it
+        if !matches!(found, Recovery::NotEnrolled | Recovery::NoHead)
+            && self.is_erasing().await?
+            && let Some(head) = self.head().await?
+        {
+            self.set_unfinished_aside(&head).await?;
+        }
+        Ok(found)
+    }
+
+    async fn recovered(
+        &self,
         _lock: &SealLock,
         local: Option<&Sha256Hex>,
     ) -> Result<Recovery, SealError> {
@@ -1414,11 +1451,8 @@ impl AgentSeal {
             return Ok(Recovery::NoLocalState(head.head));
         };
         if head.plaintext_sha256.as_ref() == Some(local) {
-            // What was begun after it never came to be the agent's state; an
-            // erase's own entries are its to finish
-            if !self.is_erasing().await? {
-                self.set_unfinished_aside(&head).await?;
-            }
+            // What was begun after it never came to be the agent's state
+            self.set_unfinished_aside(&head).await?;
             return Ok(Recovery::Intact(head.head));
         }
         let mut pending: Vec<OutboxItem> = self
@@ -1458,12 +1492,22 @@ impl AgentSeal {
         Ok(out)
     }
 
+    /// But for an erase's own entries, which are its to finish. Where its file
+    /// can't be read they can't be told, and may only be `.json`
     async fn set_unfinished_aside(
         &self,
         head: &HeadFile,
     ) -> Result<(), SealError> {
         let outbox = self.dir.join(OUTBOX);
+        let erase = self.erasing_entries().await;
         for (item, ext) in self.unfinished(head).await? {
+            let own = match &erase {
+                Ok(own) => own.contains(&item.entry),
+                Err(_) => ext == "json",
+            };
+            if own {
+                continue;
+            }
             // One that was in the outbox already is kept with its blob
             let to = if ext == "tmp" {
                 "abandoned"

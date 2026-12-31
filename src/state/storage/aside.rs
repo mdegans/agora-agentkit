@@ -166,12 +166,18 @@ pub struct EraseCheck {
     /// reason (sealed on Agora only, say). Not the erase's doing, but nobody
     /// looked into them either
     pub not_here: Vec<HeadRef>,
+    /// Entries of the main line whose content isn't here and is read: where a
+    /// version stored again is read from now, and the reasons of tombstones.
+    /// Another machine wrote them, or a runner that doesn't know
+    /// `from_agora.json` swept what had been fetched. [`AgentSeal::finish_erase`] fetches them, where Agora has
+    /// them
+    pub to_fetch: Vec<HeadRef>,
 }
 
 impl EraseCheck {
     /// Whether this machine is done, and Agora has every tombstone it is to
-    /// have. [`not_here`](Self::not_here) and [`Removed::accepted`] don't
-    /// change that, and are to be said beside it
+    /// have. [`not_here`](Self::not_here), [`to_fetch`](Self::to_fetch) and
+    /// [`Removed::accepted`] don't change that, and are to be said beside it
     pub fn is_done(&self) -> bool {
         self.without_tombstone.is_empty()
             && self.owed.is_empty()
@@ -1077,6 +1083,12 @@ impl AgentSeal {
             stranded,
             unfinished_erase: self.is_erasing().await?,
             not_here,
+            to_fetch: self
+                .to_fetch(line)
+                .await?
+                .into_iter()
+                .map(head_of)
+                .collect(),
         })
     }
 

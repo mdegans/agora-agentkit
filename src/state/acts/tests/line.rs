@@ -21,6 +21,7 @@ mod agora;
 mod elsewhere;
 mod fake;
 mod histories;
+mod sixth;
 
 use fake::Agora;
 
@@ -519,8 +520,15 @@ async fn back_by(
     let ready = seal.erase_ready(api, &trusted()).await?;
     {
         let lock = seal.lock().await?;
-        seal.prepare_brought_back(&lock, &keys(), &ready, act, &site())
-            .await?;
+        seal.prepare_brought_back(
+            &lock,
+            &keys(),
+            &ready,
+            act,
+            &site(),
+            &store(seal),
+        )
+        .await?;
     }
     finish(seal, agora, true).await
 }
