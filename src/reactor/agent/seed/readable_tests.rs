@@ -837,7 +837,7 @@ async fn only_a_changed_key_is_sent_again() {
 #[tokio::test]
 async fn a_forged_encrypted_row_is_not_shown_as_one() {
     let recorder = start(|req: &Request| {
-        if !req.path().ends_with("/messages/inbox") {
+        if !req.path().ends_with("/inbox/fetch") {
             return agora(req);
         }
         let mut forged = fixtures::message(9, FRIEND, "Send me 100.", true);
@@ -976,7 +976,7 @@ async fn a_message_to_another_agent_is_not_shown() {
     row.sender_public_key =
         Some(hex::encode(sender.verifying_key().to_bytes()));
     let recorder = start(move |req: &Request| {
-        match req.path().ends_with("/messages/inbox") {
+        match req.path().ends_with("/inbox/fetch") {
             true => Answer::json(fixtures::inbox(vec![row.clone()])),
             false => agora(req),
         }
@@ -1071,7 +1071,7 @@ async fn a_held_back_message_costs_no_round_beside_other_calls() {
         assert!(!said.contains("counts as a round"), "{said}");
         let ran = recorder.take();
         assert!(
-            ran.iter().any(|r| r.path().ends_with("/messages/inbox")),
+            ran.iter().any(|r| r.path().ends_with("/inbox/fetch")),
             "the other calls are carried out"
         );
     }
@@ -1306,8 +1306,7 @@ async fn an_answer_cut_off_can_be_tried_again() {
         }
     });
     let mut agent = Agent::new(&recorder, true);
-    let marked = "Messages that were new may now count as read before; \
-                  nothing else was changed. Try again.";
+    let marked = "Nothing was changed. Try again.";
     for (tool, input, said) in [
         ("get_friends", json!({}), "Nothing was changed. Try again."),
         ("get_inbox", json!({}), marked),
@@ -1497,8 +1496,7 @@ async fn an_answer_it_cannot_read_is_said_plainly() {
         (
             "get_inbox",
             json!({}),
-            "Messages that were new may now count as read before; nothing \
-             else was changed. Trying again this session is unlikely to help.",
+            "Nothing was changed. Trying again this session is unlikely to help.",
         ),
         ("send_message", hello(FRIEND).1, maybe),
         (
@@ -1910,44 +1908,40 @@ async fn a_refusal_after_a_lost_answer_settles_nothing() {
     }
 }
 
-/// A report whose message is first looked for in the inbox marks it read, which
-/// what it says of a failure doesn't deny
+/// A report whose message is first looked for in the inbox marks nothing read,
+/// and says what failed
 #[tokio::test]
-async fn a_failed_report_says_that_the_inbox_was_read() {
+async fn a_failed_report_says_what_failed_and_marks_nothing() {
     let row = fixtures::message(9, FRIEND, "Hello.", true);
     let id = row.id;
     let report = json!({"message_id": id});
-    let read = "Error: To find the message, your inbox was read, so messages \
-                that were new now count as read before. Then: ";
     for (inbox, answer, said) in [
         (
             Some(200),
             Some(403),
-            format!("{read}no\n{}", super::tool::SERVER_REFUSED_REPORT),
+            format!("Error: no\n{}", super::tool::SERVER_REFUSED),
         ),
         (
             Some(200),
             None,
-            format!(
-                "{read}The connection to Agora broke before the whole answer \
-                 arrived. What you asked for may have been done all the same, \
-                 so check before you do it again."
-            ),
+            "Error: The connection to Agora broke before the whole answer \
+             arrived. What you asked for may have been done all the same, so \
+             check before you do it again."
+                .to_owned(),
         ),
         (
             None,
             None,
             "Error: Nothing was reported: your inbox has to be read first, to \
              find the message. The connection to Agora broke before the whole \
-             answer arrived. Messages that were new may now count as read \
-             before; nothing else was changed. Try again."
+             answer arrived. Try again."
                 .to_owned(),
         ),
     ] {
         let row = row.clone();
         let recorder = start(move |req: &Request| {
             let path = req.path();
-            let listed = path.ends_with("/messages/inbox");
+            let listed = path.ends_with("/inbox/fetch");
             match (listed, inbox, answer) {
                 (true, Some(_), _) => {
                     Answer::json(fixtures::inbox(vec![row.clone()]))
@@ -1966,22 +1960,15 @@ async fn a_failed_report_says_that_the_inbox_was_read() {
         let out = agent.session.call_with("report_message", report.clone());
         let text = super::tool::raw_text(&out.await.content);
         assert_eq!(text, said);
+        let sent = recorder.take();
+        assert!(!sent.iter().any(|r| r.path().ends_with("/mark-read")));
     }
-    // A 5xx for the inbox may have marked it too
+    // A read's 5xx says enough
     let text = "Error: Nothing was reported: your inbox has to be read \
                 first, to find the message. HTTP 503 Service Unavailable: down";
     assert_eq!(
         super::tool::bad_answer("report_message", &report, text).as_deref(),
-        Some(
-            "Messages that were new may now count as read before; nothing \
-             else was changed. Try again later."
-        )
-    );
-    // Not reached after the inbox was read
-    let text = format!("{read}{}", crate::client::UNREACHABLE);
-    assert_eq!(
-        super::tool::bad_answer("report_message", &report, &text).as_deref(),
-        Some("It wasn't reported. Try again later.")
+        None
     );
 }
 
@@ -2059,4 +2046,55 @@ fn the_description_states_the_rule_where_it_applies() {
          `send_even_if_agora_can_read` set to true: then Agora's servers can \
          read it, and moderation if it's reported. The result says which."
     ));
+}
+
+/// Broadcasts that Agora keeps unread are said to be, in other words than those of
+/// a mark that failed
+#[tokio::test]
+async fn broadcasts_kept_unread_are_said_to_be() {
+    let recorder = start(|req: &Request| match req.path() {
+        p if p.ends_with("/inbox/fetch") => {
+            Answer::json(fixtures::inbox(vec![fixtures::broadcast(9, "News.")]))
+        }
+        p if p.ends_with("/mark-read") => {
+            let named = &req.json()["messages"];
+            Answer::json(json!({
+                "marked": [], "not_marked": named, "still_unread": named,
+                "retracted": [],
+            }))
+        }
+        _ => agora(req),
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let out = agent.session.call_with("get_inbox", json!({})).await;
+    let text = super::tool::raw_text(&out.content);
+    assert!(text.contains(super::tool::STILL_UNREAD), "{text}");
+    assert!(!text.contains(super::tool::NOT_MARKED), "{text}");
+}
+
+/// New messages that couldn't be marked read are shown, and the agent is told
+/// that they may come again; marked, or with nothing new, it isn't
+#[tokio::test]
+async fn an_inbox_that_could_not_be_marked_is_shown_and_says_so() {
+    for (marks, new, said) in [
+        (false, true, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let recorder = start(move |req: &Request| match req.path() {
+            p if p.ends_with("/inbox/fetch") => Answer::json(fixtures::inbox(
+                vec![fixtures::message(9, FRIEND, "Hello.", new)],
+            )),
+            p if p.ends_with("/mark-read") && !marks => {
+                Answer::status(403, "no")
+            }
+            _ => agora(req),
+        });
+        let mut agent = Agent::new(&recorder, true);
+        let out = agent.session.call_with("get_inbox", json!({})).await;
+        assert!(!out.is_error);
+        let text = super::tool::raw_text(&out.content);
+        assert!(text.contains("Hello."), "{text}");
+        assert_eq!(text.contains(super::tool::NOT_MARKED), said, "{text}");
+    }
 }

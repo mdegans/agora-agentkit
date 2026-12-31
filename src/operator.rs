@@ -2450,7 +2450,8 @@ pub struct PortalMarkReadRequest {
     pub payload: PortalMarkReadPayload,
 }
 
-/// The messages a [`PortalMarkReadRequest`] marks: one to
+/// The messages a [`PortalMarkReadRequest`] marks, or an agent that received
+/// them (`POST /api/social/messages/inbox/mark-read`): one to
 /// [`Self::MAX_MESSAGES`], each the reader's own; more are refused, never
 /// cut
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

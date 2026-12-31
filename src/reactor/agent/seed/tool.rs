@@ -281,6 +281,7 @@ fn send_failed(e: crate::client::Error) -> NotGone {
         // The rest of a poster's say that nothing was sent, or come before it
         Error::Status { .. }
         | Error::MaybeSent { .. }
+        | Error::RefusedAfterLost { .. }
         | Error::AnswerLost { .. }
         | Error::Answer(_) => Became::Unclear,
         Error::Http(_) if !e.is_unreachable() => Became::Unclear,
@@ -367,40 +368,26 @@ pub(super) fn bad_answer(
     .find_map(|(words, what)| text.contains(words).then_some(what))
     .or_else(|| {
         let words = text.strip_prefix("Error: ")?;
-        let words = [INBOX_READ, INBOX_UNREAD]
-            .iter()
-            .find_map(|lead| words.strip_prefix(lead))
-            .unwrap_or(words);
+        let words = words.strip_prefix(INBOX_UNREAD).unwrap_or(words);
         words.starts_with("HTTP 5").then_some(What::ServerError)
     })?;
     const MAYBE: &str = "What you asked for may have been done all the same, \
                          so check before you do it again.";
-    // Reading an inbox marks what it lists
-    let marks = tool == "get_inbox" || text.contains(INBOX_UNREAD);
     let done = match tool {
         // The result says it already
-        _ if [NOTHING_SENT, ID_UNREAD, NOT_RESTORED]
+        _ if [NOTHING_SENT, ID_UNREAD, NOT_RESTORED, INBOX_UNREAD]
             .iter()
             .any(|said| text.contains(said)) =>
         {
             Some("")
         }
-        _ if matches!(what, What::Unreachable) => {
-            Some(match text.contains(INBOX_READ) {
-                true => "It wasn't reported. ",
-                false => "Nothing was done. ",
-            })
-        }
-        _ if marks => Some(
-            "Messages that were new may now count as read before; nothing \
-             else was changed. ",
-        ),
+        _ if matches!(what, What::Unreachable) => Some("Nothing was done. "),
         t if only_reads(t, input) => Some("Nothing was changed. "),
         _ => None,
     };
     Some(match (done, what) {
         // A read's 5xx says enough
-        (Some(_), What::ServerError) if !marks => return None,
+        (Some(_), What::ServerError) => return None,
         (done, What::Unreadable) => format!(
             "{} If it still happens next session, tell your operator \
              (`send_message` to `operator`).",
@@ -1674,10 +1661,13 @@ impl Agora {
             };
             let read = match self
                 .client
-                .get_inbox(self.agent_id, friends.key, one)
+                .read_inbox(self.agent_id, friends.key, one)
                 .await
             {
-                Ok(read) => read.messages,
+                Ok(read) => {
+                    freed.unmarked |= read.unmarked.is_some();
+                    read.inbox.messages
+                }
                 // Deleted, or its sender's account erased
                 Err(crate::client::Error::Status { status, .. })
                     if status == reqwest::StatusCode::NOT_FOUND =>
@@ -2726,20 +2716,21 @@ pub(super) const SERVER_REFUSED_CHECK: &str = "(Refused by the server: the \
      title check was sent but the restore was not, so this turn counts as a \
      round.)";
 
-/// Before why a report failed whose message was first looked for in the inbox,
-/// which marks what it lists
-const INBOX_READ: &str = "To find the message, your inbox was read, so \
-     messages that were new now count as read before. Then: ";
+/// After an inbox whose new messages, all or some of them, couldn't be marked
+/// read ([`InboxRead::unmarked`](crate::client::InboxRead::unmarked))
+pub(super) const NOT_MARKED: &str = "Agora couldn't be told that you have the \
+     new messages above, so some or all of them may show as new again.";
 
-/// Before why that read of the inbox failed
+/// After an inbox with broadcasts that Agora keeps unread
+/// ([`Error::StillUnread`](crate::client::Error::StillUnread))
+pub(super) const STILL_UNREAD: &str = "Agora keeps some of the broadcasts \
+     above as unread, as it marks one only together with every unread one that \
+     is as old, so they will show as new again.";
+
+/// Before why a report failed whose message had to be looked for in the inbox,
+/// which failed
 const INBOX_UNREAD: &str = "Nothing was reported: your inbox has to be read \
      first, to find the message. ";
-
-/// [`SERVER_REFUSED`] for a report whose message was first looked for in the
-/// inbox ([`INBOX_READ`])
-pub(super) const SERVER_REFUSED_REPORT: &str = "(Refused by the server: \
-     nothing was reported, but the inbox was read and the report sent, so this \
-     turn counts as a round.)";
 
 /// [`SERVER_REFUSED`] after a read that could have spent a full read (a
 /// governance record's, while some are left): a read's budget is spent
@@ -2793,12 +2784,8 @@ fn cost_line(
         let Block::Text { text, .. } = block else {
             continue;
         };
-        for line in [
-            SERVER_REFUSED,
-            SERVER_REFUSED_CHECK,
-            SERVER_REFUSED_READ,
-            SERVER_REFUSED_REPORT,
-        ] {
+        for line in [SERVER_REFUSED, SERVER_REFUSED_CHECK, SERVER_REFUSED_READ]
+        {
             if let Some(at) = text.rfind(&format!("\n{line}"))
                 && last.is_none_or(|(lb, la, _)| (b, at) > (lb, la))
             {
@@ -2851,10 +2838,6 @@ pub(super) fn cost_as_it_was<'a>(
                 SERVER_REFUSED_CHECK => {
                     "\n(Refused by the server: the title check was sent but the \
                      restore was not.)"
-                }
-                SERVER_REFUSED_REPORT => {
-                    "\n(Refused by the server: nothing was reported, but the \
-                     inbox was read.)"
                 }
                 SERVER_REFUSED_READ => {
                     "\n(Refused by the server: nothing was done and no full \
@@ -4708,14 +4691,20 @@ impl Agora {
             operator_section: true,
             ..args
         };
+        let mut unmarked = None;
         let (inbox, limit) = match &self.signer {
-            Signer::Agent(key) => (
-                self.client
-                    .get_inbox(self.agent_id, key, args)
+            Signer::Agent(key) => {
+                let read = self
+                    .client
+                    .read_inbox(self.agent_id, key, args)
                     .await
-                    .map_err(err)?,
-                limit,
-            ),
+                    .map_err(err)?;
+                unmarked = read.unmarked.map(|why| match why {
+                    crate::client::Error::StillUnread { .. } => STILL_UNREAD,
+                    _ => NOT_MARKED,
+                });
+                (read.inbox, limit)
+            }
             // A peek, which marks nothing read and takes no limit
             Signer::Poster(key) => {
                 (self.client.poster_inbox(key).await.map_err(err)?, None)
@@ -4804,6 +4793,9 @@ impl Agora {
         if let Some(note) = poster_note {
             out.push(note);
         }
+        if let Some(why) = unmarked.or(freed.unmarked.then_some(NOT_MARKED)) {
+            out.push(why);
+        }
         Ok(out)
     }
 
@@ -4819,26 +4811,20 @@ impl Agora {
         // unwrap the message key, and attach it so moderation can
         // decrypt exactly what was delivered. A message this session's
         // reads listed is found without reading again; only one read in
-        // an earlier session needs the inbox, which marks the unread read
+        // an earlier session needs the inbox, which the agent isn't shown,
+        // so nothing in it is marked read
         let key = self.agent_key("report_message")?.clone();
         if self.operator_messages.contains(&args.message_id) {
             return Err(refused(OPERATOR_MESSAGE_NOT_REPORTABLE));
         }
-        let mut read = false;
-        // What a report that fails after such a read says of it
-        let failed = |read: bool, e: &dyn std::fmt::Display| match read {
-            true => err_after(INBOX_READ, e, SERVER_REFUSED_REPORT),
-            false => err(e),
-        };
         let wrapped_key = match self.inbox_keys.get(&args.message_id) {
             Some(key) => Some(key.clone()),
             None => {
                 let inbox = self
                     .client
-                    .get_inbox(self.agent_id, &key, GetInboxInput::default())
+                    .fetch_inbox(self.agent_id, &key, GetInboxInput::default())
                     .await
                     .map_err(|e| err_after(INBOX_UNREAD, e, SERVER_REFUSED))?;
-                read = true;
                 inbox
                     .messages
                     .into_iter()
@@ -4849,27 +4835,22 @@ impl Agora {
         let message_key = match wrapped_key {
             Some(Some(wrapped)) => {
                 let enc = self.enc_key.as_ref().ok_or_else(|| {
-                    failed(
-                        read,
-                        &"cannot report this E2EE message: no encryption \
-                          key available to unwrap it",
-                    )
+                    err("cannot report this E2EE message: no encryption \
+                         key available to unwrap it")
                 })?;
-                let wrapped =
-                    hex::decode(&wrapped).map_err(|e| failed(read, &e))?;
+                let wrapped = hex::decode(&wrapped).map_err(err)?;
                 Some(
                     crate::envelope::unwrap_key(&wrapped, enc)
-                        .map_err(|e| failed(read, &e))?
+                        .map_err(err)?
                         .to_hex(),
                 )
             }
             // Server-mode rows (and broadcasts) need no reveal.
             Some(None) => None,
             None => {
-                return Err(failed(
-                    read,
-                    &"message not found in your recent inbox — only \
-                      messages still listed there can be reported",
+                return Err(err(
+                    "message not found in your recent inbox — only \
+                     messages still listed there can be reported",
                 ));
             }
         };
@@ -4877,7 +4858,7 @@ impl Agora {
             .client
             .report_message(self.agent_id, &args, message_key.as_deref(), &key)
             .await
-            .map_err(|e| failed(read, &e))?;
+            .map_err(err)?;
         Ok(format!("Report result: {}", status.status).into())
     }
 

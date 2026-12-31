@@ -1038,9 +1038,8 @@ impl Dashboard<'_> {
             if retracted > 0 {
                 // No comma inside: it is one item of a list
                 parts.push(format!(
-                    "{} your operator retracted before you read {}",
-                    plural(retracted as u64, "message", "messages"),
-                    if retracted == 1 { "it" } else { "them" }
+                    "{} your operator retracted while unread",
+                    plural(retracted as u64, "message", "messages")
                 ));
             }
             if unread.dms > 0 {
@@ -2007,6 +2006,8 @@ pub(super) struct FreedMessages {
     pub never: usize,
     /// The keys of several friends are in doubt
     pub several: Option<crate::strings::friend_keys::Several>,
+    /// One of `messages` was new to Agora, and couldn't be marked read
+    pub unmarked: bool,
 }
 
 impl FreedMessages {
@@ -2576,14 +2577,13 @@ fn operator_read_said(l: &OperatorListing, max: usize) -> OperatorReadSaid {
         .unwrap_or(0);
     let retracted_item = (retracted_left > 0).then(|| {
         format!(
-            "{} retracted before you read {}",
+            "{} retracted while unread",
             // "more" when one is listed above, unread or read before
             if l.retracted > 0 {
                 format!("{retracted_left} more")
             } else {
                 retracted_left.to_string()
-            },
-            if retracted_left == 1 { "it" } else { "them" },
+            }
         )
     });
     let why = operator_tail_why(l, max);
@@ -2745,11 +2745,8 @@ fn operator_section(
         // before, and the clause on those says so
         match listing.retracted {
             0 => {}
-            1 => {
-                clauses.push("1 retracted before you read it is listed".into())
-            }
-            n => clauses
-                .push(format!("{n} retracted before you read them are listed")),
+            1 => clauses.push("1 retracted while unread is listed".into()),
+            n => clauses.push(format!("{n} retracted while unread are listed")),
         }
         let read_max =
             crate::responses::InboxResponse::OPERATOR_RECENT_READ_MAX;
@@ -2990,7 +2987,9 @@ fn operator_message(m: &crate::responses::OperatorInboxMessage) -> String {
     }
     let state = match (&m.content, m.state) {
         (OperatorMessageContent::Retracted, _) => {
-            "retracted by your operator before you read it; its text \
+            // "Unread" is what Agora knows: the agent may have had its text,
+            // when that it was received never reached Agora
+            "retracted by your operator while Agora had it as unread; its text \
                      is erased"
         }
         (OperatorMessageContent::Unreadable, _) => {
@@ -12985,8 +12984,7 @@ mod tests {
         let out = format_dashboard(&d, test_model());
         assert!(
             out.contains(
-                "You have 1 message your operator retracted before you read \
-                 it. Read it with get_inbox."
+                "You have 1 message your operator retracted while unread. Read it with get_inbox."
             ),
             "{out}"
         );
@@ -12997,7 +12995,7 @@ mod tests {
         assert!(
             out.contains(
                 "You have 2 unread messages from your operator, 1 message \
-                 your operator retracted before you read it and 2 unread \
+                 your operator retracted while unread and 2 unread \
                  private messages."
             ),
             "{out}"

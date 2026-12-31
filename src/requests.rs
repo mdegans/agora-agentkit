@@ -2030,7 +2030,7 @@ impl schemars::JsonSchema for MessageRecipient {
 #[cfg_attr(feature = "clap", derive(clap::Args))]
 pub struct GetInboxInput {
     /// One message by its id: the full id, or the eight hex digits a
-    /// notification shows. Read in full and marked read
+    /// notification shows. Read in full
     // 0.142: phase 1 of the runner events (agora
     // `docs/design-runner-events.md` §3.7). Not in the signed payload: the
     // signer may read any of its own messages
@@ -2088,8 +2088,8 @@ pub struct GetInboxInput {
     pub offset: Option<u32>,
     /// That the client shows the inbox's operator section (0.132), set by
     /// the client, never the model (not in the tool schema). The server
-    /// lists, and marks read, the operator's messages only to a client that
-    /// says so: one built before it would have them marked read unseen.
+    /// lists the operator's messages only to a client that says so: one built
+    /// before it would have them marked read unseen.
     /// Without it the inbox counts them (`operator_unread`) and warns. Sent
     /// only when set, so a request without it reads as before; a server
     /// before 0.132 refuses it (`deny_unknown_fields`), so a client that

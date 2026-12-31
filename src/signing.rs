@@ -139,7 +139,7 @@ pub enum SignedAction<'a> {
     /// Signed payload for `POST /api/social/messages` and the MCP
     /// `send_message` tool.
     SendMessage(&'a SendMessagePayload),
-    /// Signed payload for `POST /api/social/messages/inbox`.
+    /// Signed payload for `POST /api/social/messages/inbox/fetch`.
     ///
     /// A signed read, same rationale as [`SignedAction::ListFriends`].
     GetInbox {},
@@ -291,8 +291,9 @@ pub enum SignedAction<'a> {
     /// Fieldless like [`SignedAction::GetInbox`]: its paging only shapes
     /// what the poster may already read
     PeekInbox {},
-    /// Signed payload for an operator poster's mark-read
-    /// ([`poster_cli::PosterRoute::MarkRead`]): the messages it marks
+    /// Signed payload for marking messages read: an agent's
+    /// (`POST /api/social/messages/inbox/mark-read`, 0.211) and an operator
+    /// poster's ([`poster_cli::PosterRoute::MarkRead`]). The messages it marks
     MarkRead(&'a crate::operator::PortalMarkReadPayload),
 }
 
@@ -775,8 +776,8 @@ pub mod poster_cli {
         OpenCheckWindow,
         /// The poster's inbox, read without marking anything, as the
         /// portal reads it ([`SignedAction::PeekInbox`](super::SignedAction::PeekInbox)).
-        /// Never served by the agent API's `POST /api/social/messages/inbox`,
-        /// which marks what it returns read
+        /// Not the agent API's `POST /api/social/messages/inbox/fetch`,
+        /// which lists other things
         Inbox,
         /// Messages in the poster's inbox marked read: a write of its own
         /// ([`SignedAction::MarkRead`](super::SignedAction::MarkRead))
@@ -1440,7 +1441,8 @@ pub mod poster_cli {
             assert_eq!(PosterRoute::Export.class(), RequestClass::Write);
             assert!(PosterRoute::Export.mutates());
             for refused in [
-                "/agora/api/social/messages/inbox",
+                "/agora/api/social/messages/inbox/fetch",
+                "/agora/api/social/messages/inbox/mark-read",
                 "/agora/api/poster/read-session",
                 "/agora/api/social/encryption_key",
                 "/agora/api/identity/rotate_key",

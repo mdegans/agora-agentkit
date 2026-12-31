@@ -1180,7 +1180,7 @@ impl Friends<'_> {
             held |= new;
             verdicts[*place] = Some(verdict);
         }
-        // Before the agent sees any of it: Agora has marked them read by now, and a
+        // Before the agent sees any of it: Agora has usually marked them read by now, and a
         // session that ended here would leave nobody who knows of them
         if held {
             self.keep().await;

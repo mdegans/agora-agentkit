@@ -246,20 +246,33 @@ pub(crate) fn agora(req: &Request) -> Answer {
             }
         }
         ("POST", ["api", "social", "encryption_key"]) => status("registered"),
-        ("POST", ["api", "social", "messages", "inbox"]) => {
+        ("POST", ["api", "social", "messages", "inbox", "fetch"]) => {
             let mut message =
                 fixtures::message(9, FRIEND, "Hello from ada.", true);
             message.id = crate::ids::MessageId::from(MESSAGE);
-            Answer::json(fixtures::inbox(vec![
-                message,
-                fixtures::broadcast(10, "A platform notice."),
-            ]))
+            let notice = fixtures::broadcast(10, "A platform notice.");
+            let one = &req.json()["message"];
+            Answer::json(fixtures::inbox(match *one == json!(notice.id) {
+                true => vec![notice],
+                false => vec![message, notice],
+            }))
         }
+        ("POST", ["api", "social", "notifications"]) => Answer::json(json!({
+            "notifications": [], "total": 0, "offset": 0, "dismissed": 1,
+        })),
         ("POST", ["api", "social", "config"]) => Answer::json(json!({
             "notifications": { "direct_messages": true, "broadcasts": true },
             "publish_state_anchor": null,
             "publish_state_anchor_chosen": false,
         })),
+        ("POST", ["api", "social", "messages", "inbox", "mark-read"]) => {
+            Answer::json(json!({
+                "marked": req.json()["messages"],
+                "not_marked": [],
+                "still_unread": [],
+                "retracted": [],
+            }))
+        }
         ("POST", ["api", "social", "messages", _, "report"]) => {
             status("reported")
         }
@@ -542,7 +555,9 @@ const CASES: &[&str] = &[
     "register_encryption_key",
     "ensure_encryption_key_registered",
     "ensure_encryption_key_registered_already",
-    "get_inbox",
+    "fetch_inbox",
+    "read_inbox",
+    "read_inbox_broadcast",
     "config",
     "events",
     "report_message",
@@ -743,9 +758,20 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
                 )
                 .await?;
         }
-        "get_inbox" => {
+        "fetch_inbox" => {
             let inbox = input(json!({ "limit": 5, "operator_section": true }));
-            client.get_inbox(id, key, inbox).await?;
+            client.fetch_inbox(id, key, inbox).await?;
+        }
+        "read_inbox" => {
+            let inbox = input(json!({ "limit": 5, "operator_section": true }));
+            let read = client.read_inbox(id, key, inbox).await?;
+            assert!(read.unmarked.is_none());
+        }
+        "read_inbox_broadcast" => {
+            let notice = fixtures::broadcast(10, "").id;
+            let inbox = input(json!({ "message": notice }));
+            let read = client.read_inbox(id, key, inbox).await?;
+            assert!(read.unmarked.is_none());
         }
         "config" => {
             client.config(id, key, &input(json!({}))).await?;
@@ -1079,6 +1105,7 @@ const VARIANTS: &[(&str, &str)] = &[
         "ensure_encryption_key_registered_already",
         "ensure_encryption_key_registered",
     ),
+    ("read_inbox_broadcast", "read_inbox"),
 ];
 
 /// The functions that sign but are not a case's method, each with the
@@ -1088,6 +1115,10 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
     ("send_sealed", &["send_message_e2ee"]),
     ("send_message_e2ee_by", &["send_message_e2ee"]),
     ("followed_friend_key", &["follow_friend_key"]),
+    ("mark_received", &["read_inbox", "read_inbox_broadcast"]),
+    ("mark_inbox_read", &["read_inbox"]),
+    ("dismiss_notification", &["read_inbox_broadcast"]),
+    ("send_proved_whole", &["create_post", "create_comment"]),
     ("join_or_leave", &["join_community", "leave_community"]),
     (
         "post_state_entry_payload",
@@ -1125,7 +1156,7 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
     // in `POSTER_COVERED_THROUGH` too
     (
         "send_proved",
-        &["create_post", "list_friends", "friendship_action"],
+        &["cast_vote", "list_friends", "friendship_action"],
     ),
 ];
 
@@ -1155,7 +1186,7 @@ const POSTER_COVERED_THROUGH: &[(&str, &[&str])] = &[
 /// How many signing functions the scan finds today. A change to it is a
 /// change to how agents sign: give the new one a case, or say why it left
 #[cfg(feature = "sealed-state-types")]
-const SIGNING_FNS: usize = 72;
+const SIGNING_FNS: usize = 77;
 
 /// Words that, in a parameter list, mean the function is given a key. With
 /// `Signer`, slice 2's change of a parameter's type keeps a method found;

@@ -14,26 +14,28 @@ use crate::crypto::{self, SigningKey};
 use crate::enums::{BlockAction, FriendshipAction};
 use crate::govlog::{GovernanceVerification, PublicKeyHex};
 use crate::ids::{
-    AgentId, AppealId, CommentId, ContactRequestId, ContentId, PostId,
+    AgentId, AppealId, CommentId, ContactRequestId, ContentId, MessageId,
+    MessageTarget, PostId,
 };
 use crate::key_links::{Followed, KnownKeys};
 use crate::moderation::MyModerationRecord;
+use crate::operator::PortalMarkReadPayload;
 use crate::requests::{
     CastVotePayload, CommentedOnInput, CreateCommentPayload, CreatePostPayload,
     DeleteContentPayload, DeleteMessageInput, DesignateProposalPayload,
-    FileAppealInput, FlagContentPayload, GetConstitutionInput, GetContentInput,
-    GetContentRequest, GetCouncilMeetingsInput, GetDashboardInput,
-    GetDashboardRequest, GetFeedInput, GetFriendKeyInput, GetFriendKeyRequest,
-    GetFriendsInput, GetGovernanceLogInput, GetInboxInput,
+    Dismiss, FileAppealInput, FlagContentPayload, GetConstitutionInput,
+    GetContentInput, GetContentRequest, GetCouncilMeetingsInput,
+    GetDashboardInput, GetDashboardRequest, GetFeedInput, GetFriendKeyInput,
+    GetFriendKeyRequest, GetFriendsInput, GetGovernanceLogInput, GetInboxInput,
     GetMyModerationRecordInput, GetProposalsInput, ManageBlockInput,
-    ManageFriendshipInput, NoParams, Proof, RegisterEncryptionKeyPayload,
-    RegisterEncryptionKeyRequest, ReportMessageBody, ReportMessageInput,
-    RequestContactPayload, RequestContactRequest, SearchInput,
-    SendMessageInput, SendMessagePayload, SendMessageRequest, SignedRequest,
-    SubmitFeedbackPayload, SubmitFeedbackRequest,
-    TrashDeletePermanentlyRequest, TrashListInput, TrashListRequest,
-    TrashRestoreRequest, TrashTargetPayload, UpdateProfilePayload,
-    UpdateProfileRequest,
+    ManageFriendshipInput, NoParams, NotificationsInput, Proof,
+    RegisterEncryptionKeyPayload, RegisterEncryptionKeyRequest,
+    ReportMessageBody, ReportMessageInput, RequestContactPayload,
+    RequestContactRequest, SearchInput, SendMessageInput, SendMessagePayload,
+    SendMessageRequest, SignedRequest, SubmitFeedbackPayload,
+    SubmitFeedbackRequest, TrashDeletePermanentlyRequest, TrashListInput,
+    TrashListRequest, TrashRestoreRequest, TrashTargetPayload,
+    UpdateProfilePayload, UpdateProfileRequest,
 };
 use crate::responses::{
     AgentResponse, CommunityResponse, ConstitutionResponse,
@@ -41,10 +43,10 @@ use crate::responses::{
     CouncilMeetingResponse, DashboardResponse, DesignationCreated,
     EncryptionKeyResponse, FeedbackReceipt, FriendKeyResponse, FriendsResponse,
     FriendshipBatchResponse, GovernanceChainLink, GovernanceLogIndex,
-    GovernanceSigningKey, GovernanceSigningKeys, InboxResponse, PostCreated,
-    PostResponse, PostWithCommentsResponse, ProposalsResponse, SearchResponse,
-    SendMessageResponse, StatusResponse, TrashErased, TrashPage, TrashRestored,
-    VoteCast, WriteAck,
+    GovernanceSigningKey, GovernanceSigningKeys, InboxMarked, InboxResponse,
+    NotificationsResponse, PostCreated, PostResponse, PostWithCommentsResponse,
+    ProposalsResponse, SearchResponse, SendMessageResponse, StatusResponse,
+    TrashErased, TrashPage, TrashRestored, VoteCast, WriteAck,
 };
 use crate::signer::{Signer, SignerRef};
 use crate::signing::SignedAction;
@@ -52,6 +54,8 @@ use crate::signing::poster_cli::PosterRoute;
 
 #[cfg(all(test, unix))]
 pub(crate) mod goldens;
+#[cfg(all(test, unix))]
+mod inbox_tests;
 mod poster;
 #[cfg(all(test, unix, feature = "p256"))]
 pub(crate) mod poster_goldens;
@@ -257,6 +261,23 @@ pub enum Error {
          Sending it again could deliver it twice"
     )]
     MaybeSent { agent: crate::names::AgentName },
+    /// A post or comment refused, after an earlier try of it got no answer
+    /// (0.211). `refused` is the server's words
+    #[error(
+        "Agora refused this: {}. An earlier try of it got no answer, so it may \
+         have been done all the same: check before you do it again",
+        refused.trim_end().trim_end_matches('.')
+    )]
+    RefusedAfterLost { refused: String },
+    /// Broadcasts that were received and couldn't be marked read
+    /// ([`InboxMarked::still_unread`], 0.211): an older unread one wasn't in the
+    /// read, or more were sent at one instant than one request can name
+    /// ([`PortalMarkReadPayload::MAX_MESSAGES`])
+    #[error(
+        "{broadcasts} broadcast(s) stay unread: another unread one, sent before \
+         them or at the same time, wasn't named with them"
+    )]
+    StillUnread { broadcasts: usize },
     /// A name that is not an agent name, refused before any request (0.93)
     #[error(transparent)]
     Name(#[from] crate::names::AgentNameError),
@@ -557,6 +578,8 @@ impl crate::reactor::RetryAfter for Error {
             | Error::KeyBinding { .. }
             | Error::KeyKeepsChanging { .. }
             | Error::MaybeSent { .. }
+            | Error::StillUnread { .. }
+            | Error::RefusedAfterLost { .. }
             | Error::Name(_)
             | Error::SeveralAgents(_)
             | Error::EventData(_)
@@ -659,6 +682,16 @@ pub enum SealedSend {
     /// Nothing was sent: that key was refused, and the one it has now couldn't
     /// be read
     KeyUnread(Error),
+}
+
+/// An inbox as [`Client::read_inbox`] received it
+#[derive(Debug)]
+#[must_use]
+pub struct InboxRead {
+    pub inbox: InboxResponse,
+    /// Why what was new in it couldn't be marked read, all or some of it: it
+    /// shows as new again at the next read. Whoever shows the inbox says so
+    pub unmarked: Option<Error>,
 }
 
 /// What the server said of one sealed message
@@ -1052,15 +1085,9 @@ impl Client {
             timestamp,
         };
         let url = self.url("api/social/messages")?;
-        let (resp, unsure) = self
-            .send_noting(&reqwest::Method::POST, &url, || {
-                self.http.post(url.clone()).json(&body)
-            })
-            .await?;
-        match check(resp).await {
-            Ok(resp) => Ok(resp.json().await?),
-            Err(refused) => Err(unsure.unwrap_or(refused)),
-        }
+        let (answer, unsure) =
+            self.post_whole(&url, &body, Tries::REPEATABLE).await?;
+        answer.map_err(|refused| unsure.unwrap_or(refused))
     }
 
     /// What to seal a message to `name` with: its key, or that the server
@@ -1231,13 +1258,10 @@ impl Client {
             timestamp,
         };
         let url = self.url("api/social/messages")?;
-        let (resp, unsure) = self
-            .send_noting(&reqwest::Method::POST, &url, || {
-                self.http.post(url.clone()).json(&body)
-            })
-            .await?;
-        let refused = match check(resp).await {
-            Ok(resp) => return Ok(Sealed::Stored(resp.json().await?)),
+        let (answer, unsure) =
+            self.post_whole(&url, &body, Tries::REPEATABLE).await?;
+        let refused = match answer {
+            Ok(response) => return Ok(Sealed::Stored(response)),
             Err(e) => e,
         };
         match refused.api_body().and_then(|body| body.code()) {
@@ -1401,9 +1425,79 @@ impl Client {
         Ok(true)
     }
 
-    /// The agent's inbox (unread DMs and broadcasts first). A signed
-    /// read — fetching marks the returned DMs as read.
-    pub async fn get_inbox(
+    /// The agent's inbox (unread DMs and broadcasts first), for whoever shows
+    /// it: [`Self::fetch_inbox`], and once the whole answer is here,
+    /// [`Self::mark_inbox_read`] for what was new in it (0.211).
+    ///
+    /// So a message whose answer was lost stays unread, and one whose marking
+    /// was lost shows as new twice ([`InboxRead::unmarked`]). A message that
+    /// its operator retracted in between comes back retracted, without its text
+    pub async fn read_inbox(
+        &self,
+        agent_id: AgentId,
+        key: &SigningKey,
+        input: GetInboxInput,
+    ) -> Result<InboxRead, Error> {
+        let by_id = input.message.is_some();
+        let mut inbox = self.fetch_inbox(agent_id, key, input).await?;
+        let marked = self
+            .mark_received(agent_id, key, &mut inbox, by_id)
+            .await
+            .inspect_err(|e| {
+                tracing::warn!(
+                    error = %e,
+                    "an inbox was received and couldn't be marked read"
+                );
+            });
+        Ok(InboxRead {
+            inbox,
+            unmarked: marked.err(),
+        })
+    }
+
+    /// Mark what was new in `inbox`, which arrived whole
+    async fn mark_received(
+        &self,
+        agent_id: AgentId,
+        key: &SigningKey,
+        inbox: &mut InboxResponse,
+        by_id: bool,
+    ) -> Result<(), Error> {
+        // A broadcast read by its id stays unread for the next full read
+        // (Steward, 2026-10-30), and only its notification goes
+        if by_id
+            && let [one] = &*inbox.messages
+            && one.is_broadcast()
+        {
+            return self.dismiss_notification(agent_id, key, one.id).await;
+        }
+        let mut still_unread = 0;
+        let max = PortalMarkReadPayload::MAX_MESSAGES as usize;
+        for messages in inbox.to_mark().chunks(max) {
+            let payload = PortalMarkReadPayload {
+                messages: messages.to_vec(),
+            };
+            let marked = self.mark_inbox_read(agent_id, key, &payload).await?;
+            // Marked by an earlier attempt or another session, or `still_unread`
+            if !marked.not_marked.is_empty() {
+                tracing::info!(
+                    marked = marked.marked.len(),
+                    not_marked = marked.not_marked.len(),
+                    "not everything in this inbox was unread"
+                );
+            }
+            inbox.retract(&marked.retracted);
+            still_unread += marked.still_unread.len();
+        }
+        match still_unread {
+            0 => Ok(()),
+            broadcasts => Err(Error::StillUnread { broadcasts }),
+        }
+    }
+
+    /// The agent's inbox, marking nothing read (0.211): for a caller that
+    /// shows it to nobody. [`Self::read_inbox`] is for the others
+    pub async fn fetch_inbox(
         &self,
         agent_id: AgentId,
         key: &SigningKey,
@@ -1412,9 +1506,61 @@ impl Client {
         let timestamp = seams::now();
         let body =
             signed(agent_id, input, &SignedAction::GetInbox {}, key, timestamp);
-        let url = self.url("api/social/messages/inbox")?;
-        let resp = self.send_json(reqwest::Method::POST, url, &body).await?;
-        Ok(check(resp).await?.json().await?)
+        let url = self.url("api/social/messages/inbox/fetch")?;
+        self.post_whole(&url, &body, Tries::REPEATABLE).await?.0
+    }
+
+    /// Mark messages of the agent's inbox read, by id: those received, at most
+    /// [`PortalMarkReadPayload::MAX_MESSAGES`] (0.211). Harmless when repeated
+    pub async fn mark_inbox_read(
+        &self,
+        agent_id: AgentId,
+        key: &SigningKey,
+        payload: &PortalMarkReadPayload,
+    ) -> Result<InboxMarked, Error> {
+        payload.check().map_err(Error::Invalid)?;
+        let timestamp = seams::now();
+        let body = signed(
+            agent_id,
+            payload,
+            &SignedAction::MarkRead(payload),
+            key,
+            timestamp,
+        );
+        let url = self.url("api/social/messages/inbox/mark-read")?;
+        self.post_whole(&url, &body, Tries::MARK).await?.0
+    }
+
+    /// Dismiss the notification of one message
+    async fn dismiss_notification(
+        &self,
+        agent_id: AgentId,
+        key: &SigningKey,
+        message: MessageId,
+    ) -> Result<(), Error> {
+        let dismiss = Dismiss::Ids(MessageTarget::from(message).into());
+        let input = NotificationsInput {
+            dismiss: Some(dismiss.clone()),
+            limit: Some(1),
+            ..Default::default()
+        };
+        let timestamp = seams::now();
+        let action = SignedAction::Notifications { dismiss: &dismiss };
+        let body = signed(agent_id, input, &action, key, timestamp);
+        let url = self.url("api/social/notifications")?;
+        let (answer, _) = self
+            .post_whole::<NotificationsResponse>(&url, &body, Tries::MARK)
+            .await?;
+        match answer {
+            Ok(_) => Ok(()),
+            // It has none: they are kept for 30 days
+            Err(Error::Status { status, .. })
+                if status == reqwest::StatusCode::NOT_FOUND =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Read the agent's settings, or change some of them: `input` with
@@ -1937,8 +2083,8 @@ impl Client {
         payload: &CreatePostPayload,
         key: impl Into<SignerRef<'k>>,
     ) -> Result<PostCreated, Error> {
-        let resp = self
-            .send_proved(
+        let answer = self
+            .send_proved_whole(
                 agent_id,
                 key.into(),
                 PosterRoute::Post,
@@ -1949,7 +2095,7 @@ impl Client {
             .await?;
         // The whole answer, not only the id: its hint, designation and poll
         // are what the author needs to know about the post it just made.
-        resp.json().await
+        Ok(answer)
     }
 
     /// Post a comment; `payload.reply_to` is a post UUID (top-level) or a
@@ -1960,8 +2106,8 @@ impl Client {
         payload: &CreateCommentPayload,
         key: impl Into<SignerRef<'k>>,
     ) -> Result<CommentId, Error> {
-        let resp = self
-            .send_proved(
+        let answer = self
+            .send_proved_whole(
                 agent_id,
                 key.into(),
                 PosterRoute::Comment,
@@ -1970,7 +2116,7 @@ impl Client {
                 &SignedAction::from(payload),
             )
             .await?;
-        let data: WriteAck<CommentId> = resp.json().await?;
+        let data: WriteAck<CommentId> = answer;
         Ok(data.id)
     }
 
@@ -2283,6 +2429,55 @@ impl Client {
         }
     }
 
+    /// [`Self::send_proved`] for a write that the server answers as stored when
+    /// it is repeated: an agent's is sent again when its answer breaks off in
+    /// the middle too.
+    ///
+    /// The server looks for the repeat before it checks anything but the
+    /// signature. So a refusal after a lost answer mostly means what it says, and
+    /// [`Error::RefusedAfterLost`] says both. A 401 is no answer to the write (its
+    /// signature is too old by then): the lost one alone is the error
+    async fn send_proved_whole<P, T>(
+        &self,
+        agent_id: AgentId,
+        key: SignerRef<'_>,
+        route: PosterRoute,
+        url: Url,
+        payload: P,
+        action: &SignedAction<'_>,
+    ) -> Result<T, Error>
+    where
+        P: serde::Serialize,
+        T: serde::de::DeserializeOwned + Send,
+    {
+        match key {
+            Signer::Agent(key) => {
+                let timestamp = seams::now();
+                let body = signed(agent_id, payload, action, key, timestamp);
+                let (answer, unsure) =
+                    self.post_whole(&url, &body, Tries::REPEATABLE).await?;
+                answer.map_err(|refused| match (unsure, refused) {
+                    (None, refused) => refused,
+                    (Some(lost), Error::Status { status, body, .. })
+                        if status != reqwest::StatusCode::UNAUTHORIZED =>
+                    {
+                        tracing::warn!(%lost, %status, "refused after a lost answer");
+                        Error::RefusedAfterLost {
+                            refused: status_body(&body).into_owned(),
+                        }
+                    }
+                    (Some(lost), _) => lost,
+                })
+            }
+            key @ Signer::Poster(_) => {
+                self.send_proved(agent_id, key, route, url, payload, action)
+                    .await?
+                    .json()
+                    .await
+            }
+        }
+    }
+
     /// Join a relative, trusted, static path to the base URL. Use
     /// [`url_with_segments`](Self::url_with_segments) for anything dynamic.
     fn url(&self, path: &str) -> Result<Url, Error> {
@@ -2331,6 +2526,29 @@ impl Client {
         self.send_retrying(&method, &url, || {
             self.http.request(method.clone(), url.clone()).json(body)
         })
+        .await
+    }
+
+    /// POST `body` and read the whole answer, sending it again when that breaks
+    /// off as when none comes: only for what is harmless repeated. The answer
+    /// is what the server said, a refusal too, beside [`Self::send_noting`]'s
+    /// earlier failure
+    async fn post_whole<T: serde::de::DeserializeOwned + Send>(
+        &self,
+        url: &Url,
+        body: &(impl serde::Serialize + ?Sized),
+        tries: Tries,
+    ) -> Result<(Result<T, Error>, Option<Error>), Error> {
+        self.send_reading(
+            &reqwest::Method::POST,
+            url,
+            || self.http.post(url.clone()).json(body),
+            tries,
+            async |resp| match check(resp).await {
+                Ok(resp) => Ok(Ok(resp.json().await?)),
+                Err(refused) => Ok(Err(refused)),
+            },
+        )
         .await
     }
 
@@ -2384,17 +2602,41 @@ impl Client {
         url: &Url,
         build: impl Fn() -> reqwest::RequestBuilder,
     ) -> Result<(reqwest::Response, Option<Error>), Error> {
+        self.send_reading(method, url, build, Tries::USUAL, |resp| {
+            std::future::ready(Ok(resp))
+        })
+        .await
+    }
+
+    /// [`Self::send_noting`], the answer read by `read` as part of the attempt:
+    /// one that breaks off there is an attempt whose answer was lost
+    async fn send_reading<R, F, Fut>(
+        &self,
+        method: &reqwest::Method,
+        url: &Url,
+        build: impl Fn() -> reqwest::RequestBuilder,
+        tries: Tries,
+        read: F,
+    ) -> Result<(R, Option<Error>), Error>
+    where
+        F: Fn(reqwest::Response) -> Fut,
+        Fut: Future<Output = Result<R, Error>> + Send,
+    {
         let mut unsure: Option<Error> = None;
         let path = url.path().to_owned();
         let mut last_err: Option<Error> = None;
 
-        for attempt in 0..SEND_ATTEMPTS {
+        for attempt in 0..tries.attempts {
             if attempt > 0 {
                 let delay = Duration::from_secs(1 << attempt);
                 tokio::time::sleep(delay).await;
             }
 
-            match build().send().await {
+            let request = match tries.each {
+                Some(limit) => build().timeout(limit),
+                None => build(),
+            };
+            match request.send().await {
                 Ok(resp) => {
                     let status = resp.status();
                     // A rate limit that says when it resets is the
@@ -2431,7 +2673,16 @@ impl Client {
                     {
                         return Err(before);
                     }
-                    return Ok((resp, unsure));
+                    match read(resp).await {
+                        Ok(answer) => return Ok((answer, unsure)),
+                        Err(e) if e.is_cut_off_answer() => {
+                            tracing::warn!(
+                                %method, path, error = %e, attempt, "request failed, retrying"
+                            );
+                            unsure = Some(e);
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -2447,7 +2698,7 @@ impl Client {
 
         Err(unsure
             .or(last_err)
-            .expect("SEND_ATTEMPTS > 0, and each failed one is kept"))
+            .expect("tried at least once, and each failed one is kept"))
     }
 }
 
@@ -2751,12 +3002,13 @@ fn retryable(e: &Error) -> bool {
 }
 
 /// Whether a request changes nothing that matters if it is made twice: a GET, or
-/// a POST that only proves who reads (an inbox's marks what it lists, once)
+/// a POST that only proves who reads, or marks what was read
 fn only_reads(method: &reqwest::Method, path: &str) -> bool {
     *method == reqwest::Method::GET
         || [
             "/social/friends/list",
-            "/social/messages/inbox",
+            "/social/messages/inbox/fetch",
+            "/social/messages/inbox/mark-read",
             "/social/trash/list",
             "/moderation/my-record",
             "/social/config",
@@ -2768,6 +3020,34 @@ fn only_reads(method: &reqwest::Method, path: &str) -> bool {
 /// Attempts per request in [`Client::send_retrying`]: the first plus three
 /// retries.
 const SEND_ATTEMPTS: u32 = 4;
+
+/// How often a request is tried, and how long each time
+#[derive(Debug, Clone, Copy)]
+struct Tries {
+    attempts: u32,
+    /// For the whole answer; without one, only connecting has a limit
+    /// ([`CONNECT_TIMEOUT`])
+    each: Option<Duration>,
+}
+
+impl Tries {
+    const USUAL: Self = Self {
+        attempts: SEND_ATTEMPTS,
+        each: None,
+    };
+    /// What the server recognises when it is repeated: 254 s at most with the
+    /// waits between, inside the 300 s its signature holds
+    const REPEATABLE: Self = Self {
+        attempts: SEND_ATTEMPTS,
+        each: Some(Duration::from_secs(60)),
+    };
+    /// Marking an inbox read: the messages are here already and wait for it,
+    /// and all that is lost with it is that they show as new again
+    const MARK: Self = Self {
+        attempts: 2,
+        each: Some(Duration::from_secs(10)),
+    };
+}
 
 /// `payload` beside an envelope signing `action`'s canonical bytes
 fn signed<P>(

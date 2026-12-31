@@ -156,7 +156,7 @@ impl World {
         if path.ends_with("/friends/list") {
             return Answer::json(json!({ "friends": at.listed }));
         }
-        if path.ends_with("/messages/inbox") {
+        if path.ends_with("/inbox/fetch") {
             let one = req.json()["message"].clone();
             let mut messages = at.inbox.clone();
             if let Some(by_id) = &at.by_id {
@@ -906,7 +906,7 @@ async fn a_freed_message_is_fetched_by_its_id() {
     // The listing, asked without an id, is empty from here on
     let listing = world.clone();
     let by_id = Recorder::start(move |req: &Request| {
-        if req.path().ends_with("/messages/inbox")
+        if req.path().ends_with("/inbox/fetch")
             && req.json()["message"].is_null()
         {
             return Answer::json(fixtures::inbox(vec![]));
