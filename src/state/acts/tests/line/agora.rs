@@ -113,13 +113,16 @@ async fn an_erase_refused_half_way_stands_as_far_as_it_was_taken() {
     let dir = tempfile::tempdir().unwrap();
     let seal = AgentSeal::new(dir.path(), agent());
     let agora = uploaded(&seal, 5).await;
+    // 6 and 7 are on a set-aside line, read through 1
     save(&seal, &state(6)).await;
-    let six = on_top(&seal).await.pop().unwrap().entry_hash();
-    rebase(&seal, &agora.line(), 7).await;
+    save(&seal, &state(7)).await;
+    let side = on_top(&seal).await;
+    let (six, seven) = (side[6].entry_hash(), side[7].entry_hash());
+    rebase(&seal, &agora.line(), 9).await;
     assert!(agora.drain(&seal).await.is_none());
     let l = agora.line();
-    let (two, three) = (l[2].entry_hash(), l[3].entry_hash());
-    let first = act_for(vec![two, three, six], 1);
+    let (one, two) = (l[1].entry_hash(), l[2].entry_hash());
+    let first = act_for(vec![one, two, six], 1);
     // The line, the act, one entry
     agora.answers(Some(4));
     let cut = run(&seal, Some(&agora), Erase::By(&first), &[]).await;
@@ -127,6 +130,7 @@ async fn an_erase_refused_half_way_stands_as_far_as_it_was_taken() {
     assert!(seal.is_erasing().await.unwrap());
     assert!(!checked(&seal, &[two]).await.is_done());
     // Nothing comes between
+    let before = files(seal.dir());
     let policy = KeyframePolicy::default();
     let kind = StateEntryKind::Snapshot;
     let saved = seal
@@ -139,25 +143,132 @@ async fn an_erase_refused_half_way_stands_as_far_as_it_was_taken() {
         let rebased = seal.rebase_onto(&lock, &keys(), &l, &now).await;
         assert!(matches!(rebased, Err(SealError::Erasing)));
     }
+    assert_eq!(files(seal.dir()), before);
+    let again = run(&seal, Some(&agora), Erase::By(&first), &[]).await;
+    assert!(matches!(again, Err(EraseError::Seal(SealError::Erasing))));
     agora.answers(None);
     agora.revoke(&first);
     let done = finish(&seal, Some(&agora), true).await.unwrap();
-    assert_eq!((done.said, &done.not_erased), (NO, &vec![three]));
+    assert_eq!((done.said, &done.not_erased), (NO, &vec![one]));
     // Agora took the act, which names what only a set-aside line has
-    // Beside the line the state it went on to, and the tombstone
-    assert_eq!((done.tombstones.len(), done.beside.len()), (1, 2));
+    assert_eq!((done.tombstones.len(), done.beside.len()), (1, 1));
     assert!(done.removed.is_complete());
-    assert_eq!(opens(&seal, &three).await.unwrap(), state(3));
+    // 1 isn't erased beside the line either, where 7 hangs on it
+    assert_eq!(opens(&seal, &one).await.unwrap(), state(1));
+    assert_eq!(opens(&seal, &seven).await.unwrap(), state(7));
     assert_eq!(on_top(&seal).await, agora.line());
     save(&seal, &state(8)).await;
     assert!(agora.drain(&seal).await.is_none());
-    let second = act_for(vec![three], 2);
+    let second = act_for(vec![one], 2);
     let what = Erase::By(&second);
     let done = run(&seal, Some(&agora), what, &[]).await.unwrap();
     assert!(done.removed.is_complete());
     assert_eq!(on_record(&seal, &two).await, first);
     assert_eq!(on_record(&seal, &six).await, first);
-    assert_eq!(on_record(&seal, &three).await, second);
+    assert_eq!(on_record(&seal, &one).await, second);
+}
+
+/// Agora says yes to the act and then refuses the tombstone: nothing is written
+/// beside a line either, for its word was for the act it didn't take
+#[tokio::test]
+async fn a_yes_taken_back_erases_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let agora = uploaded(&seal, 3).await;
+    save(&seal, &state(4)).await;
+    let four = on_top(&seal).await.pop().unwrap().entry_hash();
+    rebase(&seal, &agora.line(), 5).await;
+    assert!(agora.drain(&seal).await.is_none());
+    let two = agora.line()[2].entry_hash();
+    let before = files(seal.dir());
+    agora.fickle();
+    let act = act_for(vec![two, four], 1);
+    let done = run(&seal, Some(&agora), Erase::By(&act), &[])
+        .await
+        .unwrap();
+    assert_eq!((done.said, done.not_erased), (NO, vec![two, four]));
+    assert_eq!(files(seal.dir()), before);
+}
+
+/// At a start nothing more is sent, whatever was prepared
+#[tokio::test]
+async fn a_start_only_settles() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let agora = uploaded(&seal, 3).await;
+    let l = agora.line();
+    let two = l[2].entry_hash();
+    let act = act_for(vec![two], 1);
+    // The line twice, and not the act
+    agora.answers(Some(2));
+    let cut = run(&seal, Some(&agora), Erase::By(&act), &[]).await;
+    assert!(matches!(cut, Err(EraseError::Agora(_))));
+    let mut check = checked(&seal, &[]).await;
+    assert!(check.unfinished_erase && !check.is_done());
+    check.unfinished_erase = false;
+    assert!(check.is_done(), "only that: {check:?}");
+    // Without Agora it can't be known
+    let unknown = finish(&seal, None, false).await;
+    assert!(matches!(unknown, Err(EraseError::AgoraHolds)));
+    agora.answers(None);
+    let done = finish(&seal, Some(&agora), false).await.unwrap();
+    assert_eq!((done.said, done.not_erased), (None, vec![two]));
+    assert_eq!((agora.line(), on_top(&seal).await), (l.clone(), l));
+    assert!(!seal.is_erasing().await.unwrap());
+}
+
+/// The line isn't the one it was prepared for any more, by a hand that isn't
+/// this code's: nothing is written on it
+#[tokio::test]
+async fn an_erase_prepared_for_another_line_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build_two(&seal).await;
+    save(&seal, &state(3)).await;
+    save(&seal, &state(4)).await;
+    let l = on_top(&seal).await;
+    let two = l[2].entry_hash();
+    let act = act_for(vec![two], 1);
+    let ready = seal.erase_ready(None, &trusted()).await.unwrap();
+    {
+        let lock = seal.lock().await.unwrap();
+        let what = Erase::By(&act);
+        seal.prepare_erase(&lock, &keys(), &ready, &[], what, &site())
+            .await
+            .unwrap();
+    }
+    keep(&seal, &l[..4]);
+    let done = finish(&seal, None, true).await.unwrap();
+    assert_eq!(done.said, Some(Said::Moved));
+    assert_eq!(on_top(&seal).await, l[..4]);
+    assert_eq!(opens(&seal, &two).await.unwrap(), state(2));
+}
+
+/// All of it was taken, and the key revoked before that was heard: nobody is
+/// asked again about what is done
+#[tokio::test]
+async fn an_erase_taken_whole_is_not_asked_about_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let agora = uploaded(&seal, 3).await;
+    save(&seal, &state(4)).await;
+    let four = on_top(&seal).await.pop().unwrap().entry_hash();
+    rebase(&seal, &agora.line(), 5).await;
+    assert!(agora.drain(&seal).await.is_none());
+    let two = agora.line()[2].entry_hash();
+    let act = act_for(vec![two, four], 1);
+    // The line twice, the act, the tombstone
+    agora.mute_at(3);
+    let cut = run(&seal, Some(&agora), Erase::By(&act), &[]).await;
+    assert!(matches!(cut, Err(EraseError::Agora(_))));
+    agora.revoke(&act);
+    let done = finish(&seal, Some(&agora), true).await.unwrap();
+    assert_eq!((done.said, done.taken_over), (None, 1));
+    assert_eq!((done.tombstones.len(), done.beside.len()), (1, 2));
+    assert!(checked(&seal, &[two, four]).await.is_done());
+    // As it was prepared, with what only this machine knows of it
+    let last = seal.sent().await.unwrap().pop().unwrap();
+    assert_eq!(last.erased_state, Some(plaintext_hash(&state(2))));
 }
 
 /// Cut at some steps, here or on the way to Agora or back, and run again: the
@@ -491,6 +602,13 @@ async fn only_an_erase_is_taken_over() {
     let act = act_for(vec![one], 1);
     let what = Erase::By(&act);
     run(&other, Some(&agora), what, &[]).await.unwrap();
+    // Not on a copy that isn't the one its entry names
+    let copy = sha(&agora.line()[4]);
+    agora.bend(&copy);
+    let bent = finish(&seal, Some(&agora), false).await;
+    assert!(matches!(bent, Err(EraseError::BadBlob(b)) if b == copy));
+    assert_eq!(on_top(&seal).await, l);
+    agora.bend(&copy);
     let done = finish(&seal, Some(&agora), false).await.unwrap();
     // 2 and 3 stored again, and the tombstone
     assert_eq!((done.taken_over, done.removed.blobs), (3, 1));

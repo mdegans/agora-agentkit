@@ -18,6 +18,8 @@ struct Held {
     /// The act it took for a version, which it takes again whatever became of
     /// the key
     taken: HashMap<Sha256Hex, Vec<u8>>,
+    /// The key goes right after it said yes to the act
+    fickle: bool,
     /// Calls it still answers
     answers: Option<usize>,
     /// It takes one entry more, and its answer never arrives
@@ -136,10 +138,20 @@ impl Agora {
         self.0.lock().unwrap().blobs.contains_key(blob)
     }
 
+    /// Its copy of a blob is damaged, or whole again
+    pub fn bend(&self, blob: &Sha256Hex) {
+        self.0.lock().unwrap().blobs.get_mut(blob).unwrap()[0] ^= 1;
+    }
+
     /// The key that signed `act` isn't in effect any more
     pub fn revoke(&self, act: &SealedStateAct) {
         let act = act.act().signing_bytes();
         self.0.lock().unwrap().refused.insert(act);
+    }
+
+    /// From now on the key of an act is revoked once it was asked about
+    pub fn fickle(&self) {
+        self.0.lock().unwrap().fickle = true;
     }
 
     /// It answers `n` calls more, or all
@@ -247,10 +259,14 @@ impl EraseApi for Agora {
     async fn ask(&self, act: &SignedStateAct) -> Result<Said, ClientError> {
         let mut held = self.0.lock().unwrap();
         held.call()?;
-        Ok(match held.refused.contains(&act.act.signing_bytes()) {
-            true => Said::No(ActWaits::NotAuthorised),
-            false => Said::Yes,
-        })
+        let act = act.act.signing_bytes();
+        if held.refused.contains(&act) {
+            return Ok(Said::No(ActWaits::NotAuthorised));
+        }
+        if held.fickle {
+            held.refused.insert(act);
+        }
+        Ok(Said::Yes)
     }
 
     async fn send(

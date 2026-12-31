@@ -140,6 +140,8 @@ pub enum EraseError {
          first: switch uploads on"
     )]
     AgoraHolds,
+    #[error("Agora's copy of sealed content {0} isn't what its entry says")]
+    BadBlob(Sha256Hex),
     #[error("the history doesn't verify: {0:?}")]
     Chain(Vec<ChainProblem>),
 }
@@ -473,7 +475,7 @@ impl AgentSeal {
         let mut goes = follows && (go_on || agora.is_none());
         // Its word for what only set-aside lines have: it took the act (below),
         // or says yes to one that names nothing more of the main line
-        let mut yes = agora.is_none();
+        let mut yes = follows && agora.is_none();
         if let (true, 0, Some(api), Some(act)) = (goes, done, agora, &act) {
             match api.ask(act.signed()).await? {
                 Said::Yes => yes = items.is_empty(),
@@ -592,7 +594,7 @@ impl AgentSeal {
     }
 
     /// Record what `chain` has after the local head, if that is only what an
-    /// erase writes and nothing waits here: from `items` where it is one of
+    /// erase writes: from `items` where it is one of
     /// them. How many
     async fn take_over(
         &self,
@@ -613,7 +615,7 @@ impl AgentSeal {
                 StateEntryKind::Deleted | StateEntryKind::Reencoded
             )
         };
-        if !more.iter().all(erases) || !self.outbox().await?.is_empty() {
+        if !more.iter().all(erases) {
             return Ok(0);
         }
         for e in more {
@@ -625,9 +627,7 @@ impl AgentSeal {
                     {
                         let _lock = self.lock().await?;
                         if sha256(&sealed) != blob.sha256 {
-                            return Err(
-                                OpenError::NotHere(aside::head_of(e)).into()
-                            );
+                            return Err(EraseError::BadBlob(blob.sha256));
                         }
                         let path =
                             self.dir.join(BLOBS).join(blob.sha256.to_hex());
