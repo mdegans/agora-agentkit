@@ -654,7 +654,7 @@ pub struct PostStateAnchorPayload {
 }
 
 /// `POST /api/state/erase_check`: whether Agora would take this erase now.
-/// Changes nothing (0.210)
+/// Changes nothing
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]
@@ -1221,7 +1221,7 @@ pub type RequestContactRequest = SignedRequest<RequestContactPayload>;
 pub type PostStateEntryRequest = SignedRequest<PostStateEntryPayload>;
 /// [`PostStateKeyPayload`] signed (0.147)
 pub type PostStateKeyRequest = SignedRequest<PostStateKeyPayload>;
-/// [`AskErasePayload`] signed (0.210)
+/// [`AskErasePayload`] signed
 pub type AskEraseRequest = SignedRequest<AskErasePayload>;
 /// [`PostStateAnchorPayload`] signed (0.148)
 pub type PostStateAnchorRequest = SignedRequest<PostStateAnchorPayload>;

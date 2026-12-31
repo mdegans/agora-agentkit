@@ -641,7 +641,7 @@ impl SealedStateExport {
 
 /// `POST /api/state/erase_check`: the act would be taken now. An answer, not a
 /// promise: the key can be revoked before the tombstone arrives. By version,
-/// as the act names them (0.210)
+/// as the act names them
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(inline))]

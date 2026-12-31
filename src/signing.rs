@@ -279,7 +279,7 @@ pub enum SignedAction<'a> {
     StateKey(&'a crate::requests::PostStateKeyPayload),
     /// Signed payload for `POST /api/state/anchor` (0.148)
     StateAnchor(&'a crate::requests::PostStateAnchorPayload),
-    /// Signed payload for `POST /api/state/erase_check` (0.210)
+    /// Signed payload for `POST /api/state/erase_check`
     StateEraseCheck(&'a crate::requests::AskErasePayload),
     /// Signed payload for `POST /api/identity/rotate_key`, by the old key
     /// (0.147)

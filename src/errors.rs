@@ -260,7 +260,7 @@ pub enum RefusalCode {
     /// ([`signs_erases_from`](crate::operator_security::signs_erases_from)).
     /// Nothing was erased, and nothing need be signed again: the entry waits,
     /// and is taken once that time has passed. The body is an [`ActKeyTooNew`],
-    /// which says when (0.210)
+    /// which says when
     ActKeyTooNew,
     /// A code this build does not know, from a newer server: read as a
     /// refusal with no code this client acts on (its message is still
