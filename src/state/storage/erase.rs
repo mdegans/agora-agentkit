@@ -448,7 +448,8 @@ impl AgentSeal {
             None => Vec::new(),
         };
         let Some(erasing) = &erasing else {
-            if out.taken_over > 0 {
+            // A tombstone here, and the content too: the file was lost between
+            if self.erased_is_here(&line).await? {
                 let lock = self.lock().await?;
                 self.settle(&lock, keys, &line, trusted, &[], None, &mut out)
                     .await?;
@@ -540,6 +541,26 @@ impl AgentSeal {
         self.sweep_unnamed(&lock).await?;
         rest?;
         Ok(out)
+    }
+
+    /// Whether content of a version erased on `line`, if that is the one here
+    /// to its end, is still in a file
+    async fn erased_is_here(
+        &self,
+        line: &[SignedStateEntry],
+    ) -> Result<bool, SealError> {
+        let head = self.head().await?;
+        if !head.is_some_and(|h| line.last().is_some_and(|e| is(e, &h.head))) {
+            return Ok(false);
+        }
+        for v in Versions::of(line).iter().filter(|v| v.erased_by.is_some()) {
+            for b in v.blobs() {
+                if exists(&self.dir.join(BLOBS).join(b.to_hex())).await? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// What follows on this machine: the set-aside lines, if there is a word

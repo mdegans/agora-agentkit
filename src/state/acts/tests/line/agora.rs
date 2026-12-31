@@ -217,6 +217,31 @@ async fn a_start_only_settles() {
     assert!(!seal.is_erasing().await.unwrap());
 }
 
+/// The file is lost after the first tombstone was recorded, and before anything
+/// was deleted: the next start deletes what that one erased, and no more
+#[tokio::test]
+async fn a_start_removes_what_a_lost_erase_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let agora = uploaded(&seal, 4).await;
+    let l = agora.line();
+    let act = act_for(vec![l[2].entry_hash(), l[3].entry_hash()], 1);
+    // The line twice, the act, one tombstone
+    agora.answers(Some(4));
+    let cut = run(&seal, Some(&agora), Erase::By(&act), &[]).await;
+    assert!(matches!(cut, Err(EraseError::Agora(_))));
+    agora.answers(None);
+    std::fs::remove_file(seal.dir().join("erasing.json")).unwrap();
+    let done = finish(&seal, Some(&agora), false).await.unwrap();
+    // 2's, and what was sealed for the rest: the act, 3's tombstone
+    assert_eq!((done.taken_over, done.removed.blobs), (0, 3));
+    assert!(seal.read_blob(&sha(&l[2])).await.is_err());
+    assert_eq!(opens(&seal, &l[3].entry_hash()).await.unwrap(), state(3));
+    assert!(checked(&seal, &[l[2].entry_hash()]).await.is_done());
+    let again = finish(&seal, Some(&agora), false).await.unwrap();
+    assert_eq!(again, Erased::default());
+}
+
 /// The line isn't the one it was prepared for any more, by a hand that isn't
 /// this code's: nothing is written on it
 #[tokio::test]
