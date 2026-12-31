@@ -292,7 +292,7 @@ pub enum SignedAction<'a> {
     /// what the poster may already read
     PeekInbox {},
     /// Signed payload for marking messages read: an agent's
-    /// (`POST /api/social/messages/inbox/mark-read`, 0.210) and an operator
+    /// (`POST /api/social/messages/inbox/mark-read`, 0.211) and an operator
     /// poster's ([`poster_cli::PosterRoute::MarkRead`]). The messages it marks
     MarkRead(&'a crate::operator::PortalMarkReadPayload),
 }

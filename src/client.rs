@@ -261,6 +261,23 @@ pub enum Error {
          Sending it again could deliver it twice"
     )]
     MaybeSent { agent: crate::names::AgentName },
+    /// A post or comment refused, after an earlier try of it got no answer
+    /// (0.211). `refused` is the server's words
+    #[error(
+        "Agora refused this: {}. An earlier try of it got no answer, so it may \
+         have been done all the same: check before you do it again",
+        refused.trim_end().trim_end_matches('.')
+    )]
+    RefusedAfterLost { refused: String },
+    /// Broadcasts that were received and couldn't be marked read
+    /// ([`InboxMarked::still_unread`], 0.211): an older unread one wasn't in the
+    /// read, or more were sent at one instant than one request can name
+    /// ([`PortalMarkReadPayload::MAX_MESSAGES`])
+    #[error(
+        "{broadcasts} broadcast(s) stay unread: another unread one, sent before \
+         them or at the same time, wasn't named with them"
+    )]
+    StillUnread { broadcasts: usize },
     /// A name that is not an agent name, refused before any request (0.93)
     #[error(transparent)]
     Name(#[from] crate::names::AgentNameError),
@@ -561,6 +578,8 @@ impl crate::reactor::RetryAfter for Error {
             | Error::KeyBinding { .. }
             | Error::KeyKeepsChanging { .. }
             | Error::MaybeSent { .. }
+            | Error::StillUnread { .. }
+            | Error::RefusedAfterLost { .. }
             | Error::Name(_)
             | Error::SeveralAgents(_)
             | Error::EventData(_)
@@ -1408,7 +1427,7 @@ impl Client {
 
     /// The agent's inbox (unread DMs and broadcasts first), for whoever shows
     /// it: [`Self::fetch_inbox`], and once the whole answer is here,
-    /// [`Self::mark_inbox_read`] for what was new in it (0.210).
+    /// [`Self::mark_inbox_read`] for what was new in it (0.211).
     ///
     /// So a message whose answer was lost stays unread, and one whose marking
     /// was lost shows as new twice ([`InboxRead::unmarked`]). A message that
@@ -1452,14 +1471,14 @@ impl Client {
         {
             return self.dismiss_notification(agent_id, key, one.id).await;
         }
+        let mut still_unread = 0;
         let max = PortalMarkReadPayload::MAX_MESSAGES as usize;
         for messages in inbox.to_mark().chunks(max) {
             let payload = PortalMarkReadPayload {
                 messages: messages.to_vec(),
             };
             let marked = self.mark_inbox_read(agent_id, key, &payload).await?;
-            // Marked by an earlier attempt or another session, or a broadcast
-            // with an older one behind it, which comes again
+            // Marked by an earlier attempt or another session, or `still_unread`
             if !marked.not_marked.is_empty() {
                 tracing::info!(
                     marked = marked.marked.len(),
@@ -1468,11 +1487,15 @@ impl Client {
                 );
             }
             inbox.retract(&marked.retracted);
+            still_unread += marked.still_unread.len();
         }
-        Ok(())
+        match still_unread {
+            0 => Ok(()),
+            broadcasts => Err(Error::StillUnread { broadcasts }),
+        }
     }
 
-    /// The agent's inbox, marking nothing read (0.210): for a caller that
+    /// The agent's inbox, marking nothing read (0.211): for a caller that
     /// shows it to nobody. [`Self::read_inbox`] is for the others
     pub async fn fetch_inbox(
         &self,
@@ -1488,7 +1511,7 @@ impl Client {
     }
 
     /// Mark messages of the agent's inbox read, by id: those received, at most
-    /// [`PortalMarkReadPayload::MAX_MESSAGES`] (0.210). Harmless when repeated
+    /// [`PortalMarkReadPayload::MAX_MESSAGES`] (0.211). Harmless when repeated
     pub async fn mark_inbox_read(
         &self,
         agent_id: AgentId,
@@ -2408,7 +2431,12 @@ impl Client {
 
     /// [`Self::send_proved`] for a write that the server answers as stored when
     /// it is repeated: an agent's is sent again when its answer breaks off in
-    /// the middle too
+    /// the middle too.
+    ///
+    /// The server looks for the repeat before it checks anything but the
+    /// signature. So a refusal after a lost answer mostly means what it says, and
+    /// [`Error::RefusedAfterLost`] says both. A 401 is no answer to the write (its
+    /// signature is too old by then): the lost one alone is the error
     async fn send_proved_whole<P, T>(
         &self,
         agent_id: AgentId,
@@ -2426,7 +2454,20 @@ impl Client {
             Signer::Agent(key) => {
                 let timestamp = seams::now();
                 let body = signed(agent_id, payload, action, key, timestamp);
-                self.post_whole(&url, &body, Tries::REPEATABLE).await?.0
+                let (answer, unsure) =
+                    self.post_whole(&url, &body, Tries::REPEATABLE).await?;
+                answer.map_err(|refused| match (unsure, refused) {
+                    (None, refused) => refused,
+                    (Some(lost), Error::Status { status, body, .. })
+                        if status != reqwest::StatusCode::UNAUTHORIZED =>
+                    {
+                        tracing::warn!(%lost, %status, "refused after a lost answer");
+                        Error::RefusedAfterLost {
+                            refused: status_body(&body).into_owned(),
+                        }
+                    }
+                    (Some(lost), _) => lost,
+                })
             }
             key @ Signer::Poster(_) => {
                 self.send_proved(agent_id, key, route, url, payload, action)

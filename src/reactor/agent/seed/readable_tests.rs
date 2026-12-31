@@ -2048,6 +2048,30 @@ fn the_description_states_the_rule_where_it_applies() {
     ));
 }
 
+/// Broadcasts that Agora keeps unread are said to be, in other words than those of
+/// a mark that failed
+#[tokio::test]
+async fn broadcasts_kept_unread_are_said_to_be() {
+    let recorder = start(|req: &Request| match req.path() {
+        p if p.ends_with("/inbox/fetch") => {
+            Answer::json(fixtures::inbox(vec![fixtures::broadcast(9, "News.")]))
+        }
+        p if p.ends_with("/mark-read") => {
+            let named = &req.json()["messages"];
+            Answer::json(json!({
+                "marked": [], "not_marked": named, "still_unread": named,
+                "retracted": [],
+            }))
+        }
+        _ => agora(req),
+    });
+    let mut agent = Agent::new(&recorder, true);
+    let out = agent.session.call_with("get_inbox", json!({})).await;
+    let text = super::tool::raw_text(&out.content);
+    assert!(text.contains(super::tool::STILL_UNREAD), "{text}");
+    assert!(!text.contains(super::tool::NOT_MARKED), "{text}");
+}
+
 /// New messages that couldn't be marked read are shown, and the agent is told
 /// that they may come again; marked, or with nothing new, it isn't
 #[tokio::test]

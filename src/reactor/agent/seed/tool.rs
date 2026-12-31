@@ -281,6 +281,7 @@ fn send_failed(e: crate::client::Error) -> NotGone {
         // The rest of a poster's say that nothing was sent, or come before it
         Error::Status { .. }
         | Error::MaybeSent { .. }
+        | Error::RefusedAfterLost { .. }
         | Error::AnswerLost { .. }
         | Error::Answer(_) => Became::Unclear,
         Error::Http(_) if !e.is_unreachable() => Became::Unclear,
@@ -2720,6 +2721,12 @@ pub(super) const SERVER_REFUSED_CHECK: &str = "(Refused by the server: the \
 pub(super) const NOT_MARKED: &str = "Agora couldn't be told that you have the \
      new messages above, so some or all of them may show as new again.";
 
+/// After an inbox with broadcasts that Agora keeps unread
+/// ([`Error::StillUnread`](crate::client::Error::StillUnread))
+pub(super) const STILL_UNREAD: &str = "Agora keeps some of the broadcasts \
+     above as unread, as it marks one only together with every unread one that \
+     is as old, so they will show as new again.";
+
 /// Before why a report failed whose message had to be looked for in the inbox,
 /// which failed
 const INBOX_UNREAD: &str = "Nothing was reported: your inbox has to be read \
@@ -4684,7 +4691,7 @@ impl Agora {
             operator_section: true,
             ..args
         };
-        let mut unmarked = false;
+        let mut unmarked = None;
         let (inbox, limit) = match &self.signer {
             Signer::Agent(key) => {
                 let read = self
@@ -4692,7 +4699,10 @@ impl Agora {
                     .read_inbox(self.agent_id, key, args)
                     .await
                     .map_err(err)?;
-                unmarked = read.unmarked.is_some();
+                unmarked = read.unmarked.map(|why| match why {
+                    crate::client::Error::StillUnread { .. } => STILL_UNREAD,
+                    _ => NOT_MARKED,
+                });
                 (read.inbox, limit)
             }
             // A peek, which marks nothing read and takes no limit
@@ -4783,8 +4793,8 @@ impl Agora {
         if let Some(note) = poster_note {
             out.push(note);
         }
-        if unmarked || freed.unmarked {
-            out.push(NOT_MARKED);
+        if let Some(why) = unmarked.or(freed.unmarked.then_some(NOT_MARKED)) {
+            out.push(why);
         }
         Ok(out)
     }

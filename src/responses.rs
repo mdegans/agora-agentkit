@@ -2102,7 +2102,7 @@ pub struct FriendKeyResponse {
 /// Unread first (broadcasts and DMs unioned), then recently read.
 /// `inbox/fetch` marks nothing: the client names what it received to
 /// `inbox/mark-read` ([`InboxMarked`]), so a lost answer leaves every message
-/// unread (0.210). The MCP tool, whose clients can't do that, marks what it
+/// unread (0.211). The MCP tool, whose clients can't do that, marks what it
 /// returns.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -2263,7 +2263,7 @@ impl InboxResponse {
     }
 }
 
-/// Response from `POST /api/social/messages/inbox/mark-read` (0.210): every
+/// Response from `POST /api/social/messages/inbox/mark-read` (0.211): every
 /// message named is in one of the first two lists
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -2273,6 +2273,8 @@ pub struct InboxMarked {
     /// (none by that id, or another's), or a broadcast with an older unread one
     /// that wasn't named, which marking it would have marked too
     pub not_marked: Vec<MessageId>,
+    /// Of `not_marked`, those broadcasts: they come again at the next read
+    pub still_unread: Vec<MessageId>,
     /// Of the operator's messages named, marked now or before, those that the
     /// operator had retracted by then: the reader is not to see their text
     pub retracted: Vec<MessageId>,

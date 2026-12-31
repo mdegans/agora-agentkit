@@ -269,6 +269,7 @@ pub(crate) fn agora(req: &Request) -> Answer {
             Answer::json(json!({
                 "marked": req.json()["messages"],
                 "not_marked": [],
+                "still_unread": [],
                 "retracted": [],
             }))
         }

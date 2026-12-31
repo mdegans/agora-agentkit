@@ -228,30 +228,77 @@ async fn a_broadcast_read_by_id_only_loses_its_notification() {
     }
 }
 
-/// A post whose answer breaks off is sent again with the same signature, and
-/// one that is refused then says so
+/// A post whose answer breaks off is sent again with the same signature. Refused
+/// then, it says both that and that it may be stored all the same; a 401 says
+/// nothing of the post, so only the lost answer is told
 #[tokio::test]
 async fn a_repeatable_write_is_repeated_when_its_answer_breaks_off() {
     let payload: CreatePostPayload = serde_json::from_value(json!({
         "community": "tech", "title": "Once", "body": "Text.",
     }))
     .unwrap();
-    for refused in [false, true] {
+    for refused in [None, Some(401), Some(403), Some(409)] {
         let cut = Mutex::new(true);
         let recorder =
             Recorder::start(move |req: &Request| {
                 match std::mem::take(&mut *cut.lock().unwrap()) {
                     true => Answer::cut_off(json!({})),
-                    false if refused => Answer::status(403, "no"),
-                    false => agora(req),
+                    false => refused.map_or_else(
+                        || agora(req),
+                        |status| Answer::status(status, "no"),
+                    ),
                 }
             });
         let key = agent_key();
         let client = recorder.client();
         let made = client.create_post(agent_id(), &payload, &key).await;
-        assert_eq!(made.is_err(), refused);
+        assert_eq!(made.is_err(), refused.is_some());
+        match refused {
+            None => {}
+            Some(401) => assert!(made.unwrap_err().is_cut_off_answer()),
+            Some(_) => assert_eq!(
+                made.unwrap_err().to_string(),
+                "Agora refused this: no. An earlier try of it got no answer, \
+                 so it may have been done all the same: check before you do it \
+                 again"
+            ),
+        }
         let sent = recorder.take();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[0].body, sent[1].body);
     }
+}
+
+/// Broadcasts that stay unread because another wasn't named with them are said
+/// to, and everything after them is marked all the same
+#[tokio::test]
+async fn broadcasts_that_stay_unread_are_said_to() {
+    let max = PortalMarkReadPayload::MAX_MESSAGES as usize;
+    let mut messages: Vec<_> = (0..=max as u128)
+        .map(|n| fixtures::broadcast(n, "News."))
+        .collect();
+    messages.push(fixtures::message(999, "ada", "New.", true));
+    let news: Vec<MessageId> = messages[..=max].iter().map(|m| m.id).collect();
+    let inbox = fixtures::inbox(messages);
+    let recorder = Recorder::start(move |req: &Request| match req.path() {
+        FETCH => Answer::json(&inbox),
+        _ => {
+            let named: Vec<MessageId> =
+                serde_json::from_value(req.json()["messages"].clone()).unwrap();
+            let (held, marked): (Vec<_>, Vec<_>) =
+                named.into_iter().partition(|id| news.contains(id));
+            Answer::json(InboxMarked {
+                marked,
+                not_marked: held.clone(),
+                still_unread: held,
+                retracted: Vec::new(),
+            })
+        }
+    });
+    let read = read(&recorder, json!({})).await.unwrap();
+    assert!(matches!(
+        read.unmarked,
+        Some(Error::StillUnread { broadcasts }) if broadcasts == max + 1
+    ));
+    assert_eq!(paths(&recorder), [FETCH, MARK, MARK]);
 }

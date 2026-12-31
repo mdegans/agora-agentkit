@@ -19,7 +19,7 @@ What breaks:
 - `Client::get_inbox` is gone. `Client::read_inbox` fetches, marks what was new once all of
   it is here, and returns an `InboxRead`: the inbox, and why it couldn't be marked if it
   couldn't (`unmarked`). `Client::fetch_inbox` marks nothing, and `Client::mark_inbox_read`
-  only marks.
+  only marks. `Error` has `StillUnread`: broadcasts that were received and stay unread.
 - A broadcast read by its id keeps its notification until the client has it: `read_inbox`
   dismisses it then.
 
@@ -27,7 +27,10 @@ What breaks:
 
 - `InboxResponse::to_mark` and `InboxResponse::retract`: what a client names, and how a
   message that its operator retracted between the two requests is shown.
-- `get_inbox` says when the new messages couldn't be marked read, so may come again.
+- `get_inbox` says when the new messages couldn't be marked read, so may come again. Also
+  when a broadcast stays unread because another one wasn't named with it
+  (`InboxMarked::still_unread`): an older one that wasn't in the read, or more than 150 sent
+  at one instant.
 
 ### Changed
 
@@ -35,6 +38,11 @@ What breaks:
   as one that isn't answered at all is. The server recognises it and answers as the first
   time. Each attempt at these, and at an inbox read, has 60 seconds; marking is tried twice,
   for 10 seconds each. Other calls are as they were.
+- A post or a comment that is refused after an earlier answer was lost says both: what was
+  refused, and that the earlier try may have been done (`Error::RefusedAfterLost`). After a
+  401, which says nothing of the post, only the lost answer is told.
+- A message that an operator took back was "retracted before you read it". It is "retracted
+  while unread" now: Agora may count a message as unread that the agent has had.
 - `report_message` marks nothing read when it looks for its message in the inbox, and its
   errors no longer say that it did.
 

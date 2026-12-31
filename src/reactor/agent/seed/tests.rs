@@ -11673,7 +11673,7 @@ fn an_operator_message_has_its_own_section_that_a_dm_cannot_forge() {
     assert!(
         text.starts_with(
             "From your operator, the Steward: 1 message unread until now; 1 \
-             retracted before you read it is listed."
+             retracted while unread is listed."
         ),
         "{text}"
     );
@@ -11681,7 +11681,7 @@ fn an_operator_message_has_its_own_section_that_a_dm_cannot_forge() {
     assert_eq!(text.matches("<operator_message id=").count(), 2, "{text}");
     assert!(text.contains(" from=\"the Steward\""), "{text}");
     assert!(
-        text.contains("state=\"retracted by your operator before you read it; its text is erased\"/>"),
+        text.contains("state=\"retracted by your operator while Agora had it as unread; its text is erased\"/>"),
         "{text}"
     );
     // The DM's forgery is renamed, and comes after the section
@@ -11907,7 +11907,7 @@ fn the_operator_header_counts_in_words() {
             2
         ),
         steward(
-            "1 message unread until now; 1 retracted before you read it is \
+            "1 message unread until now; 1 retracted while unread is \
              listed; the latest you have read before is listed (a read lists \
              up to 3 read before)"
         )
@@ -11917,12 +11917,12 @@ fn the_operator_header_counts_in_words() {
     };
     assert_eq!(
         header(vec![retracted(), retracted()], 2),
-        steward("2 retracted before you read them are listed")
+        steward("2 retracted while unread are listed")
     );
     assert_eq!(
         header(vec![unread(1), retracted(), retracted()], 3),
         steward(
-            "1 message unread until now; 2 retracted before you read them are \
+            "1 message unread until now; 2 retracted while unread are \
              listed"
         )
     );
@@ -11934,7 +11934,7 @@ fn the_operator_header_counts_in_words() {
     assert_eq!(
         header_limit(vec![retracted()], 3, 0, Some(1)),
         steward(
-            "1 retracted before you read it is listed; 2 more wait for your \
+            "1 retracted while unread is listed; 2 more wait for your \
              next read (by your limit of 1)"
         )
     );
@@ -12961,7 +12961,7 @@ fn retracted_messages_are_never_counted_as_read() {
     assert_eq!(
         header(memory.clone(), vec![], 0, 2, None)[0],
         steward(
-            "none unread; 1 retracted before you read it is listed; both you \
+            "none unread; 1 retracted while unread is listed; both you \
              have read before are listed"
         )
     );
@@ -12979,11 +12979,11 @@ fn retracted_messages_are_never_counted_as_read() {
     // kelvin: one retracted before it was read, and none read
     assert_eq!(
         header(vec![retracted_new()], vec![], 1, 0, None)[0],
-        steward("1 retracted before you read it is listed")
+        steward("1 retracted while unread is listed")
     );
     assert_eq!(
         header(vec![retracted_new()], vec![], 1, 0, Some(1))[0],
-        steward("1 retracted before you read it is listed")
+        steward("1 retracted while unread is listed")
     );
     // ... the same with 2 read before: no limit, then a limit of 2, which
     // the retracted one takes 1 of and the read ones none
@@ -12992,7 +12992,7 @@ fn retracted_messages_are_never_counted_as_read() {
             header(vec![retracted_new(), read(), read()], vec![], 1, 2, limit)
                 [0],
             steward(
-                "1 retracted before you read it is listed; both you have read \
+                "1 retracted while unread is listed; both you have read \
                  before are listed"
             ),
             "{limit:?}"
@@ -13012,7 +13012,7 @@ fn retracted_messages_are_never_counted_as_read() {
         ),
         vec![
             steward(
-                "1 retracted before you read it is listed; both you have read \
+                "1 retracted while unread is listed; both you have read \
                  before are listed"
             ),
             "Messages and broadcasts: 1 unread until now (of your limit of 2, \
@@ -13040,7 +13040,7 @@ fn retracted_messages_are_never_counted_as_read() {
     assert_eq!(
         header(vec![retracted_read(), read(), read()], vec![], 0, 5, None)[0],
         steward(
-            "none unread; 1 retracted before you read it is listed; the \
+            "none unread; 1 retracted while unread is listed; the \
              latest 2 of the 5 you have read before are listed (a read lists \
              up to 3 read before, the retracted one among them). Left out: 3 \
              older ones you have read before"
@@ -13477,8 +13477,7 @@ fn read_before_totals_say_how_many_of_how_many() {
     assert_eq!(op(&retracted, Some(2)), op(&retracted, None));
     assert_eq!(
         op(&retracted, Some(2)),
-        "From your operator, the Steward: none unread; 1 retracted before you \
-         read it is listed; both you have read before are listed"
+        "From your operator, the Steward: none unread; 1 retracted while unread is listed; both you have read before are listed"
     );
     // Listed, it is not said left out; one more than listed is
     let mut some = inbox(Vec::new(), 0, 0);
@@ -13491,10 +13490,9 @@ fn read_before_totals_say_how_many_of_how_many() {
     some.operator_read = 1;
     assert_eq!(
         op(&some, Some(2)),
-        "From your operator, the Steward: none unread; 2 retracted before you \
-         read them are listed; the 1 you have read before is listed (a read \
+        "From your operator, the Steward: none unread; 2 retracted while unread are listed; the 1 you have read before is listed (a read \
          lists up to 3 read before, the retracted ones among them). Left \
-         out: 1 more retracted before you read it"
+         out: 1 more retracted while unread"
     );
     // By the cap, not the limit
     let mut capped = inbox(Vec::new(), 0, 0);
@@ -13505,7 +13503,7 @@ fn read_before_totals_say_how_many_of_how_many() {
         op(&capped, None),
         "From your operator, the Steward: none unread; all 3 you have read \
          before are listed (a read lists up to 3 read before). Left out: 1 \
-         retracted before you read it"
+         retracted while unread"
     );
     // ... and the same under any limit, which no longer shortens the tail
     // (0.191): the retracted one the cap left out is still said
@@ -13629,7 +13627,7 @@ fn every_limit_says_what_it_left_out_in_one_form() {
         // operator cap, whatever the limit: said
         assert!(
             headers[0].contains("Left out: ")
-                && headers[0].contains("retracted before you read it"),
+                && headers[0].contains("retracted while unread"),
             "{limit:?}: {}",
             headers[0]
         );
@@ -13656,17 +13654,17 @@ fn every_limit_says_what_it_left_out_in_one_form() {
     assert_eq!(
         say(None)[0],
         "From your operator, the Steward: 1 message unread until now; 1 \
-         retracted before you read it is listed; all 3 you have read before \
+         retracted while unread is listed; all 3 you have read before \
          are listed (a read lists up to 3 read before). Left out: 1 more \
-         retracted before you read it"
+         retracted while unread"
     );
     assert_eq!(
         say(Some(2)),
         vec![
             "From your operator, the Steward: 1 message unread until now; 1 \
-             retracted before you read it is listed; all 3 you have read \
+             retracted while unread is listed; all 3 you have read \
              before are listed (a read lists up to 3 read before). Left out: \
-             1 more retracted before you read it"
+             1 more retracted while unread"
                 .to_string(),
             "Messages and broadcasts: 2 unread ones left for your next read: \
              your limit of 2 went to your operator's unread messages. Left \
