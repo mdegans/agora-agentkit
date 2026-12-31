@@ -375,6 +375,53 @@ async fn what_agora_holds_waits_for_it_whatever_is_said() {
     assert!(seal.read_blob(&sha(&l[4])).await.is_err());
 }
 
+/// A new act without Agora's answer to it writes nothing. The acts recorded
+/// here are written again without one
+#[tokio::test]
+async fn an_erase_signed_again_is_asked_about_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let mut agora = uploaded(&seal, 4).await;
+    let two = on_top(&seal).await[2].entry_hash();
+    let bad = act_for(vec![two], 1);
+    write(&seal, &bad, &[]).await.unwrap();
+    agora.refused.insert(bad.act().signing_bytes());
+    assert!(agora.drain(&seal).await.is_some());
+    let again = act_for(vec![two], 2);
+    let head = seal.head().await.unwrap();
+    let before = files(seal.dir());
+    let run = async |leave: EraseLeave| {
+        let lock = seal.lock().await.unwrap();
+        let acts = [(again.clone(), leave)];
+        let (line, now, site) = (&agora.line, state(4), site());
+        seal.rebase_with_acts(&lock, &keys(), line, &now, &acts, &site)
+            .await
+    };
+    let refused = run(EraseLeave::said_yes(&bad)).await;
+    assert!(matches!(
+        refused,
+        Err(ReopenError::Seal(SealError::NotAsked))
+    ));
+    let (kept, _) = EraseLeave::kept_here(&again, &site()).unwrap();
+    let refused = run(kept).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(ReopenError::Seal(SealError::AskAgora(v)))
+                if v.len() == 1 && v[0].entry_hash == two
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(seal.head().await.unwrap(), head);
+    assert_eq!(files(seal.dir()), before);
+    run(EraseLeave::said_yes(&again)).await.unwrap();
+    assert!(agora.drain(&seal).await.is_none());
+    // Taken now. Written again as it is, with no answer
+    rebase(&seal, &agora.line[..5], 4).await;
+    let last = on_top(&seal).await.pop().unwrap().entry;
+    assert_eq!(seal.open_tombstone(&keys(), &last).await.unwrap(), again);
+}
+
 /// Three erases wait, the middle one signed with a key revoked since: signed
 /// again it goes through, and so do the ones before and after it. Cut at some
 /// steps, with a save in between or none, and run again
@@ -412,13 +459,12 @@ async fn signed_again(every: usize) {
             let server = agora.line.clone();
             let run = async || {
                 let lock = seal.lock().await.unwrap();
-                let acts = std::slice::from_ref(&again);
                 seal.rebase_with_acts(
                     &lock,
                     &keys(),
                     &server,
                     &state(8),
-                    acts,
+                    &[yes(&again)],
                     &site(),
                 )
                 .await
@@ -1126,6 +1172,7 @@ impl Drawn {
         line: &[SignedStateEntry],
         acts: &[SealedStateAct],
     ) {
+        let acts: Vec<_> = acts.iter().map(yes).collect();
         self.cut();
         let mut tries = 0;
         loop {
@@ -1137,7 +1184,7 @@ impl Drawn {
                     &keys(),
                     line,
                     &self.now,
-                    acts,
+                    &acts,
                     &site(),
                 )
                 .await;

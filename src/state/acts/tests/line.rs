@@ -14,6 +14,7 @@ use crate::state::verify::{TrustedKeys, verify_chain};
 use crate::state::versions::{Lines, Versions};
 use crate::state::{GenesisClass, GenesisOrigin, HeadRef, SignedStateEntry};
 use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
 
 mod agora;
 mod histories;
@@ -696,6 +697,25 @@ async fn send_all(seal: &AgentSeal) {
     for item in seal.outbox().await.unwrap() {
         seal.mark_sent(item.ord).await.unwrap();
     }
+}
+
+/// A newly signed act, with Agora's yes to it
+fn yes(act: &SealedStateAct) -> (SealedStateAct, EraseLeave) {
+    (act.clone(), EraseLeave::said_yes(act))
+}
+
+/// Every file under `dir` and what is in it
+fn files(dir: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.is_dir() {
+            out.extend(files(&path));
+        } else {
+            out.insert(path.clone(), std::fs::read(&path).unwrap());
+        }
+    }
+    out
 }
 
 /// Agora took all that waits, while the test holds the lock
@@ -1936,7 +1956,14 @@ async fn an_erase_signed_again_replaces_the_act_that_waited() {
     forged.signed.act.signed_at += 1;
     let head = seal.head().await.unwrap();
     let refused = seal
-        .rebase_with_acts(&lock, &keys, &l[..7], &state(2), &[forged], &site())
+        .rebase_with_acts(
+            &lock,
+            &keys,
+            &l[..7],
+            &state(2),
+            &[yes(&forged)],
+            &site(),
+        )
         .await;
     assert!(refused.is_err());
     assert_eq!(seal.head().await.unwrap(), head);
@@ -1945,7 +1972,7 @@ async fn an_erase_signed_again_replaces_the_act_that_waited() {
         &keys,
         &l[..7],
         &state(2),
-        std::slice::from_ref(&new),
+        &[yes(&new)],
         &site(),
     )
     .await

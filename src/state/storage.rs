@@ -1587,7 +1587,7 @@ impl AgentSeal {
         line: &[SignedStateEntry],
         head: HeadRef,
         state_first: bool,
-        signed_again: &[SealedStateAct],
+        signed_again: &[(SealedStateAct, EraseLeave)],
         site: &PasskeySite,
     ) -> Result<Vec<Owed>, ReopenError> {
         let owed = self.owed_tombstones(line).await?;
@@ -1600,7 +1600,7 @@ impl AgentSeal {
             let Some(target) = tombstone.entry.target else {
                 continue;
             };
-            let again = signed_again.iter().find(|a| {
+            let again = signed_again.iter().map(|(a, _)| a).find(|a| {
                 matches!(&a.act().deed, Deed::Erase { versions }
                     if versions.contains(&target))
             });
@@ -1794,7 +1794,13 @@ impl AgentSeal {
     /// version they name. For a tombstone Agora refuses because its key was
     /// revoked since ([`ActWaits::NotAuthorised`]): `line` is Agora's, and
     /// the waiting tombstones are written again after it, under the new act.
-    /// Ask first ([`EraseLeave::ask`]), or it may be refused again.
+    ///
+    /// **`acts` are the newly signed ones only, each with Agora's answer to
+    /// it** ([`EraseLeave::ask`]); without that nothing is written
+    /// ([`SealError::NotAsked`], or [`SealError::AskAgora`] where nobody was
+    /// asked: Agora holds `line`). Every other act, one Agora took before or
+    /// one that only waits, is recorded here and written again as it was. It
+    /// needs no answer and isn't passed.
     ///
     /// **Until it returns, run it again with the same acts**, whatever cut it
     /// short: it begins anew from Agora's line and what is recorded here, so
@@ -1807,11 +1813,22 @@ impl AgentSeal {
         keys: &SealKeys,
         line: &[SignedStateEntry],
         local: &serde_json::Value,
-        acts: &[SealedStateAct],
+        acts: &[(SealedStateAct, EraseLeave)],
         site: &PasskeySite,
     ) -> Result<HeadRef, ReopenError> {
-        for act in acts {
-            self.erase_named(act, site)?;
+        for (act, leave) in acts {
+            leave.ensure_for(act)?;
+            let named = self.erase_named(act, site)?;
+            if leave.asked_nobody() {
+                let on_line = Versions::of(line);
+                let held: Vec<HeadRef> = named
+                    .iter()
+                    .filter_map(|v| Some(on_line.get(v)?.head))
+                    .collect();
+                if !held.is_empty() {
+                    return Err(SealError::AskAgora(held).into());
+                }
+            }
         }
         self.rebase(lock, keys, line, local, acts, site).await
     }
@@ -1822,7 +1839,7 @@ impl AgentSeal {
         keys: &SealKeys,
         line: &[SignedStateEntry],
         local: &serde_json::Value,
-        signed_again: &[SealedStateAct],
+        signed_again: &[(SealedStateAct, EraseLeave)],
         site: &PasskeySite,
     ) -> Result<HeadRef, ReopenError> {
         let server_head = line.last().ok_or(SealError::NoHead)?;

@@ -20,9 +20,12 @@ What breaks:
   operator goes on without, and whether the agent uploads (`Uploads`). **It deletes nothing
   before Agora took the tombstone**, and lists those versions as `waiting`. It believes a
   record off the main line only if its line verifies, and never deletes a blob that a
-  version not erased holds, or can only be read through. It also sweeps what nothing names. `Removed` has `same_state`, `state_unknown`,
-  `waiting`, `unfinished`, `kept`, `not_believed` and `accepted`, and `is_complete`, which is
-  false while any but the last has something in it.
+  version not erased holds, or can only be read through. It also sweeps what nothing names.
+  `Removed` has `same_state`, `state_unknown`, `waiting`, `unfinished`, `kept`,
+  `not_believed` and `accepted`, and `is_complete`, which is false while any but the last
+  has something in it.
+- `AgentSeal::rebase_with_acts` takes each newly signed act with its `EraseLeave`. The acts
+  recorded here are written again as they were, and aren't passed.
 - `OutboxItem` has `erased_state`, a tombstone's local record of the state it erased, and
   `beside`: written after a set-aside line by an erase, so neither it nor what it follows
   is a fork that waits, and its number isn't its name.

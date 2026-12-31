@@ -30,7 +30,7 @@ impl EraseLeave {
     /// nothing there. An error means that nothing may be written:
     /// [`state_act_waits`](crate::client::state_act_waits) says of a refusal
     /// whether to wait (and until when) or to sign with another key, and any
-    /// other (Agora not reached, a server from before 0.210) is no answer
+    /// other (Agora not reached, a server without the route) is no answer
     pub async fn ask(
         client: &Client,
         auth: StateAuth<'_>,
