@@ -903,13 +903,13 @@ impl AgentSeal {
                 }
             })
         };
-        // Whether every tombstone of it, if any, was written beside a line
+        // Whether every tombstone of it, if any, was written beside a line. The
+        // main line's never is
         let never_sent = |version: &Sha256Hex| {
-            on_main.get(version).is_none()
-                && known
-                    .iter()
-                    .filter_map(|(_, v)| v.get(version)?.erased_by)
-                    .all(|t| beside.contains(&t.entry_hash))
+            known
+                .iter()
+                .filter_map(|(_, v)| v.get(version)?.erased_by)
+                .all(|t| beside.contains(&t.entry_hash))
         };
         let mut out = Vec::new();
         for v in erased {

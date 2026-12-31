@@ -377,11 +377,25 @@ async fn a_lost_head_is_rebuilt_from_a_line_with_acts() {
     }
 }
 
+/// Both recorders write the released vectors. `--ignored`, for the long tests,
+/// runs them as well, so they take a word of their own
+#[cfg(feature = "p256")]
+fn may_record() -> bool {
+    let said = std::env::var_os("AGENTKIT_RECORD_VECTORS").is_some();
+    if !said {
+        eprintln!("nothing recorded: AGENTKIT_RECORD_VECTORS isn't set");
+    }
+    said
+}
+
 /// The acts alone, the line kept: for one more kind of proof
 #[cfg(feature = "p256")]
 #[test]
 #[ignore = "adds to the recorded acts; never changes one once released"]
 fn record_acts() {
+    if !may_record() {
+        return;
+    }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("vectors/state_acts/v1.json");
     let mut file: serde_json::Value = serde_json::from_str(VECTOR).unwrap();
@@ -398,6 +412,9 @@ fn record_acts() {
 #[tokio::test]
 #[ignore = "recorded once, for agentkit 0.209.0; never rerun once released"]
 async fn record() {
+    if !may_record() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let seal = AgentSeal::new(dir.path(), agent());
     build(&seal).await;
