@@ -2,7 +2,7 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.212.0
 
 What an operator's erase needs before it may be switched on (agora
 `docs/design-memory-tombstones.md`). The format and the reading rules are 0.209's,
