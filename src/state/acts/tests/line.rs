@@ -198,7 +198,8 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
             &l,
             &trusted(),
             &[],
-            Uploads::KeptHere
+            Uploads::KeptHere,
+            &[]
         )
         .await
         .unwrap()
@@ -212,7 +213,8 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
             &l,
             &trusted(),
             &[],
-            Uploads::KeptHere
+            Uploads::KeptHere,
+            &[]
         )
         .await
         .unwrap()
@@ -408,7 +410,8 @@ async fn record() {
             &l,
             &trusted(),
             &[],
-            Uploads::KeptHere
+            Uploads::KeptHere,
+            &[]
         )
         .await
         .unwrap()
@@ -610,6 +613,7 @@ async fn an_altered_copy_is_never_what_a_version_says() {
         &trusted(),
         &[],
         Uploads::KeptHere,
+        &[],
     )
     .await
     .unwrap();
@@ -688,6 +692,7 @@ async fn erase_but(
         &trusted(),
         accepted,
         Uploads::KeptHere,
+        &[EraseLeave::said_yes(&act)],
     )
     .await
     .unwrap()
@@ -695,7 +700,7 @@ async fn erase_but(
 
 async fn send_all(seal: &AgentSeal) {
     for item in seal.outbox().await.unwrap() {
-        seal.mark_sent(item.ord).await.unwrap();
+        seal.mark_sent(&item).await.unwrap();
     }
 }
 
@@ -731,11 +736,19 @@ fn taken(seal: &AgentSeal) {
     }
 }
 
-/// The whole main line to the local head, sent or not
+/// The whole main line to the local head, sent or not, and also where a cut
+/// rebase set some of it aside already
 async fn on_top(seal: &AgentSeal) -> Vec<SignedStateEntry> {
     let mut all: Vec<SignedStateEntry> = Vec::new();
     for items in [seal.sent().await.unwrap(), seal.outbox().await.unwrap()] {
         all.extend(items.into_iter().map(|i| i.entry));
+    }
+    for (path, bytes) in files(&seal.dir().join("outbox")) {
+        if path.extension().is_some_and(|x| x == "displaced")
+            && let Ok(i) = serde_json::from_slice::<OutboxItem>(&bytes)
+        {
+            all.push(i.entry);
+        }
     }
     let mut at = Some(seal.head().await.unwrap().unwrap().head.entry_hash);
     let mut out = Vec::new();
@@ -776,7 +789,7 @@ async fn a_rebase_never_takes_a_false_copy() {
         save(&seal, &state(3)).await;
         let sent = async || {
             for item in seal.outbox().await.unwrap() {
-                seal.mark_sent(item.ord).await.unwrap();
+                seal.mark_sent(&item).await.unwrap();
             }
             on_top(&seal).await
         };
@@ -814,7 +827,7 @@ async fn a_rebase_writes_two_erases_in_an_order_that_works() {
     save(&seal, &state(3)).await;
     save(&seal, &state(4)).await;
     for item in seal.outbox().await.unwrap() {
-        seal.mark_sent(item.ord).await.unwrap();
+        seal.mark_sent(&item).await.unwrap();
     }
     let server = on_top(&seal).await;
     let h = |i: usize| server[i].entry_hash();
@@ -881,7 +894,8 @@ async fn an_erase_removes_every_copy_recorded_here() {
             &l,
             &trusted(),
             &[],
-            Uploads::KeptHere
+            Uploads::KeptHere,
+            &[]
         )
         .await,
         Err(SealError::UnreadableRecord(_))
@@ -896,6 +910,7 @@ async fn an_erase_removes_every_copy_recorded_here() {
             &trusted(),
             &[],
             Uploads::KeptHere,
+            &[],
         )
         .await
         .unwrap();
@@ -973,6 +988,7 @@ async fn a_blob_only_agora_has_can_be_put_back_for_a_rebase() {
         &trusted(),
         &[],
         Uploads::KeptHere,
+        &[],
     )
     .await
     .unwrap();
@@ -1011,7 +1027,7 @@ async fn two_set_aside(seal: &AgentSeal) -> (Sha256Hex, Sha256Hex) {
     build_two(seal).await;
     for item in seal.outbox().await.unwrap() {
         if item.ord < 2 {
-            seal.mark_sent(item.ord).await.unwrap();
+            seal.mark_sent(&item).await.unwrap();
         }
     }
     let l = on_top(seal).await;
@@ -1167,7 +1183,7 @@ async fn what_goes_as_well_is_not_stored_again_beside_a_line() {
     let seal = AgentSeal::new(dir.path(), agent());
     build_two(&seal).await;
     for item in seal.outbox().await.unwrap() {
-        seal.mark_sent(item.ord).await.unwrap();
+        seal.mark_sent(&item).await.unwrap();
     }
     save(&seal, &state(3)).await;
     let old = on_top(&seal).await;
@@ -1372,6 +1388,7 @@ async fn a_removal_never_strands_a_set_aside_version() {
             &trusted(),
             &[],
             Uploads::KeptHere,
+            &[],
         )
         .await
         .unwrap()
@@ -1485,7 +1502,7 @@ async fn a_rebase_never_needs_what_it_is_about_to_erase() {
         erase(&seal, &[on_top(&seal).await[1].entry_hash()]).await;
         erase(&seal, &[on_top(&seal).await[2].entry_hash()]).await;
         for item in seal.outbox().await.unwrap() {
-            seal.mark_sent(item.ord).await.unwrap();
+            seal.mark_sent(&item).await.unwrap();
         }
         let l = on_top(&seal).await;
         if held > l.len() {
@@ -1696,6 +1713,7 @@ async fn the_owed_erases_can_be_cut_anywhere_and_run_again() {
                     &trusted(),
                     &[],
                     Uploads::KeptHere,
+                    &[],
                 )
                 .await
                 .unwrap();
@@ -1865,11 +1883,11 @@ async fn a_rebase_writes_the_tombstones_again() {
         let l = line(&seal).await;
         if sent {
             for item in seal.outbox().await.unwrap() {
-                seal.mark_sent(item.ord).await.unwrap();
+                seal.mark_sent(&item).await.unwrap();
             }
         } else {
             for item in &seal.outbox().await.unwrap()[..4] {
-                seal.mark_sent(item.ord).await.unwrap();
+                seal.mark_sent(item).await.unwrap();
             }
         }
         let lock = seal.lock().await.unwrap();
@@ -1880,7 +1898,8 @@ async fn a_rebase_writes_the_tombstones_again() {
                 &l,
                 &trusted(),
                 &[],
-                Uploads::KeptHere
+                Uploads::KeptHere,
+                &[]
             )
             .await
             .unwrap()
@@ -1934,7 +1953,7 @@ async fn an_erase_signed_again_replaces_the_act_that_waited() {
     let l = line(&seal).await;
     // Agora has everything but the tombstone
     for item in &seal.outbox().await.unwrap()[..7] {
-        seal.mark_sent(item.ord).await.unwrap();
+        seal.mark_sent(item).await.unwrap();
     }
     let lock = seal.lock().await.unwrap();
     seal.remove_erased_blobs(
@@ -1944,6 +1963,7 @@ async fn an_erase_signed_again_replaces_the_act_that_waited() {
         &trusted(),
         &[],
         Uploads::KeptHere,
+        &[],
     )
     .await
     .unwrap();

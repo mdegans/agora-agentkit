@@ -17,6 +17,8 @@ struct Agora {
     refused: HashSet<Vec<u8>>,
     /// The act that a version came erased with, before its tombstone
     promised: HashMap<Sha256Hex, Vec<u8>>,
+    /// It takes one entry more, and its answer never arrives
+    mute: bool,
 }
 
 impl Agora {
@@ -31,6 +33,11 @@ impl Agora {
         let items = seal.outbox().await.unwrap();
         for item in &items {
             let e = &item.entry;
+            if self.line.contains(e) {
+                // Taken before, unacknowledged
+                seal.mark_sent(item).await.unwrap();
+                continue;
+            }
             assert_eq!(
                 e.entry.prev_hash,
                 self.line.last().map(SignedStateEntry::entry_hash),
@@ -69,7 +76,10 @@ impl Agora {
                 }
             }
             self.line.push(e.clone());
-            seal.mark_sent(item.ord).await.unwrap();
+            if std::mem::take(&mut self.mute) {
+                return None;
+            }
+            seal.mark_sent(item).await.unwrap();
         }
         None
     }
@@ -142,11 +152,27 @@ async fn remove(
     seal: &AgentSeal,
     accepted: &[HeadRef],
 ) -> Result<Removed, SealError> {
+    remove_with(seal, accepted, &[]).await
+}
+
+async fn remove_with(
+    seal: &AgentSeal,
+    accepted: &[HeadRef],
+    leaves: &[EraseLeave],
+) -> Result<Removed, SealError> {
     let lock = seal.lock().await?;
     let l = on_top(seal).await;
     let up = Uploads::ToAgora;
-    seal.remove_erased_blobs(&lock, &keys(), &l, &trusted(), accepted, up)
-        .await
+    seal.remove_erased_blobs(
+        &lock,
+        &keys(),
+        &l,
+        &trusted(),
+        accepted,
+        up,
+        leaves,
+    )
+    .await
 }
 
 async fn checked(
@@ -156,7 +182,20 @@ async fn checked(
 ) -> EraseCheck {
     let l = on_top(seal).await;
     let up = Uploads::ToAgora;
-    seal.check_erase(&keys(), &l, &trusted(), accepted, up, versions)
+    seal.check_erase(&keys(), &l, &trusted(), accepted, up, &[], versions)
+        .await
+        .unwrap()
+}
+
+async fn checked_with(
+    seal: &AgentSeal,
+    accepted: &[HeadRef],
+    leaves: &[EraseLeave],
+    versions: &[Sha256Hex],
+) -> EraseCheck {
+    let l = on_top(seal).await;
+    let (keys, trusted, up) = (keys(), trusted(), Uploads::ToAgora);
+    seal.check_erase(&keys, &l, &trusted, accepted, up, leaves, versions)
         .await
         .unwrap()
 }
@@ -324,35 +363,63 @@ async fn what_agora_holds_waits_for_it_whatever_is_said() {
         )
         .await
     };
+    let head = l[3].entry_hash();
+    let ask = |e: &ReopenError| {
+        matches!(e, ReopenError::Seal(SealError::AskAgora(h))
+            if h.entry_hash == head)
+    };
     let refused = asked(&leave, &act).await.unwrap_err();
-    assert!(
-        matches!(&refused, ReopenError::Seal(SealError::AskAgora(v)) if v.len() == 1)
-    );
-    assert!(refused.to_string().contains("ask it whether"), "{refused}");
-    // The answer about one act is none about another
+    assert!(ask(&refused), "{refused:?}");
+    assert!(refused.to_string().contains("up to entry 3"), "{refused}");
+    // Nor for one that waits to be uploaded: Agora will be sent its tombstone
     let other = act_for(vec![four], 2);
-    assert!(matches!(
-        asked(&leave, &other).await,
-        Err(ReopenError::Seal(SealError::NotAsked))
-    ));
-    let lock = seal.lock().await.unwrap();
+    let (kept, _) = EraseLeave::kept_here(&other, &site()).unwrap();
+    assert!(ask(&asked(&kept, &other).await.unwrap_err()));
+    // The answer about one act is none about another, nor about the same one
+    // signed by somebody else
+    let said_yes = EraseLeave::said_yes(&act);
+    let mut resigned = act.clone();
+    let key = signing_key_from_bytes(&[9; 32]);
+    let signature = key.sign(&act.act().signing_bytes());
+    resigned.signed.proof = ActProof::Key {
+        public_key: OperatorPublicKey::Ed25519(key.verifying_key()),
+        signature: OperatorSignature::Ed25519(signature).into(),
+    };
+    resigned.signed.verify(&site()).unwrap();
+    let not_asked =
+        |e: &ReopenError| matches!(e, ReopenError::Seal(SealError::NotAsked));
+    assert!(not_asked(&asked(&said_yes, &other).await.unwrap_err()));
+    assert!(not_asked(&asked(&said_yes, &resigned).await.unwrap_err()));
+    // The same for a tombstone by itself
     let none = aside(&seal, &l).await;
-    let wrong = seal
-        .prepare_tombstone(
-            &lock,
-            &keys(),
-            &l,
-            &none,
-            &leave,
-            &other,
-            &site(),
-            four,
-        )
-        .await;
-    assert!(matches!(wrong, Err(ReopenError::Seal(SealError::NotAsked))));
-    drop(lock);
-    let (leave, _) = EraseLeave::kept_here(&other, &site()).unwrap();
-    assert!(asked(&leave, &other).await.unwrap().is_empty());
+    let before = files(seal.dir());
+    {
+        let lock = seal.lock().await.unwrap();
+        let (keys, site) = (keys(), site());
+        let tombstone = async |leave: &EraseLeave, act: &SealedStateAct| {
+            let Deed::Erase { versions } = &act.act().deed else {
+                unreachable!()
+            };
+            seal.prepare_tombstone(
+                &lock,
+                &keys,
+                &l,
+                &none,
+                leave,
+                act,
+                &site,
+                versions[0],
+            )
+            .await
+            .unwrap_err()
+        };
+        assert!(ask(&tombstone(&leave, &act).await));
+        assert!(ask(&tombstone(&kept, &other).await));
+        assert!(not_asked(&tombstone(&said_yes, &other).await));
+        assert!(not_asked(&tombstone(&said_yes, &resigned).await));
+    }
+    assert_eq!(files(seal.dir()), before);
+    // And the removal waits for both, whatever it is told
     write(&seal, &act_for(vec![two, four], 3), &[])
         .await
         .unwrap();
@@ -366,13 +433,449 @@ async fn what_agora_holds_waits_for_it_whatever_is_said() {
             &trusted(),
             &[],
             Uploads::KeptHere,
+            &[],
         )
         .await
         .unwrap();
-    assert_eq!(removed.waiting.len(), 1);
-    assert_eq!(removed.waiting[0].entry_hash, two);
+    assert_eq!((removed.blobs, removed.waiting.len()), (0, 2));
     assert!(seal.read_blob(&sha(&l[2])).await.is_ok());
+    assert!(seal.read_blob(&sha(&l[4])).await.is_ok());
+}
+
+/// A rebase cut at any step, and a removal before it is run again: what Agora
+/// refused, or never answered about, is still here (third review, 1)
+#[tokio::test]
+async fn a_removal_between_a_cut_rebase_and_its_rerun_takes_nothing() {
+    for (with_acts, with_a_save) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        for n in 0.. {
+            let dir = tempfile::tempdir().unwrap();
+            let seal = AgentSeal::new(dir.path(), agent());
+            let mut agora = uploaded(&seal, 3).await;
+            let l = on_top(&seal).await;
+            let two = l[2].entry_hash();
+            let bad = act_for(vec![two], 1);
+            write(&seal, &bad, &[]).await.unwrap();
+            save(&seal, &state(4)).await;
+            agora.refused.insert(bad.act().signing_bytes());
+            assert!(agora.drain(&seal).await.is_some());
+            let acts: Vec<_> = with_acts
+                .then(|| yes(&act_for(vec![two], 2)))
+                .into_iter()
+                .collect();
+            let run = async || {
+                let lock = seal.lock().await.unwrap();
+                let (line, now, site) = (&agora.line, state(4), site());
+                seal.rebase_with_acts(&lock, &keys(), line, &now, &acts, &site)
+                    .await
+            };
+            cut::after(Some(n));
+            let first = run().await;
+            cut::after(None);
+            let kept = async || {
+                let removed = remove(&seal, &[]).await.unwrap();
+                // Swept at most: what the cut itself left unfinished
+                assert_eq!(removed.waiting.len(), 1, "cut {n}");
+                assert!(seal.read_blob(&sha(&l[2])).await.is_ok(), "cut {n}");
+            };
+            kept().await;
+            if first.is_ok() {
+                break;
+            }
+            if with_a_save {
+                save(&seal, &state(4)).await;
+                kept().await;
+            }
+            run().await.unwrap();
+            kept().await;
+            assert_eq!(agora.drain(&seal).await.is_none(), with_acts);
+        }
+    }
+}
+
+/// What Agora took and never said so: a rebase onto its line knows, so its
+/// erase waits no longer (third review, 1). Also where an earlier rebase had
+/// set it aside
+#[tokio::test]
+async fn a_rebase_learns_what_agora_took() {
+    for set_aside_before in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        let mut agora = uploaded(&seal, 3).await;
+        let before = agora.line.clone();
+        let l = on_top(&seal).await;
+        let two = l[2].entry_hash();
+        write(&seal, &act_for(vec![two], 1), &[]).await.unwrap();
+        agora.mute = true;
+        assert!(agora.drain(&seal).await.is_none());
+        assert_eq!(remove(&seal, &[]).await.unwrap().waiting.len(), 1);
+        if set_aside_before {
+            rebase(&seal, &before, 3).await;
+            assert_eq!(remove(&seal, &[]).await.unwrap().waiting.len(), 1);
+        }
+        rebase(&seal, &agora.line, 3).await;
+        let removed = remove(&seal, &[]).await.unwrap();
+        assert_eq!((removed.blobs, removed.waiting.len()), (1, 0));
+        assert_eq!(seal.outbox().await.unwrap().len(), 1, "the state only");
+        assert!(agora.drain(&seal).await.is_none());
+        assert!(checked(&seal, &[], &[two]).await.is_done());
+    }
+}
+
+/// Cut between any two renames, a rebase leaves an outbox a drain can go on
+/// with
+#[tokio::test]
+async fn a_cut_rebase_leaves_an_outbox_that_still_goes() {
+    for n in 0..=4 {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        let mut agora = uploaded(&seal, 3).await;
+        for i in 4..=7 {
+            save(&seal, &state(i)).await;
+        }
+        let lock = seal.lock().await.unwrap();
+        cut::after(Some(n));
+        let (line, now, site) = (agora.line.clone(), state(7), site());
+        let run = seal.rebase_onto(&lock, &keys(), &line, &now, &site).await;
+        cut::after(None);
+        assert!(run.is_err());
+        drop(lock);
+        // It asserts that each follows Agora's last
+        assert!(agora.drain(&seal).await.is_none());
+        assert_eq!(agora.line.len(), 8 - n);
+    }
+}
+
+/// One act for a version on Agora and one that only a set-aside line has: the
+/// second stays while the first has no tombstone yet, or Agora hasn't taken it
+/// (third review, 4). Kept here only, the second goes once the first has one
+#[tokio::test]
+async fn a_set_aside_version_waits_before_the_first_tombstone() {
+    for uploads in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        let mut agora = Agora::default();
+        let line = if uploads {
+            agora = uploaded(&seal, 3).await;
+            agora.line.clone()
+        } else {
+            build_two(&seal).await;
+            save(&seal, &state(3)).await;
+            on_top(&seal).await
+        };
+        save(&seal, &state(4)).await;
+        let l = on_top(&seal).await;
+        let (two, four) = (l[2].entry_hash(), l[4].entry_hash());
+        if uploads {
+            rebase(&seal, &line, 5).await;
+        } else {
+            // 4 is on a line of its own
+            keep(&seal, &line);
+            save(&seal, &state(5)).await;
+        }
+        let act = act_for(vec![two, four], 1);
+        {
+            let lock = seal.lock().await.unwrap();
+            let l = on_top(&seal).await;
+            seal.erase_set_aside(
+                &lock,
+                &keys(),
+                &l,
+                &trusted(),
+                &[],
+                &EraseLeave::said_yes(&act),
+                &act,
+                &site(),
+            )
+            .await
+            .unwrap();
+        }
+        let up = match uploads {
+            true => Uploads::ToAgora,
+            false => Uploads::KeptHere,
+        };
+        let removal = async || {
+            let lock = seal.lock().await.unwrap();
+            let l = on_top(&seal).await;
+            let (keys, trusted) = (keys(), trusted());
+            seal.remove_erased_blobs(&lock, &keys, &l, &trusted, &[], up, &[])
+                .await
+                .unwrap()
+        };
+        let removed = removal().await;
+        assert_eq!((removed.blobs, removed.waiting.len()), (0, 1));
+        assert_eq!(removed.waiting[0].entry_hash, four);
+        assert!(seal.read_blob(&sha(&l[4])).await.is_ok());
+        write(&seal, &act, &[]).await.unwrap();
+        if uploads {
+            assert_eq!(removal().await.waiting.len(), 2);
+            assert!(agora.drain(&seal).await.is_none());
+        }
+        let removed = removal().await;
+        assert!(removed.is_complete(), "{removed:?}");
+        assert!(seal.read_blob(&sha(&l[4])).await.is_err());
+    }
+}
+
+/// An erase Agora refused, of a version it never had, and then the operator
+/// goes on from Agora's line: the tombstone is on a set-aside line now and will
+/// never be sent. Another erase's removal takes nothing of it, whatever else
+/// the refused act names. Agora's yes to an act that names it does
+#[tokio::test]
+async fn a_refused_erase_set_aside_takes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let mut agora = uploaded(&seal, 3).await;
+    // 4 is on a line set aside before, 5 waits to be sent
+    save(&seal, &state(4)).await;
+    let first = on_top(&seal).await;
+    rebase(&seal, &agora.line, 5).await;
+    save(&seal, &state(6)).await;
+    let l = on_top(&seal).await;
+    let (two, four, five) =
+        (l[2].entry_hash(), first[4].entry_hash(), l[4].entry_hash());
+    let bad = act_for(vec![four, five], 1);
+    write(&seal, &bad, &[]).await.unwrap();
+    agora.refused.insert(bad.act().signing_bytes());
+    assert!(agora.drain(&seal).await.is_some());
+    let line = agora.line.clone();
+    assert!(!line.iter().any(|e| e.entry_hash() == five));
+    rebase(&seal, &line, 6).await;
+    let here =
+        async |e: &SignedStateEntry| seal.read_blob(&sha(e)).await.is_ok();
+    let other = act_for(vec![two], 2);
+    write(&seal, &other, &[]).await.unwrap();
+    assert!(agora.drain(&seal).await.is_none());
+    let mut kept_here = EraseLeave::kept_here(&bad, &site()).unwrap().0;
+    for leaves in [vec![], vec![EraseLeave::said_yes(&other)], vec![kept_here]]
+    {
+        let removed = remove_with(&seal, &[], &leaves).await.unwrap();
+        // In the order of their hashes: both are at seq 4
+        let waiting: HashSet<_> =
+            removed.waiting.iter().map(|v| v.entry_hash).collect();
+        assert_eq!(waiting, HashSet::from([four, five]));
+        assert!(here(&first[4]).await && here(&l[4]).await);
+        assert!(!here(&l[2]).await);
+    }
+    // The operator wants both gone: Agora says yes to a new act, or to that
+    // one after all. For one of them, that one goes
+    kept_here = EraseLeave::said_yes(&act_for(vec![five], 3));
+    let removed = remove_with(&seal, &[], &[kept_here]).await.unwrap();
+    assert_eq!(removed.waiting.len(), 1);
+    assert!(here(&first[4]).await && !here(&l[4]).await);
+    let leaves = [EraseLeave::said_yes(&bad)];
+    assert!(
+        remove_with(&seal, &[], &leaves)
+            .await
+            .unwrap()
+            .is_complete()
+    );
+    assert!(!here(&first[4]).await);
+}
+
+/// As above, but Agora took the act for another version it names: its word for
+/// the act is on record, and the rest goes with it. An act that was never sent
+/// has to be opened to look, and what it erased waits where it can't be
+#[tokio::test]
+async fn an_act_agora_took_counts_for_a_version_set_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let mut agora = uploaded(&seal, 3).await;
+    let base = agora.line.clone();
+    save(&seal, &state(4)).await;
+    save(&seal, &state(5)).await;
+    let l = on_top(&seal).await;
+    let act = act_for(vec![l[2].entry_hash(), l[4].entry_hash()], 1);
+    write(&seal, &act, &[]).await.unwrap();
+    rebase(&seal, &base, 5).await;
+    assert_eq!(remove(&seal, &[]).await.unwrap().waiting.len(), 2);
+    assert!(agora.drain(&seal).await.is_none());
+    assert!(remove(&seal, &[]).await.unwrap().is_complete());
     assert!(seal.read_blob(&sha(&l[4])).await.is_err());
+
+    let five = l[5].entry_hash();
+    save(&seal, &state(6)).await;
+    write(&seal, &act_for(vec![five], 2), &[]).await.unwrap();
+    let lines = aside(&seal, &on_top(&seal).await).await;
+    let tombstone = lines
+        .lines()
+        .iter()
+        .flatten()
+        .find(|e| {
+            e.entry.kind == StateEntryKind::Deleted
+                && e.entry.target == Some(five)
+        })
+        .unwrap();
+    let blobs = seal.dir().join("blobs");
+    let act_blob = blobs.join(sha(tombstone).to_hex());
+    let away = dir.path().join("away");
+    std::fs::rename(&act_blob, &away).unwrap();
+    let removed = remove(&seal, &[]).await.unwrap();
+    assert_eq!((removed.blobs, removed.waiting.len()), (0, 1));
+    std::fs::rename(&away, &act_blob).unwrap();
+    assert!(remove(&seal, &[]).await.unwrap().waiting.is_empty());
+    assert!(seal.read_blob(&sha(&l[5])).await.is_err());
+}
+
+/// `sent/*.lost` is what Agora took, and lost with its database: its erase was
+/// taken once
+#[tokio::test]
+async fn an_erase_agora_lost_was_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let mut agora = uploaded(&seal, 3).await;
+    let l = on_top(&seal).await;
+    let two = l[2].entry_hash();
+    write(&seal, &act_for(vec![two], 1), &[]).await.unwrap();
+    assert!(agora.drain(&seal).await.is_none());
+    let last = seal.sent().await.unwrap().pop().unwrap();
+    assert_eq!(last.entry.entry.kind, StateEntryKind::Deleted);
+    rebase(&seal, &l, 6).await;
+    // As the runner sets aside what Agora no longer has
+    let sent = seal.dir().join("sent");
+    std::fs::rename(
+        sent.join(format!("{:020}.json", last.ord)),
+        sent.join(format!("{:020}.lost", last.ord)),
+    )
+    .unwrap();
+    let removed = remove(&seal, &[]).await.unwrap();
+    assert_eq!((removed.blobs, removed.waiting.len()), (1, 0));
+}
+
+/// An unfinished copy of a version that waits for Agora waits with it: here
+/// a rebase was cut before it wrote the tombstone again
+#[tokio::test]
+async fn an_unfinished_copy_waits_too() {
+    let mut met = 0;
+    for n in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        let agora = uploaded(&seal, 3).await;
+        let two = agora.line[2].entry_hash();
+        write(&seal, &act_for(vec![two], 1), &[]).await.unwrap();
+        cut::after(Some(n));
+        {
+            let lock = seal.lock().await.unwrap();
+            let (line, now, site) = (&agora.line, state(4), site());
+            let _ = seal.rebase_onto(&lock, &keys(), line, &now, &site).await;
+        }
+        cut::after(None);
+        let l = on_top(&seal).await;
+        let live = Versions::of(&l).get(&two).unwrap().erased_by.is_none();
+        if !live || l.len() != agora.line.len() + 1 {
+            continue;
+        }
+        met += 1;
+        let lines = aside(&seal, &l).await;
+        let copy = {
+            let lock = seal.lock().await.unwrap();
+            let p = seal
+                .prepare_stored_again(&lock, &keys(), &l, &lines, two, None)
+                .await
+                .unwrap();
+            sha(&p.item.entry)
+        };
+        let removed = remove(&seal, &[]).await.unwrap();
+        assert_eq!(removed.waiting.len(), 1);
+        assert!(seal.read_blob(&copy).await.is_ok());
+        assert!(seal.read_blob(&sha(&agora.line[2])).await.is_ok());
+    }
+    assert!(met > 0);
+}
+
+/// An answer that comes back after a rebase set its entry aside, or for
+/// another entry under the same number, marks nothing as sent
+#[tokio::test]
+async fn only_the_entry_agora_took_is_marked() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let agora = uploaded(&seal, 3).await;
+    save(&seal, &state(4)).await;
+    let on_its_way = seal.outbox().await.unwrap().remove(0);
+    rebase(&seal, &agora.line, 5).await;
+    let before = files(seal.dir());
+    let raced = seal.mark_sent(&on_its_way).await;
+    assert!(matches!(raced, Err(SealError::Raced)));
+    let mut other = seal.outbox().await.unwrap().remove(0);
+    other.entry = on_its_way.entry;
+    let raced = seal.mark_sent(&other).await;
+    assert!(matches!(raced, Err(SealError::Raced)));
+    assert_eq!(files(seal.dir()), before);
+}
+
+/// Cut in the middle of writing a blob: no record names the file, so it is
+/// named by the check and swept by the next removal, in `lost/` too (third
+/// review, 7)
+#[tokio::test]
+async fn a_blob_cut_short_is_swept() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let mut agora = uploaded(&seal, 3).await;
+    let two = on_top(&seal).await[2].entry_hash();
+    cut::after(Some(1));
+    let policy = KeyframePolicy::default();
+    let kind = StateEntryKind::Snapshot;
+    let cut_save = seal
+        .append_state(&keys(), &policy, kind, &state(2), at())
+        .await;
+    cut::after(None);
+    assert!(cut_save.is_err());
+    let lost = seal.dir().join("lost/x/sealed/blobs");
+    std::fs::create_dir_all(&lost).unwrap();
+    std::fs::write(lost.join(format!("{two}.writing")), "sealed").unwrap();
+    let writing = || {
+        let all = files(seal.dir()).into_keys();
+        all.filter(|p| p.extension().is_some_and(|x| x == "writing"))
+            .count()
+    };
+    assert_eq!(writing(), 2);
+    write(&seal, &act_for(vec![two], 1), &[]).await.unwrap();
+    assert!(agora.drain(&seal).await.is_none());
+    assert_eq!(checked(&seal, &[], &[two]).await.still_here.len(), 3);
+    assert_eq!(remove(&seal, &[]).await.unwrap().blobs, 3);
+    assert_eq!(writing(), 0);
+    assert!(checked(&seal, &[], &[two]).await.is_done());
+}
+
+/// Content that isn't here, and a record that doesn't parse, are named (third
+/// review, 8)
+#[tokio::test]
+async fn what_is_missing_or_damaged_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    build_two(&seal).await;
+    save(&seal, &state(3)).await;
+    let l = on_top(&seal).await;
+    let blobs = seal.dir().join("blobs");
+    std::fs::remove_file(blobs.join(sha(&l[2]).to_hex())).unwrap();
+    let read = opens(&seal, &l[2].entry_hash()).await.unwrap_err();
+    assert!(
+        matches!(&read, OpenError::NotHere(h) if h.seq == 2),
+        "{read}"
+    );
+    assert_eq!(
+        read.to_string(),
+        "the sealed content of entry 2 isn't on this machine"
+    );
+    let ord = seal.head().await.unwrap().unwrap().next_ord;
+    let tmp = seal.dir().join(format!("outbox/{ord:020}.tmp"));
+    std::fs::write(&tmp, "{").unwrap();
+    let policy = KeyframePolicy::default();
+    let kind = StateEntryKind::Snapshot;
+    let saved = seal
+        .append_state(&keys(), &policy, kind, &state(4), at())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&saved, SealError::UnreadableRecord(p) if *p == tmp),
+        "{saved}"
+    );
+    std::fs::remove_file(&tmp).unwrap();
+    let head = seal.dir().join("head.json");
+    std::fs::write(&head, "").unwrap();
+    let read = seal.head().await.unwrap_err();
+    assert!(matches!(&read, SealError::UnreadableRecord(p) if *p == head));
 }
 
 /// A new act without Agora's answer to it writes nothing. The acts recorded
@@ -407,8 +910,8 @@ async fn an_erase_signed_again_is_asked_about_too() {
     assert!(
         matches!(
             &refused,
-            Err(ReopenError::Seal(SealError::AskAgora(v)))
-                if v.len() == 1 && v[0].entry_hash == two
+            Err(ReopenError::Seal(SealError::AskAgora(h)))
+                if h.entry_hash == agora.line.last().unwrap().entry_hash()
         ),
         "{refused:?}"
     );
@@ -681,7 +1184,7 @@ async fn the_same_state_without_a_record_is_found_too() {
     let checked = async |versions: &[Sha256Hex]| {
         let l = on_top(&seal).await;
         let up = Uploads::KeptHere;
-        seal.check_erase(&keys(), &l, &trusted(), &[], up, versions)
+        seal.check_erase(&keys(), &l, &trusted(), &[], up, &[], versions)
             .await
             .unwrap()
     };
@@ -739,7 +1242,7 @@ async fn what_can_not_be_compared_is_said() {
     let l = on_top(&seal).await;
     let check = async |accepted: &[HeadRef]| {
         let up = Uploads::KeptHere;
-        seal.check_erase(&keys(), &l, &trusted(), accepted, up, &[two])
+        seal.check_erase(&keys(), &l, &trusted(), accepted, up, &[], &[two])
             .await
             .unwrap()
     };
@@ -770,7 +1273,7 @@ async fn a_version_an_erase_stranded_is_named() {
     let l = on_top(&seal).await;
     let up = Uploads::KeptHere;
     let check = seal
-        .check_erase(&keys(), &l, &trusted(), &[], up, &[one])
+        .check_erase(&keys(), &l, &trusted(), &[], up, &[], &[one])
         .await
         .unwrap();
     assert_eq!(check.stranded.len(), 1);
@@ -948,6 +1451,10 @@ struct Drawn {
     done: HashSet<Sha256Hex>,
     /// The acts that wait
     waiting: Vec<SealedStateAct>,
+    /// Every act signed
+    signed: Vec<SealedStateAct>,
+    /// Versions only a set-aside line has whose content went
+    went: HashSet<Sha256Hex>,
     accepted: Vec<HeadRef>,
     /// A record was damaged that some live version is read by: from then on
     /// one may not open, and is named with the record
@@ -973,6 +1480,8 @@ impl Drawn {
             named: HashSet::new(),
             done: HashSet::new(),
             waiting: Vec::new(),
+            signed: Vec::new(),
+            went: HashSet::new(),
             accepted: Vec::new(),
             damaged: false,
             trace: Vec::new(),
@@ -1086,7 +1595,39 @@ impl Drawn {
         self.now = state;
     }
 
+    /// Agora takes one entry, and nobody here hears of it
+    async fn unanswered(&mut self) {
+        if self.draw(3) == 0 {
+            self.trace.push("no answer".into());
+            self.agora.mute = true;
+            self.agora.drain(&self.seal).await;
+            self.agora.mute = false;
+        }
+    }
+
+    /// Another run comes in between two of an erase or a rebase: a removal, or
+    /// a drain, or both. Neither takes what it may not
+    async fn in_between(&mut self) {
+        if self.draw(3) == 0 {
+            self.trace.push("drain in between".into());
+            self.agora.drain(&self.seal).await;
+        }
+        if self.draw(2) == 0 {
+            self.trace.push("removal in between".into());
+            let leaves = match self.draw(2) {
+                0 => self.leaves(),
+                _ => Vec::new(),
+            };
+            let removed =
+                remove_with(&self.seal, &self.accepted, &leaves).await;
+            removed.unwrap_or_else(|e| self.fail(format!("removing: {e}")));
+            self.look().await;
+        }
+    }
+
     async fn drain(&mut self) {
+        self.unanswered().await;
+        self.in_between().await;
         let left = self.agora.drain(&self.seal).await;
         self.trace
             .push(format!("drain, refused: {}", left.is_some()));
@@ -1098,16 +1639,27 @@ impl Drawn {
         self.removal().await;
     }
 
+    /// What Agora says now of every act there was
+    fn leaves(&self) -> Vec<EraseLeave> {
+        let taken = |a: &&SealedStateAct| {
+            !self.agora.refused.contains(&a.act().signing_bytes())
+        };
+        let acts = self.signed.iter().filter(taken);
+        acts.map(EraseLeave::said_yes).collect()
+    }
+
     async fn removal(&mut self) {
+        let leaves = self.leaves();
         self.cut();
-        let cut_short = remove(&self.seal, &self.accepted).await;
+        let cut_short = remove_with(&self.seal, &self.accepted, &leaves).await;
         cut::after(None);
         if cut_short.is_err() {
-            let again = remove(&self.seal, &self.accepted).await;
+            let again = remove_with(&self.seal, &self.accepted, &leaves).await;
             again.unwrap_or_else(|e| self.fail(format!("removing: {e}")));
         }
         let named: Vec<_> = self.named.iter().copied().collect();
-        let check = checked(&self.seal, &self.accepted, &named).await;
+        let check =
+            checked_with(&self.seal, &self.accepted, &leaves, &named).await;
         if check.is_done() {
             self.done = self.named.clone();
         } else if self.waiting.is_empty() && !named.is_empty() {
@@ -1126,8 +1678,29 @@ impl Drawn {
                 }
                 return;
             }
-            // Only what another act would name: the same state elsewhere
             let mut rest = check.clone();
+            if !rest.left.waiting.is_empty() {
+                // Set aside with its line before Agora took it, and the key
+                // was revoked: the operator signs again, and that does it
+                let l = on_top(&self.seal).await;
+                let main = Versions::of(&l);
+                let mut waiting = Vec::new();
+                for v in &rest.left.waiting {
+                    if main.get(&v.entry_hash).is_some() {
+                        self.fail(format!("nothing sends it: {check:?}"));
+                    }
+                    waiting.push(v.entry_hash);
+                }
+                self.acts += 1;
+                self.trace.push("signed again for a set-aside line".into());
+                self.signed.push(act_for(waiting, self.acts));
+                let (leaves, accepted) = (self.leaves(), &self.accepted);
+                let removed = remove_with(&self.seal, accepted, &leaves).await;
+                removed.unwrap_or_else(|e| self.fail(format!("removing: {e}")));
+                rest =
+                    checked_with(&self.seal, accepted, &leaves, &named).await;
+            }
+            // Only what another act would name: the same state elsewhere
             rest.left.same_state.clear();
             rest.left.brought_back.clear();
             if self.damaged {
@@ -1154,10 +1727,10 @@ impl Drawn {
             };
             self.acts += 1;
             acts.push(act_for(versions.clone(), self.acts));
+            self.signed.extend(acts.last().cloned());
         }
         self.trace.push(format!("{} signed again", acts.len()));
-        let line = self.agora.line.clone();
-        self.rebase(&line, &acts).await;
+        self.rebase(&acts).await;
         self.waiting.retain(|a| !refused.contains(a));
         self.waiting.extend(acts);
         if self.agora.drain(&self.seal).await.is_some() {
@@ -1166,23 +1739,20 @@ impl Drawn {
         self.waiting.clear();
     }
 
-    /// Run until it is done, cut once or not
-    async fn rebase(
-        &mut self,
-        line: &[SignedStateEntry],
-        acts: &[SealedStateAct],
-    ) {
+    /// Onto Agora's line. Run until it is done, cut once or not
+    async fn rebase(&mut self, acts: &[SealedStateAct]) {
         let acts: Vec<_> = acts.iter().map(yes).collect();
         self.cut();
         let mut tries = 0;
         loop {
+            let line = self.agora.line.clone();
             let lock = self.seal.lock().await.unwrap();
             let done = self
                 .seal
                 .rebase_with_acts(
                     &lock,
                     &keys(),
-                    line,
+                    &line,
                     &self.now,
                     &acts,
                     &site(),
@@ -1195,6 +1765,7 @@ impl Drawn {
                 Err(e) if tries > 0 => self.fail(format!("a rebase: {e}")),
                 Err(_) => tries += 1,
             }
+            self.in_between().await;
             if self.draw(2) == 0 && self.seal.head().await.unwrap().is_some() {
                 // The agent ran on in between
                 self.save_next().await;
@@ -1228,10 +1799,14 @@ impl Drawn {
         self.acts += 1;
         let act = act_for(versions.clone(), self.acts);
         self.trace.push(format!("erase {}", versions.len()));
+        self.named.extend(versions.iter().copied());
+        self.waiting.push(act.clone());
+        self.signed.push(act.clone());
         self.cut();
         let first = write(&self.seal, &act, &self.accepted).await;
         cut::after(None);
         if first.is_err() {
+            self.in_between().await;
             match write(&self.seal, &act, &self.accepted).await {
                 Ok(()) => {}
                 // Nothing was written, and the message names it: the operator
@@ -1241,13 +1816,14 @@ impl Drawn {
                     ..
                 }) if self.damaged => {
                     self.trace.push("stuck at a damaged record".into());
+                    self.waiting.pop();
+                    self.signed.pop();
+                    self.named.retain(|v| !versions.contains(v));
                     return;
                 }
                 Err(e) => self.fail(format!("an erase: {e}")),
             }
         }
-        self.named.extend(versions);
-        self.waiting.push(act);
         self.removal().await;
     }
 
@@ -1268,10 +1844,10 @@ impl Drawn {
             return;
         }
         let to = 2 + self.draw(self.agora.line.len() - 1);
+        self.unanswered().await;
         self.trace.push(format!("Agora restored to {to}"));
         self.agora.line.truncate(to);
-        let line = self.agora.line.clone();
-        self.rebase(&line, &[]).await;
+        self.rebase(&[]).await;
         // Erases taken once wait again, with the act they had
         for act in all_acts(&self.seal).await {
             if !self.waiting.contains(&act) {
@@ -1374,6 +1950,53 @@ impl Drawn {
                     self.fail(format!("{} went before Agora took it", v.seq));
                 }
             }
+            // One only a set-aside line has: here while its act names another
+            // that Agora hasn't taken
+            if versions.get(&hash).is_none() && !self.done.contains(&hash) {
+                let mut waits = false;
+                for act in &self.waiting {
+                    let named = named_by(act);
+                    if !named.contains(&hash) {
+                        continue;
+                    }
+                    for n in named {
+                        let main = versions.get(n);
+                        let on_it = main.and_then(|v| v.erased_by);
+                        waits |= main.is_some()
+                            && !on_it.is_some_and(|t| {
+                                on_agora.contains(&t.entry_hash)
+                            })
+                            && !self.sent_once(n).await;
+                    }
+                }
+                let mut here = false;
+                for line in lines.lines() {
+                    let on_it = Versions::of(line);
+                    for b in
+                        on_it.get(&hash).into_iter().flat_map(|v| v.blobs())
+                    {
+                        here |= self.seal.read_blob(&b).await.is_ok();
+                    }
+                }
+                // And only while Agora takes an act that names it
+                let names = |a: &SealedStateAct| {
+                    named_by(a).contains(&hash)
+                        && !self
+                            .agora
+                            .refused
+                            .contains(&a.act().signing_bytes())
+                };
+                if !here
+                    && self.named.contains(&hash)
+                    && self.went.insert(hash)
+                    && !self.signed.iter().any(names)
+                {
+                    self.fail(format!("{} went for a refused act", v.seq));
+                }
+                if waits && !here {
+                    self.fail(format!("{} went before its act's rest", v.seq));
+                }
+            }
         }
     }
 
@@ -1393,6 +2016,13 @@ impl Drawn {
         if l != self.agora.line {
             self.fail("Agora doesn't have it all");
         }
+    }
+}
+
+fn named_by(act: &SealedStateAct) -> &[Sha256Hex] {
+    match &act.act().deed {
+        Deed::Erase { versions } => versions,
+        Deed::BringBack { .. } => unreachable!(),
     }
 }
 

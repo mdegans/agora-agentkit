@@ -392,7 +392,7 @@ impl<E: Enrolment> AgoraOutbox<E> {
                 }
                 Err(e) => return Err(e.into()),
             }
-            seal.mark_sent(item.ord).await?;
+            seal.mark_sent(item).await?;
             uploaded += 1;
         }
         let pruned = seal.remove_unnamed_blobs().await?;
@@ -1728,6 +1728,7 @@ mod tests {
                     &trusted,
                     &[],
                     Uploads::KeptHere,
+                    &[],
                 )
                 .await
                 .unwrap()

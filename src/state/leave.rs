@@ -1,8 +1,8 @@
 //! [`EraseLeave`]: what was asked before an operator's erase is written.
 
-use super::acts::{ActError, PasskeySite, SealedStateAct};
+use super::HeadRef;
+use super::acts::{ActError, PasskeySite, SealedStateAct, SignedStateAct};
 use crate::client::{Client, Error as ClientError, StateAuth};
-use crate::govlog::Sha256Hex;
 use crate::operator_signer::OperatorPublicKey;
 use crate::responses::EraseAnswer;
 use crate::state::storage::SealError;
@@ -19,8 +19,9 @@ use crate::state::storage::SealError;
 /// [`AgentSeal::rebase_with_acts`]: super::storage::AgentSeal::rebase_with_acts
 #[derive(Debug, Clone)]
 pub struct EraseLeave {
-    /// SHA-256 of what the operator signed
-    act: Sha256Hex,
+    /// What was asked about, whose signature included: Agora's answer to one
+    /// key is none to another
+    act: SignedStateAct,
     agora: Option<EraseAnswer>,
 }
 
@@ -38,7 +39,7 @@ impl EraseLeave {
     ) -> Result<Self, ClientError> {
         let answer = client.ask_erase(auth, act.signed()).await?;
         Ok(Self {
-            act: hash_of(act),
+            act: act.signed().clone(),
             agora: Some(answer),
         })
     }
@@ -50,8 +51,8 @@ impl EraseLeave {
     /// effect, and how old it is. The key is returned, for the caller to
     /// compare with its operator's.
     ///
-    /// Refused later ([`SealError::AskAgora`]) where the act names a version
-    /// Agora holds
+    /// Refused later ([`SealError::AskAgora`]) where Agora holds anything of
+    /// the agent's main line, whatever the act names
     pub fn kept_here<'a>(
         act: &'a SealedStateAct,
         site: &PasskeySite,
@@ -59,7 +60,7 @@ impl EraseLeave {
         act.act().check()?;
         let key = act.signed().verify(site)?;
         let leave = Self {
-            act: hash_of(act),
+            act: act.signed().clone(),
             agora: None,
         };
         Ok((leave, key))
@@ -71,15 +72,23 @@ impl EraseLeave {
         self.agora.as_ref()
     }
 
-    pub(super) fn asked_nobody(&self) -> bool {
-        self.agora.is_none()
+    /// The act, if Agora was asked and would take it
+    pub(super) fn agora_said_yes_to(&self) -> Option<&SignedStateAct> {
+        self.agora.is_some().then_some(&self.act)
     }
 
+    /// **The one rule** for whoever writes an erase: it is about this very
+    /// act and signature, and somebody was asked if Agora holds anything of
+    /// the agent's main line (`agora_holds`: the last entry of it it has)
     pub(super) fn ensure_for(
         &self,
         act: &SealedStateAct,
+        agora_holds: Option<HeadRef>,
     ) -> Result<(), SealError> {
-        match self.act == hash_of(act) {
+        if let (None, Some(head)) = (&self.agora, agora_holds) {
+            return Err(SealError::AskAgora(head));
+        }
+        match self.act == *act.signed() {
             true => Ok(()),
             false => Err(SealError::NotAsked),
         }
@@ -88,22 +97,17 @@ impl EraseLeave {
     #[cfg(test)]
     pub(crate) fn said_yes(act: &SealedStateAct) -> Self {
         Self {
-            act: hash_of(act),
+            act: act.signed().clone(),
             agora: Some(EraseAnswer::default()),
         }
     }
-}
-
-fn hash_of(act: &SealedStateAct) -> Sha256Hex {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(act.act().signing_bytes());
-    Sha256Hex::from(<[u8; 32]>::from(digest))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::{ActWaits, state_act_waits};
+    use crate::govlog::Sha256Hex;
     use crate::ids::AgentId;
     use httpmock::prelude::*;
 
@@ -155,9 +159,16 @@ mod tests {
             .await;
         let leave = ask().await.unwrap();
         assert_eq!(leave.answer(), Some(&answer));
-        assert!(!leave.asked_nobody());
-        leave.ensure_for(&act).unwrap();
-        assert!(matches!(leave.ensure_for(&other), Err(SealError::NotAsked)));
+        // Whatever Agora holds
+        let head = HeadRef {
+            entry_hash: version,
+            seq: 1,
+        };
+        leave.ensure_for(&act, Some(head)).unwrap();
+        assert!(matches!(
+            leave.ensure_for(&other, None),
+            Err(SealError::NotAsked)
+        ));
     }
 
     /// Kept here: what can be checked is, and the key is handed back
@@ -168,7 +179,16 @@ mod tests {
         let version = Sha256Hex::from([1; 32]);
         let act = crate::state::acts::tests::erase_of(agent_id, vec![version]);
         let (leave, key) = EraseLeave::kept_here(&act, &site).unwrap();
-        assert!(leave.asked_nobody() && leave.answer().is_none());
+        assert!(leave.answer().is_none());
+        leave.ensure_for(&act, None).unwrap();
+        let head = HeadRef {
+            entry_hash: version,
+            seq: 1,
+        };
+        assert!(matches!(
+            leave.ensure_for(&act, Some(head)),
+            Err(SealError::AskAgora(h)) if h == head
+        ));
         assert_eq!(key, act.signed().verify(&site).unwrap());
     }
 }

@@ -84,6 +84,8 @@ const BLOBS: &str = "blobs";
 const SEAL_FAILED: &str = "seal_failed.json";
 /// A runner's set-aside lines, each in a directory of its own
 const LOST: &str = "lost";
+/// The extension of a file being written ([`write_atomic`])
+const WRITING: &str = "writing";
 
 /// Blobs kept while a fork holds pruning, past which it alerts
 pub const BLOB_ALERT: usize = 256;
@@ -259,7 +261,10 @@ pub enum SealError {
     Refused,
     #[error("a genesis needs an empty chain, and anything else a parent")]
     BadParent,
-    #[error("the outbox item to commit is not the one prepared")]
+    #[error(
+        "the outbox changed meanwhile: the item to commit, or the one Agora \
+         took, isn't there as it was"
+    )]
     Raced,
     /// An erase, a storing again or a bringing back the line doesn't allow
     #[error("not allowed in this history: {0}")]
@@ -300,12 +305,14 @@ pub enum SealError {
          erase is written"
     )]
     NotAsked,
-    /// [`EraseLeave::kept_here`] for versions Agora holds
+    /// [`EraseLeave::kept_here`] for an agent whose history Agora holds, up
+    /// to this entry at least
     #[error(
-        "Agora holds {}: ask it whether it would take the erase",
-        versions_named(.0)
+        "Agora holds this agent's history up to entry {}: ask it whether it \
+         would take the erase",
+        .0.seq
     )]
-    AskAgora(Vec<HeadRef>),
+    AskAgora(HeadRef),
     /// The agent's state now is the same as a version to be erased
     #[error(
         "the agent's current state is the same as version {}'s: it has to \
@@ -578,6 +585,35 @@ pub fn as_reloaded(
     serde_json::from_slice(&Zeroizing::new(serde_json::to_vec(state)?))
 }
 
+/// The record at `path`, if there is one; one that doesn't parse is named
+async fn read_record<T: serde::de::DeserializeOwned>(
+    path: PathBuf,
+) -> Result<Option<T>, SealError> {
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| SealError::UnreadableRecord(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// What is in `dir`; nothing if it isn't there
+async fn files_in(dir: &Path) -> std::io::Result<Vec<tokio::fs::DirEntry>> {
+    let mut rd = match tokio::fs::read_dir(dir).await {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    while let Some(e) = rd.next_entry().await? {
+        out.push(e);
+    }
+    Ok(out)
+}
+
 async fn exists(path: &Path) -> std::io::Result<bool> {
     tokio::fs::try_exists(path).await
 }
@@ -712,7 +748,7 @@ pub(crate) async fn write_atomic(
     let dir = path.parent().expect("a file in a directory");
     tokio::fs::create_dir_all(dir).await?;
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".writing");
+    tmp.push(format!(".{WRITING}"));
     let tmp = PathBuf::from(tmp);
     step().await?;
     {
@@ -914,11 +950,7 @@ impl AgentSeal {
     }
 
     pub async fn head(&self) -> Result<Option<HeadFile>, SealError> {
-        match tokio::fs::read(self.dir.join(HEAD)).await {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        read_record(self.dir.join(HEAD)).await
     }
 
     pub async fn read_blob(&self, sha: &Sha256Hex) -> std::io::Result<Vec<u8>> {
@@ -962,26 +994,26 @@ impl AgentSeal {
         while let Some(e) = rd.next_entry().await? {
             let path = e.path();
             if path.extension().and_then(|x| x.to_str()) == Some(ext) {
-                let bytes = tokio::fs::read(&path).await?;
-                out.push(
-                    serde_json::from_slice(&bytes)
-                        .map_err(|_| SealError::UnreadableRecord(path))?,
-                );
+                out.extend(read_record(path).await?);
             }
         }
         Ok(out)
     }
 
-    /// Move an uploaded item from the outbox to `sent/`
-    pub async fn mark_sent(&self, ord: u64) -> Result<(), SealError> {
+    /// Move `item`, which Agora took, from the outbox to `sent/`. Only that
+    /// very entry: while the request was on its way, a rebase may have set it
+    /// aside, or an adopted head begun the numbers anew. Then
+    /// ([`SealError::Raced`]) nothing is moved
+    pub async fn mark_sent(&self, item: &OutboxItem) -> Result<(), SealError> {
         let _lock = self.lock().await?;
+        let from = self.dir.join(OUTBOX).join(ord_name(item.ord, "json"));
+        let there: Option<OutboxItem> = read_record(from.clone()).await?;
+        if there.is_none_or(|i| i.entry != item.entry) {
+            return Err(SealError::Raced);
+        }
         let sent = self.dir.join(SENT);
         tokio::fs::create_dir_all(&sent).await?;
-        tokio::fs::rename(
-            self.dir.join(OUTBOX).join(ord_name(ord, "json")),
-            sent.join(ord_name(ord, "json")),
-        )
-        .await?;
+        tokio::fs::rename(from, sent.join(ord_name(item.ord, "json"))).await?;
         sync_dir(&sent).await?;
         sync_dir(&self.dir.join(OUTBOX)).await?;
         Ok(())
@@ -1108,10 +1140,8 @@ impl AgentSeal {
 
         let outbox = self.dir.join(OUTBOX);
         let tmp = outbox.join(ord_name(ord, "tmp"));
-        if exists(&tmp).await? {
+        if let Some(old) = read_record::<OutboxItem>(tmp.clone()).await? {
             // A save whose local write never came: kept, by its entry
-            let old: OutboxItem =
-                serde_json::from_slice(&tokio::fs::read(&tmp).await?)?;
             step().await?;
             tokio::fs::rename(&tmp, outbox.join(set_aside(&old, "abandoned")))
                 .await?;
@@ -1244,13 +1274,8 @@ impl AgentSeal {
         let hash = item.entry.entry_hash();
         // The file at this ord must be this item, or another writer's
         let on_disk = |path: PathBuf| async move {
-            match tokio::fs::read(&path).await {
-                Ok(bytes) => serde_json::from_slice::<OutboxItem>(&bytes)
-                    .map(|i| Some(i.entry.entry_hash()))
-                    .map_err(SealError::from),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(e.into()),
-            }
+            let there: Option<OutboxItem> = read_record(path).await?;
+            Ok::<_, SealError>(there.map(|i| i.entry.entry_hash()))
         };
         match on_disk(tmp.clone()).await? {
             Some(h) if h == hash => {
@@ -1354,11 +1379,7 @@ impl AgentSeal {
 
     /// The last unsealed local write, if one is outstanding
     pub async fn seal_failed(&self) -> Result<Option<SealFailed>, SealError> {
-        match tokio::fs::read(self.dir.join(SEAL_FAILED)).await {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        read_record(self.dir.join(SEAL_FAILED)).await
     }
 
     /// Record a local write that went ahead unsealed
@@ -1385,9 +1406,13 @@ impl AgentSeal {
     /// of the main line or a kept side line names (`sent/`, the outbox,
     /// `.displaced`, anything under `lost/`), whatever the server holds, so
     /// every version still opens from here. A record that doesn't parse
-    /// might name any blob: then nothing is removed, with an error logged. While a fork is unresolved
-    /// nothing is deleted, with an alert past [`BLOB_ALERT`] such blobs.
-    /// Touches nothing outside `blobs/`
+    /// might name any blob: then nothing is removed, with an error logged.
+    /// While a fork is unresolved nothing is deleted, with an alert past
+    /// [`BLOB_ALERT`] such blobs. Touches nothing outside `blobs/`.
+    ///
+    /// Whatever else holds, the start of a blob whose write was cut short
+    /// goes, in `lost/` too: a blob is written before the record that names
+    /// it, so none can name this one
     pub async fn remove_unnamed_blobs(&self) -> Result<usize, SealError> {
         let lock = self.lock().await?;
         self.sweep_unnamed(&lock).await
@@ -1397,6 +1422,45 @@ impl AgentSeal {
         &self,
         _lock: &SealLock,
     ) -> Result<usize, SealError> {
+        let mut cut_short = 0;
+        for path in self.cut_short().await? {
+            match tokio::fs::remove_file(path).await {
+                Ok(()) => cut_short += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(cut_short + self.sweep_blobs().await?)
+    }
+
+    /// Blobs whose write was cut short, here and in `lost/`: under the lock,
+    /// nobody is writing one
+    async fn cut_short(&self) -> Result<Vec<PathBuf>, SealError> {
+        let mut dirs = vec![self.dir.join(BLOBS)];
+        let mut lost = vec![self.dir.join(LOST)];
+        while let Some(dir) = lost.pop() {
+            for e in files_in(&dir).await? {
+                if e.file_type().await?.is_dir() {
+                    match e.file_name() == BLOBS {
+                        true => dirs.push(e.path()),
+                        false => lost.push(e.path()),
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for dir in dirs {
+            for e in files_in(&dir).await? {
+                let path = e.path();
+                if path.extension().is_some_and(|x| x == WRITING) {
+                    out.push(path);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn sweep_blobs(&self) -> Result<usize, SealError> {
         let Some(head) = self.head().await? else {
             return Ok(0);
         };
@@ -1798,7 +1862,7 @@ impl AgentSeal {
     /// **`acts` are the newly signed ones only, each with Agora's answer to
     /// it** ([`EraseLeave::ask`]); without that nothing is written
     /// ([`SealError::NotAsked`], or [`SealError::AskAgora`] where nobody was
-    /// asked: Agora holds `line`). Every other act, one Agora took before or
+    /// asked, for `line` is Agora's). Every other act, one Agora took before or
     /// one that only waits, is recorded here and written again as it was. It
     /// needs no answer and isn't passed.
     ///
@@ -1816,19 +1880,10 @@ impl AgentSeal {
         acts: &[(SealedStateAct, EraseLeave)],
         site: &PasskeySite,
     ) -> Result<HeadRef, ReopenError> {
+        let head = line.last().map(aside::head_of).ok_or(SealError::NoHead)?;
         for (act, leave) in acts {
-            leave.ensure_for(act)?;
-            let named = self.erase_named(act, site)?;
-            if leave.asked_nobody() {
-                let on_line = Versions::of(line);
-                let held: Vec<HeadRef> = named
-                    .iter()
-                    .filter_map(|v| Some(on_line.get(v)?.head))
-                    .collect();
-                if !held.is_empty() {
-                    return Err(SealError::AskAgora(held).into());
-                }
-            }
+            leave.ensure_for(act, Some(head))?;
+            self.erase_named(act, site)?;
         }
         self.rebase(lock, keys, line, local, acts, site).await
     }
@@ -1850,23 +1905,7 @@ impl AgentSeal {
         let owed = self
             .owed(keys, line, parent, true, signed_again, site)
             .await?;
-        let outbox = self.dir.join(OUTBOX);
-        // From the last back: cut short, what is left still follows on from
-        // Agora's line
-        let mut items = self.items(OUTBOX, "json").await?;
-        items.sort_by_key(|i| std::cmp::Reverse(i.ord));
-        for item in items {
-            step().await.map_err(SealError::from)?;
-            tokio::fs::rename(
-                outbox.join(ord_name(item.ord, "json")),
-                outbox.join(set_aside(&item, "displaced")),
-            )
-            .await
-            .map_err(SealError::from)?;
-        }
-        if exists(&outbox).await.map_err(SealError::from)? {
-            sync_dir(&outbox).await.map_err(SealError::from)?;
-        }
+        self.clear_outbox(line).await?;
         let old = self.head().await?;
         let next_ord = old.as_ref().map_or(0, |h| h.next_ord);
         let based = HeadFile {
@@ -1900,6 +1939,45 @@ impl AgentSeal {
             .await?;
         let head = self.commit(lock, &prepared).await?;
         self.write_planned(lock, keys, head, owed).await
+    }
+
+    /// Empty the outbox for a rebase onto `line`, Agora's: what is on it goes
+    /// to `sent/`, for Agora took it, whether or not its answer got here. The
+    /// rest is set aside, from the last back: cut short, what is left still
+    /// follows on from Agora's line
+    async fn clear_outbox(
+        &self,
+        line: &[SignedStateEntry],
+    ) -> Result<(), SealError> {
+        let taken: HashSet<Sha256Hex> =
+            line.iter().map(SignedStateEntry::entry_hash).collect();
+        let (outbox, sent) = (self.dir.join(OUTBOX), self.dir.join(SENT));
+        let mut waits = self.items(OUTBOX, "json").await?;
+        waits.sort_by_key(|i| std::cmp::Reverse(i.ord));
+        let waits = waits.iter().map(|i| (i, ord_name(i.ord, "json")));
+        // Set aside by a rebase onto a line that didn't have it yet
+        let aside = self.items(OUTBOX, "displaced").await?;
+        let aside = aside
+            .iter()
+            .filter(|i| taken.contains(&i.entry.entry_hash()))
+            .map(|i| (i, set_aside(i, "displaced")));
+        for (item, name) in waits.chain(aside) {
+            let to = match taken.contains(&item.entry.entry_hash()) {
+                true => {
+                    tokio::fs::create_dir_all(&sent).await?;
+                    sent.join(set_aside(item, "json"))
+                }
+                false => outbox.join(set_aside(item, "displaced")),
+            };
+            step().await?;
+            tokio::fs::rename(outbox.join(name), to).await?;
+        }
+        for dir in [&sent, &outbox] {
+            if exists(dir).await? {
+                sync_dir(dir).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Write on the line kept here the tombstones it lacks, after its head:
@@ -2303,11 +2381,11 @@ impl AgentSeal {
         site: &PasskeySite,
         version: Sha256Hex,
     ) -> Result<Prepared, ReopenError> {
-        leave.ensure_for(act)?;
+        let (head, versions) = self.line_here(line).await?;
+        leave.ensure_for(act, self.agora_holds(line).await?.last().copied())?;
         if !self.erase_named(act, site)?.contains(&version) {
             return Err(ActError::AnotherVersion.into());
         }
-        let (head, versions) = self.line_here(line).await?;
         aside.ensure_believed()?;
         let depending = self.set_aside_depending(line, aside, &version);
         if !depending.is_empty() {
@@ -2561,7 +2639,15 @@ impl AgentSeal {
         if entry.key_gen != keys.key_gen {
             return Err(OpenError::KeyGen(entry.key_gen));
         }
-        let sealed = self.read_blob(&blob.sha256).await?;
+        let sealed = match self.read_blob(&blob.sha256).await {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(OpenError::NotHere(HeadRef {
+                    entry_hash: entry.entry_hash(),
+                    seq: entry.seq,
+                }));
+            }
+            sealed => sealed?,
+        };
         let compressed = open_entry_blob(&keys.state_key, entry, &sealed)?;
         Ok(codec::decompress(&compressed, dict)?)
     }
@@ -2645,7 +2731,9 @@ impl AgentSeal {
             (OUTBOX, "json"),
             (OUTBOX, "tmp"),
             (OUTBOX, "abandoned"),
+            (OUTBOX, "displaced"),
             (SENT, "json"),
+            (SENT, "lost"),
         ] {
             for item in self.items(sub, ext).await? {
                 next_ord = next_ord.max(item.ord + 1);
@@ -2835,6 +2923,9 @@ pub enum OpenError {
     Codec(#[from] codec::CodecError),
     #[error("the entry has no blob")]
     NoBlob,
+    /// Agora may have it, or a backup
+    #[error("the sealed content of entry {} isn't on this machine", .0.seq)]
+    NotHere(HeadRef),
     /// It is gone for good: the tombstone says why
     #[error("the version was erased; entry {} says why", .0.seq)]
     Erased(HeadRef),
@@ -3770,8 +3861,8 @@ mod tests {
         assert_eq!(head.head, h2);
         assert_eq!(head.displaced, vec![h1]);
         // Nothing is pruned while the fork is unresolved
-        for ord in 0..3 {
-            store.seal(id).mark_sent(ord).await.unwrap();
+        for item in store.seal(id).outbox().await.unwrap() {
+            store.seal(id).mark_sent(&item).await.unwrap();
         }
         assert_eq!(store.seal(id).remove_unnamed_blobs().await.unwrap(), 0);
         // Both are kept, and the chain shows the fork
@@ -4269,7 +4360,7 @@ mod tests {
         let server: Vec<_> =
             items[..3].iter().map(|i| i.entry.clone()).collect();
         for item in &items[..3] {
-            seal.mark_sent(item.ord).await.unwrap();
+            seal.mark_sent(item).await.unwrap();
         }
         assert_eq!(server[2].entry_hash(), h1.entry_hash);
         let h2_blob = items[3].entry.entry.blob.as_ref().unwrap().sha256;
@@ -4519,7 +4610,7 @@ mod tests {
             }
         }
         for item in seal.outbox().await.unwrap() {
-            seal.mark_sent(item.ord).await.unwrap();
+            seal.mark_sent(&item).await.unwrap();
         }
         // One abandoned item is named by a runner's set-aside record
         let lost = seal.dir().join("lost").join("20261111T000000Z");
@@ -4624,7 +4715,7 @@ mod tests {
             base = store.save_raw(id, state(n), base.as_ref()).await.unwrap();
         }
         for item in seal.outbox().await.unwrap() {
-            seal.mark_sent(item.ord).await.unwrap();
+            seal.mark_sent(&item).await.unwrap();
         }
         let sent = seal.sent().await.unwrap();
         let entries: Vec<_> = sent.iter().map(|i| i.entry.clone()).collect();

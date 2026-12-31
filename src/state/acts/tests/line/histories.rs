@@ -33,9 +33,17 @@ async fn anywhere(
 
 async fn check(seal: &AgentSeal, versions: &[Sha256Hex]) -> EraseCheck {
     let l = on_top(seal).await;
-    seal.check_erase(&keys(), &l, &trusted(), &[], Uploads::KeptHere, versions)
-        .await
-        .unwrap()
+    seal.check_erase(
+        &keys(),
+        &l,
+        &trusted(),
+        &[],
+        Uploads::KeptHere,
+        &[],
+        versions,
+    )
+    .await
+    .unwrap()
 }
 
 fn sha(e: &SignedStateEntry) -> Sha256Hex {
@@ -524,6 +532,7 @@ async fn an_erase_waits_for_records_that_do_not_verify() {
             &trusted(),
             &bad,
             Uploads::KeptHere,
+            &[],
         )
         .await
         .unwrap();
@@ -538,6 +547,7 @@ async fn an_erase_waits_for_records_that_do_not_verify() {
             &trusted(),
             &[],
             Uploads::KeptHere,
+            &[],
         )
         .await
         .unwrap();
@@ -734,7 +744,7 @@ async fn one_tombstone_is_enough_for_a_version_two_lines_share() {
     build_two(&seal).await;
     for item in seal.outbox().await.unwrap() {
         if item.ord < 2 {
-            seal.mark_sent(item.ord).await.unwrap();
+            seal.mark_sent(&item).await.unwrap();
         }
     }
     let l = on_top(&seal).await;
@@ -795,13 +805,22 @@ async fn a_removal_wants_the_main_line() {
                 line,
                 &trusted(),
                 &[],
-                Uploads::KeptHere
+                Uploads::KeptHere,
+                &[]
             )
             .await,
             Err(SealError::NotTheLine)
         ));
         let asked = seal
-            .check_erase(&keys(), line, &trusted(), &[], Uploads::KeptHere, &[])
+            .check_erase(
+                &keys(),
+                line,
+                &trusted(),
+                &[],
+                Uploads::KeptHere,
+                &[],
+                &[],
+            )
             .await;
         assert!(matches!(asked, Err(SealError::NotTheLine)));
     }
@@ -888,6 +907,7 @@ async fn a_tombstones_reason_is_never_content_that_goes() {
             &trusted(),
             &[],
             Uploads::KeptHere,
+            &[],
         )
         .await
         .unwrap();
