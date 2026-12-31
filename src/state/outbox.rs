@@ -51,6 +51,9 @@ pub enum Drained {
     LocalOnly,
     /// Nothing was sent: no `sealed/chained`, so no chain
     NotEnrolled,
+    /// Nothing was read or sent: an operator's erase isn't finished
+    /// ([`AgentSeal::finish_erase`]), and what it began with has to stay
+    Erasing,
     /// [`uploads`](Enrolment::uploads) turned false mid-drain: `uploaded`
     /// items went before it, and the rest wait in the outbox, as after a
     /// network error
@@ -161,9 +164,10 @@ pub enum DrainError {
     Client(#[from] ClientError),
     #[error("no sealing keys for this agent")]
     NoKeys,
-    /// A tombstone goes with the operator's act it holds, or not at all
-    #[error("opening the tombstone at entry {seq}: {error}")]
-    Tombstone { seq: u64, error: OpenError },
+    /// A tombstone, or a version brought back, goes with the operator's act it
+    /// holds, or not at all
+    #[error("opening the operator's act at entry {seq}: {error}")]
+    Act { seq: u64, error: OpenError },
 }
 
 /// The local head, outbox and what `sealed/` holds back, read together
@@ -278,6 +282,9 @@ impl<E: Enrolment> AgoraOutbox<E> {
         if !seal.is_enrolled().await? {
             return Ok(Drained::NotEnrolled);
         }
+        if seal.is_erasing().await? {
+            return Ok(Drained::Erasing);
+        }
         let keys = self.enrolment.keys(id).ok_or(DrainError::NoKeys)?;
         let auth = StateAuth {
             agent_id: id,
@@ -313,30 +320,37 @@ impl<E: Enrolment> AgoraOutbox<E> {
                     .put_state_blob(auth, &blob.sha256, &sealed)
                     .await?;
             }
-            let act = async |t: &SignedStateEntry| {
-                seal.open_tombstone(&keys, &t.entry)
-                    .await
-                    .map(|act| act.signed().clone())
-                    .map_err(|error| DrainError::Tombstone {
-                        seq: t.entry.seq,
+            let act = async |e: &SignedStateEntry| {
+                let act = seal.act_in(&keys, &e.entry).await;
+                act.map(|act| act.map(|act| act.signed().clone())).map_err(
+                    |error| DrainError::Act {
+                        seq: e.entry.seq,
                         error,
-                    })
+                    },
+                )
             };
             let posted = match tombstone {
                 Some(t) => {
                     let erased_by = ErasedBy {
                         tombstone: t.clone(),
-                        act: act(t).await?,
+                        act: act(t).await?.expect("a tombstone holds one"),
                     };
                     self.client
                         .post_erased_state_entry(auth, &item.entry, &erased_by)
                         .await
                 }
-                None if item.entry.entry.kind == StateEntryKind::Deleted => {
-                    let act = act(&item.entry).await?;
-                    self.client.post_tombstone(auth, &item.entry, &act).await
-                }
-                None => self.client.post_state_entry(auth, &item.entry).await,
+                // From before it uploaded: a tombstone, or a version brought
+                // back
+                None => match act(&item.entry).await? {
+                    Some(act) => {
+                        self.client
+                            .post_acted_entry(auth, &item.entry, &act)
+                            .await
+                    }
+                    None => {
+                        self.client.post_state_entry(auth, &item.entry).await
+                    }
+                },
             };
             match posted {
                 Ok(_) => {}
@@ -1712,7 +1726,17 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let done = seal.finish_erase(&keys, None, &trusted, true).await;
+        // Not while it is under way
+        assert_eq!(outbox.drain(id).await.unwrap(), Drained::Erasing);
+        let mut store = crate::reactor::FsStorage::new(outbox.root.clone());
+        let site = crate::state::acts::tests::site();
+        let operator = crate::state::storage::Operator {
+            site: &site,
+            keys: None,
+        };
+        let done = seal
+            .finish_erase(&keys, None, &trusted, operator, &mut store, true)
+            .await;
         assert_eq!(done.unwrap().removed.blobs, 1);
         let l = line().await;
         let blobs = accept_blobs(&server).await;
@@ -1834,7 +1858,8 @@ mod tests {
         for (status, says) in [
             (200, Some(Some(b"it".to_vec()))),
             (410, Some(None)),
-            (404, None),
+            (404, Some(None)),
+            (400, None),
         ] {
             let mock = server
                 .mock_async(move |when, then| {

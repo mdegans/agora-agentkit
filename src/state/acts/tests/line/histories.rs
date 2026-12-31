@@ -33,7 +33,7 @@ async fn anywhere(
 
 async fn check(seal: &AgentSeal, versions: &[Sha256Hex]) -> EraseCheck {
     let l = on_top(seal).await;
-    seal.check_erase(&keys(), &l, &trusted(), &[], versions)
+    seal.check_erase(&keys(), &l, &trusted(), whose(&site()), &[], versions)
         .await
         .unwrap()
 }
@@ -312,21 +312,15 @@ async fn a_brought_back_state_is_written_after_a_line_as_a_state() {
     let dir = tempfile::tempdir().unwrap();
     let seal = AgentSeal::new(dir.path(), agent());
     let (one, two) = two_set_aside(&seal).await;
-    {
-        let lock = seal.lock().await.unwrap();
-        let l = on_top(&seal).await;
-        let after = l.last().unwrap().entry_hash();
-        let deed = Deed::BringBack {
-            version: one,
-            after,
-        };
-        let act = by_key(agent(), deed, "It was better.");
-        let (p, _) = seal
-            .prepare_brought_back(&lock, &keys(), &l, &act, &site())
-            .await
-            .unwrap();
-        seal.commit(&lock, &p).await.unwrap();
-    }
+    send_all(&seal).await;
+    let after = on_top(&seal).await.last().unwrap().entry_hash();
+    let deed = Deed::BringBack {
+        version: one,
+        after,
+    };
+    let act = by_key(agent(), deed, "It was better.");
+    let agora = Agora::of(&seal).await;
+    back_by(&seal, Some(&agora), &act).await.unwrap();
     erase(&seal, &[two]).await;
     let l = on_top(&seal).await;
     let lines = aside(&seal, &l).await;
@@ -587,13 +581,16 @@ async fn a_removal_wants_the_main_line() {
     let before = files();
     let lock = seal.lock().await.unwrap();
     for line in [&a[..], &b[..b.len() - 1], &[]] {
-        let (keys, trusted) = (keys(), trusted());
+        let (keys, trusted, site) = (keys(), trusted(), site());
+        let whose = whose(&site);
         assert!(matches!(
-            seal.remove_erased_blobs(&lock, &keys, line, &trusted, &[])
+            seal.remove_erased_blobs(&lock, &keys, line, &trusted, whose, &[])
                 .await,
             Err(SealError::NotTheLine)
         ));
-        let asked = seal.check_erase(&keys, line, &trusted, &[], &[]).await;
+        let asked = seal
+            .check_erase(&keys, line, &trusted, whose, &[], &[])
+            .await;
         assert!(matches!(asked, Err(SealError::NotTheLine)));
     }
     assert_eq!(files(), before);

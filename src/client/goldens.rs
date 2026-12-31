@@ -592,7 +592,7 @@ const CASES: &[&str] = &[
     #[cfg(feature = "sealed-state-types")]
     "post_erased_state_entry",
     #[cfg(feature = "sealed-state-types")]
-    "post_tombstone",
+    "post_acted_entry",
     #[cfg(feature = "sealed-state-types")]
     "get_state_head",
     #[cfg(feature = "sealed-state-types")]
@@ -935,9 +935,9 @@ async fn run(name: &str, client: &Client) -> Result<(), Error> {
                 .await?;
         }
         #[cfg(feature = "sealed-state-types")]
-        "post_tombstone" => {
+        "post_acted_entry" => {
             client
-                .post_tombstone(auth, &state_entry(), &state_act())
+                .post_acted_entry(auth, &state_entry(), &state_act())
                 .await?;
         }
         #[cfg(feature = "sealed-state-types")]
@@ -1134,7 +1134,7 @@ const COVERED_THROUGH: &[(&str, &[&str])] = &[
         &[
             "post_state_entry",
             "post_erased_state_entry",
-            "post_tombstone",
+            "post_acted_entry",
         ],
     ),
     (

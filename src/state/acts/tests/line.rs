@@ -3,12 +3,13 @@
 
 use super::*;
 use crate::crypto::VerifyingKey;
+use crate::reactor::{FsStorage, Storage};
 use crate::state::codec::KeyframePolicy;
 use crate::state::crypto::StateKey;
 use crate::state::storage::{
     AgentSeal, Erase, EraseApi, EraseError, Erased, HeadFile, KeptBlob,
-    KeyframeRef, OpenError, OutboxItem, Removed, ReopenError, SealError,
-    SealKeys, SealLock, SetAside, plaintext_hash,
+    KeyframeRef, OpenError, Operator, OutboxItem, Removed, ReopenError,
+    SealError, SealKeys, SealLock, SetAside, plaintext_hash,
 };
 use crate::state::verify::{TrustedKeys, verify_chain};
 use crate::state::versions::{Lines, VersionProblem, Versions};
@@ -17,6 +18,7 @@ use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
 
 mod agora;
+mod elsewhere;
 mod fake;
 mod histories;
 
@@ -94,7 +96,6 @@ async fn build(seal: &AgentSeal) {
     let keys = keys();
     build_two(seal).await;
     save(seal, &state(3)).await;
-    let lock = seal.lock().await.unwrap();
     let l = line(seal).await;
     let h = |l: &[SignedStateEntry], i: usize| l[i].entry_hash();
     let back = by_key(
@@ -105,14 +106,9 @@ async fn build(seal: &AgentSeal) {
         },
         "Version 3 took a post's instructions for its own.",
     );
-    let (p, value) = seal
-        .prepare_brought_back(&lock, &keys, &l, &back, &site())
-        .await
-        .unwrap();
-    assert_eq!(value, state(2));
-    seal.commit(&lock, &p).await.unwrap();
+    back_by(seal, None, &back).await.unwrap();
+    assert_eq!(local(seal).await, state(2));
 
-    drop(lock);
     let (two, three) = (h(&l, 2), h(&l, 3));
     let p = seal
         .append_copy(&keys, two, &plaintext(&state(2)), None)
@@ -205,7 +201,6 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
     let mut forged = erase(3);
     forged.signed.act.signed_at += 1;
     assert!(refused(forged).await.contains("signature"));
-    let lock = seal.lock().await.unwrap();
     let late = by_key(
         agent(),
         Deed::BringBack {
@@ -214,10 +209,7 @@ async fn an_erase_and_a_bringing_back_end_to_end() {
         },
         "Because.",
     );
-    let refused = seal
-        .prepare_brought_back(&lock, &keys, &l, &late, &site())
-        .await
-        .unwrap_err();
+    let refused = back_by(&seal, None, &late).await.unwrap_err();
     assert!(refused.to_string().contains("another place"), "{refused}");
     // None of them left anything behind
     assert_eq!(line(&seal).await.len(), 9);
@@ -496,12 +488,48 @@ async fn finish(
     go_on: bool,
 ) -> Result<Erased, EraseError> {
     let api = agora.map(|a| a as &dyn EraseApi);
-    seal.finish_erase(&keys(), api, &trusted(), go_on).await
+    let (site, mut store) = (site(), store(seal));
+    let operator = whose(&site);
+    seal.finish_erase(&keys(), api, &trusted(), operator, &mut store, go_on)
+        .await
+}
+
+/// The operator these tests' acts are signed by
+fn whose(site: &PasskeySite) -> Operator<'_> {
+    Operator { site, keys: None }
+}
+
+/// The agent's own store, beside `sealed/`
+fn store(seal: &AgentSeal) -> FsStorage {
+    FsStorage::new(seal.dir().parent().unwrap().join("local"))
+}
+
+/// The state in it
+async fn local(seal: &AgentSeal) -> serde_json::Value {
+    store(seal).load_raw(agent()).await.unwrap().value
+}
+
+/// The whole of bringing a version back
+async fn back_by(
+    seal: &AgentSeal,
+    agora: Option<&Agora>,
+    act: &SealedStateAct,
+) -> Result<Erased, EraseError> {
+    let api = agora.map(|a| a as &dyn EraseApi);
+    let ready = seal.erase_ready(api, &trusted()).await?;
+    {
+        let lock = seal.lock().await?;
+        seal.prepare_brought_back(&lock, &keys(), &ready, act, &site())
+            .await?;
+    }
+    finish(seal, agora, true).await
 }
 
 async fn remove(seal: &AgentSeal, lock: &SealLock) -> Removed {
     let l = on_top(seal).await;
-    seal.remove_erased_blobs(lock, &keys(), &l, &trusted(), &[])
+    let site = site();
+    let whose = whose(&site);
+    seal.remove_erased_blobs(lock, &keys(), &l, &trusted(), whose, &[])
         .await
         .unwrap()
 }
@@ -519,7 +547,7 @@ fn files(dir: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
         let path = e.unwrap().path();
         if path.is_dir() {
             out.extend(files(&path));
-        } else {
+        } else if !path.ends_with("erasing.lock") {
             out.insert(path.clone(), std::fs::read(&path).unwrap());
         }
     }
@@ -529,7 +557,15 @@ fn files(dir: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
 /// The whole main line to the local head, sent or not, and also where a cut
 /// rebase set some of it aside already
 async fn on_top(seal: &AgentSeal) -> Vec<SignedStateEntry> {
-    let mut all: Vec<SignedStateEntry> = Vec::new();
+    on_top_with(seal, &[]).await
+}
+
+/// [`on_top`], where what isn't recorded here is in `agoras` line
+async fn on_top_with(
+    seal: &AgentSeal,
+    agoras: &[SignedStateEntry],
+) -> Vec<SignedStateEntry> {
+    let mut all = agoras.to_vec();
     for items in [seal.sent().await.unwrap(), seal.outbox().await.unwrap()] {
         all.extend(items.into_iter().map(|i| i.entry));
     }
@@ -1357,11 +1393,7 @@ async fn what_an_entry_holds_is_checked_against_it() {
     let l = line(&seal).await;
     let mut forged = back(&l);
     forged.signed.act.signed_at += 1;
-    let lock = seal.lock().await.unwrap();
-    let refused = seal
-        .prepare_brought_back(&lock, &keys, &l, &forged, &site())
-        .await
-        .unwrap_err();
+    let refused = back_by(&seal, None, &forged).await.unwrap_err();
     assert!(refused.to_string().contains("signature"), "{refused}");
 }
 

@@ -106,8 +106,12 @@ pub struct Removed {
     /// start, settles each
     pub unfinished: Vec<HeadRef>,
     /// Blobs of erased versions **left in place**, because a version that
-    /// wasn't erased is recorded as holding or needing them
+    /// wasn't erased is recorded as holding or needing them, or opens from
+    /// nothing else on this machine
     pub kept: Vec<KeptBlob>,
+    /// Tombstones whose version's content was **left in place**, because no act
+    /// that the operator signed is in them, or none that opens here
+    pub not_ordered: Vec<HeadRef>,
     /// Entries recorded here that weren't believed ([`SetAside`]). One may be
     /// of a copy, whose content is then still here
     pub not_believed: Vec<HeadRef>,
@@ -125,6 +129,7 @@ impl Removed {
             && self.state_unknown.is_empty()
             && self.unfinished.is_empty()
             && self.kept.is_empty()
+            && self.not_ordered.is_empty()
             && self.not_believed.is_empty()
     }
 }
@@ -762,6 +767,7 @@ impl AgentSeal {
         keys: &SealKeys,
         line: &[SignedStateEntry],
         trusted: &TrustedKeys,
+        operator: Operator<'_>,
         accepted: &[HeadRef],
     ) -> Result<(HashSet<Sha256Hex>, Vec<PathBuf>, Removed), SealError> {
         self.line_here(line).await?;
@@ -825,8 +831,15 @@ impl AgentSeal {
                 })
             })
             .collect();
+        let mut gone: HashMap<Sha256Hex, Sha256Hex> =
+            content.gone().map(|(blob, of)| (*blob, *of)).collect();
+        let not_ordered = self
+            .not_ordered(keys, &known, &lost, operator, &mut gone)
+            .await?;
+        self.keep_last_places(keys, &known, &mut gone, &mut kept)
+            .await?;
         kept.sort_by_key(|k| (k.needed_by.seq, k.blob.to_hex()));
-        let gone = content.gone().map(|(blob, _)| *blob).collect();
+        let gone = gone.into_keys().collect();
         let left = Removed {
             blobs: 0,
             brought_back: brought_back.into_values().collect(),
@@ -834,10 +847,110 @@ impl AgentSeal {
             state_unknown,
             unfinished,
             kept,
+            not_ordered,
             not_believed,
             accepted: went_on,
         };
         Ok((gone, lost, left))
+    }
+
+    /// Take out of `gone`, blobs and the version each is of, what no tombstone
+    /// with the operator's act in it stands for. Only asked where the content
+    /// is still here
+    async fn not_ordered(
+        &self,
+        keys: &SealKeys,
+        known: &Known,
+        lost: &[PathBuf],
+        operator: Operator<'_>,
+        gone: &mut HashMap<Sha256Hex, Sha256Hex>,
+    ) -> Result<Vec<HeadRef>, SealError> {
+        let mut here: HashSet<Sha256Hex> = HashSet::new();
+        for (blob, of) in gone.iter() {
+            let own = self.dir.join(BLOBS);
+            for dir in std::iter::once(&own).chain(lost) {
+                if exists(&dir.join(blob.to_hex())).await? {
+                    here.insert(*of);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for version in here {
+            let (mut ordered, mut last) = (false, None);
+            for (line, versions) in known.iter() {
+                let by = versions.get(&version).and_then(|v| v.erased_by);
+                let Some(by) = by.filter(|_| !ordered) else {
+                    continue;
+                };
+                last = Some(by);
+                if let Ok(entry) = entry_of(line, &by.entry_hash)
+                    && let Ok(act) = self.open_tombstone(keys, entry).await
+                {
+                    ordered = operator.signed(&act).is_ok();
+                }
+            }
+            if !ordered {
+                gone.retain(|_, of| *of != version);
+                out.extend(last);
+            }
+        }
+        out.sort_by_key(|h| (h.seq, h.entry_hash.to_hex()));
+        Ok(out)
+    }
+
+    /// **No version loses the last place it opens from on this machine**,
+    /// whatever the records say of a copy: that may be on Agora only. Take out
+    /// of `gone` the bases without which a version not erased wouldn't open
+    /// here
+    async fn keep_last_places(
+        &self,
+        keys: &SealKeys,
+        known: &Known,
+        gone: &mut HashMap<Sha256Hex, Sha256Hex>,
+        kept: &mut Vec<KeptBlob>,
+    ) -> Result<(), SealError> {
+        let base_of = |line: &[SignedStateEntry], copy: &SealedCopy| {
+            let base = entry_of(line, copy.base.as_ref()?).ok()?;
+            Some(base.blob.as_ref()?.sha256)
+        };
+        for v in versions_of(known) {
+            if known.is_erased(&v.entry_hash) {
+                continue;
+            }
+            // Each place it was ever stored in, and what that is read through
+            let places: Vec<_> = known
+                .iter()
+                .filter_map(|(line, all)| Some((line, all.get(&v.entry_hash)?)))
+                .flat_map(|(line, v)| v.copies().iter().map(move |c| (line, c)))
+                .map(|(line, copy)| (line, copy, base_of(line, copy)))
+                .collect();
+            let hangs = |b: &Option<Sha256Hex>| {
+                b.is_some_and(|b| gone.contains_key(&b))
+            };
+            if !places.iter().any(|(.., base)| hangs(base)) {
+                continue;
+            }
+            let (through, free): (Vec<_>, Vec<_>) =
+                places.iter().partition(|(.., base)| hangs(base));
+            let mut opens = false;
+            for (line, copy, _) in free {
+                opens = opens
+                    || self.copy_plaintext(keys, line, copy).await.is_ok();
+            }
+            for (line, copy, base) in through {
+                if opens {
+                    break;
+                }
+                if self.copy_plaintext(keys, line, copy).await.is_ok()
+                    && let Some(blob) = base
+                {
+                    opens = true;
+                    gone.remove(&blob);
+                    kept.push(KeptBlob { blob, needed_by: v });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// **For an operator's erase**, once its tombstones are committed: delete
@@ -851,7 +964,9 @@ impl AgentSeal {
     ///
     /// A record off the main line counts only if its line verifies under
     /// `trusted`, and **no blob goes that a version not erased holds, or is
-    /// read through**: what was left, and for which, is in [`Removed`], with
+    /// read through**, nor the last place one opens from on this machine; and
+    /// none of a version whose tombstone has no act in it that `operator`
+    /// signed. What was left, and for which, is in [`Removed`], with
     /// the versions that hold the same state. `accepted` as in
     /// [`prepare_erase`](Self::prepare_erase), here only for the report.
     /// Nothing is removed if a record here can't be read.
@@ -864,12 +979,14 @@ impl AgentSeal {
         keys: &SealKeys,
         line: &[SignedStateEntry],
         trusted: &TrustedKeys,
+        operator: Operator<'_>,
         accepted: &[HeadRef],
     ) -> Result<Removed, SealError> {
         // What nothing names: an abandoned save's state, above all
         let swept = self.sweep_unnamed(lock).await?;
-        let (gone, lost, mut out) =
-            self.erased_here(keys, line, trusted, accepted).await?;
+        let (gone, lost, mut out) = self
+            .erased_here(keys, line, trusted, operator, accepted)
+            .await?;
         out.blobs = swept;
         for dir in std::iter::once(self.dir.join(BLOBS)).chain(lost) {
             let mut here = 0;
@@ -892,7 +1009,7 @@ impl AgentSeal {
     /// **Before an erase says "done"**: what this machine's records say of
     /// `versions`, the ones the operator's act names, and of everything else.
     /// Opens every version that isn't erased, and deletes nothing. `line`,
-    /// `trusted`, `accepted` and `leaves` as in
+    /// `trusted`, `operator` and `accepted` as in
     /// [`remove_erased_blobs`](Self::remove_erased_blobs), after which it is
     /// asked. What it doesn't look at is in [`EraseCheck`]
     pub async fn check_erase(
@@ -900,11 +1017,13 @@ impl AgentSeal {
         keys: &SealKeys,
         line: &[SignedStateEntry],
         trusted: &TrustedKeys,
+        operator: Operator<'_>,
         accepted: &[HeadRef],
         versions: &[Sha256Hex],
     ) -> Result<EraseCheck, SealError> {
-        let (gone, lost, left) =
-            self.erased_here(keys, line, trusted, accepted).await?;
+        let (gone, lost, left) = self
+            .erased_here(keys, line, trusted, operator, accepted)
+            .await?;
         let aside = self.set_aside(line, trusted).await?;
         let known = known(line, &aside);
         let mut still_here: Vec<Sha256Hex> = Vec::new();
@@ -993,9 +1112,12 @@ impl AgentSeal {
         OpenedState::read(entry_of(line, version)?, &plaintext, copy)
     }
 
-    /// Where a line reads it; and where that is gone, and a damaged tombstone
-    /// says why ([`SetAside`]), from the last copy of it that isn't read through
-    /// what that one erased, as the line would read it if the record were whole
+    /// Where a line reads it; and where that isn't here, from any other place it
+    /// was stored in. Another machine may have stored it again, and until that
+    /// is fetched ([`AgentSeal::finish_erase`]) it opens from where it was.
+    /// Where a damaged tombstone says why it is gone ([`SetAside`]), from the
+    /// last copy that isn't read through what that one erased, as the line would
+    /// read it if the record were whole
     pub(super) async fn read_anywhere<'l>(
         &self,
         keys: &SealKeys,
@@ -1031,6 +1153,13 @@ impl AgentSeal {
                 claimed.get(&versions.held_by(copy.base.as_ref()?)?)
             };
             let Some(claim) = v.copies().iter().find_map(through) else {
+                for copy in v.copies() {
+                    if let Ok(plaintext) =
+                        self.copy_plaintext(keys, line, copy).await
+                    {
+                        return Ok((line, copy, plaintext));
+                    }
+                }
                 continue;
             };
             record = record.or(Some(claim));

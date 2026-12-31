@@ -626,6 +626,10 @@ pub struct SealedStateExport {
     /// them (0.209)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub erased: Vec<ErasedStateBlob>,
+    /// Blobs that are erased, by a mark in Agora's store that can't be read:
+    /// by which tombstone isn't known here. The entries say it, if they have it
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erased_unread: Vec<crate::govlog::Sha256Hex>,
     /// Its state key, wrapped to its X25519 keys
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<crate::state::StateKeyRecord>,

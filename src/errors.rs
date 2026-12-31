@@ -252,14 +252,13 @@ pub enum RefusalCode {
     /// agent's own operator: another's, a suspended or revoked one, or the
     /// account is frozen. Nothing was erased. When it was signed is only the
     /// signer's word, so a key revoked since doesn't count either: the
-    /// operator signs again with one in effect. The entry waits meanwhile
-    /// (0.209)
+    /// operator signs again with one in effect (0.209)
     ActNotAuthorised,
     /// 403: the key or passkey that signed the erase was added to the
     /// operator's account less than 72 hours ago
     /// ([`signs_erases_from`](crate::operator_security::signs_erases_from)).
-    /// Nothing was erased, and nothing need be signed again: the entry waits,
-    /// and is taken once that time has passed. The body is an [`ActKeyTooNew`],
+    /// Nothing was erased. The same act is taken once that time has passed. The
+    /// body is an [`ActKeyTooNew`],
     /// which says when
     ActKeyTooNew,
     /// A code this build does not know, from a newer server: read as a

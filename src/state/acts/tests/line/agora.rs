@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::client::ActWaits;
-use crate::state::storage::{EraseCheck, Said, cut};
+use crate::state::storage::{
+    Append, EraseCheck, MarkedLocal, Recovery, Said, cut,
+};
 use crate::state::verify::TrustedKeys;
 
 const NO: Option<Said> = Some(Said::No(ActWaits::NotAuthorised));
@@ -23,7 +25,7 @@ fn act_for(versions: Vec<Sha256Hex>, n: usize) -> SealedStateAct {
 
 async fn checked(seal: &AgentSeal, versions: &[Sha256Hex]) -> EraseCheck {
     let l = on_top(seal).await;
-    seal.check_erase(&keys(), &l, &trusted(), &[], versions)
+    seal.check_erase(&keys(), &l, &trusted(), whose(&site()), &[], versions)
         .await
         .unwrap()
 }
@@ -32,17 +34,35 @@ async fn opens(
     seal: &AgentSeal,
     version: &Sha256Hex,
 ) -> Result<serde_json::Value, OpenError> {
-    let l = on_top(seal).await;
-    let lines = aside(seal, &l).await;
-    let opened = seal.open_anywhere(&keys(), &l, &lines, version).await;
+    opens_on(seal, &on_top(seal).await, version).await
+}
+
+async fn opens_on(
+    seal: &AgentSeal,
+    l: &[SignedStateEntry],
+    version: &Sha256Hex,
+) -> Result<serde_json::Value, OpenError> {
+    let lines = aside(seal, l).await;
+    let opened = seal.open_anywhere(&keys(), l, &lines, version).await;
     opened.map(|o| o.state)
 }
 
 /// The act on record for an erased version, as its reader is told
-async fn on_record(seal: &AgentSeal, version: &Sha256Hex) -> SealedStateAct {
-    let l = on_top(seal).await;
-    let lines = aside(seal, &l).await;
-    let read = seal.open_anywhere(&keys(), &l, &lines, version).await;
+async fn on_record(
+    seal: &AgentSeal,
+    l: &[SignedStateEntry],
+    version: &Sha256Hex,
+) -> SealedStateAct {
+    told(seal, l, version).await.unwrap()
+}
+
+async fn told(
+    seal: &AgentSeal,
+    l: &[SignedStateEntry],
+    version: &Sha256Hex,
+) -> Result<SealedStateAct, OpenError> {
+    let lines = aside(seal, l).await;
+    let read = seal.open_anywhere(&keys(), l, &lines, version).await;
     let Err(OpenError::Erased(by)) = read else {
         panic!("{read:?}")
     };
@@ -50,7 +70,7 @@ async fn on_record(seal: &AgentSeal, version: &Sha256Hex) -> SealedStateAct {
     let entry = all
         .map(|e| &e.entry)
         .find(|e| e.entry_hash() == by.entry_hash);
-    seal.open_tombstone(&keys(), entry.unwrap()).await.unwrap()
+    seal.open_tombstone(&keys(), entry.unwrap()).await
 }
 
 /// 0 to `n` on Agora
@@ -99,7 +119,7 @@ async fn a_refused_erase_leaves_no_trace() {
     assert_eq!((done.tombstones.len(), done.beside.len()), (1, 2));
     assert!(done.removed.is_complete());
     for v in [two, four] {
-        assert_eq!(on_record(&seal, &v).await, act);
+        assert_eq!(on_record(&seal, &on_top(&seal).await, &v).await, act);
     }
     assert_eq!(on_top(&seal).await, agora.line());
     assert!(checked(&seal, &[two, four]).await.is_done());
@@ -163,9 +183,9 @@ async fn an_erase_refused_half_way_stands_as_far_as_it_was_taken() {
     let what = Erase::By(&second);
     let done = run(&seal, Some(&agora), what, &[]).await.unwrap();
     assert!(done.removed.is_complete());
-    assert_eq!(on_record(&seal, &two).await, first);
-    assert_eq!(on_record(&seal, &six).await, first);
-    assert_eq!(on_record(&seal, &one).await, second);
+    assert_eq!(on_record(&seal, &on_top(&seal).await, &two).await, first);
+    assert_eq!(on_record(&seal, &on_top(&seal).await, &six).await, first);
+    assert_eq!(on_record(&seal, &on_top(&seal).await, &one).await, second);
 }
 
 /// Agora says yes to the act and then refuses the tombstone: nothing is written
@@ -209,7 +229,7 @@ async fn a_start_only_settles() {
     assert!(check.is_done(), "only that: {check:?}");
     // Without Agora it can't be known
     let unknown = finish(&seal, None, false).await;
-    assert!(matches!(unknown, Err(EraseError::AgoraHolds)));
+    assert!(matches!(unknown, Err(EraseError::AskAgora)));
     agora.answers(None);
     let done = finish(&seal, Some(&agora), false).await.unwrap();
     assert_eq!((done.said, done.not_erased), (None, vec![two]));
@@ -367,7 +387,11 @@ async fn erase_cut(every: usize) {
                         match opens(&seal, v).await {
                             Ok(s) => assert_eq!(s, state(n), "{why}"),
                             Err(OpenError::Erased(_)) => {
-                                assert_eq!(on_record(&seal, v).await, act)
+                                assert_eq!(
+                                    on_record(&seal, &on_top(&seal).await, v)
+                                        .await,
+                                    act
+                                )
                             }
                             Err(e) => panic!("{why}: {e}"),
                         }
@@ -478,7 +502,7 @@ async fn an_erase_agora_lost_is_written_again() {
             let what = Erase::By(&by);
             run(&seal, Some(&agora), what, &[]).await.unwrap();
         }
-        assert_eq!(on_record(&seal, &two).await, by);
+        assert_eq!(on_record(&seal, &on_top(&seal).await, &two).await, by);
         assert!(checked(&seal, &[two]).await.is_done());
         assert_eq!(on_top(&seal).await, agora.line());
     }
@@ -514,8 +538,8 @@ async fn what_a_refused_one_hangs_on_stays_owed_with_it() {
         .await
         .unwrap();
     assert_eq!(owed(&[]).await.tombstones.len(), 1);
-    assert_eq!(on_record(&seal, &two).await, act);
-    assert_eq!(on_record(&seal, &one).await, acts[1]);
+    assert_eq!(on_record(&seal, &on_top(&seal).await, &two).await, act);
+    assert_eq!(on_record(&seal, &on_top(&seal).await, &one).await, acts[1]);
     assert!(checked(&seal, &[one, two]).await.is_done());
 }
 
@@ -546,8 +570,181 @@ async fn an_agent_kept_here_can_upload_later() {
         assert!(agora.drain(&seal).await.is_none());
         assert_eq!(on_top(&seal).await, agora.line());
         assert!(!agora.has(&sha(&l[2])));
-        assert_eq!(on_record(&seal, &two).await, act);
+        assert_eq!(on_record(&seal, &on_top(&seal).await, &two).await, act);
         assert_eq!(opens(&seal, &l[3].entry_hash()).await.unwrap(), state(3));
+    }
+}
+
+/// A version brought back goes to Agora first, with its act. Refused, there is
+/// nothing of it here, and the agent's state is what it was
+#[tokio::test]
+async fn a_version_is_brought_back_once_agora_took_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let agora = uploaded(&seal, 3).await;
+    seal.enroll().await.unwrap();
+    let mut local_store = store(&seal);
+    local_store.save_marked(agent(), state(3)).await.unwrap();
+    let l = agora.line();
+    let (one, after) = (l[1].entry_hash(), l[3].entry_hash());
+    let act = |why: &str| {
+        by_key(
+            agent(),
+            Deed::BringBack {
+                version: one,
+                after,
+            },
+            why,
+        )
+    };
+    let before = files(seal.dir());
+    let bad = act("A thief's.");
+    agora.revoke(&bad);
+    let done = back_by(&seal, Some(&agora), &bad).await.unwrap();
+    assert_eq!((done.said, done.brought_back), (NO, None));
+    assert_eq!((files(seal.dir()), agora.line()), (before, l.clone()));
+    assert_eq!(local(&seal).await, state(3));
+
+    let good = act("It was better.");
+    let done = back_by(&seal, Some(&agora), &good).await.unwrap();
+    let now = agora.line();
+    let head = now.last().unwrap();
+    assert_eq!(done.brought_back.unwrap().entry_hash, head.entry_hash());
+    assert!(!done.state_kept);
+    assert_eq!(on_top(&seal).await, now);
+    assert_eq!(local(&seal).await, state(1));
+    let said = seal.act_in(&keys(), &head.entry).await.unwrap();
+    assert_eq!(said, Some(good));
+    let recovery = seal.recover(Some(&plaintext_hash(&state(1)))).await;
+    assert!(matches!(recovery.unwrap(), Recovery::Intact(_)));
+    save(&seal, &state(4)).await;
+    assert!(agora.drain(&seal).await.is_none());
+}
+
+/// Cut anywhere, and run again or settled at the next start: it is there whole,
+/// state and all, or not at all
+#[tokio::test]
+async fn bringing_back_is_finished_from_any_cut() {
+    for kind in [Cut::Here, Cut::There, Cut::Answer] {
+        for go_on in [true, false] {
+            for n in 0.. {
+                let dir = tempfile::tempdir().unwrap();
+                let seal = AgentSeal::new(dir.path(), agent());
+                let agora = uploaded(&seal, 3).await;
+                let mut local_store = store(&seal);
+                local_store.save_marked(agent(), state(3)).await.unwrap();
+                let l = agora.line();
+                let deed = Deed::BringBack {
+                    version: l[1].entry_hash(),
+                    after: l[3].entry_hash(),
+                };
+                let act = by_key(agent(), deed, "It was better.");
+                match kind {
+                    Cut::Here => cut::after(Some(n)),
+                    Cut::There => agora.answers(Some(n)),
+                    Cut::Answer => {
+                        agora.answers(Some(n + 1));
+                        agora.mute_at(n);
+                    }
+                }
+                let first = back_by(&seal, Some(&agora), &act).await;
+                cut::after(None);
+                agora.answers(None);
+                agora.mute_at(usize::MAX);
+                let why = format!("{kind:?} {n}, {go_on}");
+                if first.is_err() {
+                    let done = finish(&seal, Some(&agora), go_on).await;
+                    done.unwrap_or_else(|e| panic!("{why}: {e}"));
+                }
+                assert!(!seal.is_erasing().await.unwrap());
+                let now = on_top(&seal).await;
+                assert_eq!(now, agora.line(), "{why}");
+                let there = now.len() > l.len();
+                let is = if there { state(1) } else { state(3) };
+                assert_eq!(local(&seal).await, is, "{why}");
+                let hash = plaintext_hash(&is);
+                let head = seal.head().await.unwrap().unwrap();
+                assert_eq!(head.plaintext_sha256, Some(hash), "{why}");
+                if first.is_ok() {
+                    assert!(there);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// A state written unsealed is in no history, so nothing is written over it:
+/// neither one from before, nor one from while Agora couldn't be reached
+#[tokio::test]
+async fn bringing_back_never_loses_a_state() {
+    use crate::state::storage::SealFailureKind;
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let agora = uploaded(&seal, 3).await;
+    seal.enroll().await.unwrap();
+    let mut local_store = store(&seal);
+    local_store.save_marked(agent(), state(4)).await.unwrap();
+    let unsealed = plaintext_hash(&state(4));
+    let kind = SealFailureKind::Act;
+    let l = agora.line();
+    let deed = Deed::BringBack {
+        version: l[1].entry_hash(),
+        after: l[3].entry_hash(),
+    };
+    let act = by_key(agent(), deed, "It was better.");
+    seal.record_seal_failed(unsealed, kind).await.unwrap();
+    let refused = back_by(&seal, Some(&agora), &act).await;
+    assert!(matches!(refused, Err(EraseError::NotSaved)));
+    std::fs::remove_file(seal.dir().join("seal_failed.json")).unwrap();
+
+    // The line twice, and the entry, whose answer is lost
+    agora.mute_at(2);
+    assert!(back_by(&seal, Some(&agora), &act).await.is_err());
+    seal.record_seal_failed(unsealed, kind).await.unwrap();
+    let done = finish(&seal, Some(&agora), false).await.unwrap();
+    assert!(done.brought_back.is_some() && done.state_kept);
+    assert_eq!(local(&seal).await, state(4));
+    let recovery = seal.recover(Some(&unsealed)).await.unwrap();
+    assert!(matches!(recovery, Recovery::SealFailed(..)), "{recovery:?}");
+}
+
+/// Kept here at first: the entry waits like any other, and is sent with its act
+/// later. Where Agora refuses that, its history goes on from before it; and one
+/// erased before it was sent needs no act, for that went with its content
+#[tokio::test]
+async fn a_version_brought_back_here_can_be_uploaded_later() {
+    for (revoked, erased) in [(false, false), (true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        build_two(&seal).await;
+        let l = on_top(&seal).await;
+        let deed = Deed::BringBack {
+            version: l[1].entry_hash(),
+            after: l[2].entry_hash(),
+        };
+        let act = by_key(agent(), deed, "It was better.");
+        let done = back_by(&seal, None, &act).await.unwrap();
+        let back = done.brought_back.unwrap().entry_hash;
+        assert!(seal.sent().await.unwrap().is_empty());
+        save(&seal, &state(3)).await;
+        if erased {
+            let erase = act_for(vec![back], 1);
+            run(&seal, None, Erase::By(&erase), &[]).await.unwrap();
+        }
+        let agora = Agora::default();
+        if revoked {
+            agora.revoke(&act);
+            let refused = agora.drain(&seal).await.unwrap();
+            assert_eq!(refused.entry_hash(), back);
+            rebase(&seal, &agora.line(), 3).await;
+        }
+        assert!(agora.drain(&seal).await.is_none());
+        assert_eq!(on_top(&seal).await, agora.line());
+        match opens(&seal, &back).await {
+            Ok(read) => assert_eq!((read, erased), (state(1), false)),
+            Err(e) => assert!(erased, "{e}"),
+        }
     }
 }
 
@@ -638,7 +835,7 @@ async fn only_an_erase_is_taken_over() {
     // 2 and 3 stored again, and the tombstone
     assert_eq!((done.taken_over, done.removed.blobs), (3, 1));
     assert_eq!(on_top(&seal).await, agora.line());
-    assert_eq!(on_record(&seal, &one).await, act);
+    assert_eq!(on_record(&seal, &on_top(&seal).await, &one).await, act);
     assert_eq!(opens(&seal, &l[3].entry_hash()).await.unwrap(), state(3));
     save(&other, &state(4)).await;
     assert!(agora.drain(&other).await.is_none());
@@ -818,7 +1015,7 @@ async fn the_same_state_without_a_record_is_found_too() {
     let lines = aside(&seal, &l).await;
     let checked = async |versions: &[Sha256Hex]| {
         let l = on_top(&seal).await;
-        seal.check_erase(&keys(), &l, &trusted(), &[], versions)
+        seal.check_erase(&keys(), &l, &trusted(), whose(&site()), &[], versions)
             .await
             .unwrap()
     };
@@ -875,9 +1072,16 @@ async fn what_can_not_be_compared_is_said() {
     assert!(!removed.is_complete());
     let l = on_top(&seal).await;
     let check = async |accepted: &[HeadRef]| {
-        seal.check_erase(&keys(), &l, &trusted(), accepted, &[two])
-            .await
-            .unwrap()
+        seal.check_erase(
+            &keys(),
+            &l,
+            &trusted(),
+            whose(&site()),
+            accepted,
+            &[two],
+        )
+        .await
+        .unwrap()
     };
     let now = check(&[]).await;
     assert!(!now.is_done());
@@ -905,7 +1109,7 @@ async fn a_version_an_erase_stranded_is_named() {
     std::fs::remove_file(path).unwrap();
     let l = on_top(&seal).await;
     let check = seal
-        .check_erase(&keys(), &l, &trusted(), &[], &[one])
+        .check_erase(&keys(), &l, &trusted(), whose(&site()), &[], &[one])
         .await
         .unwrap();
     assert_eq!(check.stranded.len(), 1);
@@ -1062,9 +1266,10 @@ async fn a_cut_rebase_leaves_an_outbox_that_still_goes() {
 
 /// Histories drawn at random: an agent kept here at first or not; saves,
 /// copies from before a loss, versions brought back, drains, erases, keys
-/// revoked, Agora restored to an earlier point, records damaged; and runs cut
-/// short here, on the way there or back, with the file lost or not. After each
-/// step:
+/// revoked, Agora restored to an earlier point, records damaged, saves cut,
+/// another machine that erases or saves; and runs cut short here, on the way
+/// there or back, with the file lost or not, or uploads switched on or off in
+/// the middle, or with a start and a drain beside them. After each step:
 ///
 /// - every version opens with its own text, or is erased by a tombstone;
 /// - the act a reader is told is one Agora said yes to, or one of an agent it
@@ -1111,6 +1316,10 @@ struct Drawn {
     /// A record was damaged: what it was about may be named with it, or read
     /// as before
     damaged: bool,
+    /// Versions saved on another machine: their content may be on Agora only
+    theirs: Vec<Sha256Hex>,
+    /// Another machine wrote, and this one hasn't caught up
+    behind: bool,
     trace: Vec<String>,
 }
 
@@ -1133,6 +1342,8 @@ impl Drawn {
             accepted_acts: Vec::new(),
             accepted: Vec::new(),
             damaged: false,
+            theirs: Vec::new(),
+            behind: false,
             trace: Vec::new(),
         }
     }
@@ -1147,6 +1358,18 @@ impl Drawn {
     fn fail(&self, why: impl std::fmt::Display) -> ! {
         cut::after(None);
         panic!("seed {} {:?}: {why}", self.seed, self.trace)
+    }
+
+    /// The line here. A state saved elsewhere has no record on this machine
+    async fn line(&self) -> Vec<SignedStateEntry> {
+        on_top_with(&self.seal, &self.agora.line()).await
+    }
+
+    async fn opens(
+        &self,
+        version: &Sha256Hex,
+    ) -> Result<serde_json::Value, OpenError> {
+        opens_on(&self.seal, &self.line().await, version).await
     }
 
     fn api(&self) -> Option<&Agora> {
@@ -1170,7 +1393,7 @@ impl Drawn {
 
     async fn run(mut self) {
         for _ in 0..12 {
-            match self.draw(12) {
+            match self.draw(15) {
                 0..=2 => self.save_next().await,
                 3 => {
                     self.trace.push("prior copy".into());
@@ -1192,7 +1415,9 @@ impl Drawn {
                 6..=8 => self.erase().await,
                 9 => self.revoke(),
                 10 => self.restore().await,
-                _ => self.damage().await,
+                11 => self.damage().await,
+                12 => self.cut_save().await,
+                _ => self.elsewhere().await,
             }
             self.look().await;
         }
@@ -1200,42 +1425,265 @@ impl Drawn {
         self.uploads = true;
         self.drain().await;
         self.look().await;
-        if on_top(&self.seal).await != self.agora.line() {
+        if self.line().await != self.agora.line() {
             self.fail("Agora doesn't have it all");
         }
     }
 
-    async fn bring_back(&mut self) {
-        let l = on_top(&self.seal).await;
+    /// A save cut before the head was moved: before or after the agent's own
+    /// state was written. No erase begins before a load looked at it
+    async fn cut_save(&mut self) {
+        let was = self.now.clone();
+        self.n += 1;
+        let next = state(self.n);
+        let (renamed, written) = (self.draw(2) == 0, self.draw(2) == 0);
+        self.trace
+            .push(format!("save {} cut, {renamed} {written}", self.n));
+        let item = {
+            let lock = self.seal.lock().await.unwrap();
+            let head = self.seal.head().await.unwrap().unwrap().head;
+            let said = plaintext(&next);
+            let append = Append {
+                kind: StateEntryKind::Snapshot,
+                plaintext: &said,
+                plaintext_sha256: Some(plaintext_hash(&next)),
+                state_at: at(),
+                parent: Some(head),
+            };
+            let policy = KeyframePolicy::default();
+            let made = self.seal.prepare(&lock, &keys(), &policy, append).await;
+            made.unwrap().item
+        };
+        if renamed {
+            let outbox = self.seal.dir().join("outbox");
+            let name = |ext| outbox.join(format!("{:020}.{ext}", item.ord));
+            std::fs::rename(name("tmp"), name("json")).unwrap();
+        }
+        let early = finish(&self.seal, self.api(), false).await;
+        if !matches!(early, Err(EraseError::Seal(SealError::NotRecovered))) {
+            self.fail(format!("beside a cut save: {early:?}"));
+        }
+        self.seal.enroll().await.unwrap();
+        self.now = if written { next } else { was };
+        let hash = plaintext_hash(&self.now);
+        let found = self.seal.recover(Some(&hash)).await.unwrap();
+        let as_it_is = match found {
+            Recovery::Committed(_) => written,
+            Recovery::Intact(_) => !written,
+            _ => false,
+        };
+        if !as_it_is {
+            self.fail(format!("recovered as {found:?}"));
+        }
+        self.drain().await;
+    }
+
+    /// Another machine of the agent's erases, saves, or both, and this one goes
+    /// on from there
+    async fn elsewhere(&mut self) {
+        if !self.uploads {
+            return;
+        }
+        self.drain().await;
+        let dir = tempfile::tempdir().unwrap();
+        let other = AgentSeal::new(dir.path(), agent());
+        std::fs::create_dir_all(other.dir().join("outbox")).unwrap();
+        for (path, bytes) in files(self.seal.dir()) {
+            let to = path.strip_prefix(self.seal.dir()).unwrap();
+            let to = other.dir().join(to);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, bytes).unwrap();
+        }
+        let l = on_top_with(&other, &self.agora.line()).await;
         let versions = Versions::of(&l);
         let newest = versions.newest().unwrap().head.entry_hash;
-        let keys = keys();
+        let live: Vec<_> = versions
+            .iter()
+            .filter(|v| v.erased_by.is_none())
+            .map(|v| v.head.entry_hash)
+            .filter(|v| *v != newest)
+            .collect();
+        let what = self.draw(5);
+        self.trace.push(format!("elsewhere {what}"));
+        let mut erased = None;
+        for step in [what & 1, what >> 1] {
+            if step == 0 {
+                self.n += 1;
+                let next = state(self.n);
+                let policy = KeyframePolicy::default();
+                let kind = StateEntryKind::Snapshot;
+                let saved = other
+                    .append_state(&keys(), &policy, kind, &next, at())
+                    .await
+                    .unwrap();
+                self.theirs.push(saved.entry_hash);
+                if self.agora.drain(&other).await.is_some() {
+                    self.fail("a save elsewhere is refused");
+                }
+            } else if erased.is_none() && !live.is_empty() {
+                let one = live[self.draw(live.len())];
+                let act = act_for(vec![one], self.signed.len());
+                self.signed.push(act.clone());
+                self.accepted_acts.push(act.clone());
+                let what = Erase::By(&act);
+                let done =
+                    run(&other, Some(&self.agora), what, &self.accepted).await;
+                match done {
+                    // The same state may be the one the agent is in
+                    Err(EraseError::Reopen(_)) => {}
+                    Err(why) => self.fail(format!("elsewhere: {why}")),
+                    Ok(_) => erased = Some(one),
+                }
+            }
+        }
+        // What this machine still has it can read all the while, whatever it
+        // is told and wherever it is cut
+        self.behind = true;
+        let cut = self.cut();
+        let first = finish(&self.seal, self.api(), false).await;
+        self.uncut();
+        if let (Err(why), false) = (&first, cut)
+            && !self.damage_stops(why)
+        {
+            self.fail(format!("taking over: {why}"));
+        }
+        self.look().await;
+        if let Err(why) = finish(&self.seal, self.api(), false).await
+            && !self.damage_stops(&why)
+        {
+            self.fail(format!("taking over: {why}"));
+        }
+        if self.line().await != self.agora.line() {
+            self.rebase().await;
+            self.look().await;
+            self.drain().await;
+            if let Err(why) = finish(&self.seal, self.api(), false).await
+                && !self.damage_stops(&why)
+            {
+                self.fail(format!("after going on from there: {why}"));
+            }
+        }
+        self.behind = false;
+        if let Some(one) = erased
+            && !matches!(self.opens(&one).await, Err(OpenError::Erased(_)))
+        {
+            self.fail("erased elsewhere, and still read here");
+        }
+    }
+
+    /// A start removes nothing beside a record that doesn't verify. The
+    /// operator goes on without it with the next erase
+    fn damage_stops(&self, why: &EraseError) -> bool {
+        self.damaged
+            && matches!(
+                why,
+                EraseError::Seal(SealError::NotBelieved(_))
+                    | EraseError::Reopen(ReopenError::Seal(
+                        SealError::NotBelieved(_)
+                    ))
+            )
+    }
+
+    async fn bring_back(&mut self) {
+        if self.uploads {
+            self.drain().await;
+        }
+        let l = self.line().await;
+        let versions = Versions::of(&l);
+        let newest = versions.newest().unwrap().head.entry_hash;
         let mut candidates = Vec::new();
         for v in versions.iter().filter(|v| {
             v.kind == StateEntryKind::Snapshot && v.erased_by.is_none()
         }) {
             let hash = v.head.entry_hash;
-            let read = self.seal.open_version(&keys, &l, &hash).await;
-            if hash != newest && read.is_ok() {
-                candidates.push(hash);
+            if hash != newest
+                && let Ok(state) = self.opens(&hash).await
+            {
+                candidates.push((hash, state));
             }
         }
         if candidates.is_empty() {
             return;
         }
-        let version = candidates[self.draw(candidates.len())];
+        let (version, state) =
+            candidates.swap_remove(self.draw(candidates.len()));
         self.trace.push("bring back".into());
         let after = l.last().unwrap().entry_hash();
-        let deed = Deed::BringBack { version, after };
-        let act = by_key(agent(), deed, "It was better.");
-        let lock = self.seal.lock().await.unwrap();
-        let (p, state) = self
-            .seal
-            .prepare_brought_back(&lock, &keys, &l, &act, &site())
-            .await
-            .unwrap_or_else(|e| self.fail(format!("bringing back: {e}")));
-        self.seal.commit(&lock, &p).await.unwrap();
-        self.now = state;
+        let act = by_key(
+            agent(),
+            Deed::BringBack { version, after },
+            "It was better.",
+        );
+        let refused = self.uploads && self.draw(4) == 0;
+        let before = self.kept().await;
+        let was = self.now.clone();
+        if refused {
+            self.trace.push("with a key not in effect".into());
+            self.agora.revoke(&act);
+        }
+        let cut = self.cut();
+        let first = back_by(&self.seal, self.api(), &act).await;
+        self.uncut();
+        let mut lost = false;
+        let done = match first {
+            Ok(done) => Some(done),
+            Err(why) if !cut => self.fail(format!("bringing back: {why}")),
+            Err(why) => {
+                self.trace.push(format!("cut: {why}"));
+                let file = self.seal.dir().join("erasing.json");
+                lost = self.uploads && file.exists() && self.draw(4) == 0;
+                if lost {
+                    self.trace.push("the file lost".into());
+                    std::fs::remove_file(file).unwrap();
+                }
+                let go_on = self.draw(2) == 0;
+                match finish(&self.seal, self.api(), go_on).await {
+                    Ok(done) => Some(done),
+                    Err(e) => self.fail(format!("not finished: {e}")),
+                }
+            }
+        };
+        let head = self.seal.head().await.unwrap().unwrap().head;
+        if done.and_then(|d| d.brought_back) == Some(head) {
+            if refused {
+                self.fail("a refused act brought a version back");
+            }
+            self.now = state;
+            if local(&self.seal).await != self.now {
+                self.fail("the agent's state isn't the one brought back");
+            }
+        } else if refused && self.kept().await != before {
+            self.fail("a refused act left something");
+        } else {
+            self.now = was;
+            if lost && self.agora.line().len() > self.line().await.len() {
+                // Agora took it, and nothing here knows: the operator's
+                self.trace.push("Agora has it".into());
+                self.rebase().await;
+            }
+        }
+    }
+
+    /// Now and then, a cut here, on the way to Agora or on the way back
+    fn cut(&mut self) -> bool {
+        let at = self.draw(14);
+        match self.draw(6) {
+            0 => cut::after(Some(at)),
+            1 => self.agora.answers(Some(at % 7)),
+            2 => {
+                self.agora.answers(Some(at % 7 + 1));
+                self.agora.mute_at(at % 7);
+            }
+            _ => return false,
+        }
+        self.trace.push(format!("cut at {at}"));
+        true
+    }
+
+    fn uncut(&self) {
+        cut::after(None);
+        self.agora.answers(None);
+        self.agora.mute_at(usize::MAX);
     }
 
     async fn drain(&mut self) {
@@ -1258,7 +1706,7 @@ impl Drawn {
                 self.fail("uploads are stuck");
             }
         }
-        if self.agora.line().len() != on_top(&self.seal).await.len() {
+        if self.agora.line().len() != self.line().await.len() {
             self.fail("something wasn't sent");
         }
         self.owed().await;
@@ -1280,7 +1728,15 @@ impl Drawn {
             drop(lock);
             cut::after(None);
             match done {
-                Ok(_) => return,
+                Ok(_) => {
+                    // What followed a state from elsewhere that Agora lost: the
+                    // operator goes on without it
+                    let lines = aside(&self.seal, &self.line().await).await;
+                    if !self.theirs.is_empty() {
+                        self.accepted = lines.not_believed().to_vec();
+                    }
+                    return;
+                }
                 Err(e) if last => self.fail(format!("a rebase: {e}")),
                 Err(_) => {}
             }
@@ -1292,7 +1748,7 @@ impl Drawn {
 
     /// Tombstones known here that the line lacks, once nothing waits
     async fn owed(&mut self) {
-        let l = on_top(&self.seal).await;
+        let l = self.line().await;
         let mut but: Vec<Sha256Hex> = Vec::new();
         loop {
             let owed = self.seal.owed_tombstones(&l).await.unwrap();
@@ -1315,25 +1771,17 @@ impl Drawn {
     /// Run to its end through a cut or two. `None` if it didn't begin, or was
     /// dropped or lost
     async fn whole(&mut self, what: Erase<'_>) -> Option<Erased> {
-        let how = self.draw(6);
-        let at = self.draw(14);
-        match how {
-            0 => cut::after(Some(at)),
-            1 => self.agora.answers(Some(at % 7)),
-            2 => {
-                self.agora.answers(Some(at % 7 + 1));
-                self.agora.mute_at(at % 7);
-            }
-            _ => {}
-        }
+        let cut = self.cut();
         let accepted = self.accepted.clone();
+        if !cut && self.draw(3) == 0 {
+            self.beside(what, &accepted).await;
+            return None;
+        }
         let first = run(&self.seal, self.api(), what, &accepted).await;
-        cut::after(None);
-        self.agora.answers(None);
-        self.agora.mute_at(usize::MAX);
+        self.uncut();
         let why = match first {
             Ok(done) => return Some(done),
-            Err(why) if how > 2 => {
+            Err(why) if !cut => {
                 // Only what a damaged record holds up
                 let stuck = matches!(
                     &why,
@@ -1343,17 +1791,28 @@ impl Drawn {
                         ..
                     })
                 );
-                if !(stuck && self.damaged) {
+                if !(stuck && (self.damaged || !self.theirs.is_empty())) {
                     self.fail(format!("an erase: {why}"));
                 }
-                self.trace.push("stuck at a damaged record".into());
+                self.trace.push("stuck at what isn't here".into());
                 return None;
             }
             Err(why) => why,
         };
-        self.trace.push(format!("cut {how} at {at}: {why}"));
+        self.trace.push(format!("cut: {why}"));
         if !self.seal.is_erasing().await.unwrap() {
             return None;
+        }
+        if !self.uploads && self.draw(2) == 0 {
+            // As a runner that doesn't look for the file
+            self.trace.push("uploads, in the middle".into());
+            self.agora.drain(&self.seal).await;
+            self.uploads = true;
+        } else if self.uploads {
+            let off = finish(&self.seal, None, false).await;
+            if !matches!(off, Err(EraseError::AskAgora)) {
+                self.fail(format!("with uploads off: {off:?}"));
+            }
         }
         let then = self.draw(4);
         let go_on = then < 2;
@@ -1370,17 +1829,56 @@ impl Drawn {
         go_on.then_some(done)
     }
 
+    /// An erase with a start of the same agent beside it, and drains that
+    /// sweep: either of the two may be the one that settles it, and a start
+    /// drops what isn't sent
+    async fn beside(&mut self, what: Erase<'_>, accepted: &[HeadRef]) {
+        self.trace.push("a start beside it".into());
+        let (seal, api) = (&self.seal, self.api());
+        let after = self.rng as usize % 40;
+        let one = run(seal, api, what, accepted);
+        let two = async {
+            let mut said = Vec::new();
+            for n in 0..60 {
+                if n >= after && n % 8 == 0 {
+                    said.push(finish(seal, api, false).await);
+                }
+                if n % 3 == 0 {
+                    seal.remove_unnamed_blobs().await.unwrap();
+                }
+                tokio::task::yield_now().await;
+            }
+            said
+        };
+        let (one, two) = tokio::join!(one, two);
+        for done in std::iter::once(one).chain(two) {
+            match done {
+                Ok(_) | Err(EraseError::UnderWay) => {}
+                // It began while the other was at it
+                Err(EraseError::Seal(
+                    SealError::Erasing | SealError::Raced,
+                )) => {}
+                Err(EraseError::Reopen(_))
+                    if self.damaged || !self.theirs.is_empty() => {}
+                Err(why) => self.fail(format!("beside: {why}")),
+            }
+        }
+        if let Err(why) = finish(&self.seal, self.api(), false).await {
+            self.fail(format!("after two runs: {why}"));
+        }
+    }
+
     async fn erase(&mut self) {
         if self.uploads {
             // What the command says first
             self.drain().await;
         }
-        let l = on_top(&self.seal).await;
+        let l = self.line().await;
         let lines = aside(&self.seal, &l).await;
         let newest = Versions::of(&l).newest().unwrap().head.entry_hash;
         let mut live = Vec::new();
         for v in self.seal.versions_here(&l, &lines) {
-            let read = opens(&self.seal, &v.entry_hash).await;
+            let read = self.opens(&v.entry_hash).await;
             if !matches!(read, Err(OpenError::Erased(_)))
                 && v.entry_hash != newest
             {
@@ -1435,10 +1933,17 @@ impl Drawn {
         if refused != done.not_erased.is_empty() && !refused {
             return;
         }
-        let l = on_top(&self.seal).await;
+        let l = self.line().await;
         let check = self
             .seal
-            .check_erase(&keys(), &l, &trusted(), &self.accepted, &versions)
+            .check_erase(
+                &keys(),
+                &l,
+                &trusted(),
+                whose(&site()),
+                &self.accepted,
+                &versions,
+            )
             .await
             .unwrap();
         if refused {
@@ -1452,6 +1957,9 @@ impl Drawn {
         rest.left.same_state.clear();
         rest.left.brought_back.clear();
         rest.owed.clear();
+        if !self.theirs.is_empty() {
+            rest.left.state_unknown.clear();
+        }
         if self.damaged {
             rest.stranded.clear();
             rest.left.state_unknown.clear();
@@ -1497,7 +2005,7 @@ impl Drawn {
 
     /// A record set aside is damaged, and the operator goes on without it
     async fn damage(&mut self) {
-        let l = on_top(&self.seal).await;
+        let l = self.line().await;
         let lines = aside(&self.seal, &l).await;
         let Some(line) = lines.lines().first() else {
             return;
@@ -1524,7 +2032,7 @@ impl Drawn {
     }
 
     async fn look(&mut self) {
-        let l = on_top(&self.seal).await;
+        let l = self.line().await;
         if !verify_chain(agent(), &l, &TrustedKeys::new(agent_vk())).intact {
             self.fail("the line doesn't verify");
         }
@@ -1535,15 +2043,21 @@ impl Drawn {
         for v in self.seal.versions_here(&l, &lines) {
             let hash = v.entry_hash;
             let known = self.texts.get(&hash.to_hex()).cloned();
-            match opens(&self.seal, &hash).await {
+            match self.opens(&hash).await {
                 Err(OpenError::Erased(_)) => {
-                    let by = on_record(&self.seal, &hash).await;
+                    let by = match told(&self.seal, &l, &hash).await {
+                        Ok(by) => by,
+                        // Another machine's, and not fetched yet
+                        Err(OpenError::NotHere(_)) if self.behind => continue,
+                        Err(e) => self.fail(format!("why {}: {e}", v.seq)),
+                    };
                     if !self.accepted_acts.contains(&by) {
                         self.fail(format!("{} by a refused act", v.seq));
                     }
                 }
                 Err(OpenError::DamagedRecord(_) | OpenError::NotHere(_))
                     if self.damaged => {}
+                Err(OpenError::NotHere(_)) if self.theirs.contains(&hash) => {}
                 Err(e) => self.fail(format!("{} doesn't open: {e}", v.seq)),
                 Ok(read) => {
                     let text = known.unwrap_or_else(|| read.clone());

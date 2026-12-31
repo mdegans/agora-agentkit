@@ -9,8 +9,9 @@ What an operator's erase needs before it may be switched on (agora
 unchanged. For agora-server, with a migration, and for the runner. Still nothing writes
 these entries on its own.
 
-**An erase is one step with Agora.** It takes each entry first, and only then is that
-written on the runner's machine, so no tombstone waits and a refused one leaves no trace.
+**An erase, and bringing a version back, is one step with Agora.** It takes each entry
+first, and only then is that written on the runner's machine, so nothing of either waits
+and a refused one leaves no trace.
 
 What breaks:
 
@@ -18,8 +19,24 @@ What breaks:
   Instead: `erase_ready` (before the operator signs), `prepare_erase` and `finish_erase`,
   over `EraseApi` (`AgoraErases` is the client's), with `Erase`, `EraseReady`, `Erased`,
   `Said` and `EraseError`. An erase that isn't finished is `sealed/erasing.json`, and while
-  it is there nothing is sealed (`SealError::Erasing`). **Run `finish_erase` at every start**:
-  it settles one that was cut short, and records tombstones that only Agora has.
+  it is there nothing is sealed (`SealError::Erasing`). A start runs
+  `finish_erase` with `go_on` false if one was begun, if Agora is ahead of this machine, or
+  if `check_erase` finds erased content still here. No error of it stops an agent for good:
+  one that doesn't pass by itself (`EraseError::passes`) drops what was begun and is
+  returned once.
+- `AgentSeal::prepare_brought_back` takes an `EraseReady`, returns nothing and records
+  nothing: `finish_erase` sends it with the act, records it, and writes the state to the
+  agent's own store (`local`). `Erased` has `brought_back` and `state_kept`.
+- `finish_erase`, `remove_erased_blobs` and `check_erase` take an `Operator`: where a
+  passkey must have signed, and every key the agent's operators ever had, if the caller
+  knows them. Nothing is deleted, or taken over from Agora, on a tombstone without an act
+  that opens, fits and is signed (`EraseError::NotOrdered`, `Removed::not_ordered`,
+  `OpenError::NotTheirs`).
+- Neither begins nor goes on beside a save that was cut (`SealError::NotRecovered`):
+  `recover` finishes it, and now sets one aside whose state never came to be the agent's.
+- `Client::post_acted_entry` was `post_tombstone`: it sends a version brought back too.
+  `DrainError::Act` was `Tombstone`. `Drained` has `Erasing`: a drain does nothing while
+  one is unfinished.
 - `AgentSeal::rebase_onto` writes no tombstone any more, and takes no `PasskeySite`. It
   returns `Rebased`, whose `owed` names those the new line lacks: `Erase::Owed` writes them,
   once the new state is sent.
@@ -44,6 +61,8 @@ What breaks:
 - `RefusalCode` has `ActKeyTooNew` (403), whose body is `errors::ActKeyTooNew` with the
   time it ends, `ApiErrorBody` a variant for it, and `ActWaits` has `KeyTooNew { until }`.
 
+- `SealedStateExport` has `erased_unread`: blobs whose mark in Agora's store can't be read.
+
 ### Added
 
 - `AgentSeal::set_aside`: the verified lines recorded here besides the main one, and what
@@ -65,7 +84,13 @@ What breaks:
 
 ### Fixed
 
-- A version is looked for on every line that had it when its own no longer opens.
+- A version is looked for on every line that had it when its own no longer opens, and in
+  every place it was stored in when the last one isn't on this machine.
+- A removal never takes the last place a version opens from on this machine, whatever the
+  records say of a copy, which may be on Agora only.
+- `rebase_onto` reads the tombstones it reports before it changes anything, and keeps the
+  entries another machine wrote (`sealed/from_agora.json`), so that what follows them still
+  verifies if Agora loses them.
 - The start of a blob whose write was cut short is swept.
 - `adopt_server_head` never gives out the number of an entry that was set aside.
 

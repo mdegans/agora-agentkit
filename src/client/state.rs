@@ -134,15 +134,15 @@ impl Client {
         self.post_state_entry_payload(auth, entry, None, None).await
     }
 
-    /// [`post_state_entry`](Self::post_state_entry) for a tombstone, with the
-    /// operator's `act` that it holds
-    pub async fn post_tombstone(
+    /// [`post_state_entry`](Self::post_state_entry) for an entry that holds the
+    /// operator's `act`: a tombstone, or a version brought back
+    pub async fn post_acted_entry(
         &self,
         auth: StateAuth<'_>,
-        tombstone: &SignedStateEntry,
+        entry: &SignedStateEntry,
         act: &SignedStateAct,
     ) -> Result<StateEntryCreated, Error> {
-        self.post_state_entry_payload(auth, tombstone, Some(act), None)
+        self.post_state_entry_payload(auth, entry, Some(act), None)
             .await
     }
 
@@ -410,7 +410,10 @@ pub fn state_act_waits(e: &Error) -> Option<ActWaits> {
     }
 }
 
-/// What an operator's act waits for ([`state_act_waits`])
+/// What has to be before Agora takes an operator's act ([`state_act_waits`]).
+/// Of an agent whose history is uploaded nothing waits here: what was refused
+/// is dropped, and asked for again. Only an entry of one kept here at first
+/// stays in the outbox
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActWaits {
     /// For Agora to take acts at all. Nothing to do here
@@ -420,7 +423,7 @@ pub enum ActWaits {
     /// for its history to go on from Agora's line (`AgentSeal::rebase_onto`)
     NotAuthorised,
     /// For the key or passkey that signed it to have been on the account for
-    /// 72 hours, on this date. Nothing to do here: a drain after it is taken
+    /// 72 hours, on this date. The same act is taken after it
     KeyTooNew {
         until: chrono::DateTime<chrono::Utc>,
     },

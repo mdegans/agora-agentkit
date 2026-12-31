@@ -74,8 +74,18 @@ impl Held {
             _ => e.entry_hash(),
         };
         let deleted = e.entry.kind == StateEntryKind::Deleted;
-        assert_eq!(act.is_some(), deleted);
-        if let Some(act) = act.or(erased_by) {
+        let back = e.entry.kind == StateEntryKind::Snapshot
+            && e.entry.target.is_some();
+        // Its act went with its content, if that was erased before it came
+        assert_eq!(act.is_some(), deleted || back && erased_by.is_none());
+        if let Some(act) = act {
+            act.fits(&e.entry).unwrap();
+        }
+        if let Some(act) = act.filter(|_| back) {
+            if self.refused.contains(&act.act.signing_bytes()) {
+                return Said::No(ActWaits::NotAuthorised);
+            }
+        } else if let Some(act) = act.or(erased_by) {
             let act = act.act.signing_bytes();
             if self.refused.contains(&act)
                 && self.taken.get(&version) != Some(&act)
@@ -195,20 +205,20 @@ impl Agora {
                 _ => e.entry_hash(),
             };
             let act = async |t: &SignedStateEntry| {
-                let act = seal.open_tombstone(&keys(), &t.entry).await;
-                act.unwrap().signed().clone()
+                let act = seal.act_in(&keys(), &t.entry).await;
+                act.unwrap().map(|act| act.signed().clone())
             };
             let erased_by = items.iter().map(|i| &i.entry).find(|t| {
                 t.entry.kind == StateEntryKind::Deleted
                     && t.entry.target == Some(version)
             });
             let erased_by = match erased_by {
-                Some(t) => Some(act(t).await),
+                Some(t) => act(t).await,
                 None => None,
             };
-            let own = match e.entry.kind {
-                StateEntryKind::Deleted => Some(act(e).await),
-                _ => None,
+            let own = match erased_by {
+                None => act(e).await,
+                Some(_) => None,
             };
             let sha = e.entry.blob.as_ref().unwrap().sha256;
             let sealed = match erased_by {

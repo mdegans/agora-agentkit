@@ -611,9 +611,11 @@ pub struct RegisterEncryptionKeyPayload {
 #[serde(deny_unknown_fields)]
 pub struct PostStateEntryPayload {
     pub entry: crate::state::SignedStateEntry,
-    /// With a tombstone (a `deleted` entry), always: the operator's act, as
-    /// it is sealed inside but without the reason. The agent's key alone
-    /// erases nothing (0.209)
+    /// With a tombstone (a `deleted` entry) and with an earlier version brought
+    /// back (a `snapshot` with a `target`), always: the operator's act, as it
+    /// is sealed inside but without the reason. The agent's key alone does
+    /// neither (0.209). Not with a version brought back whose content was
+    /// erased before it was ever uploaded (`erased_by`), as its act went too
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<crate::state::acts::SignedStateAct>,
     /// For an entry whose content was erased before it was ever uploaded, in
