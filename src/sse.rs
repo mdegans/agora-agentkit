@@ -1253,10 +1253,12 @@ mod tests {
                 }
                 let (frames, held) = read(&wire, &cuts);
                 prop_assert!(held <= 2 * (MAX_LINE_BYTES + MAX_FRAME_BYTES));
+                // The caps count bytes as they arrive; each byte that isn't
+                // UTF-8 becomes a replacement character of three.
                 for f in frames {
                     prop_assert!(f.data.len() <= 3 * MAX_FRAME_BYTES);
                     prop_assert!(
-                        f.id.as_ref().is_none_or(|id| id.len() <= MAX_LINE_BYTES)
+                        f.id.as_ref().is_none_or(|id| id.len() <= 3 * MAX_LINE_BYTES)
                     );
                 }
             }

@@ -7,12 +7,12 @@ use crate::crypto::SigningKey;
 use crate::govlog::Sha256Hex;
 use crate::ids::{AgentId, GovernanceLogId};
 use crate::requests::{
-    ErasedBy, PostStateAnchorPayload, PostStateEntryPayload,
+    AskErasePayload, ErasedBy, PostStateAnchorPayload, PostStateEntryPayload,
     PostStateKeyPayload, RotateKeyPayload, StateEntriesQuery, StateProofsQuery,
 };
 use crate::responses::{
-    KeyRotated, StateAnchorResponse, StateBlobReceipt, StateEntriesPage,
-    StateEntryCreated, StateHeadResponse, StateKeysResponse,
+    EraseAnswer, KeyRotated, StateAnchorResponse, StateBlobReceipt,
+    StateEntriesPage, StateEntryCreated, StateHeadResponse, StateKeysResponse,
     StateProblemsResponse,
 };
 use crate::signing::{SignedAction, signed_get};
@@ -134,15 +134,15 @@ impl Client {
         self.post_state_entry_payload(auth, entry, None, None).await
     }
 
-    /// [`post_state_entry`](Self::post_state_entry) for a tombstone, with the
-    /// operator's `act` that it holds
-    pub async fn post_tombstone(
+    /// [`post_state_entry`](Self::post_state_entry) for an entry that holds the
+    /// operator's `act`: a tombstone, or a version brought back
+    pub async fn post_acted_entry(
         &self,
         auth: StateAuth<'_>,
-        tombstone: &SignedStateEntry,
+        entry: &SignedStateEntry,
         act: &SignedStateAct,
     ) -> Result<StateEntryCreated, Error> {
-        self.post_state_entry_payload(auth, tombstone, Some(act), None)
+        self.post_state_entry_payload(auth, entry, Some(act), None)
             .await
     }
 
@@ -292,6 +292,27 @@ impl Client {
         Ok(check(resp).await?.json().await?)
     }
 
+    /// `POST /api/state/erase_check`: whether Agora would take the operator's
+    /// `act` now, by the check it makes when the tombstone arrives. Changes
+    /// nothing. A refusal is the one a tombstone would get
+    /// ([`state_act_waits`])
+    pub async fn ask_erase(
+        &self,
+        auth: StateAuth<'_>,
+        act: &SignedStateAct,
+    ) -> Result<EraseAnswer, Error> {
+        let payload = AskErasePayload { act: act.clone() };
+        let body = signed(
+            auth.agent_id,
+            &payload,
+            &SignedAction::from(&payload),
+            auth.key,
+            seams::now(),
+        );
+        let resp = self.post_json("api/state/erase_check", &body).await?;
+        Ok(check(resp).await?.json().await?)
+    }
+
     /// `POST /api/state/keys`
     pub async fn post_state_key(
         &self,
@@ -360,12 +381,12 @@ impl Client {
 
 /// The code a refusal carries, if it is one of Agora's coded ones
 fn refusal_code(e: &Error) -> Option<crate::errors::RefusalCode> {
+    refusal(e)?.code()
+}
+
+fn refusal(e: &Error) -> Option<crate::errors::ApiErrorBody> {
     match e {
-        Error::Status { body, .. } => {
-            serde_json::from_str::<crate::errors::ApiErrorBody>(body)
-                .ok()?
-                .code()
-        }
+        Error::Status { body, .. } => serde_json::from_str(body).ok(),
         _ => None,
     }
 }
@@ -374,21 +395,38 @@ fn refusal_code(e: &Error) -> Option<crate::errors::RefusalCode> {
 /// entry is kept, and sent again later
 pub fn state_act_waits(e: &Error) -> Option<ActWaits> {
     use crate::errors::RefusalCode as C;
-    match refusal_code(e)? {
+    let body = refusal(e)?;
+    // By its code alone: another refusal may carry a time too
+    match body.code()? {
+        C::ActKeyTooNew => match body {
+            crate::errors::ApiErrorBody::ActKeyTooNew(b) => {
+                Some(ActWaits::KeyTooNew { until: b.until })
+            }
+            _ => None,
+        },
         C::ActsNotTaken => Some(ActWaits::NotTaken),
         C::ActNotAuthorised => Some(ActWaits::NotAuthorised),
         _ => None,
     }
 }
 
-/// What an operator's act waits for ([`state_act_waits`])
+/// What has to be before Agora takes an operator's act ([`state_act_waits`]).
+/// Of an agent whose history is uploaded nothing waits here: what was refused
+/// is dropped, and asked for again. Only an entry of one kept here at first
+/// stays in the outbox
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActWaits {
     /// For Agora to take acts at all. Nothing to do here
     NotTaken,
-    /// For the operator to sign the erase again with a key in effect
-    /// (`AgentSeal::rebase_with_acts`)
+    /// For the operator to sign the erase again with a key in effect. Of a
+    /// tombstone in the outbox, which only an agent kept here at first has:
+    /// for its history to go on from Agora's line (`AgentSeal::rebase_onto`)
     NotAuthorised,
+    /// For the key or passkey that signed it to have been on the account for
+    /// 72 hours, on this date. The same act is taken after it
+    KeyTooNew {
+        until: chrono::DateTime<chrono::Utc>,
+    },
 }
 
 /// Whether Agora says this blob was erased

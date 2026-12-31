@@ -626,6 +626,10 @@ pub struct SealedStateExport {
     /// them (0.209)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub erased: Vec<ErasedStateBlob>,
+    /// Blobs that are erased, by a mark in Agora's store that can't be read:
+    /// by which tombstone isn't known here. The entries say it, if they have it
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erased_unread: Vec<crate::govlog::Sha256Hex>,
     /// Its state key, wrapped to its X25519 keys
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<crate::state::StateKeyRecord>,
@@ -637,6 +641,22 @@ impl SealedStateExport {
         nested: &[("blobs", ExportedStateBlob::JSON_EXEMPT)],
         ..Exempt::NONE
     };
+}
+
+/// `POST /api/state/erase_check`: the act would be taken now. An answer, not a
+/// promise: the key can be revoked before the tombstone arrives. By version,
+/// as the act names them
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(inline))]
+pub struct EraseAnswer {
+    /// In the agent's chain here, and to be erased
+    pub held: Vec<crate::govlog::Sha256Hex>,
+    /// Erased here before
+    pub erased: Vec<crate::govlog::Sha256Hex>,
+    /// Not a version in the agent's chain here: not uploaded yet, on a line
+    /// that only its runner has, or not this agent's at all
+    pub unknown: Vec<crate::govlog::Sha256Hex>,
 }
 
 /// A sealed blob that was erased, in a [`SealedStateExport`] (0.209)

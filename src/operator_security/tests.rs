@@ -6534,6 +6534,21 @@ fn the_new_key_cell_by_kind_and_approver() {
     assert_eq!(f(plain, yk, Some(now + Duration::seconds(1))), None);
 }
 
+/// An erase can't be undone: every new key waits, whatever its kind and
+/// whoever approved it
+#[test]
+fn a_new_key_signs_no_erase_for_72_hours() {
+    let added = t0();
+    let waited = added + Duration::hours(72);
+    assert_eq!(signs_erases_from(added, None), waited);
+    assert_eq!(signs_erases_from(added, Some(waited)), waited);
+    // That it may send already gives it nothing
+    assert_eq!(signs_erases_from(added, Some(added)), waited);
+    // One restored may send later than it was added plus 72 h
+    let later = waited + Duration::hours(1);
+    assert_eq!(signs_erases_from(added, Some(later)), later);
+}
+
 /// I-41: held 72 h, for sends going now above 5, and nothing else
 #[test]
 fn a_new_key_cant_send_now_above_5_for_72_hours() {

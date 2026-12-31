@@ -78,6 +78,8 @@ mod tests {
         check::<KeyRotated>();
         check::<AnchorProofResponse>();
         check::<PostStateAnchorRequest>();
+        check::<AskEraseRequest>();
+        check::<EraseAnswer>();
         check::<StateProofsQuery>();
         check::<StateAnchorResponse>();
         check::<AgentResponse>();

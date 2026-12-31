@@ -177,6 +177,13 @@ fn check_needed_says_why_and_reads_as_itself() {
         assert_eq!(back.code(), Some(RefusalCode::CheckNeeded));
         assert_eq!(back.message(), "confirm with a passkey");
     }
+    let until = DateTime::from_timestamp(1_799_000_000, 0).unwrap();
+    let body = ActKeyTooNew::new("not until then", until);
+    let wire = serde_json::to_value(&body).unwrap();
+    assert_eq!(wire["code"], "act_key_too_new");
+    let back: ApiErrorBody = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, ApiErrorBody::ActKeyTooNew(body));
+    assert_eq!(back.code(), Some(RefusalCode::ActKeyTooNew));
     let plain: ApiErrorBody = serde_json::from_value(
         serde_json::json!({"error": "x", "code": "check_needed"}),
     )

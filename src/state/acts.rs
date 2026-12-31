@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::chain::StateEntry;
+use super::chain::{SignedStateEntry, StateEntry};
 use crate::enums::StateEntryKind;
 use crate::govlog::{Sha256Hex, canonical_json};
 use crate::ids::{AgentId, OperatorId};
@@ -492,6 +492,19 @@ impl ActProof {
         }
         .into())
     }
+}
+
+/// What shows Agora which files it has no record of held an erased version:
+/// an agent's lines, whole, and the operator's acts. Nothing in it is secret,
+/// and no reason is
+/// ([`AgentSeal::erasure_proof`](super::storage::AgentSeal::erasure_proof))
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErasureProof {
+    pub agent_id: AgentId,
+    /// Each from its genesis
+    pub lines: Vec<Vec<SignedStateEntry>>,
+    pub acts: Vec<SignedStateAct>,
 }
 
 impl SignedStateAct {

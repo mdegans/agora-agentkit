@@ -51,6 +51,9 @@ pub enum Drained {
     LocalOnly,
     /// Nothing was sent: no `sealed/chained`, so no chain
     NotEnrolled,
+    /// Nothing was read or sent: an operator's erase isn't finished
+    /// ([`AgentSeal::finish_erase`]), and what it began with has to stay
+    Erasing,
     /// [`uploads`](Enrolment::uploads) turned false mid-drain: `uploaded`
     /// items went before it, and the rest wait in the outbox, as after a
     /// network error
@@ -161,9 +164,10 @@ pub enum DrainError {
     Client(#[from] ClientError),
     #[error("no sealing keys for this agent")]
     NoKeys,
-    /// A tombstone goes with the operator's act it holds, or not at all
-    #[error("opening the tombstone at entry {seq}: {error}")]
-    Tombstone { seq: u64, error: OpenError },
+    /// A tombstone, or a version brought back, goes with the operator's act it
+    /// holds, or not at all
+    #[error("opening the operator's act at entry {seq}: {error}")]
+    Act { seq: u64, error: OpenError },
 }
 
 /// The local head, outbox and what `sealed/` holds back, read together
@@ -278,6 +282,9 @@ impl<E: Enrolment> AgoraOutbox<E> {
         if !seal.is_enrolled().await? {
             return Ok(Drained::NotEnrolled);
         }
+        if seal.is_erasing().await? {
+            return Ok(Drained::Erasing);
+        }
         let keys = self.enrolment.keys(id).ok_or(DrainError::NoKeys)?;
         let auth = StateAuth {
             agent_id: id,
@@ -313,30 +320,37 @@ impl<E: Enrolment> AgoraOutbox<E> {
                     .put_state_blob(auth, &blob.sha256, &sealed)
                     .await?;
             }
-            let act = async |t: &SignedStateEntry| {
-                seal.open_tombstone(&keys, &t.entry)
-                    .await
-                    .map(|act| act.signed().clone())
-                    .map_err(|error| DrainError::Tombstone {
-                        seq: t.entry.seq,
+            let act = async |e: &SignedStateEntry| {
+                let act = seal.act_in(&keys, &e.entry).await;
+                act.map(|act| act.map(|act| act.signed().clone())).map_err(
+                    |error| DrainError::Act {
+                        seq: e.entry.seq,
                         error,
-                    })
+                    },
+                )
             };
             let posted = match tombstone {
                 Some(t) => {
                     let erased_by = ErasedBy {
                         tombstone: t.clone(),
-                        act: act(t).await?,
+                        act: act(t).await?.expect("a tombstone holds one"),
                     };
                     self.client
                         .post_erased_state_entry(auth, &item.entry, &erased_by)
                         .await
                 }
-                None if item.entry.entry.kind == StateEntryKind::Deleted => {
-                    let act = act(&item.entry).await?;
-                    self.client.post_tombstone(auth, &item.entry, &act).await
-                }
-                None => self.client.post_state_entry(auth, &item.entry).await,
+                // From before it uploaded: a tombstone, or a version brought
+                // back
+                None => match act(&item.entry).await? {
+                    Some(act) => {
+                        self.client
+                            .post_acted_entry(auth, &item.entry, &act)
+                            .await
+                    }
+                    None => {
+                        self.client.post_state_entry(auth, &item.entry).await
+                    }
+                },
             };
             match posted {
                 Ok(_) => {}
@@ -392,7 +406,7 @@ impl<E: Enrolment> AgoraOutbox<E> {
                 }
                 Err(e) => return Err(e.into()),
             }
-            seal.mark_sent(item.ord).await?;
+            seal.mark_sent(item).await?;
             uploaded += 1;
         }
         let pruned = seal.remove_unnamed_blobs().await?;
@@ -666,6 +680,7 @@ mod tests {
     use crate::state::SignedStateEntry;
     use crate::state::codec::KeyframePolicy;
     use crate::state::crypto::StateKey;
+    use crate::state::storage::Erase;
     use crate::state::storage::SealKeys;
     use crate::state::verify::{TrustedKeys, verify_chain};
     use crate::state::{GenesisClass, GenesisOrigin};
@@ -1699,27 +1714,30 @@ mod tests {
         };
         let l = line().await;
         let version = l[1].entry_hash();
+        let trusted = TrustedKeys::new(keys.signing.verifying_key());
         let act = crate::state::acts::tests::erase_of(id, vec![version]);
+        // Kept here, so nobody is asked
+        let ready = seal.erase_ready(None, &trusted).await.unwrap();
         {
             let lock = seal.lock().await.unwrap();
-            let p = seal
-                .prepare_tombstone(
-                    &lock,
-                    &keys,
-                    &l,
-                    &act,
-                    &crate::state::acts::tests::site(),
-                    version,
-                )
+            let site = crate::state::acts::tests::site();
+            let what = Erase::By(&act);
+            seal.prepare_erase(&lock, &keys, &ready, &[], what, &site)
                 .await
                 .unwrap();
-            seal.commit(&lock, &p).await.unwrap();
-            let l = line().await;
-            assert_eq!(
-                seal.remove_erased_blobs(&lock, &l).await.unwrap().blobs,
-                1
-            );
         }
+        // Not while it is under way
+        assert_eq!(outbox.drain(id).await.unwrap(), Drained::Erasing);
+        let mut store = crate::reactor::FsStorage::new(outbox.root.clone());
+        let site = crate::state::acts::tests::site();
+        let operator = crate::state::storage::Operator {
+            site: &site,
+            keys: None,
+        };
+        let done = seal
+            .finish_erase(&keys, None, &trusted, operator, &mut store, true)
+            .await;
+        assert_eq!(done.unwrap().removed.blobs, 1);
         let l = line().await;
         let blobs = accept_blobs(&server).await;
         let posted: Arc<Mutex<Vec<PostStateEntryPayload>>> = Arc::default();
@@ -1759,13 +1777,119 @@ mod tests {
         }
     }
 
+    /// What an erase hears of the client: a refusal with its code, a line that
+    /// went on, an erased blob; anything else is an error, to be run again
+    #[tokio::test]
+    async fn an_erase_hears_what_agora_says() {
+        use crate::state::storage::{AgoraErases, EraseApi, Said};
+        let until = DateTime::from_timestamp(1_799_000_000, 0).unwrap();
+        let server = MockServer::start_async().await;
+        let (_dir, outbox, id) = setup(&server).await;
+        let keys = outbox.enrolment.keys(id).unwrap();
+        let auth = StateAuth {
+            agent_id: id,
+            key: &keys.signing,
+        };
+        let api = AgoraErases {
+            client: &outbox.client,
+            auth,
+        };
+        let entry = outbox.seal(id).outbox().await.unwrap().remove(0).entry;
+        let sha = entry.entry.blob.as_ref().unwrap().sha256;
+        let act = crate::state::acts::tests::erase_of(id, vec![sha]);
+        let coded = |code: &str| {
+            serde_json::json!({
+                "error": "no", "code": code, "until": until,
+            })
+        };
+        let blobs = accept_blobs(&server).await;
+        for (status, body, says) in [
+            (200, head_json(), Some(Said::Yes)),
+            (
+                403,
+                coded("act_not_authorised"),
+                Some(Said::No(ActWaits::NotAuthorised)),
+            ),
+            (
+                403,
+                coded("act_key_too_new"),
+                Some(Said::No(ActWaits::KeyTooNew { until })),
+            ),
+            (409, head_body(Some(&entry)), Some(Said::Moved)),
+            (400, coded("bad_request"), None),
+        ] {
+            let answer = body.clone();
+            let mock = server
+                .mock_async(move |when, then| {
+                    when.method(POST).path("/agora/api/state/entries");
+                    then.status(status).json_body(answer);
+                })
+                .await;
+            for act in [Some(act.signed()), None] {
+                let said = api.send(&entry, b"sealed", act).await;
+                assert_eq!(said.ok(), says, "{status} {body}");
+            }
+            mock.assert_calls_async(2).await;
+            mock.delete_async().await;
+        }
+        assert_eq!(blobs.calls_async().await, 10, "the content first");
+        for (status, body, says) in [
+            (
+                200,
+                serde_json::json!({ "held": [], "erased": [], "unknown": [] }),
+                Some(Said::Yes),
+            ),
+            (
+                428,
+                coded("acts_not_taken"),
+                Some(Said::No(ActWaits::NotTaken)),
+            ),
+            (400, coded("bad_request"), None),
+        ] {
+            let mock = server
+                .mock_async(move |when, then| {
+                    when.method(POST).path("/agora/api/state/erase_check");
+                    then.status(status).json_body(body);
+                })
+                .await;
+            assert_eq!(api.ask(act.signed()).await.ok(), says, "{status}");
+            mock.delete_async().await;
+        }
+        for (status, says) in [
+            (200, Some(Some(b"it".to_vec()))),
+            (410, Some(None)),
+            (404, Some(None)),
+            (400, None),
+        ] {
+            let mock = server
+                .mock_async(move |when, then| {
+                    when.method(GET).path_includes("/api/state/blobs/");
+                    match status {
+                        200 => then.status(200).body("it"),
+                        _ => then.status(status).json_body(serde_json::json!({
+                            "error": "gone", "code": match status {
+                                410 => "blob_erased",
+                                _ => "not_found",
+                            },
+                        })),
+                    };
+                })
+                .await;
+            assert_eq!(api.blob(&sha).await.ok(), says, "{status}");
+            mock.delete_async().await;
+        }
+    }
+
     /// An act Agora doesn't take yet holds itself and what follows, without
     /// an error; what came before is uploaded, and the next drain goes on
     #[tokio::test]
     async fn an_act_not_taken_yet_waits_and_is_sent_again() {
+        let until = DateTime::from_timestamp(1_799_000_000, 0).unwrap();
         for (status, code, why) in [
             (428, "acts_not_taken", ActWaits::NotTaken),
+            // Each 403 below carries a time: it is what its code says
             (403, "act_not_authorised", ActWaits::NotAuthorised),
+            (403, "act_key_too_new", ActWaits::KeyTooNew { until }),
         ] {
             let server = MockServer::start_async().await;
             let (_dir, outbox, id) = setup(&server).await;
@@ -1778,9 +1902,13 @@ mod tests {
                     when.method(POST)
                         .path("/agora/api/state/entries")
                         .body_includes("\"seq\":2");
-                    then.status(status).json_body(serde_json::json!({
+                    let mut body = serde_json::json!({
                         "error": "not yet", "code": code,
-                    }));
+                    });
+                    if status == 403 {
+                        body["until"] = serde_json::json!(until);
+                    }
+                    then.status(status).json_body(body);
                 })
                 .await;
             server

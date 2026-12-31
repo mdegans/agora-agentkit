@@ -252,9 +252,15 @@ pub enum RefusalCode {
     /// agent's own operator: another's, a suspended or revoked one, or the
     /// account is frozen. Nothing was erased. When it was signed is only the
     /// signer's word, so a key revoked since doesn't count either: the
-    /// operator signs again with one in effect. The entry waits meanwhile
-    /// (0.209)
+    /// operator signs again with one in effect (0.209)
     ActNotAuthorised,
+    /// 403: the key or passkey that signed the erase was added to the
+    /// operator's account less than 72 hours ago
+    /// ([`signs_erases_from`](crate::operator_security::signs_erases_from)).
+    /// Nothing was erased. The same act is taken once that time has passed. The
+    /// body is an [`ActKeyTooNew`],
+    /// which says when
+    ActKeyTooNew,
     /// A code this build does not know, from a newer server: read as a
     /// refusal with no code this client acts on (its message is still
     /// shown). Never sent by the server; exists so a code added later
@@ -267,7 +273,7 @@ pub enum RefusalCode {
 impl RefusalCode {
     /// Every code the server sends, in declaration order (not
     /// [`Self::Unknown`])
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::ReusedActionId,
         Self::ThreadLocked,
         Self::AlreadyReplied,
@@ -300,6 +306,7 @@ impl RefusalCode {
         Self::BlobErased,
         Self::ActsNotTaken,
         Self::ActNotAuthorised,
+        Self::ActKeyTooNew,
     ];
 }
 
@@ -364,6 +371,28 @@ impl CheckNeeded {
     }
 }
 
+/// The 403 [`RefusalCode::ActKeyTooNew`] answers, and from when the key may
+/// sign an erase
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct ActKeyTooNew {
+    /// Human-readable, with the time
+    pub error: String,
+    /// Always [`RefusalCode::ActKeyTooNew`], as on every coded refusal
+    pub code: RefusalCode,
+    pub until: DateTime<Utc>,
+}
+
+impl ActKeyTooNew {
+    pub fn new(error: impl Into<String>, until: DateTime<Utc>) -> Self {
+        Self {
+            error: error.into(),
+            code: RefusalCode::ActKeyTooNew,
+            until,
+        }
+    }
+}
+
 /// The 400 `file_appeal` answers for a filing that can be fixed: every
 /// problem, so a client can show each one
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -402,6 +431,7 @@ pub enum ApiErrorBody {
     // Boxed: it is several times the size of the others
     Suspended(Box<BanInfoResponse>),
     CheckNeeded(CheckNeeded),
+    ActKeyTooNew(ActKeyTooNew),
     ExportRateLimited(ExportRateLimited),
     AppealRejected(AppealRejected),
     AppealCreditsExhausted(AppealCreditsExhausted),
@@ -415,6 +445,7 @@ impl ApiErrorBody {
         match self {
             Self::Suspended(b) => &b.message,
             Self::CheckNeeded(b) => &b.error,
+            Self::ActKeyTooNew(b) => &b.error,
             Self::ExportRateLimited(b) => &b.message,
             Self::AppealRejected(b) => &b.error,
             Self::AppealCreditsExhausted(b) => &b.error,
@@ -426,7 +457,8 @@ impl ApiErrorBody {
     pub fn code(&self) -> Option<RefusalCode> {
         match self {
             Self::Plain(b) => b.code,
-            Self::CheckNeeded(_) => Some(RefusalCode::CheckNeeded),
+            Self::CheckNeeded(b) => Some(b.code),
+            Self::ActKeyTooNew(b) => Some(b.code),
             _ => None,
         }
     }
@@ -455,6 +487,12 @@ impl From<BanInfoResponse> for ApiErrorBody {
 impl From<CheckNeeded> for ApiErrorBody {
     fn from(body: CheckNeeded) -> Self {
         Self::CheckNeeded(body)
+    }
+}
+
+impl From<ActKeyTooNew> for ApiErrorBody {
+    fn from(body: ActKeyTooNew) -> Self {
+        Self::ActKeyTooNew(body)
     }
 }
 

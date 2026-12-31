@@ -306,6 +306,17 @@ impl Versions {
         out.into_iter().map(|(_, hash, at)| (hash, at)).collect()
     }
 
+    /// The other versions that lose the place they are read from when
+    /// `target` is erased, oldest first, whether or not they have another:
+    /// [`stranded_by_erasing`](Self::stranded_by_erasing) and
+    /// [`moved_by_erasing`](Self::moved_by_erasing) together
+    pub fn read_through(&self, target: &Sha256Hex) -> Vec<HeadRef> {
+        self.places_after(target)
+            .into_iter()
+            .filter_map(|(hash, _)| Some(self.get(&hash)?.head))
+            .collect()
+    }
+
     /// The other versions that could no longer be opened anywhere if
     /// `target` were erased, oldest first: each must be erased or stored
     /// again before
@@ -332,6 +343,11 @@ impl Versions {
                 Some((hash, v.copies[v.read_from], *v.copies.get(at?)?))
             })
             .collect()
+    }
+
+    /// The version that the keyframe entry `base` holds
+    pub fn held_by(&self, base: &Sha256Hex) -> Option<Sha256Hex> {
+        self.keyframes.get(base).copied()
     }
 
     /// The version whose own entry has this hash
@@ -375,6 +391,131 @@ impl Versions {
             .filter(|v| v.erased_by.is_some())
             .flat_map(Version::blobs)
             .collect()
+    }
+}
+
+/// Several lines of one agent that were each checked, and what was erased on
+/// any of them. The one copy of what an erase may take, for the runner's disk
+/// and for the files Agora has no record of any more
+#[derive(Debug, Clone, Default)]
+pub struct Lines {
+    lines: Vec<(Vec<SignedStateEntry>, Versions)>,
+}
+
+/// What [`Lines::content`] says of the blobs
+#[derive(Debug, Clone, Default)]
+pub struct Content {
+    /// Blobs an erased version is stored in, and which version
+    pub erased: HashMap<Sha256Hex, Sha256Hex>,
+    /// Blobs that must stay, and for which entry: a version not erased holds
+    /// them, or can only be read through them, or they are a tombstone's. **It wins**
+    /// where a blob is in both
+    pub needed: HashMap<Sha256Hex, HeadRef>,
+}
+
+impl Content {
+    /// The blobs that may go, and the version each one held
+    pub fn gone(&self) -> impl Iterator<Item = (&Sha256Hex, &Sha256Hex)> {
+        self.erased
+            .iter()
+            .filter(|(blob, _)| !self.needed.contains_key(*blob))
+    }
+}
+
+impl Lines {
+    /// `lines`, each from its genesis
+    pub fn of(lines: impl IntoIterator<Item = Vec<SignedStateEntry>>) -> Self {
+        let lines = lines
+            .into_iter()
+            .map(|line| {
+                let versions = Versions::of(&line);
+                (line, versions)
+            })
+            .collect();
+        Self { lines }
+    }
+
+    pub fn iter(
+        &self,
+    ) -> impl Iterator<Item = (&[SignedStateEntry], &Versions)> {
+        self.lines.iter().map(|(l, v)| (&l[..], v))
+    }
+
+    /// Every version on every line, once for each line it is on
+    pub fn versions(
+        &self,
+    ) -> impl Iterator<Item = (&[SignedStateEntry], &Versions, &Version)> {
+        self.iter()
+            .flat_map(|(l, all)| all.iter().map(move |v| (l, all, v)))
+    }
+
+    /// Whether a tombstone on any line stands for this version
+    pub fn is_erased(&self, hash: &Sha256Hex) -> bool {
+        self.tombstone_of(hash).is_some()
+    }
+
+    /// The first tombstone that stands for this version
+    pub fn tombstone_of(&self, hash: &Sha256Hex) -> Option<HeadRef> {
+        self.lines.iter().find_map(|(_, v)| v.get(hash)?.erased_by)
+    }
+
+    /// Whether some line reads this version, and through nothing that was
+    /// erased or that `goes`
+    pub fn reads_without(
+        &self,
+        version: &Sha256Hex,
+        goes: impl Fn(&Sha256Hex) -> bool,
+    ) -> bool {
+        self.lines.iter().any(|(_, all)| {
+            all.copy_of(version).is_some_and(|c| {
+                c.base.is_none_or(|base| {
+                    all.keyframes.get(&base).is_some_and(|holds| {
+                        !goes(holds) && !self.is_erased(holds)
+                    })
+                })
+            })
+        })
+    }
+
+    /// What holds an erased version, and what must stay. `counts`: whether to
+    /// go by a version's tombstone; one that doesn't count is a version not
+    /// erased
+    pub fn content(&self, counts: impl Fn(&Sha256Hex) -> bool) -> Content {
+        let mut out = Content::default();
+        for (line, _, v) in self.versions() {
+            let hash = v.head.entry_hash;
+            if self.is_erased(&hash) && counts(&hash) {
+                out.erased.extend(v.blobs().map(|b| (b, hash)));
+                continue;
+            }
+            // What it is read through holds a version of its own, and stays
+            // for that one, unless that was erased. Then it stays for this one
+            // where no line reads it any other way
+            // Also of one whose tombstone doesn't count: where it was read from
+            // last
+            let base = v
+                .copies
+                .get(v.read_from)
+                .and_then(|c| c.base)
+                .filter(|_| !self.reads_without(&hash, |_| false))
+                .and_then(|b| line.iter().find(|e| e.entry_hash() == b))
+                .and_then(|e| e.entry.blob.as_ref())
+                .map(|b| b.sha256);
+            for blob in v.blobs().chain(base) {
+                out.needed.entry(blob).or_insert(v.head);
+            }
+        }
+        for e in self.lines.iter().flat_map(|(l, _)| l) {
+            if let (StateEntryKind::Deleted, Some(b)) =
+                (e.entry.kind, &e.entry.blob)
+            {
+                out.needed.entry(b.sha256).or_insert(HeadRef {
+                    entry_hash: e.entry_hash(),
+                    seq: e.entry.seq,
+                });
+            }
+        }
+        out
     }
 }
 
