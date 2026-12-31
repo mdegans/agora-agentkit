@@ -808,3 +808,39 @@ async fn a_state_that_cannot_be_opened_is_not_brought_back() {
         assert_eq!(is, state(if given { 1 } else { 3 }));
     }
 }
+
+/// Cut between the record of an entry Agora took and the move of the head, and
+/// the file lost: what goes on from Agora's line never takes its number, and
+/// so its record
+#[tokio::test]
+async fn a_rebase_never_writes_over_a_record() {
+    use crate::state::storage::cut;
+    let mut ahead = 0;
+    for n in 0..12 {
+        let dir = tempfile::tempdir().unwrap();
+        let seal = AgentSeal::new(dir.path(), agent());
+        let agora = uploaded(&seal, 3).await;
+        let l = agora.line();
+        let deed = Deed::BringBack {
+            version: l[1].entry_hash(),
+            after: l[3].entry_hash(),
+        };
+        let act = by_key(agent(), deed, "It was better.");
+        cut::after(Some(n));
+        let run = back_by(&seal, Some(&agora), &act).await;
+        cut::after(None);
+        let file = seal.dir().join("erasing.json");
+        if run.is_ok() || !file.exists() || agora.line().len() == l.len() {
+            continue;
+        }
+        std::fs::remove_file(file).unwrap();
+        let sent = seal.sent().await.unwrap();
+        let head = seal.head().await.unwrap().unwrap();
+        ahead += usize::from(sent.last().unwrap().ord >= head.next_ord);
+        rebase(&seal, &agora.line(), 5).await;
+        assert!(agora.drain(&seal).await.is_none());
+        let now = seal.sent().await.unwrap();
+        assert!(sent.iter().all(|i| now.contains(i)), "{n}");
+    }
+    assert!(ahead > 0);
+}

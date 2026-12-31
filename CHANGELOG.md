@@ -92,7 +92,9 @@ What breaks:
   entries another machine wrote (`sealed/from_agora.json`), so that what follows them still
   verifies if Agora loses them.
 - The start of a blob whose write was cut short is swept.
-- `adopt_server_head` never gives out the number of an entry that was set aside.
+- `adopt_server_head` never gives out the number of an entry that was set aside, nor
+  `rebase_onto` that of an entry recorded as sent before the head could move to it: its
+  record was written over.
 
 ## 0.211.0
 

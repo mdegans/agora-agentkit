@@ -1925,6 +1925,24 @@ impl AgentSeal {
         Err(failed)
     }
 
+    /// The number after every record's here, wherever it is
+    async fn next_unused(&self) -> Result<u64, SealError> {
+        let mut next = 0;
+        for (sub, ext) in [
+            (OUTBOX, "json"),
+            (OUTBOX, "tmp"),
+            (OUTBOX, "abandoned"),
+            (OUTBOX, "displaced"),
+            (SENT, "json"),
+            (SENT, "lost"),
+        ] {
+            for item in self.items(sub, ext).await? {
+                next = next.max(item.ord + 1);
+            }
+        }
+        Ok(next)
+    }
+
     /// Resolve a fork for the operator (sealed-accept): set every outbox
     /// item aside as `.displaced` (kept, with its blob), and seal `local`
     /// (a value as loaded) as a keyframe child of `line`'s last entry. `line`
@@ -1948,6 +1966,11 @@ impl AgentSeal {
         // Read before anything changes: a damaged record stops it here
         let owed = self.owed_tombstones(line).await?;
         self.record_elsewhere(lock, line).await?;
+        // Past an entry recorded as sent before the head could move to it
+        let next_ord = self
+            .next_unused()
+            .await?
+            .max(self.head().await?.map_or(0, |h| h.next_ord));
         let outbox = self.dir.join(OUTBOX);
         // From the last back: cut short, what is left still follows on from
         // Agora's line
@@ -1968,7 +1991,7 @@ impl AgentSeal {
             head: aside::head_of(parent),
             plaintext_sha256: None,
             keyframe: None,
-            next_ord: self.head().await?.map_or(0, |h| h.next_ord),
+            next_ord,
             displaced: Vec::new(),
             created_at: parent.entry.created_at,
         };
@@ -2530,19 +2553,7 @@ impl AgentSeal {
             .filter_map(|s| s.entry.blob.as_ref())
             .filter(|b| b.encoding == BlobEncoding::Delta { base: kf_hash })
             .count() as u32;
-        let mut next_ord = 0;
-        for (sub, ext) in [
-            (OUTBOX, "json"),
-            (OUTBOX, "tmp"),
-            (OUTBOX, "abandoned"),
-            (OUTBOX, "displaced"),
-            (SENT, "json"),
-            (SENT, "lost"),
-        ] {
-            for item in self.items(sub, ext).await? {
-                next_ord = next_ord.max(item.ord + 1);
-            }
-        }
+        let next_ord = self.next_unused().await?;
         let blob_path = self
             .dir
             .join(BLOBS)
