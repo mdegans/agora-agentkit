@@ -523,6 +523,33 @@ async fn a_rebase_learns_what_agora_took() {
     }
 }
 
+/// An entry with no record in `sent/` that comes before one with: Agora took
+/// it too, for an entry follows all those before it
+#[tokio::test]
+async fn what_agora_took_speaks_for_what_is_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let mut agora = uploaded(&seal, 3).await;
+    let l = on_top(&seal).await;
+    write(&seal, &act_for(vec![l[2].entry_hash()], 1), &[])
+        .await
+        .unwrap();
+    assert!(agora.drain(&seal).await.is_none());
+    // As a rebase used to leave what Agora had taken unanswered
+    let tombstone = seal.sent().await.unwrap().pop().unwrap();
+    std::fs::rename(
+        seal.dir().join(format!("sent/{:020}.json", tombstone.ord)),
+        seal.dir()
+            .join(format!("outbox/{:020}-x.displaced", tombstone.ord)),
+    )
+    .unwrap();
+    assert_eq!(remove(&seal, &[]).await.unwrap().waiting.len(), 1);
+    save(&seal, &state(4)).await;
+    assert_eq!(remove(&seal, &[]).await.unwrap().waiting.len(), 1);
+    assert!(agora.drain(&seal).await.is_none());
+    assert!(remove(&seal, &[]).await.unwrap().is_complete());
+}
+
 /// Cut between any two renames, a rebase leaves an outbox a drain can go on
 /// with
 #[tokio::test]
@@ -595,24 +622,35 @@ async fn a_set_aside_version_waits_before_the_first_tombstone() {
             true => Uploads::ToAgora,
             false => Uploads::KeptHere,
         };
-        let removal = async || {
+        let removal = async |leaves: &[EraseLeave]| {
             let lock = seal.lock().await.unwrap();
             let l = on_top(&seal).await;
             let (keys, trusted) = (keys(), trusted());
-            seal.remove_erased_blobs(&lock, &keys, &l, &trusted, &[], up, &[])
-                .await
-                .unwrap()
+            seal.remove_erased_blobs(
+                &lock,
+                &keys,
+                &l,
+                &trusted,
+                &[],
+                up,
+                leaves,
+            )
+            .await
+            .unwrap()
         };
-        let removed = removal().await;
-        assert_eq!((removed.blobs, removed.waiting.len()), (0, 1));
-        assert_eq!(removed.waiting[0].entry_hash, four);
-        assert!(seal.read_blob(&sha(&l[4])).await.is_ok());
+        // Also where Agora says once more that it would take the act
+        for leaves in [vec![], vec![EraseLeave::said_yes(&act)]] {
+            let removed = removal(&leaves).await;
+            assert_eq!((removed.blobs, removed.waiting.len()), (0, 1));
+            assert_eq!(removed.waiting[0].entry_hash, four);
+            assert!(seal.read_blob(&sha(&l[4])).await.is_ok());
+        }
         write(&seal, &act, &[]).await.unwrap();
         if uploads {
-            assert_eq!(removal().await.waiting.len(), 2);
+            assert_eq!(removal(&[]).await.waiting.len(), 2);
             assert!(agora.drain(&seal).await.is_none());
         }
-        let removed = removal().await;
+        let removed = removal(&[]).await;
         assert!(removed.is_complete(), "{removed:?}");
         assert!(seal.read_blob(&sha(&l[4])).await.is_err());
     }
@@ -672,6 +710,38 @@ async fn a_refused_erase_set_aside_takes_nothing() {
             .is_complete()
     );
     assert!(!here(&first[4]).await);
+}
+
+/// Agora refused the act for its main-line version, and took another act for
+/// that. What the refused one erased on a set-aside line isn't named by the
+/// other, and stays
+#[tokio::test]
+async fn a_refused_act_is_none_for_what_it_erased_beside() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let mut agora = uploaded(&seal, 3).await;
+    save(&seal, &state(4)).await;
+    let l = on_top(&seal).await;
+    let (two, four) = (l[2].entry_hash(), l[4].entry_hash());
+    rebase(&seal, &agora.line, 5).await;
+    let bad = act_for(vec![two, four], 1);
+    write(&seal, &bad, &[]).await.unwrap();
+    agora.refused.insert(bad.act().signing_bytes());
+    assert!(agora.drain(&seal).await.is_some());
+    {
+        let lock = seal.lock().await.unwrap();
+        let (line, now, site) = (&agora.line, state(5), site());
+        let acts = [yes(&act_for(vec![two], 2))];
+        seal.rebase_with_acts(&lock, &keys(), line, &now, &acts, &site)
+            .await
+            .unwrap();
+    }
+    assert!(agora.drain(&seal).await.is_none());
+    let removed = remove(&seal, &[]).await.unwrap();
+    assert_eq!(removed.waiting.len(), 1);
+    assert_eq!(removed.waiting[0].entry_hash, four);
+    assert!(seal.read_blob(&sha(&l[4])).await.is_ok());
+    assert!(seal.read_blob(&sha(&l[2])).await.is_err());
 }
 
 /// As above, but Agora took the act for another version it names: its word for
@@ -802,6 +872,43 @@ async fn only_the_entry_agora_took_is_marked() {
     let raced = seal.mark_sent(&other).await;
     assert!(matches!(raced, Err(SealError::Raced)));
     assert_eq!(files(seal.dir()), before);
+}
+
+/// The number of an entry set aside isn't given out again with a head taken
+/// from Agora
+#[tokio::test]
+async fn an_adopted_head_goes_on_numbering() {
+    let dir = tempfile::tempdir().unwrap();
+    let seal = AgentSeal::new(dir.path(), agent());
+    let agora = uploaded(&seal, 3).await;
+    save(&seal, &state(4)).await;
+    let item = seal.outbox().await.unwrap().remove(0);
+    let outbox = seal.dir().join("outbox");
+    std::fs::rename(
+        outbox.join(format!("{:020}.json", item.ord)),
+        outbox.join(format!("{:020}-x.displaced", item.ord)),
+    )
+    .unwrap();
+    std::fs::remove_file(seal.dir().join("head.json")).unwrap();
+    let lock = seal.lock().await.unwrap();
+    let from = seal.clone();
+    let fetch = |sha| {
+        let from = from.clone();
+        async move { from.read_blob(&sha).await.map_err(Into::into) }
+    };
+    let (keys, now) = (keys(), state(4));
+    seal.adopt_server_head(
+        &lock,
+        &agora.line,
+        &trusted(),
+        &keys,
+        Some(&now),
+        fetch,
+    )
+    .await
+    .unwrap();
+    let head = seal.head().await.unwrap().unwrap();
+    assert_eq!(head.next_ord, item.ord + 1);
 }
 
 /// Cut in the middle of writing a blob: no record names the file, so it is
