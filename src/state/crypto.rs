@@ -1,5 +1,7 @@
 //! The state key, its wrap, and sealed blobs
 
+use std::sync::Arc;
+
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rand::Rng;
@@ -79,21 +81,24 @@ fn unpad(
 const XNONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 
-/// A long-lived per-agent key every blob is sealed under. Its holder can
-/// open the agent's whole history
-pub struct StateKey(Zeroizing<[u8; 32]>);
+/// A long-lived per-agent key that blobs are sealed under. Its holder can
+/// open everything sealed in its generation
+/// ([`StateKeyring`](super::keyring::StateKeyring)). A clone shares the bytes,
+/// which are wiped when the last is dropped
+#[derive(Clone)]
+pub struct StateKey(Arc<Zeroizing<[u8; 32]>>);
 
 impl StateKey {
     /// A fresh random key
     pub fn generate() -> Self {
         let mut k = Zeroizing::new([0u8; 32]);
         crate::crypto::os_rng().fill_bytes(k.as_mut());
-        Self(k)
+        Self(Arc::new(k))
     }
 
     /// From raw bytes, for a local key cache
     pub fn from_bytes(bytes: Zeroizing<[u8; 32]>) -> Self {
-        Self(bytes)
+        Self(Arc::new(bytes))
     }
 
     /// The raw bytes, for a local key cache
@@ -140,7 +145,7 @@ impl StateKey {
             STATE_WRAP_INFO,
             &wrap_aad(record.agent_id, record.key_gen, record.wrap_seq),
         )
-        .map(Self)
+        .map(Self::from_bytes)
     }
 }
 
@@ -221,7 +226,7 @@ pub fn seal_blob(
 ) -> Vec<u8> {
     let mut nonce = [0u8; XNONCE_LEN];
     crate::crypto::os_rng().fill_bytes(&mut nonce);
-    let ct = XChaCha20Poly1305::new(key.0.as_ref().into())
+    let ct = XChaCha20Poly1305::new(key.expose().into())
         .encrypt(
             XNonce::from_slice(&nonce),
             Payload {
@@ -250,7 +255,7 @@ pub fn open_blob(
         return Err(EnvelopeError::Version(sealed[0]));
     }
     let (nonce, ct) = sealed[1..].split_at(XNONCE_LEN);
-    XChaCha20Poly1305::new(key.0.as_ref().into())
+    XChaCha20Poly1305::new(key.expose().into())
         .decrypt(
             XNonce::from_slice(nonce),
             Payload {
@@ -484,7 +489,7 @@ mod tests {
         ] {
             let mut nonce = [0u8; XNONCE_LEN];
             crate::crypto::os_rng().fill_bytes(&mut nonce);
-            let ct = XChaCha20Poly1305::new(key.0.as_ref().into())
+            let ct = XChaCha20Poly1305::new(key.expose().into())
                 .encrypt(
                     XNonce::from_slice(&nonce),
                     Payload {

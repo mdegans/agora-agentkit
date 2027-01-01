@@ -327,14 +327,21 @@ async fn an_erase_taken_whole_is_not_asked_about_again() {
 /// same end
 #[tokio::test]
 async fn an_erase_is_finished_from_a_cut() {
-    erase_cut(7).await;
+    erase_cut(7, false).await;
+}
+
+/// Begun with one state key and finished once there is a newer
+#[tokio::test]
+async fn an_erase_is_finished_under_a_new_generation() {
+    erase_cut(7, true).await;
 }
 
 /// At every step
 #[tokio::test]
 #[ignore = "minutes long; run it when the erase or a rebase changes"]
 async fn an_erase_is_finished_from_any_cut() {
-    erase_cut(1).await;
+    erase_cut(1, false).await;
+    erase_cut(1, true).await;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -346,7 +353,7 @@ enum Cut {
     Answer,
 }
 
-async fn erase_cut(every: usize) {
+async fn erase_cut(every: usize, new_generation: bool) {
     for kind in [Cut::Here, Cut::There, Cut::Answer] {
         // How it goes on: the command again; the next start, and then the
         // operator once more; or the same with the file lost
@@ -354,6 +361,7 @@ async fn erase_cut(every: usize) {
             for n in (0..).step_by(every) {
                 let dir = tempfile::tempdir().unwrap();
                 let seal = AgentSeal::new(dir.path(), agent());
+                hold(&[0]);
                 // 2 to 5 are read through 1; 6 is on a set-aside line
                 let agora = uploaded(&seal, 5).await;
                 save(&seal, &state(6)).await;
@@ -380,6 +388,9 @@ async fn erase_cut(every: usize) {
                 agora.answers(None);
                 agora.mute_at(usize::MAX);
                 let why = format!("{kind:?} {n}, {go_on}, {lost}");
+                if new_generation {
+                    hold(&[0, 1]);
+                }
                 if first.is_err() {
                     if lost {
                         let file = seal.dir().join("erasing.json");
@@ -1290,23 +1301,38 @@ async fn a_cut_rebase_leaves_an_outbox_that_still_goes() {
 /// - once an erase says "done", nothing of it is in a file
 #[tokio::test]
 async fn random_histories_with_agora() {
-    histories(0..8).await;
+    histories(0..8, false).await;
+}
+
+/// The same, where the agent gets new state keys on the way, also while an
+/// erase isn't finished
+#[tokio::test]
+async fn random_histories_over_generations() {
+    histories(0..8, true).await;
 }
 
 /// Many more, for a change to any of it (minutes)
 #[tokio::test]
 #[ignore = "minutes long; run it when the erase or a rebase changes"]
 async fn many_random_histories_with_agora() {
-    histories(8..408).await;
+    histories(8..408, false).await;
 }
 
-async fn histories(seeds: std::ops::Range<u64>) {
+#[tokio::test]
+#[ignore = "minutes long; run it when the erase, a rebase or the keys change"]
+async fn many_random_histories_over_generations() {
+    histories(8..408, true).await;
+}
+
+async fn histories(seeds: std::ops::Range<u64>, generations: bool) {
     // One by itself, to look into
     let only: Option<u64> = std::env::var("HISTORY_SEED")
         .ok()
         .and_then(|s| s.parse().ok());
     for seed in only.map_or(seeds, |s| s..s + 1) {
-        Drawn::new(seed).await.run().await;
+        let mut drawn = Drawn::new(seed).await;
+        drawn.generation = generations.then_some(0);
+        drawn.run().await;
     }
 }
 
@@ -1335,6 +1361,8 @@ struct Drawn {
     /// An older runner came between an erase and its end: only a start settles
     /// it then, and the save it began is kept, set aside
     older: bool,
+    /// The current state key's, if it gets new ones
+    generation: Option<u32>,
     trace: Vec<String>,
 }
 
@@ -1342,6 +1370,7 @@ impl Drawn {
     async fn new(seed: u64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let seal = AgentSeal::new(dir.path(), agent());
+        hold(&[0]);
         build_two(&seal).await;
         seal.enroll().await.unwrap();
         store(&seal).save_marked(agent(), state(2)).await.unwrap();
@@ -1362,6 +1391,7 @@ impl Drawn {
             theirs: Vec::new(),
             behind: false,
             older: false,
+            generation: None,
             trace: Vec::new(),
         }
     }
@@ -1371,6 +1401,15 @@ impl Drawn {
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
         (self.rng % n as u64) as usize
+    }
+
+    /// A new state key is current from here on, the older ones held
+    fn new_generation(&mut self) {
+        if let Some(g) = &mut self.generation {
+            *g += 1;
+            hold(&(0..=*g).collect::<Vec<_>>());
+            self.trace.push(format!("generation {g}"));
+        }
     }
 
     fn fail(&self, why: impl std::fmt::Display) -> ! {
@@ -1423,6 +1462,7 @@ impl Drawn {
         if !file.exists() {
             return false;
         }
+        self.new_generation();
         match self.draw(5) {
             0 if self.uploads => {
                 let no = [401, 403, 404, 422][self.draw(4)];
@@ -1509,7 +1549,10 @@ impl Drawn {
     }
 
     async fn run(mut self) {
-        for _ in 0..12 {
+        for step in 1..=12 {
+            if step % 4 == 0 {
+                self.new_generation();
+            }
             match self.draw(15) {
                 0..=2 => self.save_next().await,
                 3 => {

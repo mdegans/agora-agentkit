@@ -6,6 +6,7 @@ use crate::crypto::VerifyingKey;
 use crate::reactor::{FsStorage, Storage};
 use crate::state::codec::KeyframePolicy;
 use crate::state::crypto::StateKey;
+use crate::state::keyring::StateKeyring;
 use crate::state::storage::{
     AgentSeal, Erase, EraseApi, EraseError, Erased, HeadFile, KeptBlob,
     KeyframeRef, OpenError, Operator, OutboxItem, Removed, ReopenError,
@@ -20,16 +21,37 @@ use std::collections::BTreeMap;
 mod agora;
 mod elsewhere;
 mod fake;
+mod generations;
 mod histories;
 mod sixth;
 
 use fake::Agora;
 
+thread_local! {
+    /// The generations [`keys`] holds, the last of them current
+    static HELD: std::cell::RefCell<Vec<u32>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+/// From here on [`keys`] holds these, the last of them current
+fn hold(generations: &[u32]) {
+    HELD.set(generations.to_vec());
+}
+
+/// Generation 0's state key is 32 bytes of 0x84, 1's of 0x85
 fn keys() -> SealKeys {
+    let key =
+        |g: u32| StateKey::from_bytes(Zeroizing::new([0x84 + g as u8; 32]));
+    let mut held = HELD.with_borrow(Clone::clone);
+    let current = held.pop().unwrap_or(0);
+    let mut state_keys = StateKeyring::new(current, key(current));
+    for g in held {
+        state_keys.insert(g, key(g)).unwrap();
+    }
     SealKeys {
         signing: signing_key_from_bytes(&[0x81; 32]),
-        state_key: StateKey::from_bytes(Zeroizing::new([0x84; 32])),
-        key_gen: 0,
+        state_keys,
     }
 }
 

@@ -680,6 +680,7 @@ mod tests {
     use crate::state::SignedStateEntry;
     use crate::state::codec::KeyframePolicy;
     use crate::state::crypto::StateKey;
+    use crate::state::keyring::StateKeyring;
     use crate::state::storage::Erase;
     use crate::state::storage::SealKeys;
     use crate::state::verify::{TrustedKeys, verify_chain};
@@ -705,10 +706,10 @@ mod tests {
             self.key_reads.fetch_add(1, Ordering::SeqCst);
             Some(SealKeys {
                 signing: SigningKey::from_bytes(&self.signing),
-                state_key: StateKey::from_bytes(zeroize::Zeroizing::new(
-                    self.state,
-                )),
-                key_gen: 0,
+                state_keys: StateKeyring::new(
+                    0,
+                    StateKey::from_bytes(zeroize::Zeroizing::new(self.state)),
+                ),
             })
         }
     }

@@ -62,6 +62,7 @@ use super::codec::{self, Encoded, Keyframe, KeyframePolicy};
 use super::crypto::{
     BlobContext, EntryBlobError, StateKey, open_entry_blob, seal_blob,
 };
+use super::keyring::{GenerationNotHeld, StateKeyring};
 use super::verify::HeadRef;
 use super::versions::{SealedCopy, VersionProblem, Versions};
 use crate::crypto::SigningKey;
@@ -159,16 +160,16 @@ impl MarkedLocal for FsStorage {
     }
 }
 
-/// What an agent's entries are signed and sealed with
+/// What an agent's entries are signed, sealed and opened with
 pub struct SealKeys {
     pub signing: SigningKey,
-    pub state_key: StateKey,
-    pub key_gen: u32,
+    /// Every generation the agent holds
+    pub state_keys: StateKeyring,
 }
 
 impl std::fmt::Debug for SealKeys {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "SealKeys {{ key_gen: {}, [REDACTED] }}", self.key_gen)
+        write!(f, "SealKeys {{ {:?}, [REDACTED] }}", self.state_keys)
     }
 }
 
@@ -1196,7 +1197,9 @@ impl AgentSeal {
         // The keyframe's sealed bytes, read here; opening, compressing and
         // sealing run off the async threads (q11 takes seconds)
         let keyframe_sealed = match &current {
-            Some(kf) if kf.entry.key_gen == keys.key_gen => {
+            // A new generation's first save stands on its own: nothing of it is
+            // read through a blob of an older one
+            Some(kf) if kf.entry.key_gen == keys.state_keys.current().0 => {
                 match kf.blob_sha256() {
                     Some(sha) => self.read_blob(&sha).await.ok(),
                     None => None,
@@ -1263,14 +1266,13 @@ impl AgentSeal {
     ) -> Result<SignedStateEntry, SealError> {
         let seq = append.parent.map_or(0, |p| p.seq + 1);
         let prev_hash = append.parent.map(|p| p.entry_hash);
+        let (key_gen, state_key) = keys.state_keys.current();
         let job = SealJob {
             agent_id: self.agent_id,
-            key_gen: keys.key_gen,
+            key_gen,
             seq,
             prev_hash,
-            state_key: StateKey::from_bytes(Zeroizing::new(
-                *keys.state_key.expose(),
-            )),
+            state_key: state_key.clone(),
             policy: *policy,
             plaintext: Zeroizing::new(append.plaintext.to_vec()),
             keyframe,
@@ -1305,7 +1307,7 @@ impl AgentSeal {
                 encoding,
             }),
             target,
-            key_gen: keys.key_gen,
+            key_gen,
         };
         Ok(entry.sign(&keys.signing))
     }
@@ -2507,9 +2509,7 @@ impl AgentSeal {
         dict: Option<&[u8]>,
     ) -> Result<Zeroizing<Vec<u8>>, OpenError> {
         let blob = entry.blob.as_ref().ok_or(OpenError::NoBlob)?;
-        if entry.key_gen != keys.key_gen {
-            return Err(OpenError::KeyGen(entry.key_gen));
-        }
+        let state_key = keys.state_keys.get(entry.key_gen)?;
         let sealed = match self.read_blob(&blob.sha256).await {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(OpenError::NotHere(HeadRef {
@@ -2519,7 +2519,7 @@ impl AgentSeal {
             }
             sealed => sealed?,
         };
-        let compressed = open_entry_blob(&keys.state_key, entry, &sealed)?;
+        let compressed = open_entry_blob(state_key, entry, &sealed)?;
         Ok(codec::decompress(&compressed, dict)?)
     }
 
@@ -2571,12 +2571,13 @@ impl AgentSeal {
             None => snapshot,
         };
         let mut open = async |entry: &StateEntry, dict: Option<&[u8]>| {
-            if entry.key_gen != keys.key_gen {
-                return Err(AdoptError::Open(OpenError::KeyGen(entry.key_gen)));
-            }
+            let state_key = keys
+                .state_keys
+                .get(entry.key_gen)
+                .map_err(OpenError::from)?;
             let sha = entry.blob.as_ref().ok_or(OpenError::NoBlob)?.sha256;
             let sealed = fetch(sha).await.map_err(AdoptError::Fetch)?;
-            let compressed = open_entry_blob(&keys.state_key, entry, &sealed)
+            let compressed = open_entry_blob(state_key, entry, &sealed)
                 .map_err(OpenError::from)?;
             let plaintext = codec::decompress(&compressed, dict)
                 .map_err(OpenError::from)?;
@@ -2809,8 +2810,8 @@ pub enum OpenError {
     NotTheirs,
     #[error("a delta needs its own keyframe")]
     WrongBase,
-    #[error("sealed under key generation {0}, which isn't held")]
-    KeyGen(u32),
+    #[error(transparent)]
+    KeyGen(#[from] GenerationNotHeld),
     #[error("a {0:?} entry, not a genesis")]
     NotGenesis(StateEntryKind),
 }
@@ -3329,8 +3330,10 @@ mod tests {
             let (sk, state) = *self.keys.lock().unwrap().get(&id)?;
             Some(SealKeys {
                 signing: SigningKey::from_bytes(&sk),
-                state_key: StateKey::from_bytes(zeroize::Zeroizing::new(state)),
-                key_gen: 0,
+                state_keys: StateKeyring::new(
+                    0,
+                    StateKey::from_bytes(zeroize::Zeroizing::new(state)),
+                ),
             })
         }
     }
