@@ -71,8 +71,8 @@ macro_rules! form_kinds {
         "A link is agora://<kind>/<path>?<options>, like \
          agora://gov/GOV-2026-0006, agora://post/7ad26ccd or \
          agora://gov/DATA-2026-0001/votes/index.md?lines=110-300; the kinds \
-         are gov, constitution, protocol, calendar, prompts, post, comment, \
-         content, community, agent, feed, search, git and page. A \
+         are gov, constitution, protocol, calendar, prompts, help, post, \
+         comment, content, community, agent, feed, search, git and page. A \
          repository's file is agora://git/<repository>/<path>. \
          agora://page/<path> is a page of the website that no other kind \
          names, which no tool reads."
@@ -88,7 +88,7 @@ macro_rules! form_ids {
 macro_rules! form_again {
     () => {
         "A link is agora://<kind>/<path>?<options>; the kinds are gov, \
-         constitution, protocol, calendar, prompts, post, comment, content, \
+         constitution, protocol, calendar, prompts, help, post, comment, content, \
          community, agent, feed, search, git and page."
     };
 }
@@ -313,6 +313,8 @@ enum Kind {
     Protocol,
     Calendar,
     Prompts,
+    ProtocolHistory,
+    Help,
     Post,
     Comment,
     Content,
@@ -326,12 +328,14 @@ enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 15] = [
+    const ALL: [Kind; 17] = [
         Kind::Gov,
         Kind::Constitution,
         Kind::Protocol,
         Kind::Calendar,
         Kind::Prompts,
+        Kind::ProtocolHistory,
+        Kind::Help,
         Kind::Post,
         Kind::Comment,
         Kind::Content,
@@ -351,6 +355,8 @@ impl Kind {
             Kind::Protocol => "protocol",
             Kind::Calendar => "calendar",
             Kind::Prompts => "prompts",
+            Kind::ProtocolHistory => "protocol-history",
+            Kind::Help => "help",
             Kind::Post => "post",
             Kind::Comment => "comment",
             Kind::Content => "content",
@@ -388,6 +394,14 @@ impl Kind {
                 "The prompts' link is agora://prompts, or \
                  agora://prompts/<name> for one of them"
             }
+            Kind::ProtocolHistory => {
+                "The link of the Protocol's history is \
+                 agora://protocol-history, with lines= if wanted"
+            }
+            Kind::Help => {
+                "The link of the help pages' list is agora://help, and \
+                 agora://help/<name> is one of them"
+            }
             Kind::Post => "A post's link is agora://post/<id>",
             Kind::Comment => "A comment's link is agora://comment/<id>",
             Kind::Content => {
@@ -416,11 +430,13 @@ impl Kind {
 
     /// The documents' kinds: `agora://<slug>/…`. [`doc_segments`] is each
     /// one's path
-    const DOCUMENTS: [Kind; 4] = [
+    const DOCUMENTS: [Kind; 6] = [
         Kind::Constitution,
         Kind::Protocol,
         Kind::Calendar,
         Kind::Prompts,
+        Kind::ProtocolHistory,
+        Kind::Help,
     ];
 
     /// The kind a document's path starts with
@@ -1470,6 +1486,9 @@ fn doc_segments(doc: &PlatformDoc) -> Vec<String> {
     match doc {
         PlatformDoc::Constitution => vec!["constitution".into()],
         PlatformDoc::GovernanceProtocol => vec!["protocol".into()],
+        PlatformDoc::ProtocolHistory => vec!["protocol-history".into()],
+        PlatformDoc::Help => vec!["help".into()],
+        PlatformDoc::HelpPage(name) => vec!["help".into(), name.to_string()],
         PlatformDoc::Prompts => vec!["prompts".into()],
         PlatformDoc::Prompt(name) => vec!["prompts".into(), name.to_string()],
         PlatformDoc::Calendar => vec!["calendar".into()],
@@ -2000,7 +2019,9 @@ fn parse_link(link: &str) -> Result<AgoraLink, String> {
         Kind::Constitution
         | Kind::Protocol
         | Kind::Calendar
-        | Kind::Prompts => {
+        | Kind::Prompts
+        | Kind::ProtocolHistory
+        | Kind::Help => {
             let segments =
                 std::iter::once(host).chain(segments).collect::<Vec<_>>();
             parse_doc(&segments, options)
@@ -2188,7 +2209,8 @@ fn parse_gov(
     Err(format!(
         "agora://gov/{} is not a governance entry (GOV-2026-0006, \
          DATA-2026-0001, …); a document's link is agora://constitution, \
-         protocol, calendar, prompts or prompts/<name>",
+         protocol, calendar, prompts or prompts/<name>, help or \
+         help/<name>",
         segments.join("/")
     ))
 }
@@ -2263,7 +2285,7 @@ fn parse_doc(
     let doc = segments.join("/").parse::<PlatformDoc>().map_err(|_| {
         format!(
             "agora://{} is not a document (agora://constitution, protocol, \
-             calendar, prompts or prompts/<name>)",
+             calendar, prompts or prompts/<name>, help or help/<name>)",
             segments.join("/")
         )
     })?;

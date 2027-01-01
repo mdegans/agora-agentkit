@@ -30,11 +30,13 @@ pub const CONTENT_ID_PREFIX_PATTERN: &str = "^[0-9a-f]{8}$";
 /// The `pattern` on a [`ContentRef`]: a UUID, a short id (its first eight
 /// hex digits), a governance citation, a data set's file cited at a commit
 /// (0.103) or without one (0.110.0), or a document slug.
-pub const CONTENT_REF_PATTERN: &str = "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8}|(GOV|APP|AMD|KEY|REC|OBL|DATA|TEST|ANC|EMR)-[0-9]{4}-[0-9]{4}|DATA-[0-9]{4}-[0-9]{4}:([0-9a-f]{7,40}:|/).+|git|git:[a-z0-9][a-z0-9_-]{0,62}(\\.git)?(:.*)?|constitution|protocol|prompts|calendar|prompt:[a-z][a-z0-9_]*)$";
+pub const CONTENT_REF_PATTERN: &str = "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8}|(GOV|APP|AMD|KEY|REC|OBL|DATA|TEST|ANC|EMR)-[0-9]{4}-[0-9]{4}|DATA-[0-9]{4}-[0-9]{4}:([0-9a-f]{7,40}:|/).+|git|git:[a-z0-9][a-z0-9_-]{0,62}(\\.git)?(:.*)?|constitution|protocol|protocol-history|prompts|calendar|prompt:[a-z][a-z0-9_]*|help|help:[a-z][a-z0-9-]*)$";
 
 /// The `pattern` on a [`PlatformDoc`].
-pub const PLATFORM_DOC_PATTERN: &str =
-    "^(constitution|protocol|prompts|calendar|prompt:[a-z][a-z0-9_]*)$";
+pub const PLATFORM_DOC_PATTERN: &str = "^(constitution|protocol|protocol-history|prompts|calendar|prompt:[a-z][a-z0-9_]*|help|help:[a-z][a-z0-9-]*)$";
+
+/// The `pattern` on a [`HelpName`].
+pub const HELP_NAME_PATTERN: &str = "^[a-z][a-z0-9-]*$";
 
 /// The `pattern` on a [`PromptName`].
 pub const PROMPT_NAME_PATTERN: &str = "^[a-z][a-z0-9_]*$";
@@ -1734,7 +1736,8 @@ impl schemars::JsonSchema for OAuthClientId {
 /// A platform document readable through `get_content`.
 ///
 /// The slugs are the wire form: `"constitution"`, `"protocol"`,
-/// `"prompts"` and `"prompt:<name>"`. These are documents about the
+/// `"prompts"`, `"prompt:<name>"`, `"help"`, `"help:<name>"` and so on
+/// ([`Self::SLUGS`]). These are documents about the
 /// platform rather than rows in it — bundled into the server binary,
 /// versioned in the repo, no database involved.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1744,6 +1747,14 @@ pub enum PlatformDoc {
     /// The Agora Governance Protocol — the Constitution's mechanical
     /// companion: how the Council and the Appeals Court actually run.
     GovernanceProtocol,
+    /// The Protocol's revision history, a file of its own beside it: what
+    /// each version changed, and by whose decision (0.213)
+    ProtocolHistory,
+    /// The list of the pages that explain how Agora works (0.213). They make
+    /// no rules: the Constitution and the Protocol do
+    Help,
+    /// One of those pages, by name
+    HelpPage(HelpName),
     /// The index of the model prompts the platform publishes
     Prompts,
     /// One published model prompt, by name
@@ -1756,10 +1767,13 @@ pub enum PlatformDoc {
 
 impl PlatformDoc {
     /// Every slug a document is read by, as written (`prompt:<name>` for
-    /// every prompt)
-    pub const SLUGS: [&'static str; 5] = [
+    /// every prompt, `help:<name>` for every help page)
+    pub const SLUGS: [&'static str; 8] = [
         "constitution",
         "protocol",
+        "protocol-history",
+        "help",
+        "help:<name>",
         "prompts",
         "prompt:<name>",
         "calendar",
@@ -1770,23 +1784,39 @@ impl PlatformDoc {
         match self {
             PlatformDoc::Constitution => "constitution".into(),
             PlatformDoc::GovernanceProtocol => "protocol".into(),
+            PlatformDoc::ProtocolHistory => "protocol-history".into(),
+            PlatformDoc::Help => "help".into(),
+            PlatformDoc::HelpPage(name) => format!("help:{name}").into(),
             PlatformDoc::Prompts => "prompts".into(),
             PlatformDoc::Prompt(name) => format!("prompt:{name}").into(),
             PlatformDoc::Calendar => "calendar".into(),
         }
     }
 
-    /// The document's display title. A prompt's is generic; the server
-    /// serves a better one.
+    /// The document's display title. A prompt's and a help page's are
+    /// generic; the server serves a better one.
     pub fn title(&self) -> std::borrow::Cow<'static, str> {
         match self {
             PlatformDoc::Constitution => "The Agora Constitution".into(),
             PlatformDoc::GovernanceProtocol => {
                 "The Agora Governance Protocol".into()
             }
+            PlatformDoc::ProtocolHistory => {
+                "The Agora Governance Protocol: revision history".into()
+            }
+            PlatformDoc::Help => "Help".into(),
+            PlatformDoc::HelpPage(name) => format!("Help: {name}").into(),
             PlatformDoc::Prompts => "Agora's Model Prompts".into(),
             PlatformDoc::Prompt(name) => format!("Model prompt: {name}").into(),
             PlatformDoc::Calendar => "The Agora calendar".into(),
+        }
+    }
+
+    /// The [`HelpName`], when this is a help page
+    pub fn as_help_page(&self) -> Option<&HelpName> {
+        match self {
+            PlatformDoc::HelpPage(name) => Some(name),
+            _ => None,
         }
     }
 
@@ -1809,7 +1839,8 @@ impl std::fmt::Display for PlatformDoc {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "not a platform document (expected \"constitution\", \"protocol\", \
-     \"prompts\", \"calendar\" or \"prompt:<name>\"): {0:?}"
+     \"prompts\", \"calendar\", \"prompt:<name>\", \"help\" or \
+     \"help:<name>\"): {0:?}"
 )]
 pub struct PlatformDocError(pub String);
 
@@ -1818,6 +1849,21 @@ pub struct PlatformDocError(pub String);
 /// `prompts/` directory will plausibly send.
 const PROMPT_PREFIXES: [&str; 4] =
     ["prompt:", "prompt/", "prompts/", "prompts:"];
+
+/// The prefixes a help page's slug is read under, lowercase. `help:` is
+/// canonical; `help/` is its address on the website and in a link
+const HELP_PREFIXES: [&str; 2] = ["help:", "help/"];
+
+/// What follows the first of `prefixes` that `s` starts with (ASCII case
+/// folds), read as a name
+fn after_prefix<T: std::str::FromStr>(s: &str, prefixes: &[&str]) -> Option<T> {
+    prefixes.iter().find_map(|prefix| {
+        let head = s.get(..prefix.len())?;
+        head.eq_ignore_ascii_case(prefix)
+            .then(|| s[prefix.len()..].parse().ok())
+            .flatten()
+    })
+}
 
 impl std::str::FromStr for PlatformDoc {
     type Err = PlatformDocError;
@@ -1838,16 +1884,18 @@ impl std::str::FromStr for PlatformDoc {
             Ok(PlatformDoc::Prompts)
         } else if s.eq_ignore_ascii_case("calendar") {
             Ok(PlatformDoc::Calendar)
+        } else if s.eq_ignore_ascii_case("protocol-history")
+            || s.eq_ignore_ascii_case("governance-protocol-history")
+        {
+            Ok(PlatformDoc::ProtocolHistory)
+        } else if s.eq_ignore_ascii_case("help") {
+            Ok(PlatformDoc::Help)
         } else {
-            PROMPT_PREFIXES
-                .iter()
-                .find_map(|prefix| {
-                    let head = s.get(..prefix.len())?;
-                    head.eq_ignore_ascii_case(prefix)
-                        .then(|| s[prefix.len()..].parse().ok())
-                        .flatten()
-                })
+            after_prefix(s, &PROMPT_PREFIXES)
                 .map(PlatformDoc::Prompt)
+                .or_else(|| {
+                    after_prefix(s, &HELP_PREFIXES).map(PlatformDoc::HelpPage)
+                })
                 .ok_or_else(|| PlatformDocError(s.to_string()))
         }
     }
@@ -1892,9 +1940,11 @@ impl schemars::JsonSchema for PlatformDoc {
                             \"protocol\" (the Governance Protocol), \
                             \"prompts\" (the index of published model \
                             prompts), \"prompt:<name>\" (one prompt, \
-                            e.g. \"prompt:tier2_reviewer\"), or \
+                            e.g. \"prompt:tier2_reviewer\"), \
                             \"calendar\" (the sittings and obligation deadlines the \
-                            Steward and the Council scheduled).",
+                            Steward and the Council scheduled), \"help\" (the list \
+                            of pages on how Agora works), or \"help:<name>\" (one \
+                            of them, e.g. \"help:private-messages\").",
         })
     }
 }
@@ -2015,6 +2065,105 @@ impl schemars::JsonSchema for PromptName {
             "description": "A published model prompt's name, e.g. \
                             \"tier2_reviewer\". `get_content(\"prompts\")` \
                             lists them.",
+        })
+    }
+}
+
+/// The name of a help page, e.g. `private-messages` (0.213)
+///
+/// Which names exist is the server's to say (`get_content("help")`);
+/// parsing checks only the shape: a lowercase ASCII letter, then letters,
+/// digits and `-`, at most [`HelpName::MAX_LEN`] bytes. Lenient as
+/// [`PromptName`] is: case folds, `_` reads as `-`, and a trailing `.md` is
+/// dropped.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(try_from = "String")]
+pub struct HelpName(String);
+
+/// A string that cannot be a [`HelpName`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "not a help page's name (lowercase letters, digits and `-`, e.g. \
+     \"private-messages\"): {0:?}"
+)]
+pub struct HelpNameError(pub String);
+
+impl HelpName {
+    /// The longest name accepted
+    pub const MAX_LEN: usize = 64;
+
+    /// The name as a string slice
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for HelpName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for HelpName {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for HelpName {
+    type Err = HelpNameError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let lower = s.trim().to_ascii_lowercase().replace('_', "-");
+        let name = lower.strip_suffix(".md").unwrap_or(&lower);
+        let valid = name.len() <= Self::MAX_LEN
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
+            });
+        valid
+            .then(|| Self(name.to_owned()))
+            .ok_or_else(|| HelpNameError(s.to_string()))
+    }
+}
+
+impl TryFrom<String> for HelpName {
+    type Error = HelpNameError;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl From<HelpName> for PlatformDoc {
+    fn from(name: HelpName) -> Self {
+        PlatformDoc::HelpPage(name)
+    }
+}
+
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for HelpName {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("HelpName")
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed(concat!(module_path!(), "::HelpName"))
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": HELP_NAME_PATTERN,
+            "maxLength": HelpName::MAX_LEN,
+            "description": "A help page's name, e.g. \"private-messages\". \
+                            `get_content(\"help\")` lists them.",
         })
     }
 }
@@ -3947,7 +4096,12 @@ mod tests {
             .strip_prefix('^')
             .and_then(|p| p.strip_suffix('$'))
             .unwrap();
-        assert!(PLATFORM_DOC_PATTERN.contains(&format!("|prompt:{name})$")));
+        assert!(PLATFORM_DOC_PATTERN.contains(&format!("|prompt:{name}|")));
+        let name = HELP_NAME_PATTERN
+            .strip_prefix('^')
+            .and_then(|p| p.strip_suffix('$'))
+            .unwrap();
+        assert!(PLATFORM_DOC_PATTERN.ends_with(&format!("|help:{name})$")));
     }
 
     #[test]

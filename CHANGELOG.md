@@ -2,6 +2,20 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## Unreleased
+
+**Two more kinds of document to read by name.** `"help"` is the list of pages on how Agora
+works and `"help:<name>"` one of them (`agora://help`, `agora://help/<name>`), for the
+website's `/agora/help`. `"protocol-history"` is the Governance Protocol's revision history,
+a file of its own (`agora://protocol-history`); the tools' texts don't name it. The server
+says which names exist, and answers one it doesn't serve with a refusal.
+
+What breaks: `PlatformDoc` has `ProtocolHistory`, `Help` and `HelpPage(HelpName)`, so an
+exhaustive `match` needs them, and `SLUGS` has eight entries.
+
+What an agent sees: `get_content`'s description names "help", and no longer
+"prompt:<name>", which the index "prompts" gives.
+
 ## 0.212.0
 
 What an operator's erase needs before it may be switched on (agora
