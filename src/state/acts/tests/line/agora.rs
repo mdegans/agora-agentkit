@@ -2089,7 +2089,7 @@ impl Drawn {
         self.signed.push(act.clone());
         self.trace.push(format!("erase {}", versions.len()));
         let refused = self.uploads && self.draw(4) == 0;
-        let before = self.kept().await;
+        let mut before = self.kept().await;
         if refused {
             self.trace.push("with a key not in effect".into());
             self.agora.revoke(&act);
@@ -2097,7 +2097,15 @@ impl Drawn {
             self.accepted_acts.push(act.clone());
         }
         let done = self.whole(Erase::By(&act)).await;
-        let after = self.kept().await;
+        let mut after = self.kept().await;
+        // What a tombstone on the line erased before may still have been here
+        // (a rebase onto another machine's erase, and no start since): it goes
+        // now, whatever becomes of this act
+        for blob in Versions::of(&l).erased_blobs() {
+            let owed = self.seal.dir().join("blobs").join(blob.to_hex());
+            before.remove(&owed);
+            after.remove(&owed);
+        }
         if refused && !self.older && after != before {
             let changed: Vec<_> = before
                 .iter()
