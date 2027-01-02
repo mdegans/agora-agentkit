@@ -14,6 +14,8 @@ pub mod chain;
 pub mod codec;
 #[cfg(feature = "sealed-state-types")]
 pub mod crypto;
+#[cfg(feature = "sealed-state-types")]
+pub mod keyring;
 pub mod keys;
 #[cfg(feature = "sealed-state")]
 pub mod outbox;

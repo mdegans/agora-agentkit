@@ -494,8 +494,8 @@ async fn no_error_stops_an_agent_for_good() {
                 }
             }
             AnotherKey => {
-                k.key_gen = 1;
-                k.state_key = StateKey::from_bytes(Zeroizing::new([9; 32]));
+                let other = StateKey::from_bytes(Zeroizing::new([9; 32]));
+                k.state_keys = StateKeyring::new(1, other);
             }
             Damaged => {
                 std::fs::write(seal.dir().join("erasing.json"), "{").unwrap();
