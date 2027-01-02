@@ -331,9 +331,10 @@ async fn a_brought_back_state_is_written_after_a_line_as_a_state() {
     assert!(opened.brought_back.is_none());
     // Not even sealed beside it, where nobody would look
     let sealed = seal.read_blob(&sha(&side[3])).await.unwrap();
-    let key = keys().state_key;
+    let keys = keys();
+    let key = keys.state_keys.get(side[3].entry.key_gen).unwrap();
     let compressed =
-        crate::state::crypto::open_entry_blob(&key, &side[3].entry, &sealed)
+        crate::state::crypto::open_entry_blob(key, &side[3].entry, &sealed)
             .unwrap();
     let text = crate::state::codec::decompress(&compressed, None).unwrap();
     assert!(!String::from_utf8_lossy(&text).contains("It was better."));

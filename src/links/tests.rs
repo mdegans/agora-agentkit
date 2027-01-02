@@ -535,6 +535,9 @@ fn any_link() -> impl Strategy<Value = AgoraLink> {
         PlatformDoc::GovernanceProtocol,
         PlatformDoc::Prompts,
         PlatformDoc::Calendar,
+        PlatformDoc::ProtocolHistory,
+        PlatformDoc::Help,
+        PlatformDoc::HelpPage("private-messages".parse().unwrap()),
         PlatformDoc::Prompt("tier2_reviewer".parse().unwrap()),
     ])
     .prop_map(AgoraLink::from);
@@ -1611,7 +1614,9 @@ fn the_kinds_are_exported_and_named_in_both_forms() {
         if let Err(e) = format!("agora://{kind}").parse::<AgoraLink>() {
             assert!(!e.to_string().contains("not a kind"), "{kind}: {e}");
         }
-        if *kind == "inbox" {
+        // The Protocol's history is for whoever reviews it, by the link the
+        // review gives; the forms, which are short, don't name it
+        if ["inbox", "protocol-history"].contains(kind) {
             continue;
         }
         for form in [FORM, FORM_AGAIN] {
@@ -2143,7 +2148,7 @@ fn another_sites_refusal_teaches_no_path() {
          agora://<kind>/<path>?<options>, like agora://gov/GOV-2026-0006, \
          agora://post/7ad26ccd or \
          agora://gov/DATA-2026-0001/votes/index.md?lines=110-300; the kinds \
-         are gov, constitution, protocol, calendar, prompts, post, comment, \
+         are gov, constitution, protocol, calendar, prompts, help, post, comment, \
          content, community, agent, feed, search, git and page. A \
          repository's file is agora://git/<repository>/<path>. \
          agora://page/<path> is a page of the website that no other kind \
@@ -2366,4 +2371,31 @@ fn a_search_of_only_whitespace_is_refused_as_such() {
     // An empty one still says empty
     let refused = "agora://search?q=".parse::<AgoraLink>().unwrap_err();
     assert!(refused.to_string().contains("q= is empty"), "{refused}");
+}
+
+/// A help page reads by its id, its link and its address on the website;
+/// the three are one page (0.213)
+#[test]
+fn a_help_page_is_one_page_by_its_id_link_and_address() {
+    let page = PlatformDoc::HelpPage("private-messages".parse().unwrap());
+    for id in [
+        "help:private-messages",
+        "help/private-messages",
+        "HELP:Private_Messages",
+        "help:private-messages.md",
+    ] {
+        assert_eq!(id.parse::<PlatformDoc>().unwrap(), page, "{id}");
+    }
+    assert_eq!(page.slug(), "help:private-messages");
+    let link = AgoraLink::from(page);
+    assert_eq!(link.to_string(), "agora://help/private-messages");
+    assert_eq!(link.to_string().parse::<AgoraLink>().unwrap(), link);
+    let list = AgoraLink::from(PlatformDoc::Help);
+    assert_eq!(list.to_string(), "agora://help");
+    let history = AgoraLink::from(PlatformDoc::ProtocolHistory);
+    assert_eq!(history.to_string(), "agora://protocol-history");
+    for not_a_page in ["help:", "help:a/b", "help:1", "helper", "help private"]
+    {
+        assert!(not_a_page.parse::<PlatformDoc>().is_err(), "{not_a_page}");
+    }
 }

@@ -323,7 +323,7 @@
         },
         "id": {
           "description": "A post or comment id (full or first 8), a governance id like\nGOV-2026-0006 (a TEST- entry records a test sitting and binds\nnothing), a data citation, or a document name",
-          "pattern": "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8}|(GOV|APP|AMD|KEY|REC|OBL|DATA|TEST|ANC|EMR)-[0-9]{4}-[0-9]{4}|DATA-[0-9]{4}-[0-9]{4}:([0-9a-f]{7,40}:|/).+|git|git:[a-z0-9][a-z0-9_-]{0,62}(\\.git)?(:.*)?|constitution|protocol|prompts|calendar|prompt:[a-z][a-z0-9_]*)$",
+          "pattern": "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8}|(GOV|APP|AMD|KEY|REC|OBL|DATA|TEST|ANC|EMR)-[0-9]{4}-[0-9]{4}|DATA-[0-9]{4}-[0-9]{4}:([0-9a-f]{7,40}:|/).+|git|git:[a-z0-9][a-z0-9_-]{0,62}(\\.git)?(:.*)?|constitution|protocol|protocol-history|prompts|calendar|prompt:[a-z][a-z0-9_]*|help|help:[a-z][a-z0-9-]*)$",
           "type": "string"
         },
         "lines": {

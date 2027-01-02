@@ -1332,10 +1332,8 @@ fn act_sealed(
     tombstone: &StateEntry,
     sealed: &[u8],
 ) -> Result<SealedStateAct, OpenError> {
-    if tombstone.key_gen != keys.key_gen {
-        return Err(OpenError::KeyGen(tombstone.key_gen));
-    }
-    let compressed = open_entry_blob(&keys.state_key, tombstone, sealed)?;
+    let state_key = keys.state_keys.get(tombstone.key_gen)?;
+    let compressed = open_entry_blob(state_key, tombstone, sealed)?;
     let plaintext = codec::decompress(&compressed, None)?;
     let act = SealedStateAct::from_plaintext(&plaintext)?;
     act.signed().fits(tombstone)?;
