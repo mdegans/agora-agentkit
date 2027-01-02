@@ -2097,14 +2097,18 @@ impl Drawn {
             self.accepted_acts.push(act.clone());
         }
         let done = self.whole(Erase::By(&act)).await;
-        let mut after = self.kept().await;
+        let after = self.kept().await;
         // What a tombstone on the line erased before may still have been here
-        // (a rebase onto another machine's erase, and no start since): it goes
-        // now, whatever becomes of this act
-        for blob in Versions::of(&l).erased_blobs() {
+        // (a rebase onto another machine's erase, and no start since): that it
+        // goes now is no change, whatever becomes of this act. Nothing that is
+        // still a version may need it
+        let versions_now = Versions::of(&l);
+        for blob in versions_now.erased_blobs() {
             let owed = self.seal.dir().join("blobs").join(blob.to_hex());
-            before.remove(&owed);
-            after.remove(&owed);
+            if before.contains_key(&owed) && !after.contains_key(&owed) {
+                before.remove(&owed);
+                self.nothing_live_needs(&versions_now, &l, blob);
+            }
         }
         if refused && !self.older && after != before {
             let changed: Vec<_> = before
@@ -2158,6 +2162,30 @@ impl Drawn {
         }
         if done.said.is_none() && !rest.is_done() {
             self.fail(format!("not done: {check:?}"));
+        }
+    }
+
+    /// No version of `l` that isn't erased is read from `blob`, or through it.
+    /// That each still opens, [`look`](Self::look) sees after every step
+    fn nothing_live_needs(
+        &self,
+        versions: &Versions,
+        l: &[SignedStateEntry],
+        blob: Sha256Hex,
+    ) {
+        let blob_of = |hash: &Sha256Hex| {
+            let e = l.iter().find(|e| e.entry_hash() == *hash);
+            e.map(sha)
+        };
+        for v in versions.iter().filter(|v| v.erased_by.is_none()) {
+            let Some(copy) = versions.copy_of(&v.head.entry_hash) else {
+                continue;
+            };
+            let base = copy.base.as_ref().and_then(blob_of);
+            let own = blob_of(&copy.entry.entry_hash);
+            if own == Some(blob) || base == Some(blob) {
+                self.fail(format!("version {} needs what went", v.head.seq));
+            }
         }
     }
 
