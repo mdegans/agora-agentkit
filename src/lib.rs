@@ -96,6 +96,8 @@ pub mod strings;
 #[cfg(feature = "text-diff")]
 pub mod text;
 pub mod threads;
+#[cfg(feature = "hybrid-tls")]
+pub mod tls;
 pub mod tools;
 #[cfg(feature = "dioxus")]
 pub mod ui;

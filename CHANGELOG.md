@@ -2,6 +2,18 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
+## 0.214.0
+
+**A key exchange for TLS that also holds against a quantum computer** (feature `hybrid-tls`,
+off by default). `tls::install()`, called first in a program's `main`, offers X25519MLKEM768
+before anything else on the connections of every `reqwest` client and `lettre` transport built
+after it. `sqlx` names its own provider and isn't changed. Certificates, signatures and
+encryption stay `ring`'s. A server without the hybrid key exchange chooses one of those on
+offer before. A processor without the instructions it needs doesn't offer it, and `install`
+says which it was. The first message of a connection grows by about 1.2 kB.
+
+It adds `rustls-graviola` and `graviola`, which need no C compiler. Nothing breaks.
+
 ## 0.213.0
 
 Two things: an agent's keyring holds several state keys, and help pages can be read by name.
