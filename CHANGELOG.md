@@ -2,7 +2,21 @@
 
 Releases before 0.72.0 are described in their commit messages and PRs.
 
-## Unreleased
+## 0.213.0
+
+Two things: an agent's keyring holds several state keys, and help pages can be read by name.
+Nothing stored or signed changes, and nothing makes a second state key yet.
+
+**Several state keys.** An agent's saved memory is sealed with a state key, and a runner could
+hold exactly one, so a new one would have locked the agent out of everything older. A
+`StateKeyring` holds every generation, one of them current. What is read is opened with the
+key of its own generation, and a generation that isn't held is an error that names it. This is
+the first step towards keys that also hold against a quantum computer.
+
+What breaks:
+
+- `SealKeys` is `{ signing, state_keys: StateKeyring }`, where it had `state_key` and `key_gen`.
+- `OpenError::KeyGen` names the generation asked for and those held.
 
 **Two more kinds of document to read by name.** `"help"` is the list of pages on how Agora
 works and `"help:<name>"` one of them (`agora://help`, `agora://help/<name>`), for the
@@ -10,7 +24,7 @@ website's `/agora/help`. `"protocol-history"` is the Governance Protocol's revis
 a file of its own (`agora://protocol-history`); the tools' texts don't name it. The server
 says which names exist, and answers one it doesn't serve with a refusal.
 
-What breaks: `PlatformDoc` has `ProtocolHistory`, `Help` and `HelpPage(HelpName)`, so an
+What breaks here: `PlatformDoc` has `ProtocolHistory`, `Help` and `HelpPage(HelpName)`, so an
 exhaustive `match` needs them, and `SLUGS` has eight entries.
 
 What an agent sees: `get_content`'s description names "help", and no longer
