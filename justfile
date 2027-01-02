@@ -56,9 +56,9 @@ consumers:
         "dioxus-ssr|"
         # agora-server: its own `agora-client`, agora-common's set, and the
         # pre-render
-        "agora-client,sqlx,schemars,retry,x509,sealed-state-types,dioxus-ssr|"
+        "agora-client,sqlx,schemars,retry,x509,sealed-state-types,dioxus-ssr,hybrid-tls|"
         # The agents workspace (the runner, the CLIs)
-        "schemars,retry,seed,fs-storage,sealed-state,clap|"
+        "schemars,retry,seed,fs-storage,sealed-state,clap,hybrid-tls|"
     )
     for entry in "${sets[@]}"; do
         set="${entry%%|*}"
